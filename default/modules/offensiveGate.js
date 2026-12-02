@@ -114,12 +114,51 @@ function weakestRampart(room) {
     return n ? min : 0;
 }
 
-function roomView(room) {
+function attackDest(item) {
+    return (item && (item.destination || item.target)) || '';
+}
+
+/**
+ * An origin already committed to this dest (boost hold or a forming wave)
+ * must not be unassigned by the rampart / energy gate.
+ */
+function committedAttackOrigin(room, item) {
+    const dest = attackDest(item);
+    const roomName = room && room.name;
+    if (!dest || !roomName || typeof Memory === 'undefined') return false;
+    const op = (Memory.targetRooms && Memory.targetRooms[dest])
+        || (Memory.auxiliaryTargets && Memory.auxiliaryTargets[dest]);
+    if (!op || op.assignedRoom !== roomName) return false;
+
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    let holdTicks = 3000;
+    try {
+        const sr = require('siegeReserve');
+        if (sr.HOLD_TICKS) holdTicks = sr.HOLD_TICKS;
+    } catch (e) { /* reserve optional in a harness */ }
+    const hold = Memory._boostHold;
+    if (hold && hold.dest === dest && (!hold.room || hold.room === roomName)
+        && (now - (hold.tick || 0) < holdTicks)) {
+        return true;
+    }
+
+    try {
+        const counts = require('militaryBudget').opCounts(dest, (item && item.operation) || op.type);
+        if (counts && (counts.forming || 0) > 0) return true;
+    } catch (e) { /* budget optional in a harness */ }
+    return false;
+}
+
+function roomView(room, item) {
     if (!room) return {energy: 0, rampartMin: 0, rampartTarget: 0};
-    if (typeof Game !== 'undefined' && room._offViewTick === Game.time && room._offView) return room._offView;
+    const dest = attackDest(item);
+    const tick = (typeof Game !== 'undefined') ? Game.time : 0;
+    if (!room._offViews) room._offViews = {};
+    if (tick && room._offViewTick === tick && room._offViews[dest]) return room._offViews[dest];
     let target = 0;
     try {
-        target = require('spawnFlow').barrierHitsTarget(room, false) || 0;
+        const opts = dest ? {excludeThreatDests: [dest]} : undefined;
+        target = require('spawnFlow').barrierHitsTarget(room, false, opts) || 0;
     } catch (e) {
         target = 0;
     }
@@ -128,9 +167,11 @@ function roomView(room) {
         rampartMin: weakestRampart(room),
         rampartTarget: target,
     };
-    if (typeof Game !== 'undefined') {
-        room._offViewTick = Game.time;
-        room._offView = view;
+    if (tick) {
+        if (room._offViewTick !== tick) room._offViews = {};
+        room._offViewTick = tick;
+        room._offViews[dest] = view;
+        if (!dest) room._offView = view;
     }
     return view;
 }
@@ -148,8 +189,10 @@ function roomBlocked(room, item) {
     // Owned-room defense never reaches this: isOffensiveRequest is false.
     // Named recovery and the staged raw-energy floor block the rest.
     // Harassment sits on the higher floor; siege and denial on the mid one.
+    // A hold or forming wave already committed this origin: do not unassign it.
+    if (committedAttackOrigin(room, item)) return false;
     if (!empireOffenseOpen()) return true;
-    if (!roomEligible(roomView(room))) return true;
+    if (!roomEligible(roomView(room, item))) return true;
     try {
         if (require('hcReadiness').militarySpawnHeld(room, item)) return true;
     } catch (e) { /* readiness optional in a harness */
@@ -331,6 +374,7 @@ module.exports = {
     ownedDefense: ownedDefense,
     isOffensiveRequest: isOffensiveRequest,
     roomEligible: roomEligible,
+    committedAttackOrigin: committedAttackOrigin,
     canStartSpawn: canStartSpawn,
     storedEnergy: storedEnergy,
     weakestRampart: weakestRampart,

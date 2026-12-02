@@ -27,7 +27,7 @@ const {
 // Wave D: pure signals from geom facades
 const {needsOwnedRoadWork} = require('planGeomRoads');
 // planRoads / planRamparts loaded lazily in phases to avoid circular requires
-const {getExtensionDeficit, DYNAMIC_ACCESS_REPAIR_INTERVAL} = require('planGeomExtensions');
+const {getExtensionDeficit, DYNAMIC_ACCESS_REPAIR_INTERVAL, wantsPlannedSpecials} = require('planGeomExtensions');
 
 const {
     isPlannerEnabled,
@@ -70,6 +70,7 @@ const PHASE = {
     AUXILIARY: 'auxiliary',
     RAMPARTS: 'ramparts',
     ROADS: 'roads',
+    REBUILD: 'rebuild',
 };
 
 /** @type {object|null} */
@@ -208,6 +209,7 @@ function needsEarlyEconomy(room) {
             resolveControllerContainer,
             hasControllerContainerSite,
             shouldSkipControllerContainer,
+            sourceNeedsHarvestPad,
         } = require('planUtils');
 
         if (level >= 2 && level < 8 && !shouldSkipControllerContainer(room)) {
@@ -219,6 +221,7 @@ function needsEarlyEconomy(room) {
             const sources = room.sources || [];
             for (let i = 0; i < sources.length; i++) {
                 const s = sources[i];
+                if (!sourceNeedsHarvestPad(s, room)) continue;
                 if (!resolveSourceContainer(s, room, false) && !hasSourceContainerSite(s)) {
                     result = true;
                     break;
@@ -577,6 +580,7 @@ function captureMissingLiveSnapshots(room) {
         if (anchorsMod.rememberLiveTowers && !mem.liveTowerSnapshot) {
             anchorsMod.rememberLiveTowers(room);
         }
+        if (roads.purgeInheritedRoadSnapshot) roads.purgeInheritedRoadSnapshot(room);
         if (!mem.liveRoadSnapshot) roads.rememberLiveRoads(room);
         if (require('snapStore').ready(room.name) && !mem.liveStructSnapshot) {
             const structs = [];
@@ -791,7 +795,11 @@ function runRoomPhases(room, lastRun, ctx, report) {
             report.coreDetail = coreRes;
             report.corePlaced = placedCount(coreRes);
         }, report);
-        if (room.memory.dynamicLayout && room.controller.level >= 7) {
+        // Factory / power spawn / nuker / observer are not in the core stamps
+        // for dynamic AND fastfill rooms. Gate on the layout mode, not the
+        // legacy dynamicLayout flag (commitCoreHub never sets it for fastfill,
+        // so fastfill rooms never placed their RCL7-8 specials).
+        if (wantsPlannedSpecials(room) && room.controller.level >= 7) {
             safeRun(PHASE.SPECIALS, () => {
                 const specRes = coreLayer.placeSpecials(room);
                 report.specialsDetail = specRes;
@@ -841,6 +849,19 @@ function runRoomPhases(room, lastRun, ctx, report) {
     // Any residual soft holds after both layout layers (e.g. extension reserve when
     // criticalCore path reserved 1 but placed 0) — free for economy/roads/ramparts.
     releaseLayoutSoftReserves(room);
+
+    // Staged rebuild: off-plan retirement runs on its own beat. The layers above
+    // skip a room whose stamp is already satisfied, which is exactly when the old
+    // layout still needs to come down. rebuildGate paces and orders every removal.
+    if (!shadow && room.memory && room.memory.rebuild && room.memory.rebuild.on
+        && (forceLayout || Game.time % 5 === (room.name.charCodeAt(0) % 5))) {
+        safeRun(PHASE.REBUILD, () => {
+            const hub = require('planDoc').getHub(room);
+            const core = hub ? coreLayer.replaceOffPlanFastfillCore(room, hub) : {destroyed: 0};
+            const ext = extLayer.retireOffPlanFastfillExtensions(room);
+            report.rebuildRetired = (core.destroyed || 0) + (ext.destroyed || 0);
+        }, report);
+    }
 
     if (forceLayout || shouldRunLayout(lastRun)) {
         // LAYOUT phase retired — extensions/core are siteBudget phases above.
@@ -908,6 +929,10 @@ function runRoomPhases(room, lastRun, ctx, report) {
         try {
             require('planAnchors').planLabsAfterSeal(room);
         } catch (e) { /* a miss must not fail the rest of the plan */
+        }
+        try {
+            require('planValidate').validateRoomPlan(room);
+        } catch (e) { /* self-check must not fail the rest of the plan */
         }
     }
 

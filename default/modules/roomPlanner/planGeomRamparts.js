@@ -9,6 +9,8 @@
  * if min-cut fails. Placement stays in planRamparts.
  *
  * RCL5–7 seal: checkerboard wall/rampart.
+ * Cut tiles on a shortest owner path from the hub to an exit (one path per
+ * side) are always rampart, never wall, so remotes can leave through the seal.
  * RCL8 fighting layer (not stored in ROOM_RAMPART_SPOTS):
  *  - seal tiles are all rampart so defenders can walk the line
  *  - inner walkway ramparts on interior tiles 8-adjacent to the contour
@@ -34,7 +36,10 @@ const {
     labTemplate,
     roomLayoutMode,
     fastfillProtectSeeds,
-    FASTFILL_CORE_OFFSETS,
+    fastfillRotationOf,
+    fastfillVariantOf,
+    FASTFILL_STANDOFF_CORE,
+    geomForRoom,
     stampForRoom,
 } = require('planTemplates');
 const mincut = require('util.minCut');
@@ -42,7 +47,7 @@ const mincut = require('util.minCut');
 const {
     canPlaceConstructionSite, tryCreateConstructionSite, canPlaceConstructedWall,
     filterPerimeterBarrierSpots, isPerimeterPlanTile, roomConstructionSiteBudget,
-    isNaturalUnbuildableTile, isNaturalUnbuildableXY, isSiteDenylisted,
+    isNaturalUnbuildableTile, isNaturalUnbuildableXY, isSiteDenylisted, isBarrierLegalXY,
     isExtraClaimRoom, roomHasHostileNeighbor,
 } = require('planUtils');
 
@@ -53,7 +58,17 @@ const RAMPART_CPU_HOT_FRACTION = 0.6;
 const RAMPART_CPU_HOT_BUCKET = 3000;
 const PERIMETER_BUILD_INSET = 3;
 const PERIMETER_EDGE = 2;
+// Interior (walkable tiles) above which a whole-room cut is treated as an exit
+// wall rather than a core seal. A 50x50 room has at most ~2300 walkable tiles.
+const SEAL_MAX_INTERIOR = 2000;
+// The seal solver and leak plug use planUtils.isBarrierLegalXY (official
+// rule), not PERIMETER_EDGE, so a cut on the x/y 1 or 48 line is kept.
+const barrierLegalXY = isBarrierLegalXY;
 const PERIMETER_PAD = 1;
+
+function perimeterPadFor(room) {
+    return PERIMETER_PAD;
+}
 const PERIMETER_MAX_CHEBY = 14;
 const PERIMETER_MAX_PATH = 20;
 // 8-connected path == cheby on open ground. Extra steps mean the flood wrapped
@@ -109,7 +124,7 @@ function resolveLabHubXY(room) {
 /**
  * Bump when the perimeter algorithm changes so owned rooms replan.
  */
-const PERIMETER_PLAN_REV = 14;
+const PERIMETER_PLAN_REV = 15;
 
 function chebyDistance(ax, ay, bx, by) {
     return Math.max(Math.abs(ax - bx), Math.abs(ay - by));
@@ -122,8 +137,9 @@ function chebyDistance(ax, ay, bx, by) {
  * @returns {boolean}
  */
 function rampartCpuHigh() {
-    if (typeof Game === 'undefined' || !Game.cpu || !Game.cpu.getUsed) return false;
     const state = require('planState');
+    if (state.constructionLayoutRun()) return false;
+    if (typeof Game === 'undefined' || !Game.cpu || !Game.cpu.getUsed) return false;
     const bucket = Game.cpu.bucket != null ? Game.cpu.bucket : 10000;
     if (bucket < RAMPART_CPU_HOT_BUCKET) return true;
     // Hard gate against the tickLimit abort, with room for one more heavy pass.
@@ -380,6 +396,23 @@ function addSeed(seeds, seen, x, y) {
     seeds.push({x, y});
 }
 
+function dilateProtectSeeds(seeds, seen, pad) {
+    if (!(pad > 0) || !seeds || !seeds.length) return;
+    const origin = seeds.slice();
+    for (let i = 0; i < origin.length; i++) {
+        const s = origin[i];
+        for (let dy = -pad; dy <= pad; dy++) {
+            for (let dx = -pad; dx <= pad; dx++) {
+                if (!dx && !dy) continue;
+                const x = s.x + dx;
+                const y = s.y + dy;
+                if (x < 2 || y < 2 || x > 47 || y > 47) continue;
+                addSeed(seeds, seen, x, y);
+            }
+        }
+    }
+}
+
 function unpackPackedXY(packed) {
     if (!packed || !packed.length) return [];
     const tiles = [];
@@ -461,12 +494,21 @@ function addDynamicExtensionSeeds(room, seeds, seen) {
     if (!room.memory || !room.memory.dynamicLayout) return;
     const flood = room.hub ? getHubWalkableFlood(room) : null;
     const hub = room.hub;
-    const nearHub = (x, y) => !hub || chebyDistance(x, y, hub.x, hub.y) <= 6;
+    // Compact packs are bounded by walk order (selectCompactExtensions), so
+    // the whole planned pack goes inside the seal. The older sprawling packs
+    // keep the cheby-6 cap that stopped them dragging the seal down corridors.
+    let compact = false;
+    try {
+        compact = require('planGeomExtensions').compactPackEnabled(room);
+    } catch (e) { compact = false; }
+    const nearHub = (x, y) => !hub || compact || chebyDistance(x, y, hub.x, hub.y) <= 6;
     const planned = getDynamicExtensionProtectTiles(room);
     for (let i = 0; i < planned.length; i++) {
         if (!nearHub(planned[i].x, planned[i].y)) continue;
         addHubComponentSeed(seeds, seen, planned[i].x, planned[i].y, flood);
     }
+    // a staged rebuild seals the new pack, not the retiring extensions
+    if (room.memory.rebuild && room.memory.rebuild.on) return;
     const exts = room.extensions || [];
     for (let i = 0; i < exts.length; i++) {
         const e = exts[i];
@@ -496,25 +538,36 @@ function collectProtectSeeds(room, layout) {
     addSeed(seeds, seen, hub.x, hub.y);
 
     if (roomLayoutMode(room) === 'fastfill') {
-        const footprint = fastfillProtectSeeds(hub.x, hub.y);
+        const rot = fastfillRotationOf(room);
+        const variant = fastfillVariantOf(room);
+        const footprint = fastfillProtectSeeds(hub.x, hub.y, rot, variant);
+        const extraCap = PERIMETER_MAX_CHEBY - FASTFILL_STANDOFF_CORE;
         for (let i = 0; i < footprint.length; i++) {
-            addSeed(seeds, seen, footprint[i].x, footprint[i].y);
+            const t = footprint[i];
+            const kind = t.kind;
+            if ((kind === 'ext' || kind === 'extension' || kind === STRUCTURE_EXTENSION)
+                && chebyDistance(t.x, t.y, hub.x, hub.y) > extraCap) continue;
+            addSeed(seeds, seen, t.x, t.y);
         }
         // Only the fastfill template extensions. Backfill tiles inside the
         // same chebyshev still pulled the seal out (E8N1, E12S5).
         try {
-            const planned = require('planTemplates').fastfillExtensionTiles(hub.x, hub.y) || [];
+            const terrain = typeof Game !== 'undefined' && Game.map && Game.map.getRoomTerrain
+                ? Game.map.getRoomTerrain(room.name) : null;
+            const planned = require('planTemplates').fastfillExtensionTiles(hub.x, hub.y, null, rot, terrain, variant) || [];
             const allowed = new Set();
             for (let i = 0; i < planned.length; i++) {
                 allowed.add(planned[i].x + ',' + planned[i].y);
             }
             const packed = require('planDoc').getLayerPacked(room, 'extensions');
+            const extraCap = PERIMETER_MAX_CHEBY - FASTFILL_STANDOFF_CORE;
             if (packed && packed.length) {
                 for (let i = 0; i < packed.length; i++) {
                     const n = packed[i];
                     const x = n % 50;
                     const y = Math.floor(n / 50);
                     if (!allowed.has(x + ',' + y)) continue;
+                    if (chebyDistance(x, y, hub.x, hub.y) > extraCap) continue;
                     addSeed(seeds, seen, x, y);
                 }
             }
@@ -560,11 +613,19 @@ function collectProtectSeeds(room, layout) {
         addSeed(seeds, seen, towers[i].x, towers[i].y);
     }
 
+    // A staged rebuild seals the new layout: retiring off-plan structures do
+    // not pull the min-cut out to the old core.
+    let offPlan = null;
+    try {
+        const pd = require('planDoc');
+        if (pd.rebuildActive(room)) offPlan = (s) => pd.rebuildOnPlan(room, s.structureType, s.pos) === false;
+    } catch (e) { offPlan = null; }
     const structs = room.structures || [];
     for (let i = 0; i < structs.length; i++) {
         const s = structs[i];
         if (!s || !s.pos || !isPrimaryHubType(s.structureType)) continue;
         if (baseLabs && s.structureType === STRUCTURE_LAB) continue;
+        if (offPlan && offPlan(s)) continue;
         if (s.structureType === STRUCTURE_LINK && chebyDistance(s.pos.x, s.pos.y, hub.x, hub.y) > 4) continue;
         addSeed(seeds, seen, s.pos.x, s.pos.y);
     }
@@ -576,6 +637,29 @@ function collectProtectSeeds(room, layout) {
         if (baseLabs && s.structureType === STRUCTURE_LAB) continue;
         if (s.structureType === STRUCTURE_LINK && chebyDistance(s.pos.x, s.pos.y, hub.x, hub.y) > 4) continue;
         addSeed(seeds, seen, s.pos.x, s.pos.y);
+    }
+
+    if (roomLayoutMode(room) === 'fastfill') {
+        // Grow the hub blob so core/towers/extensions sit behind the seal,
+        // but never seed the exit strip — that is how open maps ballooned
+        // to a room-sized interior and tight maps walled remotes in.
+        const kept = [];
+        const keptSeen = new Set();
+        for (let i = 0; i < seeds.length; i++) {
+            const s = seeds[i];
+            if (Math.min(s.x, s.y, 49 - s.x, 49 - s.y) < PERIMETER_EDGE + 1) continue;
+            addSeed(kept, keptSeen, s.x, s.y);
+        }
+        seeds.length = 0;
+        seen.clear();
+        for (let i = 0; i < kept.length; i++) addSeed(seeds, seen, kept[i].x, kept[i].y);
+        dilateProtectSeeds(seeds, seen, FASTFILL_STANDOFF_CORE);
+        for (let i = seeds.length - 1; i >= 0; i--) {
+            const s = seeds[i];
+            if (Math.min(s.x, s.y, 49 - s.x, 49 - s.y) >= PERIMETER_EDGE + 1) continue;
+            seen.delete(xyKey(s.x, s.y));
+            seeds.splice(i, 1);
+        }
     }
 
     return seeds;
@@ -614,9 +698,10 @@ function coreSealTiles(room) {
     if (!hub) return tiles;
     tiles.push({x: hub.x, y: hub.y});
     const mode = roomLayoutMode(room);
-    if (mode === 'fastfill' && FASTFILL_CORE_OFFSETS) {
-        for (let i = 0; i < FASTFILL_CORE_OFFSETS.length; i++) {
-            const o = FASTFILL_CORE_OFFSETS[i];
+    if (mode === 'fastfill') {
+        const core = geomForRoom(room).core || [];
+        for (let i = 0; i < core.length; i++) {
+            const o = core[i];
             if (!o) continue;
             if (o.structureType !== STRUCTURE_SPAWN && o.structureType !== STRUCTURE_STORAGE
                 && o.structureType !== STRUCTURE_TERMINAL) continue;
@@ -839,6 +924,8 @@ function collectExistingBarrierKeys(room) {
  */
 function snapSpotsToExisting(room, spots, interior, terrain, exterior, hubWalkable) {
     if (!spots || !spots.length) return spots || [];
+    // The old ring must not pin a staged rebuild's new seal.
+    if (room && room.memory && room.memory.rebuild && room.memory.rebuild.on) return spots;
     const existing = collectExistingBarrierKeys(room);
     if (!existing.size) return spots;
 
@@ -942,7 +1029,14 @@ function stripEdgeInterior(interior, inset, keepKey) {
     for (let i = 0; i < drop.length; i++) interior.delete(drop[i]);
 }
 
-function computeMinCutSpots(roomName, protectTiles) {
+/**
+ * @param {string} roomName
+ * @param {Array<{x:number,y:number}>} protectTiles
+ * @param {Set<string>} [region] 'x,y' keys the seal must stay inside (hub
+ *   walk flood). Tiles outside act as exits, so an open room gets a core ring
+ *   instead of a whole-room exit wall that drags tower hubs across the room.
+ */
+function computeMinCutSpots(roomName, protectTiles, region) {
     if (!roomName || !protectTiles || !protectTiles.length) return [];
     const tiles = [];
     const seen = new Set();
@@ -960,19 +1054,31 @@ function computeMinCutSpots(roomName, protectTiles) {
     const cutRoom = typeof Game !== 'undefined' && Game.rooms && Game.rooms[roomName];
     if (cutRoom) cutRoom._heavyPlan = Game.time;
     let positions;
+    // The seal may only use tiles a barrier can legally go on. Tell the
+    // solver up front instead of dropping illegal tiles after the solve:
+    // dropping the old PERIMETER_EDGE margin tiles (x/y 1 and 48) and
+    // source/controller/mineral tiles left holes beside exits that the leak
+    // plug could not close either, so leaking 'mincut-tiles-plugged' seals were
+    // cached. Natural tiles stay walkable in the model so the solver agrees with
+    // findHubLeakPath / floodInteriorFromHub.
+    const room = typeof Game !== 'undefined' && Game.rooms ? Game.rooms[roomName] : null;
+    const terrain = Game.map.getRoomTerrain(roomName);
+    const cutOpts = {
+        noCut: (x, y) => !barrierLegalXY(terrain, x, y) || !!(room && isNaturalUnbuildableXY(room, x, y)),
+        sink: region && region.size ? (x, y) => !region.has(xyKey(x, y)) : null,
+    };
     try {
-        positions = mincut.GetCutTilesFromTiles(roomName, tiles);
+        positions = mincut.GetCutTilesFromTiles(roomName, tiles, undefined, cutOpts);
     } catch (e) {
         return null;
     }
     if (!positions) return null;
     const spots = [];
     const used = new Set();
-    const edgeMax = 49 - PERIMETER_EDGE;
     for (let i = 0; i < positions.length; i++) {
         const p = positions[i];
         if (!p) continue;
-        if (p.x < PERIMETER_EDGE || p.x > edgeMax || p.y < PERIMETER_EDGE || p.y > edgeMax) continue;
+        if (!barrierLegalXY(terrain, p.x, p.y)) continue;
         const k = xyKey(p.x, p.y);
         if (used.has(k)) continue;
         used.add(k);
@@ -1089,8 +1195,7 @@ function plugHubLeaks(terrain, hub, spots, room) {
         let added = false;
         for (let i = 0; i < path.length; i++) {
             const t = path[i];
-            if (t.x < PERIMETER_EDGE || t.x > 49 - PERIMETER_EDGE
-                || t.y < PERIMETER_EDGE || t.y > 49 - PERIMETER_EDGE) continue;
+            if (!barrierLegalXY(terrain, t.x, t.y)) continue;
             const k = xyKey(t.x, t.y);
             if (spotSet.has(k) || k === hubKey) continue;
             if (isTerrainWall(terrain, t.x, t.y)) continue;
@@ -1126,7 +1231,7 @@ function interiorBounds(interior, hub) {
 }
 
 function contourFallbackPerimeter(room, hub, valid, flood, terrain) {
-    const wrap = computeSeedWrapInterior(hub, valid, flood, PERIMETER_PAD);
+    const wrap = computeSeedWrapInterior(hub, valid, flood, perimeterPadFor(room));
     const interior = wrap.interior;
     const exterior = floodExteriorFromExits(terrain, interior);
     let spots = computeContourSpots(interior, terrain, exterior);
@@ -1165,7 +1270,7 @@ function computeFloodfillPerimeter(room, layout) {
     }
 
     const terrain = Game.map.getRoomTerrain(room.name);
-    const flood = getHubWalkableFlood(room, PERIMETER_MAX_PATH + PERIMETER_PAD + 2);
+    const flood = getHubWalkableFlood(room, PERIMETER_MAX_PATH + perimeterPadFor(room) + 2);
     const seeds = collectProtectSeeds(room, layout);
     const valid = filterValidSeeds(room, seeds, flood);
     const protect = valid.length ? valid : [{x: hub.x, y: hub.y}];
@@ -1175,7 +1280,49 @@ function computeFloodfillPerimeter(room, layout) {
         empty.deferred = 'cpu';
         return empty;
     }
+    // Whole-room cut first so the seal can use natural chokes. If that cut
+    // only closes the exits (open room, interior ~ whole room), redo it inside
+    // the hub walk region so the seal is a core ring. A whole-room wall drags
+    // tower hubs out to the exits and leaves the core towers/labs unplaced.
     let spots = computeMinCutSpots(room.name, protect);
+    if (spots && spots.length) {
+        const wholeCut = new Set();
+        for (let i = 0; i < spots.length; i++) wholeCut.add(xyKey(spots[i].x, spots[i].y));
+        if (floodInteriorFromHub(terrain, hub, wholeCut).size > SEAL_MAX_INTERIOR) {
+            let x1 = 50, y1 = 50, x2 = 0, y2 = 0;
+            for (let i = 0; i < protect.length; i++) {
+                const s = protect[i];
+                if (s.x < x1) x1 = s.x;
+                if (s.y < y1) y1 = s.y;
+                if (s.x > x2) x2 = s.x;
+                if (s.y > y2) y2 = s.y;
+            }
+            const span = Math.max(x2 - x1, y2 - y1);
+            const hubEdge = Math.min(hub.x, hub.y, 49 - hub.x, 49 - hub.y);
+            const wrap = computeSeedWrapInterior(hub, protect, flood, PERIMETER_PAD);
+            let bounded = null;
+            if (hubEdge >= 16 && span <= 28 && wrap.interior && wrap.interior.size) {
+                bounded = computeMinCutSpots(room.name, protect, wrap.interior);
+            }
+            if (!bounded || !bounded.length) {
+                bounded = computeMinCutSpots(room.name, protect, flood.set);
+            }
+            if (bounded && bounded.length) {
+                const boundCut = new Set();
+                for (let i = 0; i < bounded.length; i++) boundCut.add(xyKey(bounded[i].x, bounded[i].y));
+                const boundInterior = floodInteriorFromHub(terrain, hub, boundCut);
+                if (boundInterior.size <= SEAL_MAX_INTERIOR
+                    && boundInterior.size >= 40
+                    && !hubLeaksToExit(terrain, hub, boundCut)) {
+                    spots = bounded;
+                } else {
+                    spots = null;
+                }
+            } else {
+                spots = null;
+            }
+        }
+    }
     let interior = new Set();
     let bounds = null;
     let radius = 0;
@@ -1205,12 +1352,22 @@ function computeFloodfillPerimeter(room, layout) {
         for (let i = 0; i < spots.length; i++) cutSet.add(xyKey(spots[i].x, spots[i].y));
         interior = floodInteriorFromHub(terrain, hub, cutSet);
         const exterior = floodExteriorFromExits(terrain, interior);
+        // Snapping to existing barriers is a reuse optimisation; it must not
+        // open the ring. Keep the closed ring so a snap/plug pass that leaks
+        // never replaces it (that is how 'mincut-tiles-plugged' seals with
+        // holes got cached).
+        const closedBeforeSnap = hubLeaksToExit(terrain, hub, cutSet) ? null : spots.slice();
         spots = snapSpotsToExisting(room, spots, interior, terrain, exterior, null);
         spots = filterPerimeterBarrierSpots(room, spots);
         spots = plugHubLeaks(terrain, hub, spots, room);
         spots = filterPerimeterBarrierSpots(room, spots);
-        const sealed = new Set();
+        let sealed = new Set();
         for (let i = 0; i < spots.length; i++) sealed.add(xyKey(spots[i].x, spots[i].y));
+        if (closedBeforeSnap && hubLeaksToExit(terrain, hub, sealed)) {
+            spots = closedBeforeSnap;
+            sealed = new Set();
+            for (let i = 0; i < spots.length; i++) sealed.add(xyKey(spots[i].x, spots[i].y));
+        }
         if (sealBudgetSpent(room)) {
             empty.aborted = true;
             empty.deferred = 'cpu';
@@ -1454,6 +1611,26 @@ function getBorderRampartTiles(room, layout) {
     for (const site of room.constructionSites) {
         if (site.structureType === STRUCTURE_EXTENSION) add(site.pos.x, site.pos.y);
     }
+    // Fastfill/dynamic specials are placed after the seal freezes. A nuker
+    // or factory on that line with no rampart is a melee-reachable hole.
+    const specialTypes = {};
+    specialTypes[STRUCTURE_FACTORY] = 1;
+    specialTypes[STRUCTURE_NUKER] = 1;
+    specialTypes[STRUCTURE_POWER_SPAWN] = 1;
+    const structs = room.structures || [];
+    for (let i = 0; i < structs.length; i++) {
+        if (specialTypes[structs[i].structureType]) add(structs[i].pos.x, structs[i].pos.y);
+    }
+    const sites = room.constructionSites || [];
+    for (let i = 0; i < sites.length; i++) {
+        if (specialTypes[sites[i].structureType]) add(sites[i].pos.x, sites[i].pos.y);
+    }
+    try {
+        const assignments = require('planGeomExtensions').getDynamicSpecialAssignments(room) || [];
+        for (let i = 0; i < assignments.length; i++) {
+            if (specialTypes[assignments[i].structureType]) add(assignments[i].x, assignments[i].y);
+        }
+    } catch (e) { /* optional */ }
 
     const hub = room.hub;
     if (layout && hub) {
@@ -1479,6 +1656,7 @@ function getBorderRampartTiles(room, layout) {
 
 // Tick-local corridor cache — findPathTo per source every ensure was a CPU bomb.
 const rampartCorridorCache = Object.create(null);
+const rampartExitCorridorCache = Object.create(null);
 const rampartCorridorTick = Object.create(null);
 
 function getRampartWalkCorridors(room) {
@@ -1490,6 +1668,7 @@ function getRampartWalkCorridors(room) {
     const hub = room.hub;
     if (!hub) {
         rampartCorridorCache[name] = keys;
+        rampartExitCorridorCache[name] = new Set();
         rampartCorridorTick[name] = Game.time;
         return keys;
     }
@@ -1520,9 +1699,203 @@ function getRampartWalkCorridors(room) {
     if (room.controller) addFullPath(room.controller.pos);
     if (room.thorium) addFullPath(room.thorium.pos);
     if (room.mineral) addFullPath(room.mineral.pos);
+    addExitOwnerCorridors(room, keys);
     rampartCorridorCache[name] = keys;
     rampartCorridorTick[name] = Game.time;
     return keys;
+}
+
+/**
+ * Natural tiles owners cannot stand on. Structures are ignored so the
+ * intended remote path is the open-terrain walk; cut tiles on it become
+ * ramparts, and the stamp must not put an extension on it.
+ */
+function exitPathNaturalBlocked(room) {
+    const blocked = new Set();
+    const add = (p) => {
+        if (!p || p.x == null) return;
+        blocked.add(xyKey(p.x, p.y));
+    };
+    const sources = room.sources || [];
+    for (let i = 0; i < sources.length; i++) add(sources[i] && sources[i].pos);
+    if (room.mineral) add(room.mineral.pos);
+    if (room.controller) add(room.controller.pos);
+    if (room.thorium) add(room.thorium.pos);
+    return blocked;
+}
+
+/** Harvest stands are not a remote through-path. */
+function exitPathHarvestBlocked(room) {
+    const blocked = new Set();
+    const addRing = (p) => {
+        if (!p || p.x == null) return;
+        for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                blocked.add(xyKey(p.x + dx, p.y + dy));
+            }
+        }
+    };
+    const sources = room.sources || [];
+    for (let i = 0; i < sources.length; i++) addRing(sources[i] && sources[i].pos);
+    if (room.mineral) addRing(room.mineral.pos);
+    return blocked;
+}
+
+/**
+ * One shortest 8-connected open-terrain path from the hub to each exit side.
+ * Cut tiles on these paths are ramparts (see choosePerimeterBarrierType).
+ * Prefer a walk that already exists in the fastfill stamp (roads, not
+ * cluster tiles). Only punch an extension hole when that walk cannot
+ * reach the exit. A 1-tile terrain gate gets a shoulder so it is not
+ * a traffic choke. Filler seats are never the path.
+ */
+function addExitOwnerCorridors(room, keys) {
+    const exitKeys = new Set();
+    rampartExitCorridorCache[room.name] = exitKeys;
+    const hub = room.hub;
+    if (!hub || !keys) return;
+    const terrain = Game.map.getRoomTerrain(room.name);
+    const want = {N: 0, S: 0, W: 0, E: 0};
+    for (let i = 0; i < 50; i++) {
+        if (!isTerrainWall(terrain, i, 0)) want.N = 1;
+        if (!isTerrainWall(terrain, i, 49)) want.S = 1;
+        if (!isTerrainWall(terrain, 0, i)) want.W = 1;
+        if (!isTerrainWall(terrain, 49, i)) want.E = 1;
+    }
+    if (!(want.N + want.S + want.W + want.E)) return;
+    const blocked = exitPathNaturalBlocked(room);
+    const harvestKeys = exitPathHarvestBlocked(room);
+    const seatKeys = new Set();
+    const geom = geomForRoom(room);
+    const seats = geom.seats || [];
+    for (let i = 0; i < seats.length; i++) {
+        seatKeys.add(xyKey(hub.x + seats[i].x, hub.y + seats[i].y));
+    }
+    const stampExtKeys = new Set();
+    const stampExt = (geom.cluster || []).concat(geom.outer || []);
+    for (let i = 0; i < stampExt.length; i++) {
+        stampExtKeys.add(xyKey(hub.x + stampExt[i].x, hub.y + stampExt[i].y));
+    }
+    const hubKey = xyKey(hub.x, hub.y);
+    const flood = (extraAvoid) => {
+        const seen = new Set([hubKey]);
+        const parent = Object.create(null);
+        const found = Object.create(null);
+        let remaining = want.N + want.S + want.W + want.E;
+        const q = [hub.x, hub.y];
+        let qi = 0;
+        const markSide = (side, key) => {
+            if (!side || !want[side] || found[side]) return;
+            found[side] = key;
+            remaining--;
+        };
+        while (qi < q.length && remaining) {
+            const x = q[qi++];
+            const y = q[qi++];
+            const key = xyKey(x, y);
+            if (y === 0) markSide('N', key);
+            if (y === 49) markSide('S', key);
+            if (x === 0) markSide('W', key);
+            if (x === 49) markSide('E', key);
+            if (!remaining) break;
+            for (let i = 0; i < 8; i++) {
+                const nx = x + OCTALS[i][0];
+                const ny = y + OCTALS[i][1];
+                if (nx < 0 || nx > 49 || ny < 0 || ny > 49) continue;
+                const nkey = xyKey(nx, ny);
+                if (seen.has(nkey) || extraAvoid.has(nkey)) continue;
+                if (isTerrainWall(terrain, nx, ny)) continue;
+                if (blocked.has(nkey)) continue;
+                seen.add(nkey);
+                parent[nkey] = key;
+                q.push(nx, ny);
+            }
+        }
+        return {found, parent};
+    };
+    const avoidStamp = new Set(seatKeys);
+    for (const k of stampExtKeys) avoidStamp.add(k);
+    for (const k of harvestKeys) avoidStamp.add(k);
+    const preferred = flood(avoidStamp);
+    const sides = ['N', 'S', 'W', 'E'];
+    let missing = false;
+    for (let s = 0; s < sides.length; s++) {
+        if (want[sides[s]] && !preferred.found[sides[s]]) missing = true;
+    }
+    const avoidHarvest = new Set(seatKeys);
+    for (const k of harvestKeys) avoidHarvest.add(k);
+    const viaStamp = missing ? flood(avoidHarvest) : null;
+    if (viaStamp) {
+        missing = false;
+        for (let s = 0; s < sides.length; s++) {
+            if (want[sides[s]] && !preferred.found[sides[s]] && !viaStamp.found[sides[s]]) missing = true;
+        }
+    }
+    const fallback = missing ? flood(new Set()) : null;
+    const walkable = (x, y, allowStamp) => {
+        if (x < 0 || x > 49 || y < 0 || y > 49) return false;
+        if (isTerrainWall(terrain, x, y)) return false;
+        const k = xyKey(x, y);
+        if (blocked.has(k) || seatKeys.has(k)) return false;
+        if (!allowStamp && stampExtKeys.has(k)) return false;
+        return true;
+    };
+    const addExit = (key) => {
+        if (!key || seatKeys.has(key)) return;
+        keys.add(key);
+        exitKeys.add(key);
+    };
+    // Same 2-wide shoulder as planAccess.reserveChain. Stamp cluster
+    // tiles are only used when the remote path has to punch the stamp.
+    const addShoulder = (key, prev, allowStamp) => {
+        if (!prev) return;
+        const comma = key.indexOf(',');
+        const x = +key.slice(0, comma);
+        const y = +key.slice(comma + 1);
+        const pc = prev.indexOf(',');
+        const px = +prev.slice(0, pc);
+        const py = +prev.slice(pc + 1);
+        const dx = x - px;
+        const dy = y - py;
+        if (dx && dy) {
+            if (walkable(px, y, allowStamp)) addExit(xyKey(px, y));
+            if (walkable(x, py, allowStamp)) addExit(xyKey(x, py));
+            return;
+        }
+        const perps = dx ? [[0, 1], [0, -1]] : [[1, 0], [-1, 0]];
+        for (let p = 0; p < perps.length; p++) {
+            const sx = x + perps[p][0];
+            const sy = y + perps[p][1];
+            if (!walkable(sx, sy, allowStamp)) continue;
+            addExit(xyKey(sx, sy));
+            break;
+        }
+    };
+    for (let s = 0; s < sides.length; s++) {
+        const side = sides[s];
+        let layer = preferred;
+        if (!layer.found[side] && viaStamp && viaStamp.found[side]) layer = viaStamp;
+        if (!layer.found[side] && fallback && fallback.found[side]) layer = fallback;
+        let cur = layer.found[side];
+        const parent = layer.parent;
+        const allowStamp = layer !== preferred;
+        if (!cur) continue;
+        let guard = 0;
+        while (cur && guard++ < 2500) {
+            keys.add(cur);
+            addExit(cur);
+            const prev = parent[cur];
+            addShoulder(cur, prev, allowStamp);
+            if (cur === hubKey) break;
+            cur = prev;
+        }
+    }
+}
+
+function getExitOwnerCorridorKeys(room) {
+    if (!room || !room.name) return new Set();
+    getRampartWalkCorridors(room);
+    return rampartExitCorridorCache[room.name] || new Set();
 }
 
 function isLiveBarrier(s) {
@@ -1724,6 +2097,26 @@ function getQuadTrapKeySet(room) {
 
 function isQuadTrapTile(pos, room) {
     return getQuadTrapKeySet(room).has(xyKey(pos.x, pos.y));
+}
+
+/**
+ * Staged rebuild: the new seal is up when every planned perimeter spot holds
+ * a built rampart or wall. Old barriers retire only after that.
+ */
+function rebuildSealState(room) {
+    const spots = getPerimeterSpots(room.name) || [];
+    if (!spots.length) return {complete: false, spots: 0, built: 0, set: new Set()};
+    const set = new Set(spots.map((p) => p.x + ',' + p.y));
+    const have = new Set();
+    const structs = room.structures || [];
+    for (let i = 0; i < structs.length; i++) {
+        const s = structs[i];
+        if (!s || !s.pos) continue;
+        if (s.structureType !== STRUCTURE_RAMPART && s.structureType !== STRUCTURE_WALL) continue;
+        const k = s.pos.x + ',' + s.pos.y;
+        if (set.has(k)) have.add(k);
+    }
+    return {complete: have.size === set.size, spots: set.size, built: have.size, set};
 }
 
 function isRemovableStrayBarrier(pos, room, perimeterSpotSet) {
@@ -2104,8 +2497,9 @@ function isSingletonChoke(pos) {
  * Classic perimeter checkerboard (RCL5–7):
  *  - (x+y) even → constructed wall (when tile allows)
  *  - (x+y) odd  → rampart
- * Wall tiles that sit on roads, walk corridors, structures, chokes, or otherwise
- * can't take a wall get a rampart instead so the seal stays continuous and walkable.
+ * Wall tiles that sit on roads, walk corridors (including the hub-to-exit
+ * owner paths), structures, chokes, or otherwise can't take a wall get a
+ * rampart instead so the seal stays continuous and remotes can leave.
  *
  * RCL8: always rampart. Constructed walls move to outer quad-trap teeth so
  * defenders can walk the fighting line without dropping cover.
@@ -2514,6 +2908,9 @@ function debugBarriers(room, options = {}) {
 }
 
 module.exports = {
+    computeMinCutSpots,
+    rebuildSealState,
+    isRemovableStrayBarrier,
     PERIMETER_PLAN_REV,
     QUAD_TRAP_TRIPWIRE_HITS,
     rampartCpuHigh,
@@ -2559,6 +2956,7 @@ module.exports = {
     shouldBuildPerimeterTile,
     choosePerimeterBarrierType,
     getRampartWalkCorridors,
+    getExitOwnerCorridorKeys,
     resolveTowerHubList,
     resolveLabHubXY,
     floodExteriorFromExits,

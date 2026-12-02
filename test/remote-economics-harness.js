@@ -379,6 +379,54 @@ const tied = remote.bestEnergyPile([
 ]);
 assert(tied && tied.id === 'first', 'equal piles keep the first, which dies on the same clock');
 
+// ellgC2: a dropped remote is eligible again through the normal probe path.
+// (1) re-admitted after the probe window when net and CPU are good,
+// (2) not re-admitted before the probe window ends,
+// (3) not re-admitted while still under the energy-per-CPU floor after a full window.
+(function readmitAfterProbe() {
+    const rb = localRequire('remoteBudget');
+    const ROOM = 'RX1';
+    const DROP_TIME = 9000;
+    const probeAt = DROP_TIME + rb.MIN_SAMPLE;
+    const prevTime = global.Game.time;
+    const prevPark = global.Memory._netPark;
+    const prevBudget = global.Memory._remoteBudget;
+
+    // (2) Before the probe window ends the dropped remote stays out.
+    global.Game.time = probeAt - 1;
+    global.Memory._netPark = {};
+    global.Memory._netPark[ROOM] = {probe: probeAt, reset: 1, floor: 1};
+    global.Memory._remoteBudget = {rooms: [ROOM], closed: 1};
+    assert(rb.admit(ROOM) === false,
+        '(2) a dropped remote is not re-added before its probe window ends');
+
+    // (1) After the probe window, a clean full window with good net and CPU clears the hold.
+    global.Game.time = probeAt;
+    const good = rb.applyNetDecision({probe: probeAt, reset: 1, floor: 1},
+        {net: 5, measured: true, epc: 2.5, keeper: false}, probeAt);
+    assert(good.veto === false && good.hold === null,
+        '(1) a dropped remote with good net and CPU after the probe is not vetoed');
+    global.Memory._netPark = {};
+    assert(rb.admit(ROOM) === true,
+        '(1) a dropped remote is re-admitted after the probe window when net and CPU are good');
+
+    // (3) After the probe window, a full window still under the floor keeps it out.
+    const low = rb.applyNetDecision({probe: probeAt, reset: 1, floor: 1},
+        {net: 5, measured: true, epc: 1.2, keeper: false}, probeAt);
+    assert(low.veto === true && !!low.hold && low.hold.floor === 1,
+        '(3) a dropped remote still under the energy-per-CPU floor stays vetoed');
+    assert(!!low.hold && low.hold.probe === probeAt + rb.MIN_SAMPLE,
+        '(3) a floor hold waits another full MIN_SAMPLE before its next probe');
+    global.Memory._netPark = {};
+    global.Memory._netPark[ROOM] = low.hold;
+    assert(rb.admit(ROOM) === false,
+        '(3) a dropped remote still under the floor is not re-added');
+
+    global.Game.time = prevTime;
+    global.Memory._netPark = prevPark;
+    global.Memory._remoteBudget = prevBudget;
+})();
+
 const localBodies = fs.readFileSync(path.join(ROOT, 'default/modules/bodies/bodyEconomic.js'), 'utf8');
 const haulerAt = localBodies.indexOf('function buildHauler');
 const haulerFn = localBodies.slice(haulerAt, haulerAt + 700);
