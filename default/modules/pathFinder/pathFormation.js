@@ -571,17 +571,52 @@ function inlandExitDirections(pos) {
     return [];
 }
 
+// Per-tick lookup caches. Creeps do not move until the tick resolves, so one
+// lookFor per tile answers every creep that asks about it this tick.
+let tileTick = -1;
+let tileCache = Object.create(null);
+let powerCache = Object.create(null);
+
+function freshTileCache() {
+    if (typeof Game === 'undefined' || typeof Game.time !== 'number') return false;
+    if (tileTick !== Game.time) {
+        tileTick = Game.time;
+        tileCache = Object.create(null);
+        powerCache = Object.create(null);
+    }
+    return true;
+}
+
+// A room whose powerCreeps list is known and empty cannot hold one on a tile.
+function roomMayHavePowerCreeps(roomName) {
+    const room = Game.rooms[roomName];
+    const list = room && room.powerCreeps;
+    return !(list && typeof list.length === 'number' && list.length === 0);
+}
+
 // Creep (ours, hostile, ally or power creep) standing on an in-room tile, or null.
 function creepOnTile(pos) {
     if (!pos || typeof pos.lookFor !== 'function') return null;
     if (!(typeof Game !== 'undefined' && Game.rooms && Game.rooms[pos.roomName])) return null;
+    const cacheable = freshTileCache();
+    const key = cacheable ? pos.roomName + ':' + pos.x + ',' + pos.y : '';
+    if (cacheable && key in tileCache) return tileCache[key];
+    let found = null;
     const creeps = pos.lookFor(LOOK_CREEPS);
-    if (creeps && creeps.length) return creeps[0];
-    if (typeof LOOK_POWER_CREEPS !== 'undefined') {
-        const power = pos.lookFor(LOOK_POWER_CREEPS);
-        if (power && power.length) return power[0];
+    if (creeps && creeps.length) found = creeps[0];
+    else if (typeof LOOK_POWER_CREEPS !== 'undefined') {
+        let may = cacheable ? powerCache[pos.roomName] : undefined;
+        if (may === undefined) {
+            may = roomMayHavePowerCreeps(pos.roomName);
+            if (cacheable) powerCache[pos.roomName] = may;
+        }
+        if (may) {
+            const power = pos.lookFor(LOOK_POWER_CREEPS);
+            if (power && power.length) found = power[0];
+        }
     }
-    return null;
+    if (cacheable) tileCache[key] = found;
+    return found;
 }
 
 function trafficApi() {
@@ -636,6 +671,9 @@ function shoveOffTile(occupant, tilePos, traffic) {
  */
 function stepInlandVia(creep, dirs) {
     if (!creep || creep.fatigue || !dirs || !dirs.length) return false;
+    // A repeat call this tick with the same candidates already failed: nothing changed.
+    const blockedKey = dirs.join(',');
+    if (creep._inlandStepBlocked === Game.time && creep._inlandBlockedKey === blockedKey) return false;
     const blocked = [];
     for (let i = 0; i < dirs.length; i++) {
         const next = posAfterMove(creep.pos, dirs[i]);
@@ -653,12 +691,17 @@ function stepInlandVia(creep, dirs) {
     for (let pass = 0; pass < 2; pass++) {
         for (let i = 0; i < blocked.length; i++) {
             const b = blocked[i];
+            if (b.shoveFailed) continue;
             if (!canBeAskedToStep(b.occupant, creep, traffic, pass === 1)) continue;
-            if (!shoveOffTile(b.occupant, b.next, traffic)) continue;
+            if (!shoveOffTile(b.occupant, b.next, traffic)) {
+                b.shoveFailed = true;
+                continue;
+            }
             if (creep.move(b.dir) === OK) return true;
         }
     }
     creep._inlandStepBlocked = Game.time;
+    creep._inlandBlockedKey = blockedKey;
     return false;
 }
 

@@ -193,6 +193,56 @@ other('q2', 26, 46, {grouped: true}); other('q3', 25, 46, {grouped: true}); othe
 assert(F.stepInland(c, DIRS.TOP) === false, 'stepInland returns false when nothing can be freed');
 none('stepInland issues no move when nothing can be freed', c);
 
+// 10b. CPU work units: one creep lookup per tile per tick, no power-creep lookups in a room
+// known to have none, and a repeat call for a creep already known blocked does no work.
+(function () {
+    const looks = {};
+    const origLook = RoomPosition.prototype.lookFor;
+    RoomPosition.prototype.lookFor = function (type) {
+        looks[type] = (looks[type] || 0) + 1;
+        return origLook.call(this, type);
+    };
+    function clearLooks() { for (const k in looks) delete looks[k]; }
+    sandbox.LOOK_POWER_CREEPS = 'powerCreep';
+    const room = sandbox.Game.rooms[ROOM];
+    try {
+        room.powerCreeps = [];
+        reset();
+        clearLooks();
+        const c1 = mover(26, 49);
+        other('g1', 25, 48, {grouped: true});
+        other('g2', 26, 48, {trailer: true});
+        other('g3', 27, 48, {}, {fatigue: 3});
+        assert(F.stepInlandOffExit(c1) === false, 'cpu: all held by unshoveable creeps returns false');
+        assert(looks.creep === 3, 'cpu: one creep lookup per candidate tile, got ' + looks.creep);
+        assert(!looks.powerCreep, 'cpu: no power-creep lookups in a room with none, got ' + looks.powerCreep);
+        const after = looks.creep;
+        assert(F.stepInlandOffExit(c1) === false && c1.moves.length === 0, 'cpu: repeat call for a blocked creep issues nothing');
+        assert(looks.creep === after, 'cpu: repeat call for a blocked creep does no lookups, got ' + looks.creep);
+        const c2 = mover(25, 49);
+        assert(F.stepInlandOffExit(c2) === true, 'cpu: a neighbor still finds the free diagonal');
+        assert(looks.creep === after + 1, 'cpu: tiles already looked up this tick are not looked up again, got ' + looks.creep);
+
+        delete room.powerCreeps;
+        reset();
+        clearLooks();
+        const c3 = mover(26, 49);
+        F.stepInlandOffExit(c3);
+        assert(looks.powerCreep === 1, 'cpu: without a powerCreeps list the power lookup still runs, got ' + looks.powerCreep);
+
+        room.powerCreeps = [];
+        reset();
+        clearLooks();
+        const c4 = mover(26, 49);
+        assert(F.stepInlandOffExit(c4) === true && c4.moves[0] === DIRS.TOP, 'cpu: free tile still steps TOP');
+        assert(looks.creep === 1 && !looks.powerCreep, 'cpu: free tile costs one creep lookup and no power lookup');
+    } finally {
+        RoomPosition.prototype.lookFor = origLook;
+        delete sandbox.LOOK_POWER_CREEPS;
+        delete room.powerCreeps;
+    }
+})();
+
 // 11. source guard: the sibling helpers all go through the shared rule
 const proto = fs.readFileSync(path.join(ROOT, 'default/prototypes/prototype.creep.js'), 'utf8');
 assert(/function forceOffExit\(creep\) \{\n\s+if \(stepInlandOffExit\(creep\)\) return;\n[\s\S]{0,400}_inlandStepBlocked/.test(proto), 'forceOffExit does not raw-move after a blocked step');
