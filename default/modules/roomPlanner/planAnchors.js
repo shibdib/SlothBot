@@ -171,6 +171,7 @@ function clearLabHubAnchor(room) {
         delete room.memory.labCap;
         delete room.memory.labRolePlan;
         delete room.memory.labHubSearchFailed;
+        delete room.memory._labHubAnnounce;
     }
 }
 
@@ -314,7 +315,11 @@ function commitLabHub(room, lab, partial, extra) {
         plan.anchors.labRole = role;
         plan.meta.authority = 'plan';
         syncToLegacy(room, plan);
-    } else {
+    }
+    // Always mirror. syncToLegacy only writes anchors when opts.anchors is set,
+    // and getPlan() can reject a mid-rebuild doc, leaving resolveLabHub empty
+    // and re-logging a "placed" ALERT every planner visit.
+    if (room.memory) {
         room.memory.labHub = {x: lab.x, y: lab.y};
         if (isPartial) room.memory.labHubPartial = true;
         else delete room.memory.labHubPartial;
@@ -2969,7 +2974,11 @@ function labPairList(room, built, hub) {
     room._labPairs = pairs;
     room._labPairsKey = room._labMaskKey;
     if (typeof console !== 'undefined' && console.log) {
-        console.log('[lab] ' + room.name + ' pairList=' + pairs.length + ' free=' + free.idx.length);
+        const sig = pairs.length + ':' + free.idx.length;
+        if (room._labPairLog !== sig) {
+            room._labPairLog = sig;
+            console.log('[lab] ' + room.name + ' pairList=' + pairs.length + ' free=' + free.idx.length);
+        }
     }
     return pairs;
 }
@@ -3644,24 +3653,36 @@ function isLabTemplateTileOpen(room, x, y) {
     return true;
 }
 
+function labHubRangeFromBunker(room, chosen) {
+    if (chosen && chosen.score != null) return chosen.score;
+    const hub = resolveHub(room);
+    if (!hub || !chosen) return '?';
+    return Math.max(Math.abs(chosen.x - hub.x), Math.abs(chosen.y - hub.y));
+}
+
 function commitFoundLabHub(room, chosen, partial, extra) {
     const meta = extra || {};
     if (chosen && chosen.tiles && meta.cap == null) meta.cap = chosen.tiles.length;
     if (chosen && chosen.tiles && !meta.role) meta.role = labRoleFromTiles(chosen.tiles.length);
+    // Announce a given hub once: a repeat commit of the same tile must not spam the log.
+    const sig = chosen ? (chosen.x + ',' + chosen.y + ',' + (partial ? 1 : 0)) : '';
+    const repeat = !!(room && room.memory && room.memory._labHubAnnounce === sig);
     commitLabHub(room, chosen, partial, meta);
-    if (typeof log !== 'undefined' && log.a) {
-        const role = meta.role || (partial ? 'cook' : 'cook');
+    if (room && room.memory) room.memory._labHubAnnounce = sig;
+    if (!repeat && typeof log !== 'undefined' && log.a) {
+        const range = labHubRangeFromBunker(room, chosen);
+        const role = meta.role || 'cook';
         const cap = meta.cap != null ? meta.cap : (partial ? 0 : 10);
         if (role === 'boost') {
             log.a('Lab hub (boost, ' + cap + ' labs) placed at (' + chosen.x + ',' + chosen.y + ') for ' + room.name
-                + ', range ' + chosen.score + ' from bunker hub');
+                + ', range ' + range + ' from bunker hub');
         } else if (partial) {
             const extraN = chosen.extraCount ? ', ' + chosen.extraCount + ' extra slot(s)' : '';
             log.a('Lab hub (partial) placed at (' + chosen.x + ',' + chosen.y + ') for ' + room.name
-                + ', range ' + chosen.score + ' from bunker hub' + extraN);
+                + ', range ' + range + ' from bunker hub' + extraN);
         } else {
             log.a('Lab hub (full) placed at (' + chosen.x + ',' + chosen.y + ') for ' + room.name
-                + ', range ' + chosen.score + ' from bunker hub');
+                + ', range ' + range + ' from bunker hub');
         }
     }
     return true;
@@ -4222,9 +4243,29 @@ function labVerifyAccepted(room) {
 }
 
 function tryCommitProvisionalLabHub(room) {
+    // A dynamic rebuild is still moving roads and the seal. Committing a
+    // fallback stamp (often a stale _provLab from the old hub) just gets
+    // abandoned when the tiles are blocked, then searched again next visit.
+    if (dynamicRebuildOn(room)) return false;
     const prov = provisionalLabCenter(room);
     if (!prov) return false;
     const hub = resolveHub(room);
+    // A provisional center far from the current hub is a stale stamp.
+    if (hub) {
+        const range = Math.max(Math.abs(prov.x - hub.x), Math.abs(prov.y - hub.y));
+        if (range > 12) return false;
+    }
+    // Every template tile already blacklisted: this stamp was dropped before.
+    const skip = room.memory && room.memory.labBlacklist;
+    if (labTemplate && skip && skip.length) {
+        const blocked = {};
+        for (let i = 0; i < skip.length; i++) blocked[skip[i]] = 1;
+        let n = 0;
+        for (let i = 0; i < labTemplate.length; i++) {
+            if (blocked[(prov.x + labTemplate[i].x) + ',' + (prov.y + labTemplate[i].y)]) n++;
+        }
+        if (n >= labTemplate.length) return false;
+    }
     const built = hub ? (room._labBuilt || buildLabPlaceMask(room, hub)) : null;
     const tileOk = (x, y) => {
         if (x < 1 || x > 48 || y < 1 || y > 48) return false;
@@ -4257,7 +4298,7 @@ function tryCommitProvisionalLabHub(room) {
         partial: false, phase: 'direct', accepted: 1, pending: 0, built: 1, loose: 1,
         labCap: packed.length, labRole: role,
     };
-    return commitFoundLabHub(room, {x: prov.x, y: prov.y, score: 0}, false, {
+    return commitFoundLabHub(room, {x: prov.x, y: prov.y}, false, {
         cap: packed.length, role: role, tiles: packed,
     });
 }
@@ -6997,6 +7038,7 @@ module.exports = {
     inferFastfillHubFromLive,
     // Lab
     findLabHub,
+    commitFoundLabHub,
     ensureLabHub,
     planLabsAfterSeal,
     reserveCoreCorridor,
