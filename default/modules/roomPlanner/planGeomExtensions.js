@@ -334,9 +334,12 @@ function resolveLabHubXY(room) {
 
 function provisionalLabCenter(room) {
     if (!room || !room.memory || !room.memory.dynamicLayout) return null;
-    if (room.memory._provLab && room.memory._provLab.x != null) return room.memory._provLab;
     const hub = resolveHubXY(room);
     if (!hub || !labTemplate) return null;
+    const cached = room.memory._provLab;
+    // A hub move (E44S23 9,37 -> 18,40) used to keep a stale center next to the old bunker.
+    if (cached && cached.x != null && cached.hx === hub.x && cached.hy === hub.y) return cached;
+    if (cached) delete room.memory._provLab;
     let terrain = null;
     try {
         terrain = Game.map.getRoomTerrain(room.name);
@@ -365,7 +368,7 @@ function provisionalLabCenter(room) {
                 const cx = hub.x + dx;
                 const cy = hub.y + dy;
                 if (!openAt(cx, cy)) continue;
-                const found = {x: cx, y: cy};
+                const found = {x: cx, y: cy, hx: hub.x, hy: hub.y};
                 room.memory._provLab = found;
                 return found;
             }
