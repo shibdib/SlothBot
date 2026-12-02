@@ -15,6 +15,11 @@ const DIRS = [
     'default/misc',
     'default/roles',
     'default/prototypes',
+    'default/modules/terminal',
+    'default/modules/highCommand',
+    'default/modules/spawning',
+    'default/modules/bodies',
+    'default/modules/roomPlanner',
 ];
 
 const fs = require('fs');
@@ -51,6 +56,22 @@ global.LAB_BOOST_ENERGY = 20;
 global.BOOST_COMPONENTS = {};
 global.BOOST_USE = {};
 global.log = {a() {}, e() {}, w() {}, d() {}};
+global.PathFinder = {CostMatrix: function CostMatrix() {}, search() { return {path: [], ops: 0}; }};
+global.CREEP_LIFE_TIME = 1500;
+// tools.profiler reads Screeps globals at load time. Stub the ones not defined here.
+const SCREEPS_STUBS = [
+    'RawMemory', 'InterShardMemory', 'ConstructionSite', 'Creep', 'Deposit', 'Flag', 'Mineral', 'Nuke',
+    'OwnedStructure', 'PowerCreep', 'Resource', 'RoomObject', 'RoomPosition', 'RoomVisual',
+    'Ruin', 'Source', 'Store', 'Structure', 'StructureContainer', 'StructureController',
+    'StructureExtension', 'StructureExtractor', 'StructureFactory', 'StructureInvaderCore',
+    'StructureKeeperLair', 'StructureLab', 'StructureLink', 'StructureNuker', 'StructureObserver',
+    'StructurePowerBank', 'StructurePowerSpawn', 'StructurePortal', 'StructureRampart',
+    'StructureRoad', 'StructureSpawn', 'StructureStorage', 'StructureTerminal', 'StructureTower',
+    'StructureWall', 'Tombstone', 'Room',
+];
+for (let i = 0; i < SCREEPS_STUBS.length; i++) {
+    if (global[SCREEPS_STUBS[i]] == null) global[SCREEPS_STUBS[i]] = function ScreepsStub() {};
+}
 
 const owner = require(path.join(ROOT, 'default/modules/module.boostLifecycle.js'));
 const boostClaim = require(path.join(ROOT, 'default/modules/module.boostClaim.js'));
@@ -294,6 +315,82 @@ function leftoverOnLab(rec, name) {
     const again = owner.close(w.creep, 'give-up-timeout', {force: true});
     assert(again.closed === true, 'a second close on a clean creep is harmless');
 })();
+
+// Dirty-lab boost fill: three claim labs hold foreign minerals and one
+// unrelated lab is dirty too. One labTech trip must empty the three claim
+// labs and skip the unrelated lab. Carry on a storage-bound empty is not
+// deposited before the next empty.
+(function testDirtyClaimLabsBatchedFirst() {
+    reset();
+    global.STRUCTURE_LAB = 'lab';
+    global.STRUCTURE_STORAGE = 'storage';
+    global.STRUCTURE_TERMINAL = 'terminal';
+    global.RESOURCE_ENERGY = 'energy';
+    global.RESOURCE_BATTERY = 'battery';
+    global.RESOURCE_POWER = 'power';
+    global.RESOURCE_OPS = 'ops';
+    global.COMMODITIES = {};
+    global.ALL_BOOSTS = [];
+    global.REACTION_AMOUNT = 10000;
+    global.ORDER_SELL = 'sell';
+    global.TERMINAL_CAPACITY = 300000;
+    global.STORAGE_CAPACITY = 1000000;
+    global.FIND_STRUCTURES = 1;
+    global.LAB_REACTION_MINERAL = 5;
+    const RoleLabTech = require(path.join(ROOT, 'default/roles/role.labTech.js'));
+
+    const room = makeRoom('W3N1');
+    const storage = {id: 'st', structureType: 'storage', store: {energy: 50000}};
+    global._byId.st = storage;
+    room.storage = storage;
+    function dirtyLab(id, mineral, amount, mem) {
+        room.memory._structureMemory[id] = mem;
+        const lab = {
+            id: id, room: room, memory: mem, structureType: 'lab',
+            mineralType: mineral, store: {[mineral]: amount},
+        };
+        room.labs.push(lab);
+        global._byId[id] = lab;
+        return lab;
+    }
+    dirtyLab('xlho', 'UH2O', 300, {neededBoost: 'XLHO2', amount: 300, paused: true});
+    dirtyLab('xgho', 'ZO', 300, {neededBoost: 'XGHO2', amount: 300, paused: true});
+    dirtyLab('xzho', 'KO', 300, {neededBoost: 'XZHO2', amount: 300, paused: true});
+    dirtyLab('junk', 'OH', 300, {});
+
+    const planner = Object.create(RoleLabTech.prototype);
+    planner.room = room;
+    planner.creep = {
+        memory: {role: 'labTech'},
+        store: {
+            getCapacity: () => 1000,
+            getFreeCapacity: () => 1000,
+            getUsedCapacity: () => 0,
+        },
+    };
+
+    // One selection: the first claim empty plus every other claim lab.
+    const trip = planner.batchTasks({
+        withdrawTarget: 'xlho', deliveryTarget: 'st', resource: 'UH2O', amount: 300,
+    });
+    const sources = trip.map(t => t.withdrawTarget).sort().join(',');
+    assert(trip.length === 3, 'one trip empties all three claim labs, got ' + trip.length);
+    assert(sources === 'xgho,xlho,xzho',
+        'the trip covers only the claim labs, not the unrelated dirty lab, got ' + sources);
+
+    // Mixed carry on a storage-bound empty is not deposited first.
+    planner.creep = {
+        memory: {role: 'labTech'},
+        store: {
+            UH2O: 300, ZO: 0,
+            getCapacity: () => 1000,
+            getFreeCapacity: () => 700,
+            getUsedCapacity: () => 300,
+        },
+    };
+    assert(planner.dumpUnrelatedBeforeBoost(trip[1]) === false,
+        'a storage-bound claim empty does not detour to deposit the carry');
+}());
 
 if (failed) {
     console.error(failed + ' failed, ' + passed + ' passed');
