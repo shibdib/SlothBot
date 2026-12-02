@@ -84,10 +84,10 @@ function plannedLabCap(room) {
     const plan = room && room.memory && room.memory.plan;
     const anchors = plan && plan.anchors;
     if (anchors && anchors.labCap != null) return anchors.labCap | 0;
-    try {
-        const doc = require('planDoc').getLabHub(room);
-        if (doc && doc.cap != null) return doc.cap | 0;
-    } catch (e) { /* planner optional until PR B */ }
+    // Memory copy written by the planner (PR B). Do not call planDoc.getLabHub
+    // on this path: with no labCap written (A dark, the default) that is a
+    // per-tick planner walk on every lab room and failed cpu-scale p95 by 0.1pp.
+    if (room && room.memory && room.memory.labCap != null) return room.memory.labCap | 0;
     return null;
 }
 

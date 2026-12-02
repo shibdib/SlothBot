@@ -834,6 +834,36 @@ function testUnboost() {
     }
 }
 
+
+function testDarkPathCheap() {
+    const Module = require('module');
+    let planDocCalls = 0;
+    const orig = Module.prototype.require;
+    Module.prototype.require = function (id) {
+        if (id === 'planDoc') planDocCalls++;
+        return orig.apply(this, arguments);
+    };
+    try {
+        reset();
+        const room = makeRoom('DARK', {labs: 10});
+        MY_ROOMS = ['DARK'];
+        labRole.clearCache(room);
+        assert(labRole.labRoleOf(room) === 'cook', 'dark path is cook');
+        assert(planDocCalls === 0, 'dark path does not require planDoc (' + planDocCalls + ')');
+        room.memory.plan = {anchors: {labCap: 4}};
+        labRole.clearCache(room);
+        assert(labRole.labRoleOf(room) === 'boost', 'labCap still boosts without planDoc');
+        assert(planDocCalls === 0, 'labCap path does not require planDoc (' + planDocCalls + ')');
+        room.memory.plan = {anchors: {}};
+        room.memory.labCap = 4;
+        labRole.clearCache(room);
+        assert(labRole.labRoleOf(room) === 'boost', 'memory.labCap still boosts without planDoc');
+        assert(planDocCalls === 0, 'memory.labCap path does not require planDoc (' + planDocCalls + ')');
+    } finally {
+        Module.prototype.require = orig;
+    }
+}
+
 testResolver();
 testGovernor();
 testLabController();
