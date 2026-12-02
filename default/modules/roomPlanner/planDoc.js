@@ -75,6 +75,8 @@ function createEmptyPlan(options) {
             towers: [],
             lab: null,
             labPartial: false,
+            labCap: null,
+            labRole: null,
         },
         layers,
         meta: {
@@ -190,20 +192,46 @@ function getTowerHubs(room) {
     return cloneTowers(room.memory.towerHubs);
 }
 
+function inferLabCapRole(room, hub, partial) {
+    const plan = room && getPlan(room);
+    const anchors = plan && plan.anchors;
+    let cap = anchors && anchors.labCap != null ? (anchors.labCap | 0) : null;
+    let role = anchors && (anchors.labRole === 'boost' || anchors.labRole === 'cook')
+        ? anchors.labRole : null;
+    // A partial hub is a cook stamp still growing toward 10, whatever its
+    // padded tile count (plans written before labCap existed carry <10 tiles).
+    if (cap == null && partial) {
+        cap = 10;
+        if (role == null) role = 'cook';
+    }
+    if (cap == null) {
+        const cache = room && room.memory && room.memory.labClusterCache;
+        if (cache && cache.tiles && cache.tiles.length) cap = cache.tiles.length | 0;
+    }
+    if (role == null && cap != null && cap < 10) role = 'boost';
+    if (role == null && hub && !partial) role = 'cook';
+    if (cap == null && role === 'cook') cap = 10;
+    if (cap == null && role === 'boost') cap = 4;
+    return {cap: cap, role: role};
+}
+
 /**
  * @param {Room} room
- * @returns {{hub:{x:number,y:number}|null, partial:boolean}}
+ * @returns {{hub:{x:number,y:number}|null, partial:boolean, cap:number|null, role:string|null}}
  */
 function getLabHub(room) {
-    if (!room || !room.memory) return {hub: null, partial: false};
+    if (!room || !room.memory) return {hub: null, partial: false, cap: null, role: null};
     const plan = getPlan(room);
     if (plan && isValidHub(plan.anchors.lab)) {
-        return {hub: cloneHub(plan.anchors.lab), partial: !!plan.anchors.labPartial};
+        const hub = cloneHub(plan.anchors.lab);
+        const partial = !!plan.anchors.labPartial;
+        const meta = inferLabCapRole(room, hub, partial);
+        return {hub: hub, partial: partial, cap: meta.cap, role: meta.role};
     }
-    return {
-        hub: cloneHub(room.memory.labHub),
-        partial: !!room.memory.labHubPartial,
-    };
+    const hub = cloneHub(room.memory.labHub);
+    const partial = !!room.memory.labHubPartial;
+    const meta = inferLabCapRole(room, hub, partial);
+    return {hub: hub, partial: partial, cap: meta.cap, role: meta.role};
 }
 
 /**
@@ -1195,6 +1223,10 @@ function syncToLegacy(room, plan, options) {
             mem.labHub = cloneHub(plan.anchors.lab);
             if (plan.anchors.labPartial) mem.labHubPartial = true;
             else delete mem.labHubPartial;
+            if (plan.anchors.labCap != null) mem.labCap = plan.anchors.labCap | 0;
+            else delete mem.labCap;
+            if (plan.anchors.labRole) mem.labRolePlan = plan.anchors.labRole;
+            else delete mem.labRolePlan;
         }
     }
 
@@ -1250,6 +1282,8 @@ function reconcilePlanLegacy(room, plan) {
     if (!isValidHub(plan.anchors.lab) && isValidHub(mem.labHub)) {
         plan.anchors.lab = cloneHub(mem.labHub);
         plan.anchors.labPartial = !!mem.labHubPartial;
+        if (plan.anchors.labCap == null && mem.labCap != null) plan.anchors.labCap = mem.labCap | 0;
+        if (!plan.anchors.labRole && mem.labRolePlan) plan.anchors.labRole = mem.labRolePlan;
     }
 
     // Mode: prefer plan; if plan has no hub yet, adopt legacy dynamic flag.
@@ -1334,6 +1368,8 @@ function syncFromLegacy(room, plan) {
     plan.anchors.towers = cloneTowers(mem.towerHubs);
     plan.anchors.lab = cloneHub(mem.labHub);
     plan.anchors.labPartial = !!mem.labHubPartial;
+    if (mem.labCap != null) plan.anchors.labCap = mem.labCap | 0;
+    if (mem.labRolePlan) plan.anchors.labRole = mem.labRolePlan;
 
     // Extensions / corridors / specials (dynamic layout packs)
     if (mem.dynamicExtensionsPacked) {
@@ -1619,6 +1655,8 @@ function inspectPlan(room) {
             towers: plan.anchors.towers,
             lab: plan.anchors.lab,
             labPartial: plan.anchors.labPartial,
+            labCap: plan.anchors.labCap,
+            labRole: plan.anchors.labRole,
         },
         /** Effective values used by V2 placement (plan first). */
         resolved: {
@@ -1626,6 +1664,8 @@ function inspectPlan(room) {
             towers: resolvedTowers,
             lab: resolvedLab.hub,
             labPartial: resolvedLab.partial,
+            labCap: resolvedLab.cap,
+            labRole: resolvedLab.role,
             mode: getPlanMode(room),
         },
         layers: layerSummary,
@@ -1687,6 +1727,8 @@ function remigratePlan(room) {
         towers: cloneTowers(prior.anchors.towers),
         lab: cloneHub(prior.anchors.lab),
         labPartial: !!prior.anchors.labPartial,
+        labCap: prior.anchors.labCap != null ? prior.anchors.labCap : null,
+        labRole: prior.anchors.labRole || null,
         mode: prior.mode,
         seats: prior.anchors.seats ? cloneTowers(prior.anchors.seats) : null,
         buffers: prior.anchors.buffers ? prior.anchors.buffers.map(b => ({
@@ -1707,6 +1749,8 @@ function remigratePlan(room) {
         if (!isValidHub(plan.anchors.lab) && isValidHub(saved.lab)) {
             plan.anchors.lab = saved.lab;
             plan.anchors.labPartial = saved.labPartial;
+            if (saved.labCap != null) plan.anchors.labCap = saved.labCap;
+            if (saved.labRole) plan.anchors.labRole = saved.labRole;
         }
         // Restore the mode the room already had. Never invent fastfill here:
         // a bunker or dynamic doc stays that mode, and legacy migrate cannot
