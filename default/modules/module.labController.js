@@ -1247,16 +1247,23 @@ class LabManager {
     }
 
     cleanLabs(labs) {
+        // Per-lab pass: refresh live owners, drop departed or missing ones, and
+        // clear timed-out civilian claims. Leaked creep-side claims then close
+        // through the lifecycle owner on its own cadence.
         const claims = require('module.boostClaim');
-        labs.forEach(lab => {
-            const structMem = lab.room.memory._structureMemory;
-            const mem = structMem && structMem[lab.id];
-            if (!mem || !mem.neededBoost) return;
-            // Dead ids, departed creeps, and a boostUntil that has passed.
-            // An egg (Memory.creeps, no Game.creeps yet) keeps the lab.
-            const state = claims.sweep(mem, lab.room && lab.room.name, {dropMissing: true, refresh: true, now: Game.time});
-            if (state === 'clear') lab.memory = undefined;
-        });
+        const room = this.room;
+        const now = Game.time;
+        const bag = room && room.memory && room.memory._structureMemory;
+        const list = labs || [];
+        for (let i = 0; i < list.length; i++) {
+            const lab = list[i];
+            if (!lab) continue;
+            const mem = (lab.memory && lab.memory.neededBoost) ? lab.memory : (bag && bag[lab.id]);
+            if (!mem || !mem.neededBoost) continue;
+            const roomName = (lab.room && lab.room.name) || (room && room.name);
+            claims.sweep(mem, roomName, {dropMissing: true, refresh: true, now: now});
+        }
+        require('module.boostLifecycle').sweep();
     }
 
     reactionTimeOf(boost) {
