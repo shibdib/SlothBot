@@ -146,10 +146,11 @@ function guardCost(walk) {
     return (SK_GUARD_COST / LIFE) * lifeMod;
 }
 
-function reserverE(level) {
+function reserverE(level, bodies) {
     if (!(level >= 4)) return 0;
     const claim = level >= 7 ? 3 : 2;
-    return claim * (CLAIM_COST + MOVE_COST) / 600;
+    const n = bodies > 1 ? bodies : 1;
+    return n * claim * (CLAIM_COST + MOVE_COST) / 600;
 }
 
 function haulerE(carryParts, roads) {
@@ -163,11 +164,11 @@ function staffScore(haulers, p) {
     const haulCap = haulers * p.carryParts * CARRY_E / trip;
     const delivered = Math.min(p.produced, haulCap);
     const haulE = haulers * haulerE(p.carryParts, p.roads) * (p.keeper ? SK_HAUL_PREMIUM : 1);
-    const spawnE = p.harvesters * HARVESTER_E + (p.reserver ? reserverE(p.level) : 0) + (p.keeper ? guardCost(p.walk) : 0);
+    const spawnE = p.harvesters * HARVESTER_E + (p.reserver ? reserverE(p.level, p.reserverBodies) : 0) + (p.keeper ? guardCost(p.walk) : 0);
     const net = delivered - spawnE - haulE - p.road - p.container - p.invader;
     const cpu = p.harvesters * roleCpu('remoteHarvester')
         + haulers * (roleCpu('remoteHauler') + p.hops * PATH_CPU)
-        + (p.keeper ? roleCpu('SKAttacker') : (p.reserver ? roleCpu('reserver') : 0))
+        + (p.keeper ? roleCpu('SKAttacker') : (p.reserver ? roleCpu('reserver') * (p.reserverBodies > 1 ? p.reserverBodies : 1) : 0))
         + roleCpu('remoteBuilder');
     const epc = cpu > 0.01 ? net / cpu : 0;
     return {haulers: haulers, delivered: delivered, net: net, cpu: cpu, epc: epc, spawn: spawnE, haul: haulE};
@@ -195,10 +196,12 @@ function estimate(p) {
     const container = CONTAINER_E * sources;
     const invader = invaderLoss(o.threat, keeper, reserved);
     const reserver = !keeper && level >= 4;
+    const reserverBodies = reserver ? (o.reserverBodies > 1 ? 2 : 1) : 0;
     const base = {
         produced: produced,
         harvesters: sources,
         reserver: reserver,
+        reserverBodies: reserverBodies,
         keeper: keeper,
         walk: walk,
         hops: hops,
@@ -224,6 +227,7 @@ function estimate(p) {
         walk: walk,
         haulers: best.haulers,
         harvesters: sources,
+        reserverBodies: reserverBodies,
         gross: gross,
         produced: best.delivered,
         spawn: best.spawn,
@@ -320,6 +324,15 @@ function sourceCount(remoteName, fallback) {
     return fallback > 0 ? fallback : 1;
 }
 
+function reserverBodiesOf(remoteName, level, keeper) {
+    if (keeper || !(level >= 4)) return 1;
+    try {
+        return require('remoteMining').reserverBodiesWanted(remoteName, level >= 7 ? 3 : 2) || 1;
+    } catch (e) {
+        return 1;
+    }
+}
+
 function inputsOf(colonyRoom, remoteName, opts) {
     const o = opts || {};
     const colonyName = colonyRoom && colonyRoom.name;
@@ -340,6 +353,7 @@ function inputsOf(colonyRoom, remoteName, opts) {
         level: level,
         energy: (colonyRoom && colonyRoom.energyCapacityAvailable) || 0,
         threat: (intel && intel.threatLevel) || 0,
+        reserverBodies: o.reserverBodies != null ? o.reserverBodies : reserverBodiesOf(remoteName, level, keeper),
     };
 }
 
