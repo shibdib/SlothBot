@@ -30,7 +30,7 @@ function count(world, type) {
 }
 
 function run(botDir, roomName, rcl, ticks, opts) {
-    const fx = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../fixtures/live-rooms', roomName + '.json'), 'utf8'));
+    const fx = JSON.parse(fs.readFileSync(path.resolve(process.env.RB_FIXTURE_DIR || path.resolve(__dirname, '../fixtures/live-rooms'), roomName + '.json'), 'utf8'));
     const engine = load();
     const layout = {
         id: fx.id, room: fx.room, terrain: fx.terrain, controller: fx.controller, sources: fx.sources,
@@ -151,8 +151,25 @@ function run(botDir, roomName, rcl, ticks, opts) {
         labs: {labs0, labsMin: labsMin === Infinity ? null : labsMin, labsEnd: count(world, 'lab'), dropsBeforeSeal: labDropsBeforeSeal},
         oldSeal, sealPlanned, sealBuiltTick, oldSealGoneTick, structsAtPlan,
         finalStructs: endRoom.find(FIND_STRUCTURES).map((o) => ({type: o.structureType, x: o.pos.x, y: o.pos.y})),
+        crosses: countCrosses(endRoom.find(FIND_STRUCTURES).filter((o) => o.structureType === 'extension')),
         planRender, finalRender: started ? render(endRoom, doc, world) : null,
         log, errors: errors.slice(0, 5).concat(world.errors.slice(0, 5))};
+}
+
+/** Disjoint plus shapes (centre + four arms) among built extensions. */
+function countCrosses(exts) {
+    const set = new Set(exts.map((o) => o.pos.x + ',' + o.pos.y));
+    const used = new Set();
+    const order = exts.map((o) => o.pos).sort((a, b) => a.y - b.y || a.x - b.x);
+    let n = 0;
+    for (const p of order) {
+        const arm = [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]].map(([dx, dy]) => (p.x + dx) + ',' + (p.y + dy));
+        if (arm.every((k) => set.has(k) && !used.has(k))) {
+            arm.forEach((k) => used.add(k));
+            n++;
+        }
+    }
+    return {crosses: n, inCross: used.size, extensions: set.size};
 }
 
 const KEY_TYPES = ['spawn', 'storage', 'terminal', 'tower', 'extension', 'lab', 'factory', 'powerSpawn',

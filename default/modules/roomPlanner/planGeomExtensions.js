@@ -3418,8 +3418,28 @@ function selectCompactExtensions(room, hub, seeds, groups, blocked, excluded, ke
     const fresh = freshDynamicRebuild(room);
     // Haul roads and reserved hub/source/controller walks keep their veto;
     // the exit-owner corridors do not (inside a seal they are not walked).
+    // A staged dynamic rebuild replaces the whole layout, and the planned road
+    // net still follows the old extensions (it is replanned around the new
+    // ones). Honouring it locked the rebuild pack into the old checkerboard's
+    // holes, so no cross fit. Keep the trunk lanes (hub to sources/controller/
+    // mineral) and the reserved walks. A normal room and a top-up (keep) still
+    // honour the whole road plan: those roads stay.
+    const freshPack = fresh && !keep;
     const opts = {skipWrap: true, skipExitCorridor: true, skipParity: true,
-        liveExtOk: true, ignoreLive: fresh};
+        liveExtOk: true, ignoreLive: fresh, skipRoadAvoid: freshPack};
+    let trunkKeys = null;
+    if (freshPack) {
+        trunkKeys = new Set();
+        try {
+            const lanes = require('planGeomRoads').getTrunkRoadTiles(room);
+            if (lanes && lanes.forEach) {
+                lanes.forEach(function (key) {
+                    const tile = roadKeyToTile(key);
+                    if (tile) trunkKeys.add(tile);
+                });
+            }
+        } catch (e) { /* trunk optional */ }
+    }
     // walk order from the hub through tiles the layout leaves open
     const dist = new Map();
     const order = [];
@@ -3448,7 +3468,8 @@ function selectCompactExtensions(room, hub, seeds, groups, blocked, excluded, ke
     const valid = (t) => {
         if (!t) return false;
         if (validCache.has(t.key)) return validCache.get(t.key);
-        let ok = t.x >= 2 && t.x <= 47 && t.y >= 2 && t.y <= 47 && !excluded.has(t.key);
+        let ok = t.x >= 2 && t.x <= 47 && t.y >= 2 && t.y <= 47 && !excluded.has(t.key)
+            && !(trunkKeys && trunkKeys.has(t.key));
         if (ok) ok = classifyExtensionTile(room, new RoomPosition(t.x, t.y, room.name), excluded, opts) === 'ok';
         validCache.set(t.key, ok);
         return ok;
@@ -3535,26 +3556,110 @@ function selectCompactExtensions(room, hub, seeds, groups, blocked, excluded, ke
         return true;
     };
     const TARGET = DYNAMIC_EXTENSION_TARGET;
+    const ARMS = [[0, -1], [-1, 0], [1, 0], [0, 1]];
+    const armOf = (c) => {
+        const arm = [c];
+        for (const [dx, dy] of ARMS) arm.push(byKey.get(tileKey(c.x + dx, c.y + dy)));
+        return arm;
+    };
+    const crossFits = (c, inArea) => {
+        if (chosenSet.has(c.key)) return null;
+        const arm = armOf(c);
+        return arm.every((t) => t && inArea.has(t.key) && !chosenSet.has(t.key) && valid(t)) ? arm : null;
+    };
+    // Tiles cardinally next to a placed cross are its road ring: fillers stand
+    // there. Checkerboard and loose tiles keep off the ring while there is
+    // other room, so leftovers go to strips too narrow for a cross.
+    const ringOf = new Set();
+    const crossCenters = [];
+    const markRing = (arm) => {
+        const own = new Set(arm.map((t) => t.key));
+        for (let i = 0; i < arm.length; i++) {
+            for (const [dx, dy] of ARMS) {
+                const k = tileKey(arm[i].x + dx, arm[i].y + dy);
+                if (!own.has(k)) ringOf.add(k);
+            }
+        }
+    };
+    const addCross = (c, inArea) => {
+        if (chosen.length + 5 > TARGET) return false;
+        const arm = crossFits(c, inArea);
+        if (!arm || arm.some((t) => ringOf.has(t.key))) return false;
+        if (!tryAdd(arm)) return false;
+        markRing(arm);
+        crossCenters.push({x: c.x, y: c.y});
+        return true;
+    };
+    // Crosses tile the floor on a lattice (centre steps (3,1) and (-1,3), or
+    // its mirror): every cross keeps a one-tile road ring that the next one
+    // shares. Pick the phase that fits the most crosses near the hub, then
+    // place any other cross that still fits.
+    const LATTICES = [[[3, 1], [-1, 3]], [[3, -1], [1, 3]]];
+    const latticeIdx = (b, x, y) => {
+        // index of (x,y) mod the lattice b (determinant 10)
+        const det = b[0][0] * b[1][1] - b[0][1] * b[1][0];
+        // coordinates in the basis, times det; phase = residue class
+        const u = ((x * b[1][1] - y * b[1][0]) % det + det) % det;
+        const v = ((-x * b[0][1] + y * b[0][0]) % det + det) % det;
+        return u + ':' + v;
+    };
+    const pickLattice = (area, inArea) => {
+        let best = null;
+        for (let li = 0; li < LATTICES.length; li++) {
+            const tally = new Map();
+            for (let i = 0; i < area.length; i++) {
+                const c = area[i];
+                if (!crossFits(c, inArea)) continue;
+                const ph = latticeIdx(LATTICES[li], c.x - hub.x, c.y - hub.y);
+                const cur = tally.get(ph) || {n: 0, walk: 0};
+                cur.n++;
+                cur.walk += c.walk;
+                tally.set(ph, cur);
+            }
+            tally.forEach((v, ph) => {
+                if (!best || v.n > best.n || (v.n === best.n && v.walk < best.walk)) {
+                    best = {li, ph, n: v.n, walk: v.walk};
+                }
+            });
+        }
+        return best;
+    };
     for (let step = 0; step < COMPACT_AREA_STEPS.length && chosen.length < TARGET; step++) {
         const area = order.slice(0, COMPACT_AREA_STEPS[step]);
         const inArea = new Set(area.map((t) => t.key));
         areaKeys = new Set(order.slice(0, COMPACT_AREA_STEPS[step] + 60).map((t) => t.key));
-        // crosses
-        for (let i = 0; i < area.length && chosen.length + 5 <= TARGET; i++) {
-            const c = area[i];
-            if (chosenSet.has(c.key)) continue;
-            const arm = [c];
-            for (const [dx, dy] of [[0, -1], [-1, 0], [1, 0], [0, 1]]) arm.push(byKey.get(tileKey(c.x + dx, c.y + dy)));
-            if (!arm.every((t) => t && inArea.has(t.key) && !chosenSet.has(t.key) && valid(t))) continue;
-            tryAdd(arm);
+        // crosses on the best lattice phase, then any cross that still fits
+        const lat = pickLattice(area, inArea);
+        if (lat) {
+            for (let i = 0; i < area.length && chosen.length + 5 <= TARGET; i++) {
+                const c = area[i];
+                if (latticeIdx(LATTICES[lat.li], c.x - hub.x, c.y - hub.y) !== lat.ph) continue;
+                addCross(c, inArea);
+            }
         }
-        // hub-parity checkerboard
+        for (let i = 0; i < area.length && chosen.length + 5 <= TARGET; i++) addCross(area[i], inArea);
+        // hub-parity checkerboard, then any tile, off the cross road rings
+        for (let i = 0; i < area.length && chosen.length < TARGET; i++) {
+            const t = area[i];
+            if (chosenSet.has(t.key) || ringOf.has(t.key) || !isHubRelativeExtensionParity(hub, t.x, t.y) || !valid(t)) continue;
+            tryAdd([t]);
+        }
+        for (let i = 0; i < area.length && chosen.length < TARGET; i++) {
+            const t = area[i];
+            if (chosenSet.has(t.key) || ringOf.has(t.key) || !valid(t)) continue;
+            tryAdd([t]);
+        }
+    }
+    // Still short: the rings are the only room left, so use them.
+    if (chosen.length < TARGET && ringOf.size) {
+        const last = COMPACT_AREA_STEPS[COMPACT_AREA_STEPS.length - 1];
+        const area = order.slice(0, last);
+        areaKeys = new Set(order.slice(0, last + 60).map((t) => t.key));
         for (let i = 0; i < area.length && chosen.length < TARGET; i++) {
             const t = area[i];
             if (chosenSet.has(t.key) || !isHubRelativeExtensionParity(hub, t.x, t.y) || !valid(t)) continue;
             tryAdd([t]);
         }
-        // any tile
         for (let i = 0; i < area.length && chosen.length < TARGET; i++) {
             const t = area[i];
             if (chosenSet.has(t.key) || !valid(t)) continue;
@@ -3618,9 +3723,15 @@ function liveExtensionSet(room) {
     return set;
 }
 
-/** Extension must keep at least one cardinal walkable neighbour for refill creeps. */
+/**
+ * Extension must keep at least one walkable neighbour for refill creeps.
+ * Transfer range is 1 in all eight directions, so a diagonal stand counts: a
+ * cross (plus of five extensions) fills its centre from the four diagonals.
+ * A cardinal-only test rejected every cross centre, which left compact packs
+ * as pure checkerboard.
+ */
 function extensionHasWalkAccess(x, y, blocked, extensionSet) {
-    for (const [dx, dy] of CARDINALS) {
+    for (const [dx, dy] of OCTALS) {
         const nx = x + dx;
         const ny = y + dy;
         if (nx < 0 || nx > 49 || ny < 0 || ny > 49) continue;
@@ -3630,9 +3741,9 @@ function extensionHasWalkAccess(x, y, blocked, extensionSet) {
     return false;
 }
 
-/** Cardinal neighbour that is on the hub-reachable walk (refill stand). */
+/** Neighbour (any of eight) that is on the hub-reachable walk (refill stand). */
 function extensionHasReachedStand(x, y, reached) {
-    for (const [dx, dy] of CARDINALS) {
+    for (const [dx, dy] of OCTALS) {
         const nx = x + dx;
         const ny = y + dy;
         if (nx < 0 || nx > 49 || ny < 0 || ny > 49) continue;
@@ -4298,6 +4409,8 @@ module.exports = {
     getExtensionPlacementLimit,
     classifyExtensionTile,
     compactPackEnabled,
+    extensionHasWalkAccess,
+    extensionHasReachedStand,
     fastfillPlannedExtension,
     extensionRoadAvoid,
     countPlaceableBunkerExtensions,
