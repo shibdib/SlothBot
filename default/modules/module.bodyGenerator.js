@@ -128,7 +128,13 @@ class ModuleBodyGenerator {
             // on empty storage used to cost-trim them to 2 CARRY, which then
             // occupied the source slot for a full life. A short bank still
             // has to spawn one the room can fill.
-            if (this.role !== 'remoteHauler' || recovery || starved) {
+            // Support drones too (drone for another room): a liquid-budget trim
+            // sent 350-energy drones to E43S9.
+            const supportDrone = this.role === 'drone' && !!this.creepInfo && !!this.creepInfo.destination
+                && this.creepInfo.destination !== this.room.name;
+            if (supportDrone && !recovery && !starved) {
+                // full capacity
+            } else if (this.role !== 'remoteHauler' || recovery || starved) {
                 this.energyAmount = Math.min(this.energyAmount, liquidSpawnBudget(this.room));
             }
             this.energyAmount = capTo(this.energyAmount);
@@ -327,6 +333,21 @@ class ModuleBodyGenerator {
             }
             if (cut < 0) break;
             generatedBody.splice(cut, 1);
+        }
+
+        // labTech walks the lab collar. A 0-MOVE body never drops fatigue
+        // and is pulled (needsTow); a broken tow freezes it in place.
+        if (this.role === 'labTech') {
+            let moves = 0;
+            for (let p = 0; p < generatedBody.length; p++) {
+                if (generatedBody[p] === MOVE) moves++;
+            }
+            if (moves < 1) {
+                if (generatedBody.length < 50
+                    && this.bodyCost(generatedBody.concat([MOVE])) <= this.energyAmount) {
+                    generatedBody.push(MOVE);
+                } else return false;
+            }
         }
 
         if (!generatedBody.length || this.bodyCost(generatedBody) > this.energyAmount) return false;

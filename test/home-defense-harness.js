@@ -327,15 +327,22 @@ function testHomeSpawnPlan() {
 function testRemoteResponse() {
     const small = hd.remoteResponsePlan({
         armed: true, threatLevel: 2, hostilePower: 80,
-        parts: {attack: 2, ranged: 1, heal: 1, work: 0},
+        parts: {attack: 2, ranged: 1, heal: 0, work: 0},
         ttl: 400, distance: 1, soloPower: 300,
     });
     assert.strictEqual(small.queue, 'solo');
     assert.strictEqual(small.reason, 'sized');
 
+    const healerGroup = hd.remoteResponsePlan({
+        armed: true, threatLevel: 2, hostilePower: 220,
+        parts: {attack: 6, ranged: 4, heal: 4, work: 0},
+        ttl: 800, distance: 1, soloPower: 300,
+    });
+    assert.strictEqual(healerGroup.queue, 'squad', 'a 2-3 invader group with a healer is not one longbow');
+
     const dying = hd.remoteResponsePlan({
         armed: true, threatLevel: 2, hostilePower: 80,
-        parts: {attack: 2, ranged: 1, heal: 1},
+        parts: {attack: 2, ranged: 1, heal: 0},
         ttl: 40, distance: 1, soloPower: 300,
     });
     assert.strictEqual(dying.queue, 'none');
@@ -350,7 +357,7 @@ function testRemoteResponse() {
 
     const covered = hd.remoteResponsePlan({
         armed: true, threatLevel: 2, hostilePower: 80,
-        parts: {attack: 2, ranged: 1, heal: 1},
+        parts: {attack: 2, ranged: 1, heal: 0},
         ttl: 400, distance: 1, existingCreeps: 1, existingPower: 300, soloPower: 300,
     });
     assert.strictEqual(covered.queue, 'none');
@@ -445,6 +452,202 @@ function testLiveUnarmedE48S24() {
     assert.notStrictEqual(plan.queue, 'squad', 'must not be a squad');
 }
 
+function tile(x, y, extras) {
+    extras = extras || {};
+    let obstacleLooks = 0;
+    let creepLooks = 0;
+    return {
+        x, y,
+        checkForObstacleStructure() {
+            obstacleLooks++;
+            return !!extras.obstacle;
+        },
+        checkForCreep() {
+            creepLooks++;
+            return extras.occ || null;
+        },
+        looks() { return obstacleLooks + creepLooks; },
+        resetLooks() { obstacleLooks = 0; creepLooks = 0; },
+    };
+}
+
+function bodyAttack(n) {
+    const parts = [];
+    for (let i = 0; i < n; i++) parts.push({type: 'attack', hits: 100});
+    return parts;
+}
+
+function naiveStationForCreep(creep) {
+    if (!creep || !creep.room || !creep.pos) return null;
+    const room = creep.room;
+    const hostiles = room.hostileCreeps || [];
+    if (!hostiles.length) return null;
+    const raw = [];
+    for (let i = 0; i < hostiles.length; i++) {
+        const hostile = hostiles[i];
+        if (!hostile || !hostile.pos) continue;
+        raw.push({
+            id: hostile.id,
+            x: hostile.pos.x,
+            y: hostile.pos.y,
+            parts: hostile.body,
+        });
+    }
+    if (!raw.length) return null;
+    const src = room.ramparts && room.ramparts.length ? room.ramparts : [];
+    const ramparts = [];
+    const taken = Object.create(null);
+    const mine = room.myCreeps || [];
+    for (let i = 0; i < mine.length; i++) {
+        const other = mine[i];
+        if (!other || other.id === creep.id || !other.memory || !other.memory.assignedRampart) continue;
+        taken[other.memory.assignedRampart] = other.id;
+    }
+    for (let i = 0; i < src.length; i++) {
+        const rampart = src[i];
+        if (!rampart || !(rampart.hits > 0) || !rampart.pos) continue;
+        if (rampart.pos.checkForObstacleStructure && rampart.pos.checkForObstacleStructure()) continue;
+        const occ = rampart.pos.checkForCreep && rampart.pos.checkForCreep();
+        if (occ && occ.id !== creep.id) continue;
+        ramparts.push({
+            id: rampart.id,
+            x: rampart.pos.x,
+            y: rampart.pos.y,
+            hits: rampart.hits,
+            assignedTo: taken[rampart.id],
+            _obj: rampart,
+        });
+    }
+    const counts = {attack: 0, ranged: 0};
+    const body = creep.body || [];
+    for (let i = 0; i < body.length; i++) {
+        const part = body[i];
+        if (!part || part.hits === 0) continue;
+        if (part.type === 'attack') counts.attack++;
+        else if (part.type === 'ranged_attack') counts.ranged++;
+    }
+    const cores = [];
+    const add = (obj) => { if (obj && obj.pos) cores.push({x: obj.pos.x, y: obj.pos.y}); };
+    add(room.controller);
+    add(room.storage);
+    add(room.terminal);
+    const spawns = room.spawns || [];
+    for (let i = 0; i < spawns.length; i++) add(spawns[i]);
+    const towers = room.towers || [];
+    for (let i = 0; i < towers.length; i++) add(towers[i]);
+    const decision = hd.selectRampartStation({
+        id: creep.id,
+        x: creep.pos.x,
+        y: creep.pos.y,
+        attack: counts.attack,
+        ranged: counts.ranged,
+        rampartId: creep.memory && creep.memory.assignedRampart,
+    }, ramparts, raw, {cores});
+    if (!decision || decision.reason === 'quiet') return null;
+    if (decision.stepOut || !decision.rampartId) return {rampart: null, stepOut: !!decision.stepOut};
+    for (let i = 0; i < ramparts.length; i++) {
+        if (ramparts[i].id === decision.rampartId) return {rampart: ramparts[i]._obj, stepOut: false};
+    }
+    return null;
+}
+
+function stationKey(station) {
+    if (!station) return 'null';
+    const id = station.rampart && station.rampart.id;
+    return (id || 'none') + '|' + !!station.stepOut;
+}
+
+function testStationContextMatchesNaive() {
+    global.Game = global.Game || {};
+    global.Game.time = 8000;
+    const near = tile(11, 20);
+    const breach = tile(40, 20);
+    const blocked = tile(15, 20, {obstacle: true});
+    const occupied = tile(18, 20, {occ: {id: 'hauler'}});
+    const room = {
+        controller: {pos: {x: 25, y: 25}},
+        storage: {pos: {x: 24, y: 25}},
+        terminal: {pos: {x: 26, y: 25}},
+        spawns: [{pos: {x: 25, y: 24}}],
+        towers: [{pos: {x: 25, y: 26}}],
+        ramparts: [
+            {id: 'near', hits: 50000, pos: near},
+            {id: 'breach', hits: 8000, pos: breach},
+            {id: 'wall', hits: 50000, pos: blocked},
+            {id: 'busy', hits: 50000, pos: occupied},
+        ],
+        hostileCreeps: [
+            {id: 'weak', pos: {x: 12, y: 20}, body: bodyAttack(1)},
+            {
+                id: 'strong', pos: {x: 41, y: 20},
+                body: [
+                    {type: 'attack', hits: 100, boost: 'XUH2O'},
+                    {type: 'attack', hits: 100, boost: 'XUH2O'},
+                    {type: 'heal', hits: 100, boost: 'XLHO2'},
+                ],
+            },
+        ],
+        myCreeps: [],
+    };
+    const melee = {
+        id: 'melee',
+        pos: {x: 10, y: 20},
+        body: bodyAttack(10),
+        memory: {},
+        room,
+    };
+    const bow = {
+        id: 'bow',
+        pos: {x: 10, y: 22},
+        body: [{type: 'ranged_attack', hits: 100}, {type: 'ranged_attack', hits: 100}],
+        memory: {assignedRampart: 'near'},
+        room,
+    };
+    const parked = {
+        id: 'parked',
+        pos: {x: 18, y: 20},
+        body: bodyAttack(5),
+        memory: {assignedRampart: 'busy'},
+        room,
+    };
+    room.myCreeps = [melee, bow, parked];
+
+    function runPair() {
+        const live = [hd.stationForCreep(melee), hd.stationForCreep(bow), hd.stationForCreep(parked)];
+        delete room._stationTick;
+        delete room._stationCtx;
+        near.resetLooks();
+        breach.resetLooks();
+        blocked.resetLooks();
+        occupied.resetLooks();
+        const naive = [naiveStationForCreep(melee), naiveStationForCreep(bow), naiveStationForCreep(parked)];
+        return {live, naive};
+    }
+
+    const first = runPair();
+    assert.strictEqual(stationKey(first.live[0]), stationKey(first.naive[0]), 'melee station matches the per-creep walk');
+    assert.strictEqual(stationKey(first.live[1]), stationKey(first.naive[1]), 'ranged station matches the per-creep walk');
+    assert.strictEqual(stationKey(first.live[2]), stationKey(first.naive[2]), 'assigned occupant still matches');
+    assert.ok(first.live[0] && first.live[0].rampart && first.live[0].rampart.id === 'breach', 'melee still walks to the breach');
+
+    melee.memory.assignedRampart = first.live[0].rampart.id;
+    const afterAssign = runPair();
+    assert.strictEqual(stationKey(afterAssign.live[1]), stationKey(afterAssign.naive[1]),
+        'the next defender sees the new assignedRampart the same way');
+
+    delete room._stationTick;
+    delete room._stationCtx;
+    near.resetLooks();
+    breach.resetLooks();
+    blocked.resetLooks();
+    occupied.resetLooks();
+    hd.stationForCreep(melee);
+    const afterFirst = near.looks() + breach.looks() + blocked.looks() + occupied.looks();
+    hd.stationForCreep(bow);
+    const afterSecond = near.looks() + breach.looks() + blocked.looks() + occupied.looks();
+    assert.strictEqual(afterSecond, afterFirst, 'the second defender reuses the rampart looks from this tick');
+}
+
 function main() {
     testThreatBeatsNearestMelee();
     testRangedCoversTheCluster();
@@ -459,6 +662,7 @@ function main() {
     testOutsideInvaderIsNotAPicket();
     testUnarmedHunters();
     testLiveUnarmedE48S24();
+    testStationContextMatchesNaive();
     console.log('home-defense-harness: ok');
 }
 

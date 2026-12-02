@@ -1,0 +1,178 @@
+'use strict';
+/*
+ * stats-phase-harness: the stats write (segments 30/31/32), the energy ledger
+ * sample pair and the segment requests each sit on their own phase, never on
+ * the shared Game.time % 20 === 0 gameplay tick.
+ * Run: node test/stats-phase-harness.js
+ */
+const path = require('path');
+const Module = require('module');
+
+const ROOT = path.join(__dirname, '..', 'default', 'modules');
+const memoryPersist = require(path.join(ROOT, 'module.memoryPersist.js'));
+
+// Engine globals and sibling modules are stubbed so the real grafana, segment
+// and ledger code can load under plain node.
+const STUBS = {
+    'tools.profiler': {registerFN() {}, registerClass() {}},
+    'module.energyTracker': {snapshot() { return {last: null}; }},
+    'hcReadiness': {getEmpireReadiness() { return {}; }},
+    'hcState': {},
+    'cpuPhases': {},
+    'module.remoteLedger': {noteSamples() {}},
+    'module.memoryPersist': memoryPersist,
+};
+const realLoad = Module._load;
+Module._load = function (request) {
+    if (Object.prototype.hasOwnProperty.call(STUBS, request)) return STUBS[request];
+    return realLoad.apply(this, arguments);
+};
+
+let passed = 0;
+let failed = 0;
+function assert(cond, msg) {
+    if (cond) {
+        passed++;
+    } else {
+        failed++;
+        console.error('FAIL ' + msg);
+    }
+}
+
+Object.assign(global, {
+    FIND_STRUCTURES: 1, FIND_DROPPED_RESOURCES: 2, FIND_TOMBSTONES: 3, FIND_RUINS: 4,
+    FIND_HOSTILE_CREEPS: 5, FIND_SOURCES: 6,
+    EVENT_HARVEST: 1, EVENT_BUILD: 2, EVENT_REPAIR: 3, EVENT_ATTACK: 4, EVENT_HEAL: 5,
+    EVENT_UPGRADE_CONTROLLER: 6, EVENT_TRANSFER: 7,
+});
+global.GRAFANA_STATS = true;
+global.ticksSinceLastGlobalReset = () => 1000;
+
+function setGame(time) {
+    global.Game = {
+        time,
+        cpu: {bucket: 10000, limit: 20, tickLimit: 500, getUsed: () => 0},
+        creeps: {},
+        rooms: {},
+        market: null,
+    };
+    global.Memory = {};
+}
+
+function fakeRoom(name) {
+    return {
+        name,
+        controller: {my: true, level: 1, progress: 0, progressTotal: 1},
+        sources: [],
+        find() { return []; },
+        getEventLog() { return []; },
+        energyAvailable: 0,
+        energyCapacityAvailable: 0,
+    };
+}
+
+const grafana = require(path.join(ROOT, 'module.grafana.js'));
+const segments = require(path.join(ROOT, 'module.segmentManager.js'));
+const ledger = require(path.join(ROOT, 'module.energyLedger.js'));
+
+function staticIds(t) {
+    return segments.staticWants(t).map((p) => p[0]);
+}
+
+// (a) statsWriteDue fires once per 20 ticks, on % 20 === 13, never on % 20 === 0.
+function testStatsWriteDue() {
+    const fired = [];
+    for (let t = 1; t <= 200; t++) {
+        if (memoryPersist.statsWriteDue(t, 1000, true, 20)) fired.push(t);
+    }
+    assert(fired.length === 10, `statsWriteDue fires once per 20 ticks (got ${fired.length})`);
+    assert(fired.every((t) => t % 20 === 13), 'statsWriteDue fires on time % 20 === 13');
+    assert(!fired.some((t) => t % 20 === 0), 'statsWriteDue never fires on time % 20 === 0');
+    assert(!memoryPersist.statsWriteDue(13, 5, true, 20), 'statsWriteDue is false while sinceReset < 10');
+    assert(!memoryPersist.statsWriteDue(13, 1000, false, 20), 'statsWriteDue is false when disabled');
+}
+
+// (b) grafana shouldRun agrees with statsWriteDue on every tick of a 100-tick span.
+function testShouldRunAgrees() {
+    let fires = 0;
+    for (let t = 1; t <= 100; t++) {
+        setGame(t);
+        const run = grafana.shouldRun();
+        if (run) fires++;
+        assert(run === memoryPersist.statsWriteDue(t, 1000, true, 20),
+            `shouldRun agrees with statsWriteDue at t=${t}`);
+    }
+    assert(fires === 5, `shouldRun fires 5 times in 100 ticks (got ${fires})`);
+}
+
+// (c) segments 30/31/32 are requested exactly on the grafana write ticks.
+function testSegmentRequests() {
+    for (let t = 1; t <= 100; t++) {
+        const ids = staticIds(t);
+        const onStats = t % 20 === 13;
+        for (const id of [30, 31, 32]) {
+            assert(ids.includes(id) === onStats,
+                `segment ${id} requested only on stats ticks (t=${t})`);
+        }
+    }
+}
+
+// (d) ledger snapshots on % 20 === 6, closes on % 20 === 7, and does nothing else.
+function testLedgerPhase() {
+    ledger.reset();
+    global.MY_ROOMS = ['W1N1'];
+    const heap = ledger._heap();
+    let snaps = 0;
+    let closes = 0;
+    for (let t = 1; t <= 100; t++) {
+        setGame(t);
+        global.Game.rooms.W1N1 = fakeRoom('W1N1');
+        const prevBefore = heap.prev;
+        const samplesBefore = heap.samples;
+        ledger.run();
+        const phase = t % 20;
+        if (phase === 6) {
+            snaps++;
+            assert(heap.prev && heap.prev.tick === t, `ledger snapshot on t=${t}`);
+        } else if (phase === 7) {
+            closes++;
+            assert(heap.prev === null, `ledger close clears the snapshot on t=${t}`);
+            assert(heap.samples === samplesBefore + 1, `ledger close accumulates a sample on t=${t}`);
+        } else {
+            assert(heap.prev === prevBefore, `no ledger work on t=${t} (phase ${phase})`);
+            assert(heap.samples === samplesBefore, `no ledger sample on t=${t}`);
+        }
+    }
+    assert(snaps === 5 && closes === 5, `ledger runs 5 snapshot/close pairs (got ${snaps}/${closes})`);
+    assert(heap.samples >= 4, `ledger samples still accumulate (got ${heap.samples})`);
+}
+
+// (e) GRAFANA_PHASE override moves the stats write, grafana run and segment requests together.
+function testPhaseOverride() {
+    global.GRAFANA_PHASE = 3;
+    try {
+        assert(memoryPersist.statsWriteDue(23, 1000, true, 20), 'statsWriteDue follows GRAFANA_PHASE=3');
+        assert(!memoryPersist.statsWriteDue(13, 1000, true, 20), 'statsWriteDue leaves phase 13 with GRAFANA_PHASE=3');
+        setGame(23);
+        assert(grafana.shouldRun(), 'shouldRun follows GRAFANA_PHASE=3');
+        setGame(13);
+        assert(!grafana.shouldRun(), 'shouldRun leaves phase 13 with GRAFANA_PHASE=3');
+        const on = staticIds(23);
+        assert(on.includes(30) && on.includes(31) && on.includes(32),
+            'segments 30/31/32 requested on GRAFANA_PHASE=3 ticks');
+        const off = staticIds(13);
+        assert(!off.includes(30) && !off.includes(31) && !off.includes(32),
+            'segments 30/31/32 not requested on phase 13 with GRAFANA_PHASE=3');
+    } finally {
+        delete global.GRAFANA_PHASE;
+    }
+}
+
+testStatsWriteDue();
+testShouldRunAgrees();
+testSegmentRequests();
+testLedgerPhase();
+testPhaseOverride();
+
+console.log(`stats-phase-harness: ${passed} passed, ${failed} failed`);
+if (failed) process.exit(1);

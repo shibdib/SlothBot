@@ -21,21 +21,72 @@ const {
 
 const WORKING_BATCH = 6000;
 const REAGENT_NEED = 500;
+// Non-combat T3 (upgrade/build/carry/harvest) used to inherit BOOST_AMOUNT
+// 50k–100k. That 99k XLH2O deficit dragged LH2O/LH/OH and parked rooms on
+// L chains. Combat T3 still uses setpoint/localKeep.
+const NONCOMBAT_T3_TARGET = 5000;
+const SUPPLY_TTL = 25;
 
 let cacheTick = -1;
 let cache = null;
 let sellTick = -1;
 let sellBag = null;
+let supplyTick = -1;
+let supplyBag = null;
+let supplyRooms = null;
+// True while rebuild() is running. Nested calls (supply check -> termKeep ->
+// intermediateInDemand -> rebuild) must not start another full build.
+let rebuilding = false;
+let labCountTick = -1;
+let labCountCached = 0;
+let boostCountTick = -1;
+let boostCountCached = 0;
+// The last finished ledger is kept as `cache`. A build never publishes a
+// half-built object; `rebuilding` only tells nested calls to reuse `cache`.
+let setpointTick = -1;
+let setpointBag = null;
+let stagingTick = -1;
+let stagingCached = null;
+// Finished demand view (jobs + byBoost) of the build in progress. Only read by
+// nested demand checks while rebuilding is true. It is never published as cache.
+let demandDraft = null;
 
 function clearReactionCache() {
     cacheTick = -1;
     cache = null;
     sellTick = -1;
     sellBag = null;
+    supplyTick = -1;
+    supplyBag = null;
+    supplyRooms = null;
+    labCountTick = -1;
+    labCountCached = 0;
+    boostCountTick = -1;
+    boostCountCached = 0;
+    setpointTick = -1;
+    setpointBag = null;
+    stagingTick = -1;
+    stagingCached = null;
+    demandDraft = null;
 }
 
 function isCombatResource(resource) {
     return isCombatT3Boost(resource);
+}
+
+let labRoleApi = null;
+let labRoleMissing = false;
+function roomLabRole(room) {
+    if (labRoleMissing) return 'cook';
+    if (!labRoleApi) {
+        try {
+            labRoleApi = require('module.labRole');
+        } catch (e) {
+            labRoleMissing = true;
+            return 'cook';
+        }
+    }
+    return labRoleApi.labRoleOf(room);
 }
 
 function roomCanCook(room) {
@@ -43,16 +94,36 @@ function roomCanCook(room) {
     const level = room.level || room.controller.level || 0;
     if (level < 6) return false;
     const labs = room.labs;
-    return !!(labs && labs.length >= 2);
+    if (!(labs && labs.length >= 2)) return false;
+    return roomLabRole(room) === 'cook';
 }
 
 function countLabRooms() {
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (labCountTick === now) return labCountCached;
     const names = (typeof MY_ROOMS !== 'undefined' && MY_ROOMS) || [];
     let n = 0;
     for (let i = 0; i < names.length; i++) {
         const room = typeof Game !== 'undefined' && Game.rooms && Game.rooms[names[i]];
         if (roomCanCook(room)) n++;
     }
+    labCountTick = now;
+    labCountCached = n;
+    return n;
+}
+
+function countBoostRooms() {
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (boostCountTick === now) return boostCountCached;
+    const names = (typeof MY_ROOMS !== 'undefined' && MY_ROOMS) || [];
+    let n = 0;
+    for (let i = 0; i < names.length; i++) {
+        const room = typeof Game !== 'undefined' && Game.rooms && Game.rooms[names[i]];
+        if (!room || !room.terminal || !room.labs || !room.labs.length) continue;
+        if (roomLabRole(room) === 'boost') n++;
+    }
+    boostCountTick = now;
+    boostCountCached = n;
     return n;
 }
 
@@ -64,7 +135,17 @@ function oneWave(resource) {
 
 function setpoint(resource) {
     if (!isCombatT3Boost(resource)) return 0;
-    return plan.globalCombatSetpoint(oneWave(resource), countLabRooms());
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (setpointTick !== now || !setpointBag) {
+        setpointTick = now;
+        setpointBag = Object.create(null);
+    }
+    if (Object.prototype.hasOwnProperty.call(setpointBag, resource)) return setpointBag[resource];
+    let value = plan.globalCombatSetpoint(oneWave(resource), countLabRooms());
+    const boostRooms = countBoostRooms();
+    if (boostRooms > 0) value += (localKeep(resource) || 0) * boostRooms;
+    setpointBag[resource] = value;
+    return value;
 }
 
 function localKeep(resource) {
@@ -88,15 +169,73 @@ function sampleRoom() {
     return best || {level: 8};
 }
 
+function isNoncombatT3Boost(resource) {
+    if (!resource || isCombatT3Boost(resource)) return false;
+    if (typeof BOOST_COMPONENTS === 'undefined' || !BOOST_COMPONENTS[resource]) return false;
+    if (typeof TIER_3_BOOSTS !== 'undefined' && TIER_3_BOOSTS) {
+        for (let i = 0; i < TIER_3_BOOSTS.length; i++) {
+            if (TIER_3_BOOSTS[i] === resource) return true;
+        }
+    }
+    return plan.compoundTier(BOOST_COMPONENTS, resource) >= 3;
+}
+
 function empireTarget(resource) {
     if (isCombatT3Boost(resource)) {
         return Math.max(setpoint(resource) || 0, localKeep(resource) || 0);
     }
     if (typeof BOOST_AMOUNT === 'function') {
         const amount = BOOST_AMOUNT(sampleRoom(), resource);
-        if (amount > 0) return amount;
+        if (amount > 0) {
+            if (isNoncombatT3Boost(resource)) return Math.min(amount, NONCOMBAT_T3_TARGET);
+            return amount;
+        }
     }
     return 0;
+}
+
+function exportRooms() {
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (supplyRooms && supplyTick + SUPPLY_TTL >= now) return supplyRooms;
+    supplyTick = now;
+    supplyBag = Object.create(null);
+    const rooms = [];
+    const names = (typeof MY_ROOMS !== 'undefined' && MY_ROOMS) || [];
+    const gameRooms = typeof Game !== 'undefined' && Game.rooms;
+    for (let i = 0; i < names.length; i++) {
+        const room = gameRooms && gameRooms[names[i]];
+        if (room && room.terminal) rooms.push(room);
+    }
+    supplyRooms = rooms;
+    return rooms;
+}
+
+/**
+ * Amount of `resource` owned rooms can actually export this window.
+ * Sums termTransfers.getTerminalExportable over terminal rooms. Lazy
+ * require inside try/catch; falls back to warehouseEmpireAmount. TTL 25
+ * so a reaction tick does not walk rooms again.
+ */
+function reagentSupply(resource) {
+    if (!resource) return 0;
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (!supplyBag || supplyTick + SUPPLY_TTL < now) {
+        exportRooms();
+    }
+    if (!supplyBag) supplyBag = Object.create(null);
+    if (supplyBag[resource] !== undefined) return supplyBag[resource];
+    let total = 0;
+    try {
+        const api = require('termTransfers');
+        const rooms = exportRooms();
+        for (let i = 0; i < rooms.length; i++) {
+            total += api.getTerminalExportable(rooms[i], resource) || 0;
+        }
+    } catch (e) {
+        total = warehouseEmpireAmount(resource) || 0;
+    }
+    supplyBag[resource] = total;
+    return total;
 }
 
 function siegeApi() {
@@ -108,12 +247,19 @@ function siegeApi() {
 }
 
 function stagingDeficits() {
+    const tick = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (stagingTick === tick && stagingCached) return stagingCached;
     const map = Object.create(null);
+    const remember = () => {
+        stagingTick = tick;
+        stagingCached = map;
+        return map;
+    };
     const siege = siegeApi();
-    if (!siege || typeof Game === 'undefined' || !Game.rooms) return map;
+    if (!siege || typeof Game === 'undefined' || !Game.rooms) return remember();
     const name = siege.activeStagingRoom && siege.activeStagingRoom();
     const room = name && Game.rooms[name];
-    if (!room) return map;
+    if (!room) return remember();
     const hold = typeof Memory !== 'undefined' && Memory._boostHold;
     const now = Game.time || 0;
     const fresh = hold && hold.need && hold.room === name
@@ -136,7 +282,7 @@ function stagingDeficits() {
             if (need > 0 && (warehouseAmount(room, boost) || 0) < need) map[boost] = need;
         }
     }
-    return map;
+    return remember();
 }
 
 function priorityRoots() {
@@ -217,6 +363,10 @@ function buildJobs(staging) {
             const reserve = Math.max(parentGap, WORKING_BATCH);
             // A far room's partial pile does not cover the open parent.
             if (stepHave >= reserve && !(staging[step.boost] > 0)) continue;
+            // Skip a non-staging intermediate that already covers two working
+            // batches. OH at 79k with a 4k XLH2O gap was still a job because
+            // the parent reserve used to be the uncapped T3 deficit (~99k).
+            if (!(staging[step.boost] > 0) && !(stagingNeed > 0) && stepHave >= 2 * WORKING_BATCH) continue;
             const stepDeficit = Math.max(0, reserve - stepHave);
             add({
                 boost: step.boost,
@@ -235,6 +385,17 @@ function buildJobs(staging) {
             });
         }
         cursor += 1;
+    }
+    // Demand is final here (every job and byBoost row exists). Nested demand
+    // reads during feasibility use this view, so termKeep never sees an empty
+    // ledger and memoizes the core stockpile floor for the tick.
+    demandDraft = {jobs: jobs, byBoost: byBoost};
+    // Feasibility asks reagentSupply, which can re-enter rebuild() through
+    // termKeep. Nested calls get the draft demand or the last complete cache.
+    const memo = Object.create(null);
+    const supplyOf = (res) => reagentSupply(res);
+    for (let i = 0; i < jobs.length; i++) {
+        jobs[i].feasible = plan.jobFeasible(jobs[i], supplyOf, byBoost, memo);
     }
     return {jobs, byBoost};
 }
@@ -257,24 +418,45 @@ function buildRooms() {
     return rooms;
 }
 
+function emptyLedger() {
+    return {
+        jobs: [],
+        byBoost: Object.create(null),
+        assignments: Object.create(null),
+        staging: {},
+        labRooms: 0,
+    };
+}
+
 function rebuild() {
     const now = (typeof Game !== 'undefined' && Game.time) || 0;
     if (cache && cacheTick === now) return cache;
-    // One storage/terminal/factory/lab walk for the whole ledger.
-    warehouseEmpireBag();
-    const staging = stagingDeficits();
-    const built = buildJobs(staging);
-    const rooms = buildRooms();
-    const assignments = plan.assignLabTargets(rooms, built.jobs);
-    cache = {
-        jobs: built.jobs,
-        byBoost: built.byBoost,
-        assignments: assignments,
-        staging: staging,
-        labRooms: rooms.length,
-    };
-    cacheTick = now;
-    return cache;
+    // Re-entered from the supply check while building: hand back the last
+    // complete ledger (or an empty one) instead of starting another build.
+    if (rebuilding) return cache || emptyLedger();
+    rebuilding = true;
+    try {
+        // One storage/terminal/factory/lab walk for the whole ledger.
+        warehouseEmpireBag();
+        const staging = stagingDeficits();
+        const built = buildJobs(staging);
+        const rooms = buildRooms();
+        const assignments = plan.assignLabTargets(rooms, built.jobs);
+        // Publish once, only when every field is final.
+        const finished = {
+            jobs: built.jobs,
+            byBoost: built.byBoost,
+            assignments: assignments,
+            staging: staging,
+            labRooms: rooms.length,
+        };
+        cache = finished;
+        cacheTick = now;
+        return finished;
+    } finally {
+        rebuilding = false;
+        demandDraft = null;
+    }
 }
 
 function assignedBoost(roomName) {
@@ -285,7 +467,10 @@ function assignedBoost(roomName) {
 
 function intermediateRow(resource) {
     if (!resource || isCombatT3Boost(resource)) return null;
-    const row = rebuild().byBoost[resource];
+    // While a build is running, answer from its finished demand view rather
+    // than the empty re-entry ledger.
+    const data = rebuilding && demandDraft ? demandDraft : rebuild();
+    const row = data.byBoost[resource];
     if (!row || row.root) return null;
     return row;
 }
@@ -323,17 +508,29 @@ function combatSellKeep(resource) {
     return keep;
 }
 
+function peekLedger() {
+    return cache;
+}
+
 module.exports = {
     WORKING_BATCH,
+    REAGENT_NEED,
+    NONCOMBAT_T3_TARGET,
     clearReactionCache,
     isCombatResource,
+    isNoncombatT3Boost,
+    roomCanCook,
     countLabRooms,
+    countBoostRooms,
     setpoint,
     localKeep,
+    empireTarget,
+    reagentSupply,
     stagingDeficits,
     assignedBoost,
     intermediateInDemand,
     intermediateReserve,
     combatSellKeep,
     rebuild,
+    peekLedger,
 };

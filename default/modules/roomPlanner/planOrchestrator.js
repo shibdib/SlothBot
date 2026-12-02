@@ -27,7 +27,7 @@ const {
 // Wave D: pure signals from geom facades
 const {needsOwnedRoadWork} = require('planGeomRoads');
 // planRoads / planRamparts loaded lazily in phases to avoid circular requires
-const {getExtensionDeficit, DYNAMIC_ACCESS_REPAIR_INTERVAL} = require('planGeomExtensions');
+const {getExtensionDeficit, DYNAMIC_ACCESS_REPAIR_INTERVAL, wantsPlannedSpecials} = require('planGeomExtensions');
 
 const {
     isPlannerEnabled,
@@ -70,6 +70,7 @@ const PHASE = {
     AUXILIARY: 'auxiliary',
     RAMPARTS: 'ramparts',
     ROADS: 'roads',
+    REBUILD: 'rebuild',
 };
 
 /** @type {object|null} */
@@ -89,6 +90,66 @@ function hasBunkerHub(room) {
     room._hasHub = ok;
     room._hasHubTick = Game.time;
     return ok;
+}
+
+/**
+ * Hub-phase memo fingerprint. Covers the inputs planAnchors reads for a bunker
+ * room: controller level, plan mode + hub anchor + authority, legacy bunkerHub /
+ * dynamicLayout memory, and owned structure/site/spawn counts. Storage and
+ * terminal presence are included because the collar moves with them.
+ * plan.meta.lastSyncTick is left out on purpose: ensurePlan rewrites it on every
+ * sync, so including it would never match.
+ */
+const HUB_MEMO_MEMORY_FIELDS = ['dynamicLayout', 'bunkerHub'];
+// Memo ceiling: even an unchanged room is resynced after this many ticks.
+const HUB_MEMO_MAX_TICKS = 1500;
+
+function hubMemoFingerprint(room) {
+    const mem = room.memory || {};
+    const plan = getPlan(room);
+    const hub = plan && plan.anchors ? plan.anchors.hub : null;
+    const parts = [
+        room.controller ? room.controller.level : 0,
+        plan ? plan.mode : '-',
+        plan && plan.meta ? plan.meta.authority : '-',
+        hub ? hub.x + ',' + hub.y : '-',
+        room.structures ? room.structures.length : 0,
+        room.constructionSites ? room.constructionSites.length : 0,
+        room.spawns ? room.spawns.length : 0,
+        room.storage ? 1 : 0,
+        room.terminal ? 1 : 0,
+    ];
+    for (let i = 0; i < HUB_MEMO_MEMORY_FIELDS.length; i++) {
+        const v = mem[HUB_MEMO_MEMORY_FIELDS[i]];
+        parts.push(v && typeof v === 'object' ? v.x + ',' + v.y : (v ? 1 : 0));
+    }
+    return parts.join('|');
+}
+
+/**
+ * Heap-only memo (global, keyed by room name). A global reset has no entry,
+ * so the first visit after it recomputes once.
+ * Why this is safe: syncAnchorsToPlan (plan resync) and
+ * maybePromoteUnfitStampToDynamic are deterministic over plan, terrain and
+ * room.memory dynamicLayout/bunkerHub for unchanged inputs; promote only logs.
+ * ensureCoreHub is NOT memoized here: its cooldown and branches run live.
+ */
+function hubSyncMemoStore() {
+    if (!global._hubSyncMemo) global._hubSyncMemo = {};
+    return global._hubSyncMemo;
+}
+
+/** True when the last sync for this room used the same fingerprint and is under the ceiling. */
+function hubSyncMemoFresh(room) {
+    const memo = hubSyncMemoStore()[room.name];
+    if (!memo) return false;
+    if (Game.time - memo.tick >= HUB_MEMO_MAX_TICKS) return false;
+    return memo.fp === hubMemoFingerprint(room);
+}
+
+/** Record the fingerprint after a successful sync (post-state, so the next visit matches). */
+function noteHubSync(room) {
+    hubSyncMemoStore()[room.name] = {fp: hubMemoFingerprint(room), tick: Game.time};
 }
 
 function needsOwnSpawn(room) {
@@ -148,6 +209,7 @@ function needsEarlyEconomy(room) {
             resolveControllerContainer,
             hasControllerContainerSite,
             shouldSkipControllerContainer,
+            sourceNeedsHarvestPad,
         } = require('planUtils');
 
         if (level >= 2 && level < 8 && !shouldSkipControllerContainer(room)) {
@@ -159,6 +221,7 @@ function needsEarlyEconomy(room) {
             const sources = room.sources || [];
             for (let i = 0; i < sources.length; i++) {
                 const s = sources[i];
+                if (!sourceNeedsHarvestPad(s, room)) continue;
                 if (!resolveSourceContainer(s, room, false) && !hasSourceContainerSite(s)) {
                     result = true;
                     break;
@@ -474,6 +537,13 @@ function needsCriticalCore(room) {
     return result;
 }
 
+// Spread slots (same values as cpuSpread.js). Inlined because the planner must
+// not depend on a lazy require that tests and boot ordering may not resolve.
+const SPREAD_SLOTS = 4;
+const PLANNER_ROADS_SLOT = 0;
+// Ceiling for the no-spot extension memo. Real changes invalidate it sooner.
+const NOSPOT_MAX_TICKS = 50;
+
 /**
  * Global work that runs every orchestrator tick (not tied to the selected room).
  * Tower layout reset is intentionally NOT here — V1 only runs it after throttle.
@@ -484,9 +554,52 @@ function runGlobalPhases(report) {
         require('planRamparts').ensureAllIncompletePerimeters();
     }, report);
 
-    safeRun(PHASE.GLOBAL_ROADS, () => {
-        require('planRoads').ensureOwnedRoadsProgress();
-    }, report);
+    // Spread: roads run on their planner slot only, so they do not stack on the
+    // same tick as the selected room's extension/hub work. Placement still runs
+    // (at most a few ticks later); nothing is dropped.
+    if (Game.time % SPREAD_SLOTS === PLANNER_ROADS_SLOT) {
+        safeRun(PHASE.GLOBAL_ROADS, () => {
+            require('planRoads').ensureOwnedRoadsProgress();
+        }, report);
+    }
+}
+
+/**
+ * Keep-lists for demolish gates. Heap-authoritative after snapStore loads;
+ * capturing every owned room on the first planner tick after a reset walked
+ * FIND_STRUCTURES / room.roads for the whole empire at once. Take them on
+ * the room this tick actually plans. Rooms that already have a snapshot
+ * are left alone so a rebuild cannot freeze newly built tiles as "original".
+ */
+function captureMissingLiveSnapshots(room) {
+    if (!room || !room.memory) return;
+    const mem = room.memory;
+    try {
+        const roads = require('planRoads');
+        const anchorsMod = require('planAnchors');
+        if (anchorsMod.rememberLiveTowers && !mem.liveTowerSnapshot) {
+            anchorsMod.rememberLiveTowers(room);
+        }
+        if (roads.purgeInheritedRoadSnapshot) roads.purgeInheritedRoadSnapshot(room);
+        if (!mem.liveRoadSnapshot) roads.rememberLiveRoads(room);
+        if (require('snapStore').ready(room.name) && !mem.liveStructSnapshot) {
+            const structs = [];
+            const exts = [];
+            const list = room.structures || [];
+            for (let s = 0; s < list.length; s++) {
+                const obj = list[s];
+                if (!obj || !obj.pos || obj.structureType === 'road') continue;
+                const owner = obj.owner && (obj.owner.username || obj.owner);
+                if (owner && typeof MY_USERNAME !== 'undefined' && owner !== MY_USERNAME) continue;
+                const key = obj.pos.x + ',' + obj.pos.y;
+                structs.push((obj.structureType || obj.type) + '@' + key);
+                if (obj.structureType === 'extension') exts.push(key);
+            }
+            mem.liveStructSnapshot = structs;
+            mem.liveExtSnapshot = exts;
+            room._builtKeep = null;
+        }
+    } catch (e) { /* road module optional during boot */ }
 }
 
 /**
@@ -497,6 +610,7 @@ function runGlobalPhases(report) {
  * @param {object} report
  */
 function runRoomPhases(room, lastRun, ctx, report) {
+    captureMissingLiveSnapshots(room);
     const earlyRush = !!(ctx && ctx.earlyRush);
     const shadow = isPlannerShadow(room);
     report.v2Anchors = true;
@@ -525,8 +639,14 @@ function runRoomPhases(room, lastRun, ctx, report) {
     } else {
         // Plan dual-write; capacity validation on cooldown only.
         safeRun(PHASE.HUB, () => {
-            anchors.syncAnchorsToPlan(room);
-            const promoted = anchors.maybePromoteUnfitStampToDynamic(room);
+            // Memo: an unchanged room fingerprint skips the two recompute calls.
+            // The cooldown and ensureCoreHub below still run every visit.
+            let promoted = false;
+            if (!hubSyncMemoFresh(room)) {
+                anchors.syncAnchorsToPlan(room);
+                promoted = anchors.maybePromoteUnfitStampToDynamic(room);
+                noteHubSync(room);
+            }
             const until = room.memory.hubExtensionValidateTick;
             if (!until || until <= Game.time) {
                 report.hubEnsure = anchors.ensureCoreHub(room);
@@ -675,7 +795,11 @@ function runRoomPhases(room, lastRun, ctx, report) {
             report.coreDetail = coreRes;
             report.corePlaced = placedCount(coreRes);
         }, report);
-        if (room.memory.dynamicLayout && room.controller.level >= 7) {
+        // Factory / power spawn / nuker / observer are not in the core stamps
+        // for dynamic AND fastfill rooms. Gate on the layout mode, not the
+        // legacy dynamicLayout flag (commitCoreHub never sets it for fastfill,
+        // so fastfill rooms never placed their RCL7-8 specials).
+        if (wantsPlannedSpecials(room) && room.controller.level >= 7) {
             safeRun(PHASE.SPECIALS, () => {
                 const specRes = coreLayer.placeSpecials(room);
                 report.specialsDetail = specRes;
@@ -692,10 +816,21 @@ function runRoomPhases(room, lastRun, ctx, report) {
                 || room.memory.dynamicAccessRepairTick + DYNAMIC_ACCESS_REPAIR_INTERVAL <= Game.time));
         if (extDeficit <= 0 && !accessDue) return;
         if (!(forceLayout || shouldRunLayout(lastRun) || accessDue)) return;
+        // Memo: an unchanged no-spot result (same deficit, structure and site
+        // counts) is not recomputed for NOSPOT_MAX_TICKS. Any real change
+        // invalidates it, and an accessDue repair always runs. Heap-only.
+        const noSpot = global._extNoSpot || (global._extNoSpot = {});
+        const extFp = extDeficit + '|' + (room.structures ? room.structures.length : 0)
+            + '|' + (room.constructionSites ? room.constructionSites.length : 0);
+        const noSpotMemo = noSpot[room.name];
+        if (!accessDue && noSpotMemo && noSpotMemo.fp === extFp
+            && Game.time - noSpotMemo.tick < NOSPOT_MAX_TICKS) return;
         safeRun(PHASE.EXTENSIONS, () => {
             const extRes = extLayer.placeExtensions(room);
             report.extensionsDetail = extRes;
             report.extensionsPlaced = placedCount(extRes);
+            if (report.extensionsPlaced > 0 || accessDue) delete noSpot[room.name];
+            else noSpot[room.name] = {fp: extFp, tick: Game.time};
         }, report);
     };
 
@@ -714,6 +849,20 @@ function runRoomPhases(room, lastRun, ctx, report) {
     // Any residual soft holds after both layout layers (e.g. extension reserve when
     // criticalCore path reserved 1 but placed 0) — free for economy/roads/ramparts.
     releaseLayoutSoftReserves(room);
+
+    // Staged rebuild: off-plan retirement runs on its own beat. The layers above
+    // skip a room whose stamp is already satisfied, which is exactly when the old
+    // layout still needs to come down. rebuildGate paces and orders every removal.
+    if (!shadow && room.memory && room.memory.rebuild && room.memory.rebuild.on
+        && (forceLayout || Game.time % 5 === (room.name.charCodeAt(0) % 5))) {
+        safeRun(PHASE.REBUILD, () => {
+            const hub = require('planDoc').getHub(room);
+            report.rebuildSwept = require('planDoc').sweepOffPlanSites(room);
+            const core = hub ? coreLayer.replaceOffPlanFastfillCore(room, hub) : {destroyed: 0};
+            const ext = extLayer.retireOffPlanFastfillExtensions(room);
+            report.rebuildRetired = (core.destroyed || 0) + (ext.destroyed || 0);
+        }, report);
+    }
 
     if (forceLayout || shouldRunLayout(lastRun)) {
         // LAYOUT phase retired — extensions/core are siteBudget phases above.
@@ -781,6 +930,10 @@ function runRoomPhases(room, lastRun, ctx, report) {
         try {
             require('planAnchors').planLabsAfterSeal(room);
         } catch (e) { /* a miss must not fail the rest of the plan */
+        }
+        try {
+            require('planValidate').validateRoomPlan(room);
+        } catch (e) { /* self-check must not fail the rest of the plan */
         }
     }
 
@@ -884,34 +1037,6 @@ function buildRoom() {
 
     const rooms = getVisibleOwnedRooms();
     report.ownedCount = rooms.length;
-    // Roads already in the room when planning starts are the live network.
-    // Later solves may add an access road; they must not delete these.
-    try {
-        const roads = require('planRoads');
-        const anchorsMod = require('planAnchors');
-        for (let i = 0; i < rooms.length; i++) {
-            if (anchorsMod.rememberLiveTowers) anchorsMod.rememberLiveTowers(rooms[i]);
-            roads.rememberLiveRoads(rooms[i]);
-            const room = rooms[i];
-            if (room.memory && require('snapStore').ready(room.name) && !room.memory.liveStructSnapshot) {
-                const structs = [];
-                const exts = [];
-                const list = room.structures || [];
-                for (let s = 0; s < list.length; s++) {
-                    const obj = list[s];
-                    if (!obj || !obj.pos || obj.structureType === 'road') continue;
-                    const owner = obj.owner && (obj.owner.username || obj.owner);
-                    if (owner && typeof MY_USERNAME !== 'undefined' && owner !== MY_USERNAME) continue;
-                    const key = obj.pos.x + ',' + obj.pos.y;
-                    structs.push((obj.structureType || obj.type) + '@' + key);
-                    if (obj.structureType === 'extension') exts.push(key);
-                }
-                room.memory.liveStructSnapshot = structs;
-                room.memory.liveExtSnapshot = exts;
-                room._builtKeep = null;
-            }
-        }
-    } catch (e) { /* road module optional during boot */ }
 
     // Hub bootstrap — bypass every-other-tick throttle (same as V1).
     // Do NOT empire-wide plan-sync first: that dirtied every room.memory.plan every tick.
@@ -1159,4 +1284,7 @@ module.exports = {
     isSoftLayoutWork,
     getRecentRoomTurns,
     noteRecentRoomTurn,
+    HUB_MEMO_MEMORY_FIELDS,
+    HUB_MEMO_MAX_TICKS,
+    hubMemoFingerprint,
 };

@@ -1,28 +1,24 @@
 /*
-
  * Copyright for Bob "Shibdib" Sardinia - See license file for more information,(c) 2023.
-
  *
-
  * Terminal tick orchestration.
-
  */
-
-
 const state = require('termState');
 const {getLedger} = require('termNetwork');
 
 const {getCachedGlobalOrders, getCachedMyOrders} = require('termCache');
+const {deskRunsThisTick, currentBootAge} = require('termMarketGuard');
 const {isMarketHub, runHousekeeping, runActiveMarket, runPassiveMarket} = require('termMarket');
 const {getSpendingAccount} = require('termBudget');
 
 const TerminalControl = require('termClass');
 
-
 Object.assign(TerminalControl.prototype, {
 
     run() {
         if (!this.room.terminal) return;
+        // Evacuating: no market desk, balancing or buys. module.evacuate sends.
+        if (this.room.memory && this.room.memory.evacuate) return;
 
         const pressured = this.isCapacityPressured(this.room);
         // Pressured rooms run every 5 ticks so multi-hundred-k piles can drain;
@@ -44,93 +40,104 @@ Object.assign(TerminalControl.prototype, {
             Memory._banker.spendingAccount = getSpendingAccount();
         }
 
-        // Rebuild notes itself as ldgr on the market hub. Do not wrap it as
-        // tm.ldgr on the calling room — same 117 used to bill twice.
-        getLedger();
-
         const t0 = Game.cpu.getUsed();
         const mark = (tag, start) => {
             if (typeof noteHot === 'function') noteHot('tm.' + tag, roomName, Game.cpu.getUsed() - start);
         };
+        // Wrap each attributed block so early returns still emit their mark.
+        // This is noteHot only; it does not touch the cpuWatch phase chain.
+        const markBlock = (tag, fn) => {
+            const start = Game.cpu.getUsed();
+            try {
+                return fn();
+            } finally {
+                mark(tag, start);
+            }
+        };
         try {
-        const hub = isMarketHub(roomName);
-        const seasonNoMarket = typeof IS_SEASON !== 'undefined' && IS_SEASON;
-        const globalOrders = seasonNoMarket ? [] : this.getGlobalOrders();
-        const myOrders = seasonNoMarket ? {} : getCachedMyOrders();
+        // Rebuild notes itself as tm.ldgr on the calling room. buildLedger's
+        // bare ldgr note is suppressed for this call so the same spend is not
+        // addBag'd twice on the hub.
+        markBlock('ldgr', () => getLedger(false, {attributed: true}));
 
-        if (hub && !seasonNoMarket) {
-            const tHk = Game.cpu.getUsed();
-            this.pruneNonHubOrders(myOrders);
-            runHousekeeping(this, globalOrders, myOrders);
-            mark('hk', tHk);
+        const {hub, seasonNoMarket, globalOrders, myOrders} = markBlock('orders', () => {
+            const hub = isMarketHub(roomName);
+            const seasonNoMarket = typeof IS_SEASON !== 'undefined' && IS_SEASON;
+            const globalOrders = seasonNoMarket ? [] : this.getGlobalOrders();
+            const myOrders = seasonNoMarket ? {} : getCachedMyOrders();
+            return {hub, seasonNoMarket, globalOrders, myOrders};
+        });
+        // A tick that paid for a fresh getAllOrders, or sits inside the boot
+        // floor after a global reset, yields the market desk. Emergency and
+        // planned transfers below still run on every such tick.
+        const bookPaid = !seasonNoMarket && state.globalOrdersCache.tick === Game.time;
+        const desk = deskRunsThisTick(bookPaid, seasonNoMarket, currentBootAge());
+
+        // Spread: housekeeping (order pruning, pricing) runs on alternating
+        // terminal cycles, matching runHousekeeping's own 50-tick cadence, so it
+        // does not stack on every market tick. Market desk logic is unchanged.
+        // Every other terminal cycle (odd cycle index), inlined so termRun has no
+        // extra module dependency.
+        const hkCycle = (Math.floor(Game.time / cooldown) + phase) % 2 === 1;
+        if (hub && desk && hkCycle) {
+            markBlock('hk', () => {
+                this.pruneNonHubOrders(myOrders);
+                runHousekeeping(this, globalOrders, myOrders);
+            });
         }
 
         const terminal = this.room.terminal;
 
         // Overfull rooms: list sell orders (no cooldown), then evacuate, then fire-sale.
         if (pressured) {
-            const tPress = Game.cpu.getUsed();
-            if (!seasonNoMarket) this.placePressureSellOrders(terminal, myOrders);
-            if (this.relieveStoragePressure(terminal)) {
-                mark('xfer', tPress);
+            if (desk) {
+                markBlock('mkt', () => this.placePressureSellOrders(terminal, myOrders));
+            }
+            if (markBlock('xfer', () => this.relieveStoragePressure(terminal))) {
                 return;
             }
-            if (!seasonNoMarket && runActiveMarket(this, globalOrders)) {
-                mark('mkt', tPress);
+            if (desk && markBlock('mkt', () => runActiveMarket(this, globalOrders))) {
                 return;
             }
-            mark('mkt', tPress);
         }
 
-        const NETWORK_PRIORITY = ['siege', 'urgent', 'pressure', 'battery', 'energy', 'ally'];
-        const planned = state.ledger?.plannedTransfers || [];
-        const hasPriorityOutbound = planned.some(t =>
-            t.from === roomName && NETWORK_PRIORITY.concat('resource').includes(t.kind)
-        );
-            const tXfer = Game.cpu.getUsed();
-            if (this.emergencyEnergy(terminal)) {
-                mark('xfer', tXfer);
-                return;
-            }
-            if (!hub && !hasPriorityOutbound && this.executePlannedTransfers(terminal, {kinds: ['hub']})) {
-                mark('xfer', tXfer);
-                return;
-            }
-            if (this.executePlannedTransfers(terminal, {kinds: NETWORK_PRIORITY})) {
-                mark('xfer', tXfer);
-                return;
-            }
-            mark('xfer', tXfer);
-
-        // Hub surplus sells before keep-fills so the tick is not spent restocking satellites.
-        if (!seasonNoMarket && hub && this.hasSellableSurplus(terminal)) {
-            const tMkt = Game.cpu.getUsed();
-            if (runActiveMarket(this, globalOrders, {skipBuys: true})) {
-                mark('mkt', tMkt);
-                return;
-            }
-            runPassiveMarket(this, globalOrders, myOrders);
-            mark('mkt', tMkt);
+        const {NETWORK_PRIORITY, hasPriorityOutbound} = markBlock('xfer', () => {
+            const NETWORK_PRIORITY = ['siege', 'urgent', 'pressure', 'battery', 'energy', 'ally'];
+            const planned = state.ledger?.plannedTransfers || [];
+            const hasPriorityOutbound = planned.some(t =>
+                t.from === roomName && !t.sentAt && NETWORK_PRIORITY.concat('resource').includes(t.kind)
+            );
+            return {NETWORK_PRIORITY, hasPriorityOutbound};
+        });
+        if (markBlock('xfer', () => this.emergencyEnergy(terminal))) {
+            return;
+        }
+        if (!hub && !hasPriorityOutbound && markBlock('xfer', () => this.executePlannedTransfers(terminal, {kinds: ['hub']}))) {
+            return;
+        }
+        if (markBlock('xfer', () => this.executePlannedTransfers(terminal, {kinds: NETWORK_PRIORITY}))) {
             return;
         }
 
-            const tXfer2 = Game.cpu.getUsed();
-            if (this.executePlannedTransfers(terminal)) {
-                mark('xfer', tXfer2);
+        // Hub surplus sells before keep-fills so the tick is not spent restocking satellites.
+        const sellableSurplus = desk && hub && markBlock('mkt', () => this.hasSellableSurplus(terminal));
+        if (sellableSurplus) {
+            if (markBlock('mkt', () => runActiveMarket(this, globalOrders, {skipBuys: true}))) {
                 return;
             }
+            markBlock('mkt', () => runPassiveMarket(this, globalOrders, myOrders));
+            return;
+        }
 
-        if (seasonNoMarket) return;
-            const tMkt = Game.cpu.getUsed();
-            if (runActiveMarket(this, globalOrders)) {
-                mark('mkt', tMkt);
-                return;
-            }
-            if (runPassiveMarket(this, globalOrders, myOrders)) {
-                mark('mkt', tMkt);
-                return;
-            }
-            mark('mkt', tMkt);
+        if (markBlock('xfer', () => this.executePlannedTransfers(terminal))) {
+            return;
+        }
+
+        if (!desk) return;
+        if (markBlock('mkt', () => runActiveMarket(this, globalOrders))) {
+            return;
+        }
+        markBlock('mkt', () => runPassiveMarket(this, globalOrders, myOrders));
         } finally {
             const spent = Game.cpu.getUsed() - t0;
             if (typeof noteHot === 'function') noteHot('tm', roomName, spent);

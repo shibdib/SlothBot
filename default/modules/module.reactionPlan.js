@@ -214,6 +214,41 @@ function canRunJob(room, job) {
     return true;
 }
 
+/**
+ * Empire-level feasibility for one reaction job. A reagent is usable when
+ * `supplyOf(reagent)` covers one batch (`job.need`), or when another job in
+ * `jobsByBoost` produces it and that job is itself feasible. Memoised and
+ * cycle-safe: a loop falls back to on-hand supply instead of recursing.
+ * Room-local stock is still `canRunJob()`; this only answers "can the
+ * empire feed this chain at all?"
+ */
+function jobFeasible(job, supplyOf, jobsByBoost, memo, stack) {
+    if (!job || !job.boost) return false;
+    const id = job.boost;
+    if (memo && memo[id] !== undefined) return memo[id];
+    if (!memo) memo = Object.create(null);
+    if (!stack) stack = Object.create(null);
+    if (stack[id]) return false;
+    stack[id] = 1;
+    const reagents = job.reagents || [];
+    const need = job.need > 0 ? job.need : 1;
+    let ok = true;
+    for (let i = 0; i < reagents.length; i++) {
+        const res = reagents[i];
+        const producer = jobsByBoost && jobsByBoost[res];
+        if (producer && producer.boost && producer.boost !== id && !stack[producer.boost]) {
+            if (jobFeasible(producer, supplyOf, jobsByBoost, memo, stack)) continue;
+        }
+        const have = typeof supplyOf === 'function' ? (supplyOf(res) || 0) : 0;
+        if (have >= need) continue;
+        ok = false;
+        break;
+    }
+    stack[id] = 0;
+    memo[id] = ok;
+    return ok;
+}
+
 function mineralFeeds(room, job) {
     if (!room || !room.mineral || !job || !job.reagents) return false;
     for (let i = 0; i < job.reagents.length; i++) {
@@ -247,6 +282,9 @@ function assignLabTargets(rooms, jobs) {
         const job = jobs[i];
         if (!job || !job.boost || seenJob[job.boost]) continue;
         if (!(job.deficit > 0) && !job.staging) continue;
+        // Skip chains the empire cannot feed. A staging (siege) job always
+        // keeps a cook even when `feasible` is false.
+        if (job.feasible === false && !job.staging) continue;
         seenJob[job.boost] = 1;
         jobList.push(job);
     }
@@ -331,9 +369,11 @@ function assignLabTargets(rooms, jobs) {
         return low;
     }
 
-    // Pass 4: leftover rooms spread across precursors. A T3 does not take a
-    // second room while any precursor is uncooked, and never more than two.
-    // Precursors take turns so one hydroxide step does not absorb every room.
+    // Pass 4: leftover rooms spread across remaining (feasible) precursors.
+    // A T3 does not take a second room while any precursor is uncooked, and
+    // never more than two. Precursors take turns so one hydroxide step does
+    // not absorb every room. A leftover room with no feasible job is left
+    // unassigned; labController falls back to its own reachability list.
     let guard = roomList.length + 1;
     while (guard--) {
         let placed = false;
@@ -1084,6 +1124,7 @@ module.exports = {
     compoundTier,
     chainMineral,
     chainCompounds,
+    jobFeasible,
     assignLabTargets,
     listedSellPrice,
     batchMargin,

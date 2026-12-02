@@ -20,6 +20,18 @@ function clearStaleLinkMemory(room) {
     if (room.memory.hubLink && !Game.getObjectById(room.memory.hubLink)) {
         room.memory.hubLink = undefined;
     }
+    if (room.memory.batteryLink && !Game.getObjectById(room.memory.batteryLink)) {
+        room.memory.batteryLink = undefined;
+    }
+    const squares = room.memory.squareLinks;
+    if (squares && squares.length) {
+        const live = [];
+        for (let i = 0; i < squares.length; i++) {
+            if (Game.getObjectById(squares[i])) live.push(squares[i]);
+        }
+        room.memory.squareLinks = live.length ? live : undefined;
+        if (!room.memory.batteryLink && live.length) room.memory.batteryLink = live[0];
+    }
 }
 
 /**
@@ -30,6 +42,9 @@ function clearStaleLinkMemory(room) {
 function isBadStructure(structure, room) {
     const owner = safeStructureOwner(structure);
     if (!owner) return false;
+    // Loot first: a hostile store that still holds resources is drained by
+    // drones/haulers (hostileLootTargets) and destroyed there once empty.
+    if (owner !== MY_USERNAME && structure.store && structure.store.getUsedCapacity() > 0) return false;
     const level = room.controller && room.controller.level;
     if (level >= 6) {
         return owner !== MY_USERNAME;
@@ -70,7 +85,8 @@ function performCleanup(room, options) {
     const opts = options || {};
     clearStaleLinkMemory(room);
     let scrubbed = 0;
-    if (opts.force || Math.random() > 0.9) {
+    if (opts.force || (!(typeof Memory !== 'undefined' && Memory.constructionCheck)
+        && Math.random() > 0.9)) {
         scrubbed = removeBadStructures(room);
     }
     return {scrubbed, linksCleared: true};

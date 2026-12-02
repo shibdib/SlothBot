@@ -15,6 +15,12 @@ const {getMoveWeight, gatherThreats} = require('pathUtils');
 
 const {getMatrix} = require('pathMatrix');
 
+// Room exits never change. Read them through the lifetime roomExits cache
+// (globals.Helpers) so describeExits runs once per room, not every search.
+function cachedExits(roomName) {
+    return typeof global.roomExits === 'function' ? global.roomExits(roomName) : Game.map.describeExits(roomName);
+}
+
 Creep.prototype.shibKite = function (fleeRange = FLEE_RANGE) {
     if (this.memory && (this.memory.squadMembers || this.memory.grouped)) return false;
 
@@ -36,7 +42,7 @@ Creep.prototype.shibKite = function (fleeRange = FLEE_RANGE) {
     const denyDest = this.memory.operation === 'remoteDenial' ? dest : undefined;
     const allowedRooms = (dest && dest === currentRoom)
         ? [currentRoom]
-        : [currentRoom].concat(Object.values(Game.map.describeExits(currentRoom)));
+        : [currentRoom].concat(Object.values(cachedExits(currentRoom)));
 
     const result = pfSearch(this.pos, fleeGoals, {
         flee: true,

@@ -113,6 +113,21 @@ module.exports.loop = function () {
         profiler.wrap(function () {
             // Purge broken owner refs before any room.find() rebuilds driver FIND caches.
             if (global.purgeCorruptOwnedStructures) global.purgeCorruptOwnedStructures();
+            // The engine sets room.storage/terminal to ANY storage/terminal, so a
+            // claimed room's leftover enemy store looked like our bank. Park them on
+            // _hostileStorage/_hostileTerminal; hostileLootTargets drains them.
+            for (const rn in Game.rooms) {
+                const r = Game.rooms[rn];
+                if (!r.controller || !r.controller.my) continue;
+                if (r.storage && !r.storage.my) {
+                    r._hostileStorage = r.storage;
+                    r.storage = undefined;
+                }
+                if (r.terminal && !r.terminal.my) {
+                    r._hostileTerminal = r.terminal;
+                    r.terminal = undefined;
+                }
+            }
 
             // CPU Bucket Cooldown Check
             if (!Memory.cpuTracking) Memory.cpuTracking = {};
@@ -255,10 +270,12 @@ module.exports.loop = function () {
             }
 
             scheduler.beginTick();
+            // Bills startTick through MY_ROOMS, intel/pathing retrieve, plan/snap stores,
+            // auto-respawn, pixel checks, and beginTick to 'setup' (not to 'tools').
+            cpuWatch.mark('setup');
 
             // Miscellaneous Tools
             try {
-                cpuWatch.mark('tools');
                 // roomLimit / worldTasks are still unused. Military (15% of the
                 // limit) is written and read by militaryBudget. Bucket gating
                 // for optional work stays in module.scheduler.
@@ -274,6 +291,9 @@ module.exports.loop = function () {
                     require('dojoDebug').dbg('errors', {module: 'main.tools', message: e && (e.message || String(e)), stack: e && e.stack});
                 } catch (ignore) { /* debug must not change the tick */ }
             }
+
+            // Tools phase is billed here, after the tools try/catch (also on throw).
+            cpuWatch.mark('tools');
 
             // World
             try {

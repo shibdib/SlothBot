@@ -1,0 +1,377 @@
+/*
+ * Remote hauler per-tick energy pile index.
+ * No Screeps VM. Run: node test/remote-hauler-pile-index-harness.js
+ */
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+const ROOT = path.resolve(__dirname, '..');
+const FILE = path.join(ROOT, 'default', 'roles', 'role.remoteHauler.js');
+
+let failed = 0;
+let checks = 0;
+function assert(cond, msg) {
+    checks++;
+    if (!cond) {
+        failed++;
+        console.error('FAIL ' + msg);
+    }
+}
+
+const COLONY = 'W1N1';
+const REMOTE = 'W3N1';
+
+global.RESOURCE_ENERGY = 'energy';
+global.CARRY = 'carry';
+global.CARRY_CAPACITY = 50;
+global.LOOK_RESOURCES = 'resources';
+global.FIND_DROPPED_RESOURCES = 106;
+global.STRUCTURE_TERMINAL = 'terminal';
+global.STRUCTURE_STORAGE = 'storage';
+global.STRUCTURE_TOWER = 'tower';
+global.STRUCTURE_RAMPART = 'rampart';
+global.TERRAIN_MASK_WALL = 1;
+global.OK = 0;
+global.ERR_FULL = -8;
+global.ERR_NOT_IN_RANGE = -9;
+global.WORK = 'work';
+
+class RoomPosition {
+    constructor(x, y, roomName) {
+        this.x = x;
+        this.y = y;
+        this.roomName = roomName;
+    }
+}
+global.RoomPosition = RoomPosition;
+
+const objects = Object.create(null);
+global.Game = {
+    time: 1000,
+    cpu: {getUsed() { return 0; }},
+    rooms: {},
+    map: {getRoomLinearDistance() { return 1; }},
+    getObjectById(id) { return id && objects[id] ? objects[id] : null; },
+};
+
+const stubs = {
+    'tools.profiler': {registerClass() {}},
+    spawnCounts: {
+        getRemoteHarvesterForSource() { return null; },
+        getColonyRemoteCreepScan() { return null; },
+    },
+    remoteMining: {getMiningRouteRooms() { return []; }},
+    bodyHelpers: {
+        getHaulersBySource() { return {}; },
+        remoteSourcePadBuilt() { return false; },
+        haulerExpiringSoon() { return false; },
+    },
+    pathRoute: {travelRouteHops() { return false; }},
+    pathPathCache: {tryFixedHaul() { return false; }},
+    // PATH_FIELDS_RH gate (#206). Production default: flag off.
+    pathState: {pathFlagOn() { return false; }},
+    spawnFlow: {
+        towerFillFloor() { return 0; },
+        closestTowerUnder() { return null; },
+        colonyControllerPadDump() { return null; },
+        resolveColonyWarehouse() { return null; },
+        shouldPreferControllerPad() { return false; },
+    },
+    pathTraffic: {findYieldDirection() { return null; }, markMoveBlocked() {}},
+    pathFormation: {stepInlandOffExit() { return false; }},
+    lootValue: {},
+    remoteCpu: {measureHaulerDelivery() {}},
+};
+
+// Test-only hook appended in memory; the source file itself is not changed.
+const EXPORT_HOOK = '\n;module.exports.__t = {energyPilesFor, energyPileAt, nearestEnergyPile, '
+    + 'energyWaitingAtAssignment, nearAssignment, ttlTooLowToWait, shouldDeliver};\n';
+const source = fs.readFileSync(FILE, 'utf8');
+const wrapper = vm.runInThisContext(
+    '(function (exports, require, module, __filename, __dirname) {\n' + source + EXPORT_HOOK + '\n})',
+    {filename: FILE}
+);
+const loaded = {exports: {}};
+wrapper(loaded.exports, function (name) {
+    if (!(name in stubs)) throw new Error('unstubbed module ' + name);
+    return stubs[name];
+}, loaded, FILE, path.dirname(FILE));
+const RoleRemoteHauler = loaded.exports;
+const T = RoleRemoteHauler.__t;
+
+// Reference: the old lookForAt-based energyPileAt, copied verbatim.
+function refEnergyPileAt(pos, room, range, minAmount) {
+    if (!pos || !room) return null;
+    const need = minAmount || 1;
+    const roomName = pos.roomName || room.name;
+    if (roomName !== room.name) return null;
+    const x = pos.x;
+    const y = pos.y;
+    if (x == null || y == null) return null;
+    const lookRange = range || 0;
+    let best = null;
+    let bestR = lookRange + 1;
+    for (let dx = -lookRange; dx <= lookRange; dx++) {
+        for (let dy = -lookRange; dy <= lookRange; dy++) {
+            const d = Math.max(Math.abs(dx), Math.abs(dy));
+            if (d >= bestR) continue;
+            const tx = x + dx;
+            const ty = y + dy;
+            if (tx < 0 || tx > 49 || ty < 0 || ty > 49) continue;
+            const stuff = room.lookForAt(LOOK_RESOURCES, tx, ty);
+            if (!stuff || !stuff.length) continue;
+            for (let i = 0; i < stuff.length; i++) {
+                const r = stuff[i];
+                if (r.resourceType !== RESOURCE_ENERGY || !(r.amount >= need)) continue;
+                best = r;
+                bestR = d;
+                break;
+            }
+        }
+    }
+    return best;
+}
+
+let seed = 20261125;
+function rand() {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 4294967296;
+}
+function pick(arr) {
+    return arr[Math.floor(rand() * arr.length)];
+}
+
+const COORDS = [0, 1, 2, 3, 5, 24, 25, 46, 47, 48, 49];
+
+function pile(id, type, amount, x, y, roomName) {
+    return {id, resourceType: type, amount, pos: {x, y, roomName}};
+}
+
+function makeRoom(name, piles) {
+    const room = {
+        name,
+        findCalls: 0,
+        lookCalls: 0,
+        find(kind) {
+            if (kind === FIND_DROPPED_RESOURCES) {
+                room.findCalls++;
+                return piles.slice();
+            }
+            return [];
+        },
+        lookForAt(type, x, y) {
+            room.lookCalls++;
+            if (type !== LOOK_RESOURCES) return [];
+            return piles.filter(p => p.pos.x === x && p.pos.y === y);
+        },
+    };
+    return room;
+}
+
+function randomPiles(name) {
+    const count = Math.floor(rand() * 12);
+    const piles = [];
+    for (let i = 0; i < count; i++) {
+        const x = rand() < 0.7 ? pick(COORDS) : Math.floor(rand() * 50);
+        const y = rand() < 0.7 ? pick(COORDS) : Math.floor(rand() * 50);
+        const type = rand() < 0.8 ? RESOURCE_ENERGY : 'H';
+        piles.push(pile('p' + i, type, pick([1, 20, 49, 50, 100, 500]), x, y, name));
+    }
+    return piles;
+}
+
+function queryPos(name) {
+    const roll = rand();
+    if (roll < 0.03) return null;
+    const roomName = roll < 0.08 ? 'OTHER' : name;
+    const x = rand() < 0.7 ? pick(COORDS) : Math.floor(rand() * 50);
+    const y = rand() < 0.7 ? pick(COORDS) : Math.floor(rand() * 50);
+    return {x, y, roomName};
+}
+
+// 1. Seeded grid: new energyPileAt must return the same object as the lookForAt reference.
+let gridCases = 0;
+for (let t = 0; t < 400; t++) {
+    Game.time = 2000 + t;
+    const name = 'R' + t;
+    const room = makeRoom(name, randomPiles(name));
+    for (let q = 0; q < 6; q++) {
+        const range = Math.floor(rand() * 4);
+        const minAmount = pick([undefined, 1, 50]);
+        const pos = queryPos(name);
+        const want = refEnergyPileAt(pos, room, range, minAmount);
+        const before = room.lookCalls;
+        const got = T.energyPileAt(pos, room, range, minAmount);
+        const label = name + ' q' + q + ' range ' + range + ' min ' + minAmount;
+        assert(got === want, 'energyPileAt matches the lookForAt reference (' + label + ')');
+        assert(room.lookCalls === before, 'energyPileAt never calls lookForAt (' + label + ')');
+        if (got) {
+            assert(got.resourceType === RESOURCE_ENERGY, 'a non-energy pile is never returned (' + label + ')');
+            assert(got.amount >= (minAmount || 1), 'an under-need pile is never returned (' + label + ')');
+        }
+        const np = queryPos(name);
+        assert(T.nearestEnergyPile(np, room, range) === refEnergyPileAt(np, room, range),
+            'nearestEnergyPile wraps energyPileAt (' + label + ')');
+        gridCases++;
+    }
+}
+
+// 2. Per-tick index: one find per room per tick, refreshed when Game.time advances.
+Game.time = 9000;
+const cacheRoom = makeRoom('CACHE', [
+    pile('a', RESOURCE_ENERGY, 80, 5, 5, 'CACHE'),
+    pile('b', RESOURCE_ENERGY, 80, 9, 9, 'CACHE'),
+]);
+for (let i = 0; i < 10; i++) {
+    T.energyPileAt({x: 6, y: 6, roomName: 'CACHE'}, cacheRoom, 3);
+}
+assert(cacheRoom.findCalls === 1, 'room.find(FIND_DROPPED_RESOURCES) runs once per room per tick');
+Game.time = 9001;
+T.energyPileAt({x: 6, y: 6, roomName: 'CACHE'}, cacheRoom, 3);
+assert(cacheRoom.findCalls === 2, 'the pile index refreshes when Game.time advances');
+assert(cacheRoom.lookCalls === 0, 'energyPileAt never calls lookForAt across the cache checks');
+
+// 3. Mixed resource types and under-need piles.
+Game.time = 9100;
+const mixed = makeRoom('MIX', [
+    pile('h', 'H', 5000, 10, 10, 'MIX'),
+    pile('small', RESOURCE_ENERGY, 20, 10, 11, 'MIX'),
+    pile('ok', RESOURCE_ENERGY, 60, 12, 10, 'MIX'),
+]);
+const at = (x, y) => ({x, y, roomName: 'MIX'});
+const small = mixed.find(FIND_DROPPED_RESOURCES).find(p => p.id === 'small');
+const ok = mixed.find(FIND_DROPPED_RESOURCES).find(p => p.id === 'ok');
+assert(T.energyPileAt(at(10, 10), mixed, 1) === small, 'a non-energy pile on the centre is skipped');
+assert(T.energyPileAt(at(10, 10), mixed, 2, 50) === ok, 'an under-need pile is skipped for minAmount 50');
+assert(T.energyPileAt(at(10, 10), mixed, 0, 50) === null, 'a pile outside range is not returned');
+assert(T.energyPileAt(at(10, 10), mixed, 2) === small, 'the nearest qualifying energy pile wins');
+
+// 4. shouldDeliver must match the old decision and evaluate energyWaitingAtAssignment at most once.
+let reads = 0;
+function harvesterWith(energy, roomName, x, y) {
+    return {
+        id: 'h1',
+        memory: {},
+        pos: {x, y, roomName},
+        get store() {
+            reads++;
+            const s = {};
+            s[RESOURCE_ENERGY] = energy;
+            return s;
+        },
+    };
+}
+
+function buildShouldCase(c) {
+    Game.time += 1;
+    const roomName = c.inRemote ? REMOTE : COLONY;
+    const piles = c.pile ? [pile('pile', RESOURCE_ENERGY, c.pile, 20, 20, roomName)] : [];
+    const room = makeRoom(roomName, piles);
+    const other = {remoteRoom: REMOTE};
+    if (c.pickup) {
+        other.pickupX = 20;
+        other.pickupY = 20;
+    }
+    if (c.harvester) {
+        other.harvester = 'h1';
+        objects.h1 = harvesterWith(c.harvesterEnergy, roomName, 20, 21);
+    } else {
+        delete objects.h1;
+    }
+    const pos = c.near ? {x: 22, y: 20} : {x: 5, y: 5};
+    const creep = {
+        id: 'c1',
+        name: 'c1',
+        room,
+        pos: {
+            x: pos.x,
+            y: pos.y,
+            getRangeTo(t) {
+                const p = t.pos || t;
+                return Math.max(Math.abs(this.x - p.x), Math.abs(this.y - p.y));
+            },
+        },
+        isFull: c.isFull,
+        ticksToLive: c.ttl,
+        memory: {other, colony: COLONY},
+        store: {
+            getUsedCapacity() { return c.used; },
+            getCapacity() { return c.cap; },
+        },
+    };
+    creep.store[RESOURCE_ENERGY] = c.energy;
+    return creep;
+}
+
+// Old shouldDeliver, copied with its two direct energyWaitingAtAssignment calls.
+function refShouldDeliver(creep) {
+    const used = creep.store.getUsedCapacity();
+    if (!used) return false;
+    if (used > (creep.store[RESOURCE_ENERGY] || 0)) return true;
+    if (creep.isFull) return true;
+    const cap = (creep.store.getCapacity && creep.store.getCapacity()) || 0;
+    if (cap > 0 && used >= cap * 0.9) return true;
+    const remoteRoom = creep.memory.other && creep.memory.other.remoteRoom;
+    if (!remoteRoom || creep.room.name !== remoteRoom) return true;
+    if (T.ttlTooLowToWait(creep)) return true;
+    if (!T.nearAssignment(creep) && T.energyWaitingAtAssignment(creep)) return false;
+    return used >= CARRY_CAPACITY && !T.energyWaitingAtAssignment(creep);
+}
+
+function forEachCombo(axes, fn) {
+    const keys = Object.keys(axes);
+    const state = {};
+    (function walk(i) {
+        if (i === keys.length) {
+            fn(Object.assign({}, state));
+            return;
+        }
+        for (const v of axes[keys[i]]) {
+            state[keys[i]] = v;
+            walk(i + 1);
+        }
+    })(0);
+}
+
+let shouldCases = 0;
+let trues = 0;
+let falses = 0;
+forEachCombo({
+    used: [0, 20, 50, 100],
+    energyAll: [false, true],
+    isFull: [false, true],
+    cap: [50, 100],
+    inRemote: [false, true],
+    ttl: [undefined, 5],
+    near: [false, true],
+    pickup: [false, true],
+    harvester: [false, true],
+    harvesterEnergy: [0, 60],
+    pile: [0, 60],
+}, (axes) => {
+    const c = Object.assign({}, axes, {energy: axes.energyAll ? axes.used : 0});
+    const creep = buildShouldCase(c);
+    reads = 0;
+    const got = T.shouldDeliver(creep);
+    const evaluations = reads;
+    reads = 0;
+    const want = refShouldDeliver(creep);
+    reads = 0;
+    const label = JSON.stringify(c);
+    assert(got === want, 'shouldDeliver matches the old decision (' + label + ')');
+    assert(evaluations <= 1, 'energyWaitingAtAssignment runs at most once per call (' + label + ')');
+    if (got) trues++;
+    else falses++;
+    shouldCases++;
+});
+assert(trues > 0 && falses > 0, 'the shouldDeliver grid covers both outcomes');
+
+if (failed) {
+    console.error(failed + ' failed of ' + checks + ' checks');
+    process.exit(1);
+}
+console.log('remote-hauler-pile-index-harness ok (' + checks + ' checks, ' + gridCases
+    + ' pile queries, ' + shouldCases + ' delivery states)');

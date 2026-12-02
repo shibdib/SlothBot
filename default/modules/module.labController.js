@@ -39,7 +39,9 @@ const STOCK_RESUME_RATIO = 0.9;
 const DRY_RECHECK = 100;
 // A wait this old has shown the inputs are not coming, whatever the empire
 // total says (9 rooms waited ~143k ticks on 1,771 UL that never shipped).
-const DRY_MAX_AGE = 3000;
+// 3000 let dry L-chains sit for a full creep life; 500 drops them on the
+// next recheck once exportable supply is still missing.
+const DRY_MAX_AGE = 500;
 // A dropped recipe is not picked again in that room for this long.
 const DEAD_TTL = 10000;
 const DRY_STUCK_AGE = 1000;
@@ -94,6 +96,21 @@ function labHasLiveBoostClaim(lab) {
     return require('module.boostClaim').isLocked(lab && lab.memory, lab && lab.room && lab.room.name);
 }
 
+let labRoleApi = null;
+let labRoleMissing = false;
+function roomLabRole(room) {
+    if (labRoleMissing) return 'cook';
+    if (!labRoleApi) {
+        try {
+            labRoleApi = require('module.labRole');
+        } catch (e) {
+            labRoleMissing = true;
+            return 'cook';
+        }
+    }
+    return labRoleApi.labRoleOf(room);
+}
+
 function clearStaleBoostClaim(mem) {
     require('module.boostClaim').clearClaim(mem);
 }
@@ -138,11 +155,16 @@ class LabManager {
             lastClean[room.name] = Game.time;
         }
 
+        if (roomLabRole(room) === 'boost') {
+            if (room.memory.producingBoost) this.stopBoostCook(room, labs);
+            return;
+        }
+
         this.hub = this.getLabHub(room);
         this.anchor = this.hub;
 
-        if (room.memory.dangerousAttack) {
-            this.pauseProduction(room, 'Room under attack.');
+        if (room.memory.dangerousAttack || room.memory.evacuate) {
+            this.pauseProduction(room, room.memory.evacuate ? 'Room evacuating.' : 'Room under attack.');
             return;
         }
         this.resumeProduction(room);
@@ -202,9 +224,22 @@ class LabManager {
         if (!secondaryLabs.length) return;
 
         const boost = this.findBoostToProduce(room);
-        if (!boost) return;
+        if (boost) this.setupProduction(this.hub, boost, room);
 
-        this.setupProduction(this.hub, boost, room);
+        // E43S23: hub already held L+H (itemNeeded L/H) for assigned LH, but
+        // tryPriority returned a dry heal target (staging short of XLHO2)
+        // and setupProduction no-op'd on empireStockWouldSkip(XLHO2). The
+        // picker never fell through to LH, producingBoost stayed unset, and
+        // the loaded hub sat idle. If the hub can react the assignment now
+        // and empire stock would not skip it, start that cook.
+        if (!room.memory.producingBoost) {
+            const assigned = this.assignedTarget(room);
+            if (assigned && BOOST_COMPONENTS[assigned]
+                && !this.empireStockWouldSkip(room, assigned)
+                && this.hubReadyForRecipe(room, assigned)) {
+                this.setupProduction(this.hub, assigned, room);
+            }
+        }
     }
 
     manageActiveLabs(room, labs) {
@@ -437,6 +472,22 @@ class LabManager {
         }
     }
 
+    // Boost-only rooms never cook. Drop reagent marks so claims can take the
+    // labs; do not look up a hub pair (those rooms have no input/output roles).
+    stopBoostCook(room, labs) {
+        this.stopProduction(room, 'boost-only room');
+        const structMem = room.memory && room.memory._structureMemory;
+        const list = labs || room.labs || [];
+        for (let i = 0; i < list.length; i++) {
+            const lab = list[i];
+            if (!lab) continue;
+            if (lab.memory && lab.memory.itemNeeded) lab.memory.itemNeeded = undefined;
+            if (structMem && structMem[lab.id] && structMem[lab.id].itemNeeded) {
+                structMem[lab.id].itemNeeded = undefined;
+            }
+        }
+    }
+
     getInputStartThreshold(room, resource) {
         if (BASE_MINERALS.includes(resource)) return REACTION_AMOUNT * 0.1;
         return Math.max(REACTION_AMOUNT * 0.05, 50 * room.level);
@@ -468,6 +519,17 @@ class LabManager {
 
     getAvailableInput(room, resource) {
         let amount = warehouseAmount(room, resource);
+        // warehouseBag skips labs until _structuresByType is filled this tick.
+        // Hub reagents already loaded for the cook must still count, or
+        // checkForInputs sees only storage and a loaded hub looks empty.
+        const labsFilled = !!(room._structuresByType && room._structuresByType._allFilled
+            && room._structuresByType_ts === Game.time);
+        if (!labsFilled && this.hub) {
+            for (let i = 0; i < this.hub.length; i++) {
+                const lab = this.hub[i];
+                amount += (lab && lab.store && lab.store[resource]) || 0;
+            }
+        }
         const factory = room.factory;
         if (factory && factory.store) {
             const producing = factory.memory && factory.memory.producing;
@@ -493,6 +555,22 @@ class LabManager {
             const mem = lab && structMem && structMem[lab.id];
             return mem && (lab.store[mem.itemNeeded] || 0) >= LAB_REACTION_MINERAL;
         });
+    }
+
+    // Assigned recipe is already sitting in the hub pair (itemNeeded matches
+    // and each lab holds a reaction's worth, or the stores themselves hold
+    // both reagents). Used so manageBoostProduction cannot idle a loaded hub.
+    hubReadyForRecipe(room, boost) {
+        const components = BOOST_COMPONENTS[boost];
+        if (!components || components.length < 2 || !this.hub || this.hub.length < 2) return false;
+        if (this.hubCanReactNow(room) && this.pairHoldsRecipe(this.hub, components)) return true;
+        const a = this.hub[0] && this.hub[0].store;
+        const b = this.hub[1] && this.hub[1].store;
+        if (!a || !b) return false;
+        const min = typeof LAB_REACTION_MINERAL === 'number' ? LAB_REACTION_MINERAL : 5;
+        const direct = (a[components[0]] || 0) >= min && (b[components[1]] || 0) >= min;
+        const swapped = (a[components[1]] || 0) >= min && (b[components[0]] || 0) >= min;
+        return direct || swapped;
     }
 
     inReactionRange(lab) {
@@ -652,12 +730,27 @@ class LabManager {
         return cookingSet[resource] || 0;
     }
 
-    // One input can reach this room: it is here, another room holds enough to
-    // ship, or another room is cooking it.
+    // One input can reach this room: it is here, another room can export
+    // enough to ship, or another room is cooking it (non-dry). Locked keep
+    // in a far warehouse does not count as reachable.
     inputReachable(room, resource) {
         const local = this.getAvailableInput(room, resource);
         if (local >= this.getInputStopThreshold(room, resource)) return true;
-        const elsewhere = this.empireAmount(resource) - local;
+        let total = 0;
+        let own = 0;
+        try {
+            const gov = require('module.reactionGovernor');
+            if (typeof gov.reagentSupply === 'function') total = gov.reagentSupply(resource) || 0;
+            else total = this.empireAmount(resource) || 0;
+        } catch (e) {
+            total = this.empireAmount(resource) || 0;
+        }
+        try {
+            own = require('termTransfers').getTerminalExportable(room, resource) || 0;
+        } catch (e) {
+            own = 0;
+        }
+        const elsewhere = Math.max(0, total - own);
         if (elsewhere >= this.getInputStartThreshold(room, resource)) return true;
         return this.roomsCooking(resource) > 0;
     }
@@ -865,8 +958,12 @@ class LabManager {
             const made = this.findProducible(room, heal, true, true);
             if (made) return made;
             // Staging (or the empire) is still short. Do not fall through
-            // to upgrade just because LHO2 and X are not in this room yet.
-            return heal;
+            // to upgrade just because LHO2 and X are not in this room yet —
+            // but only when those inputs can actually arrive. Returning a dry
+            // XLHO2 here made E43S23 idle: setupProduction then skipped the
+            // empire-filled heal T3 and never started the assigned LH cook
+            // already loaded in the hub.
+            if (this.inputsReachable(room, heal)) return heal;
         }
         if (!combatOpen) {
             const nuke = this.nukerGhodiumPick(room);
@@ -935,6 +1032,33 @@ class LabManager {
     }
 
     getProductionCutoff(boost) {
+        const room = this.room;
+        const over = goOverCap[room.name] ? 1 : 0;
+        if (room._labCutTick !== Game.time) {
+            room._labCutTick = Game.time;
+            room._labCut = Object.create(null);
+        }
+        const key = (boost || '') + '|' + over;
+        if (Object.prototype.hasOwnProperty.call(room._labCut, key)) return room._labCut[key];
+        const capNoncombatT3 = (resource, amount) => {
+            if (!(amount > 0) || !resource) return amount;
+            if (typeof BOOST_COMPONENTS === 'undefined' || !BOOST_COMPONENTS[resource]) return amount;
+            try {
+                const keep = require('termKeep');
+                if (keep.isCombatT3Boost && keep.isCombatT3Boost(resource)) return amount;
+            } catch (e) { /* missing keep: still cap a listed T3 */ }
+            let t3 = false;
+            if (typeof TIER_3_BOOSTS !== 'undefined' && TIER_3_BOOSTS) {
+                t3 = TIER_3_BOOSTS.indexOf(resource) !== -1;
+            }
+            if (!t3) return amount;
+            let cap = 5000;
+            try {
+                const gov = require('module.reactionGovernor');
+                if (gov.NONCOMBAT_T3_TARGET > 0) cap = gov.NONCOMBAT_T3_TARGET;
+            } catch (e) { /* default 5000 */ }
+            return Math.min(amount, cap);
+        };
         let base = 0;
         try {
             const gov = require('module.reactionGovernor');
@@ -942,13 +1066,15 @@ class LabManager {
                 const set = gov.setpoint(boost);
                 if (set > 0) base = set;
             } else if (gov.intermediateInDemand(boost)) {
-                const listed = BOOST_AMOUNT(this.room, boost);
+                const listed = BOOST_AMOUNT(room, boost);
                 base = Math.min(listed > 0 ? listed : WORKING_STOCK, WORKING_STOCK);
             }
         } catch (e) { /* stockpile cutoff below */
         }
-        if (!(base > 0)) base = BOOST_AMOUNT(this.room, boost);
-        return goOverCap[this.room.name] ? base * GO_OVER_CAP_MULT : base;
+        if (!(base > 0)) base = capNoncombatT3(boost, BOOST_AMOUNT(room, boost));
+        const cutoff = over ? base * GO_OVER_CAP_MULT : base;
+        room._labCut[key] = cutoff;
+        return cutoff;
     }
 
     // Ticks until an in-range output lab can accept runReaction. Busy boost
@@ -1121,16 +1247,23 @@ class LabManager {
     }
 
     cleanLabs(labs) {
+        // Per-lab pass: refresh live owners, drop departed or missing ones, and
+        // clear timed-out civilian claims. Leaked creep-side claims then close
+        // through the lifecycle owner on its own cadence.
         const claims = require('module.boostClaim');
-        labs.forEach(lab => {
-            const structMem = lab.room.memory._structureMemory;
-            const mem = structMem && structMem[lab.id];
-            if (!mem || !mem.neededBoost) return;
-            // Dead ids, departed creeps, and a boostUntil that has passed.
-            // An egg (Memory.creeps, no Game.creeps yet) keeps the lab.
-            const state = claims.sweep(mem, lab.room && lab.room.name, {dropMissing: true, refresh: true, now: Game.time});
-            if (state === 'clear') lab.memory = undefined;
-        });
+        const room = this.room;
+        const now = Game.time;
+        const bag = room && room.memory && room.memory._structureMemory;
+        const list = labs || [];
+        for (let i = 0; i < list.length; i++) {
+            const lab = list[i];
+            if (!lab) continue;
+            const mem = (lab.memory && lab.memory.neededBoost) ? lab.memory : (bag && bag[lab.id]);
+            if (!mem || !mem.neededBoost) continue;
+            const roomName = (lab.room && lab.room.name) || (room && room.name);
+            claims.sweep(mem, roomName, {dropMissing: true, refresh: true, now: now});
+        }
+        require('module.boostLifecycle').sweep();
     }
 
     reactionTimeOf(boost) {
@@ -1432,7 +1565,10 @@ class LabManager {
 
 // seg30 `labs`: empire lab uptime and dry holds (one walk on the stats tick).
 LabManager.stats = function () {
-    const out = {active: 0, idle: 0, cookingRooms: 0, dryRooms: 0, stuckWaits: 0, oldestWaitTicks: 0, deadDrops: deadDrops};
+    const out = {
+        active: 0, idle: 0, cookingRooms: 0, cookRooms: 0, boostRooms: 0,
+        dryRooms: 0, stuckWaits: 0, oldestWaitTicks: 0, deadDrops: deadDrops,
+    };
     const names = (typeof MY_ROOMS !== 'undefined' && MY_ROOMS) || [];
     for (let i = 0; i < names.length; i++) {
         const room = Game.rooms[names[i]];
@@ -1444,7 +1580,13 @@ LabManager.stats = function () {
         }
         out.active += busy;
         out.idle += room.labs.length - busy;
-        if (busy) out.cookingRooms++;
+        const role = roomLabRole(room);
+        if (role === 'boost') {
+            out.boostRooms++;
+        } else {
+            if (role === 'cook') out.cookRooms++;
+            if (busy) out.cookingRooms++;
+        }
         const mem = room.memory || {};
         const w = mem.labProductionWaiting;
         if (mem.producingBoost && w && w.boost === mem.producingBoost) {

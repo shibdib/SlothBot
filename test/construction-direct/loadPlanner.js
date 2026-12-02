@@ -116,7 +116,10 @@ function loadPlanner(botDir) {
     for (const name of protoOrder) {
         if (loaded.modules[name] == null) continue;
         const exp = botRequire(name);
-        if (typeof exp === 'function') {
+        // Only call boot functions. An ES class (logger exports class Log) throws
+        // "cannot be invoked without 'new'"; the binding below handles it.
+        const isClass = typeof exp === 'function' && /^class[\s{]/.test(Function.prototype.toString.call(exp));
+        if (typeof exp === 'function' && !isClass) {
             try { exp(); } catch (e) {
                 if (global.log && global.log.e) global.log.e('boot ' + name + ': ' + e);
                 else console.log('[direct] boot ' + name + ': ' + ((e && e.stack) || e));

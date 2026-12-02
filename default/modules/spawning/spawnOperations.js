@@ -16,7 +16,7 @@ const {
 } = require('hcReadiness');
 const {usableEnergyState} = require('spawnFlow');
 const {isOptionalSiegeBoost} = require('bodySiegeBoosts');
-const {roomHasStableWorkingSet, roomInSpawnRecovery} = require('bodyHelpers');
+const {roomHasStableWorkingSet, roomInSpawnRecovery, supportOriginOk, eachLiveCreep} = require('bodyHelpers');
 const {scoreOriginMinLevel, empireDistance, empirePriority} = require('hcUtils');
 const {getColonyRole} = require('module.colonyProfile');
 const {warehouseAmount} = require('termKeep');
@@ -124,22 +124,21 @@ function waveBodiesNeedingBoost(creepInfo, resource) {
     }
 
     let live = 0;
-    for (const name in Game.creeps) {
-        const c = Game.creeps[name];
-        if (!c.my || !c.memory) continue;
-        if (creepOpDest(c) !== dest) continue;
-        if (op && c.memory.operation && c.memory.operation !== op) continue;
+    eachLiveCreep((c) => {
+        if (!c.my || !c.memory) return;
+        if (creepOpDest(c) !== dest) return;
+        if (op && c.memory.operation && c.memory.operation !== op) return;
         const r = c.memory.oldRole || c.memory.role || '';
-        if (r !== role) continue;
+        if (r !== role) return;
         // Sealed bodies already left home. Counting them made a replacement
         // waitFor-4 look fully covered while the labs were empty.
-        if (c.memory.misc && c.memory.misc.sealed) continue;
-        if (c.memory.recycling) continue;
+        if (c.memory.misc && c.memory.misc.sealed) return;
+        if (c.memory.recycling) return;
         // Live unboosted bodies already spawned. Requiring stock for the full
         // waitFor (4x) to pop the last body failed "Missing required boosts"
         // and unassigned the room with 3/4 sitting on the pad.
         live++;
-    }
+    });
 
     const bodies = Math.max(0, waitFor - live);
     waveBoostBodiesCache.results[cacheKey] = bodies;
@@ -381,6 +380,8 @@ function considerGlobalEntry(room, entry) {
     }
 
     if (entry.role === 'scout' && !roomHasStableWorkingSet(room)) return null;
+    // Same origin rule when the op was assigned by another entry (squad probe).
+    if (entry.role === 'drone' && !supportOriginOk(room, room.routeDistance(target))) return null;
 
     if (HELPER_ROLES.has(entry.role)) {
         if (room.level < HELPER_LEVEL) return null;
@@ -528,9 +529,11 @@ function handleAssignmentReadinessWait(target, opMemory, reason, levelTarget, en
 
 function hasUncommittedWaitForWave(target) {
     if (!target) return false;
-    for (const name in Game.creeps) {
-        if (isUncommittedWaitForCreep(Game.creeps[name], target)) return true;
-    }
+    let found = false;
+    eachLiveCreep((c) => {
+        if (!found && isUncommittedWaitForCreep(c, target)) found = true;
+    });
+    if (found) return true;
     const op = Memory.targetRooms[target] || Memory.auxiliaryTargets[target];
     const room = op && op.assignedRoom && Game.rooms[op.assignedRoom];
     if (room && room.spawns) {
@@ -668,15 +671,14 @@ function tryStealAssignment(target, opMemory, levelTarget, entry, reason, option
 
 function retargetFormingWaitForColony(target, operation, newColony) {
     if (!target || !newColony) return;
-    for (const name in Game.creeps) {
-        const c = Game.creeps[name];
-        if (!isUncommittedWaitForCreep(c, target)) continue;
-        if (operation && c.memory.operation && c.memory.operation !== operation) continue;
+    eachLiveCreep((c) => {
+        if (!isUncommittedWaitForCreep(c, target)) return;
+        if (operation && c.memory.operation && c.memory.operation !== operation) return;
         const home = (c.memory.misc && c.memory.misc.formColony) || c.memory.colony;
-        if (home === newColony) continue;
+        if (home === newColony) return;
         if (!c.memory.misc) c.memory.misc = {};
         c.memory.misc.formColony = newColony;
-    }
+    });
 }
 
 function roleAssignWeight(role) {
@@ -742,10 +744,9 @@ function getMilitaryLoadByColony() {
     const bump = (room, n) => {
         if (room) loads[room] = (loads[room] || 0) + n;
     };
-    for (const name in Game.creeps) {
-        const c = Game.creeps[name];
-        if (!c.my || !c.memory) continue;
-        if (!c.memory.military && !c.memory.operation) continue;
+    eachLiveCreep((c) => {
+        if (!c.my || !c.memory) return;
+        if (!c.memory.military && !c.memory.operation) return;
         const colony = c.memory.colony;
         bump(colony, 1);
         const dest = c.memory.destination;
@@ -753,7 +754,7 @@ function getMilitaryLoadByColony() {
             const k = colony + '|' + dest;
             liveAt[k] = (liveAt[k] || 0) + 1;
         }
-    }
+    });
     const globalQueue = CREEP_QUEUES['global'] || {};
     const pendingByDest = {};
     for (const key in globalQueue) {
@@ -846,6 +847,7 @@ function evaluateAssignmentCandidate(myRoom, targetRoom, level, creepInfo, loads
     const distance = myRoom.routeDistance(targetRoom, flags.isClaimRole ? {shortest: true} : {});
     if (distance > flags.maxDistance) return null;
     if (flags.isClaimRole && estimateClaimRouteTicks(distance) > CREEP_CLAIM_LIFE_TIME - 10) return null;
+    if (creepInfo && creepInfo.role === 'drone' && !supportOriginOk(myRoom, distance)) return null;
 
     if (isAssignmentExcluded(targetRoom, key)) return null;
 

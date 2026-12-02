@@ -712,7 +712,22 @@ function createWorld(layout, engine, opts) {
                 if (t & C.TERRAIN_MASK_SWAMP) return 'swamp';
                 return 'plain';
             },
-            describeExits() { return {}; },
+            describeExits() {
+                const encoded = layout.terrain || '';
+                const wall = (C && C.TERRAIN_MASK_WALL) || 1;
+                const at = (x, y) => {
+                    if (!encoded || encoded.length < 2500) return wall;
+                    return +encoded[y * 50 + x];
+                };
+                const out = {};
+                for (let i = 0; i < 50; i++) {
+                    if (at(i, 0) !== wall) out[1] = 'N';
+                    if (at(i, 49) !== wall) out[5] = 'S';
+                    if (at(0, i) !== wall) out[7] = 'W';
+                    if (at(49, i) !== wall) out[3] = 'E';
+                }
+                return out;
+            },
             getWorldSize() { return 202; },
         },
         cpu: {

@@ -8,12 +8,77 @@ const {towerFillFloor, closestTowerUnder, spawnEnergyHungry} = require('spawnFlo
 const {roomHaulerBurstCount, burstTenderRole} = require('spawnHub');
 const RoleLabTech = require('role.labTech');
 
+// Same-tick "no energy" share for owned-room locateEnergy misses.
+// Claims only grow within a tick, so a hauler with at least as much free
+// capacity as one that already found nothing would also find nothing.
+let noEnergyTick = -1;
+const noEnergyFloor = Object.create(null);
+
+function resetNoEnergyShare() {
+    if (noEnergyTick === Game.time) return;
+    noEnergyTick = Game.time;
+    for (const k in noEnergyFloor) delete noEnergyFloor[k];
+}
+
+function knownNoEnergy(room, free) {
+    if (!room || typeof free !== 'number') return false;
+    resetNoEnergyShare();
+    const floor = noEnergyFloor[room.name];
+    return floor !== undefined && free >= floor;
+}
+
+function noteNoEnergy(room, free) {
+    if (!room || typeof free !== 'number') return;
+    resetNoEnergyShare();
+    const prev = noEnergyFloor[room.name];
+    if (prev === undefined || free < prev) noEnergyFloor[room.name] = free;
+}
+
 // BEGIN haulerAwayFromColony
 function haulerAwayFromColony(roomName, memory) {
     return !!(memory && memory.colony && roomName && roomName !== memory.colony &&
         !memory.safeModeJob && !memory.breachLoad && !memory.destination);
 }
 // END haulerAwayFromColony
+
+// BEGIN haulerShouldWalkToHub
+function haulerShouldWalkToHub(range) {
+    return range > 8;
+}
+// END haulerShouldWalkToHub
+
+// One myCreeps walk per room per tick. Each hauler used to rebuild this list.
+function roomBurstHaulerSnapshot(room) {
+    if (room._burstHaulerTick === Game.time && room._burstHaulerSnap) {
+        return room._burstHaulerSnap;
+    }
+    const haulers = [];
+    const creeps = room.myCreeps || [];
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        if (c && c.memory && c.memory.role === 'hauler') haulers.push(c);
+    }
+    let burst = false;
+    try {
+        burst = roomHaulerBurstCount(room) > 1;
+    } catch (e) {
+        burst = false;
+    }
+    const snap = {haulers: haulers, burst: burst};
+    room._burstHaulerTick = Game.time;
+    room._burstHaulerSnap = snap;
+    return snap;
+}
+
+// hau5728 (TTL 6) withdrew 867 from a tombstone and died holding 950 beside
+// the E43S9 spawn: a load picked up this late is a load lost.
+const HAULER_PICKUP_MIN_TTL = 30;
+
+function haulerTooOldToPickup(creep) {
+    return !!(creep && typeof creep.ticksToLive === 'number'
+        && creep.ticksToLive < HAULER_PICKUP_MIN_TTL
+        && creep.store && !creep.store.getUsedCapacity());
+}
 
 class RoleHauler {
     constructor(creep) {
@@ -43,7 +108,11 @@ class RoleHauler {
         // Towers and an empty spawn still get this creep. A full room does
         // not spend it scanning pads to pack more energy into storage.
         if (lowPower.workerShouldIdle(this.idleView())) {
-            this.creep.idleFor(10);
+            if (this.creep.store.getUsedCapacity() > 0) {
+                this.deliverResource();
+                return;
+            }
+            this.parkIdle();
             return;
         }
         if (this.runLabDuty()) return;
@@ -70,8 +139,9 @@ class RoleHauler {
     }
 
     deliverResource() {
+        if (this.creep.memory.energyDestination) delete this.creep.memory.energyDestination;
         if (!this.creep.haulerDelivery() && this.creep.store.getUsedCapacity() > 0) {
-            this.creep.idleFor(5);
+            this.parkIdle();
         }
     }
 
@@ -91,11 +161,52 @@ class RoleHauler {
     }
 
     findResource() {
-        if (this.creep.locateEnergy()) {
-            this.creep.withdrawResource()
-        } else {
-            this.creep.idleFor(5);
+        const creep = this.creep;
+        const room = creep.room;
+        // Too close to death to carry a new load anywhere. Not a room miss, so
+        // it skips noteNoEnergy and leaves the pile for the next hauler.
+        if (haulerTooOldToPickup(creep)) {
+            if (creep.memory.energyDestination) delete creep.memory.energyDestination;
+            this.parkIdle();
+            return;
         }
+        // Owned rooms only: locateEnergy has side effects (hostile loot
+        // destroy) elsewhere. The final pick is claim-weighted, so it is
+        // not shared — only a search that found nothing is.
+        const shareable = !!(room && room.controller && room.controller.my
+            && !creep.memory.energyDestination);
+        const free = creep.store.getFreeCapacity();
+        // A shared miss is just a cheaper answer to the same search: it
+        // skips locateEnergy, never the outcome. Found -> withdraw; not
+        // found (fresh or shared) -> the one idle exit below.
+        const found = !(shareable && knownNoEnergy(room, free)) && creep.locateEnergy();
+        if (found) {
+            creep.withdrawResource();
+            return;
+        }
+        if (shareable) noteNoEnergy(room, free);
+        this.parkIdle();
+    }
+
+    // Empty, or loaded with nowhere to stand: off the exit, then off-road
+    // near the hub. Never sit on an exit or a road chokepoint.
+    parkIdle() {
+        const creep = this.creep;
+        const pos = creep.pos;
+        if (pos && pos.isExit && pos.isExit()) {
+            return creep.idleFor(5);
+        }
+        const room = creep.room;
+        const hub = room && (room.hub
+            || (room.storage && room.storage.pos)
+            || (room.terminal && room.terminal.pos)
+            || (room.spawns && room.spawns[0] && room.spawns[0].pos));
+        const range = hub && pos && pos.getRangeTo ? pos.getRangeTo(hub) : 0;
+        if (hub && haulerShouldWalkToHub(range)) {
+            creep.shibMove(hub, {range: 4, offRoad: true});
+            return true;
+        }
+        return creep.idleFor(5);
     }
 
     // Lab-side duties moved off labTech (power feed, factory, ghodium, cleanup,
@@ -189,19 +300,8 @@ class RoleHauler {
         const room = creep.room;
         if (!creep.memory || creep.spawning || !room) return false;
         if (creep.memory.colony && room.name !== creep.memory.colony) return false;
-        const haulers = [];
-        const creeps = room.myCreeps || [];
-        for (let i = 0; i < creeps.length; i++) {
-            const c = creeps[i];
-            if (c && c.memory && c.memory.role === 'hauler') haulers.push(c);
-        }
-        let burst = false;
-        try {
-            burst = roomHaulerBurstCount(room) > 1;
-        } catch (e) {
-            burst = false;
-        }
-        const duty = burstTenderRole(creep, haulers, burst);
+        const snap = roomBurstHaulerSnapshot(room);
+        const duty = burstTenderRole(creep, snap.haulers, snap.burst);
         if (duty === 'keep') {
             if (creep.memory.tender) delete creep.memory.tender;
             return false;
@@ -216,3 +316,8 @@ class RoleHauler {
 profiler.registerClass(RoleHauler, 'Hauler');
 module.exports = RoleHauler;
 module.exports.haulerAwayFromColony = haulerAwayFromColony;
+module.exports.haulerShouldWalkToHub = haulerShouldWalkToHub;
+module.exports.knownNoEnergy = knownNoEnergy;
+module.exports.noteNoEnergy = noteNoEnergy;
+module.exports.roomBurstHaulerSnapshot = roomBurstHaulerSnapshot;
+module.exports.haulerTooOldToPickup = haulerTooOldToPickup;

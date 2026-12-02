@@ -159,6 +159,29 @@ function reservedForHigher(roomName, layer) {
     return n;
 }
 
+/** Staged rebuild: extension sites may not be starved by slow tower / core sites. */
+const REBUILD_EXT_SHARE = 2;
+
+function rebuildExtensionShare(roomName, layer) {
+    if (layer === 'extensions' || layer === 'spawn') return 0;
+    const mem = typeof Memory !== 'undefined' && Memory.rooms && Memory.rooms[roomName];
+    if (!(mem && mem.rebuild && mem.rebuild.on)) return 0;
+    const room = typeof Game !== 'undefined' && Game.rooms ? Game.rooms[roomName] : null;
+    if (!room) return 0;
+    const sites = room.constructionSites || [];
+    let ext = 0;
+    for (let i = 0; i < sites.length; i++) {
+        if (sites[i] && sites[i].structureType === 'extension') ext++;
+    }
+    if (ext >= REBUILD_EXT_SHARE) return 0;
+    try {
+        if (require('planGeomExtensions').getExtensionDeficit(room) <= 0) return 0;
+    } catch (e) {
+        return 0;
+    }
+    return REBUILD_EXT_SHARE - ext;
+}
+
 /**
  * Policy reserve applied to low-priority layers (roads / ramparts).
  *
@@ -167,6 +190,10 @@ function reservedForHigher(roomName, layer) {
  * LAYOUT_SITE_RESERVE on top of those holds.
  */
 function policyReserveForLayer(roomName, layer, options) {
+    return Math.max(policyReserveBase(roomName, layer, options), rebuildExtensionShare(roomName, layer));
+}
+
+function policyReserveBase(roomName, layer, options) {
     const policy = (options && options.layoutPending != null)
         ? {layoutPending: !!options.layoutPending}
         : (roomPolicies[roomName] || {});
@@ -300,8 +327,7 @@ function request(roomOrName, layer, want, options) {
         logDenial(name, layer, code, need, 0);
     }
 
-    const snap = snapshot(roomOrName, options);
-    return {
+    const result = {
         ok: allowed > 0 || need === 0,
         allowed,
         want: need,
@@ -311,8 +337,18 @@ function request(roomOrName, layer, want, options) {
         reservedHigher: higher,
         policyReserve: policy,
         available: avail,
-        snapshot: snap,
     };
+    // Diagnostic only. tryPlace / roadLimit / rampartLimit never read this.
+    // Building it here walked every layer's available() on each placement attempt.
+    Object.defineProperty(result, 'snapshot', {
+        enumerable: true,
+        configurable: true,
+        get() {
+            if (!this._snapshotCache) this._snapshotCache = snapshot(roomOrName, options);
+            return this._snapshotCache;
+        },
+    });
+    return result;
 }
 
 function logDenial(roomName, layer, code, want, allowed) {
@@ -488,6 +524,25 @@ function terrainBlocksStructure(pos) {
     return !!(pos.checkForWall && pos.checkForWall());
 }
 
+/**
+ * Bootstrap rooms hold at most 5 sites. Old container/road sites with no
+ * progress must not block the spawn or an extension. Removes one.
+ */
+function freeBootstrapDeferredSite(room) {
+    const bootstrap = require('bodyHelpers');
+    const sites = room.constructionSites || [];
+    for (let i = 0; i < sites.length; i++) {
+        const s = sites[i];
+        if (!s || !s.my || s.progress > 0) continue;
+        if (!bootstrap.bootstrapDefersStructure(room, s.structureType)) continue;
+        if (s.remove() === OK) {
+            invalidateRoomConstructionSiteCache(room.name);
+            return true;
+        }
+    }
+    return false;
+}
+
 function tryPlace(room, layer, pos, structureType, options) {
     // Nothing is buildable on a terrain wall, including a factory offset the
     // stamp still lists. The extractor is the exception: it has to sit on the
@@ -500,7 +555,25 @@ function tryPlace(room, layer, pos, structureType, options) {
             request: null,
         };
     }
+    // Bootstrap: no containers/roads/links/labs until the room can staff
+    // them. See bodyHelpers roomBootstrapping.
+    const bootstrap = require('bodyHelpers');
+    const liveRoom = resolveRoom(room);
+    if (liveRoom && bootstrap.bootstrapDefersStructure(liveRoom, structureType)) {
+        return {
+            ok: false,
+            result: typeof ERR_RCL_NOT_ENOUGH === 'number' ? ERR_RCL_NOT_ENOUGH : -14,
+            code: FailureCodes.BOOTSTRAP_GATE,
+            request: null,
+        };
+    }
     let req = request(room, layer, 1, options);
+    if (req.allowed < 1 && liveRoom
+        && (req.code === FailureCodes.SITE_BUDGET_ROOM || req.code === FailureCodes.BUDGET_RESERVED_FOR_HIGHER)
+        && bootstrap.roomBootstrapping(liveRoom)
+        && freeBootstrapDeferredSite(liveRoom)) {
+        req = request(room, layer, 1, options);
+    }
     if (req.allowed < 1
         && layer !== 'roads'
         && structureType !== STRUCTURE_ROAD
@@ -614,6 +687,8 @@ module.exports = {
     MAX_ROAD_SITES_QUEUED,
     MAX_RAMPART_SITES_PER_TICK,
     getRawBudget,
+    rebuildExtensionShare,
+    REBUILD_EXT_SHARE,
     setRoomPolicy,
     reserve,
     release,

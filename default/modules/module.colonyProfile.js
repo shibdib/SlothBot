@@ -99,7 +99,8 @@ function minHostileHops(start) {
     for (let hops = 1; hops <= HOSTILE_HOP_CAP; hops++) {
         const next = [];
         for (let i = 0; i < frontier.length; i++) {
-            const exits = Game.map.describeExits(frontier[i]);
+            // Exits are stable; use the shared roomExits cache when available.
+            const exits = typeof global.roomExits === 'function' ? global.roomExits(frontier[i]) : Game.map.describeExits(frontier[i]);
             if (!exits) continue;
             const neighbors = Object.values(exits);
             for (let j = 0; j < neighbors.length; j++) {
@@ -371,7 +372,8 @@ function persistProfile(name, profile) {
     if (prev && prev.role === profile.role && !!prev.hull === !!profile.hull
         && prev.hostileHops === hops && (prev.pressure || 0) === (profile.pressure || 0)
         && !!prev.launchEligible === !!profile.launchEligible
-        && !!prev.forced === !!profile.forced) {
+        && !!prev.forced === !!profile.forced
+        && (prev.stickyUntil || 0) === (profile.stickyUntil || 0)) {
         return;
     }
     room.memory.colonyProfile = {
@@ -381,6 +383,8 @@ function persistProfile(name, profile) {
         pressure: profile.pressure || undefined,
         launchEligible: profile.launchEligible || undefined,
         forced: profile.forced || undefined,
+        // Persisted so a heap reset can rehydrate sticky state without recomputing.
+        stickyUntil: profile.stickyUntil || undefined,
         tick: Game.time,
     };
 }
@@ -477,6 +481,47 @@ function computeProfiles() {
     return profiles;
 }
 
+/**
+ * Memory stamp: computedAt + roomKey only (not a copy of every profile).
+ * It exists because a global heap reset leaves `cache` cold, while the 50-tick
+ * RECOMPUTE_TTL is measured in game ticks and still holds across the reset.
+ */
+function writeColonyProfileStamp(computedAt, key) {
+    Memory._colonyProfileStamp = {computedAt, roomKey: key};
+}
+
+/**
+ * Heap reset (global reset) used to force computeProfiles() for every owned room
+ * on the first bookkeeping tick, even when the last compute is still inside
+ * RECOMPUTE_TTL and the room set is unchanged. Rebuild the heap cache from the
+ * already-persisted room.memory.colonyProfile rows instead. Returns null whenever
+ * anything is missing or stale so the full compute path still runs.
+ */
+function rehydrateProfiles(names, key) {
+    const stamp = Memory._colonyProfileStamp;
+    if (!stamp || typeof stamp.computedAt !== 'number') return null;
+    if (stamp.roomKey !== key) return null;
+    if (stamp.computedAt > Game.time || stamp.computedAt + RECOMPUTE_TTL <= Game.time) return null;
+    const profiles = {};
+    for (let i = 0; i < names.length; i++) {
+        const name = names[i];
+        const room = Game.rooms[name];
+        const p = room && room.memory && room.memory.colonyProfile;
+        if (!p || !VALID_ROLES.has(p.role)) return null;
+        profiles[name] = {
+            role: p.role,
+            hull: !!p.hull,
+            hostileHops: Number.isFinite(p.hostileHops) ? p.hostileHops : Infinity,
+            pressure: p.pressure || 0,
+            launchEligible: !!p.launchEligible,
+            stickyUntil: p.stickyUntil || undefined,
+            forced: !!p.forced,
+            tick: p.tick || Game.time,
+        };
+    }
+    return {computedAt: stamp.computedAt, profiles};
+}
+
 function refreshColonyProfiles(force) {
     // Same-tick hits used to rebuild ownedKey (slice+sort+join of MY_ROOMS)
     // on every getColonyRole. planTransfers called that from the dest×src
@@ -489,8 +534,16 @@ function refreshColonyProfiles(force) {
         cache.tick = Game.time;
         return cache.profiles;
     }
+    if (!force) {
+        const restored = rehydrateProfiles(names, key);
+        if (restored) {
+            cache = {tick: Game.time, computedAt: restored.computedAt, roomKey: key, profiles: restored.profiles};
+            return restored.profiles;
+        }
+    }
     const profiles = computeProfiles();
     cache = {tick: Game.time, computedAt: Game.time, roomKey: key, profiles};
+    writeColonyProfileStamp(Game.time, key);
     return profiles;
 }
 
@@ -553,9 +606,32 @@ function stockpileTarget(room) {
     return Math.floor(baseEnergyTarget(room) * roleEnergyMult(getColonyRole(room)));
 }
 
+/**
+ * Raw operating target for an RCL8 room with no assigned remotes. A 20 e/t
+ * two-source room cannot build a 180k–320k remote-fed pile, so the floor is a
+ * reachable one that terminal top-ups can actually fill.
+ */
+const NO_REMOTE_RAW_TARGET = 90000;
+
+/**
+ * True only when the assigned-remote table exists and holds no remote for
+ * this room. A missing table is unknown, not "no remotes".
+ */
+function roomHasNoRemotes(roomOrName) {
+    const name = resolveName(roomOrName);
+    if (!name) return false;
+    if (typeof ROOM_REMOTE_TARGETS === 'undefined' || !ROOM_REMOTE_TARGETS) return false;
+    const list = ROOM_REMOTE_TARGETS[name];
+    return !(list && list.length);
+}
+
 /** Liquid energy to keep on hand for spawn, packing, and combat. */
 function rawEnergyTarget(room) {
-    if (room && room.controller && room.level === 8) return rcl8TableValue(RCL8_RAW_TARGET, room);
+    if (room && room.controller && room.level === 8) {
+        const table = rcl8TableValue(RCL8_RAW_TARGET, room);
+        if (roomHasNoRemotes(room)) return Math.min(table, NO_REMOTE_RAW_TARGET);
+        return table;
+    }
     return stockpileTarget(room);
 }
 
@@ -812,6 +888,8 @@ module.exports = {
     energyTarget,
     stockpileTarget,
     rawEnergyTarget,
+    NO_REMOTE_RAW_TARGET,
+    roomHasNoRemotes,
     baseEnergyTarget,
     pickFunnelRoom,
     isFunnelRoom,
