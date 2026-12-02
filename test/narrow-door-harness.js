@@ -367,16 +367,21 @@ function testHoldBreakerBackStep() {
     };
     engine.resetHeap();
     // Holds for ticks 200..215 (16 consecutive calls). The back-step needs run.n > 16,
-    // so the 17th consecutive call (tick 216) is the first south step.
+    // so the 17th consecutive call (tick 216) is the first south step. The breaker
+    // retries each following tick for HOLD_BREAK_STEPS (6): ticks 216..221 step.
     for (let t = 200; t <= 215; t++) {
         const got = runTick(t);
         names.forEach((k) => assert(got[k].dir === 0, 'back-step hold tick ' + t + ': ' + k + ' is a hold, got ' + got[k].dir));
     }
-    const hit = runTick(216);
-    names.forEach((k) => {
-        assert(hit[k].dir === 5, 'long hold steps back south: ' + k + ' dir 5, got ' + hit[k].dir);
-        assert(hit[k].source === 'pack', 'back-step is issued as pack: ' + k + ' got ' + hit[k].source);
-    });
+    for (let t = 216; t <= 221; t++) {
+        const hit = runTick(t);
+        names.forEach((k) => {
+            assert(hit[k].dir === 5, 'long hold steps back south tick ' + t + ': ' + k + ' dir 5, got ' + hit[k].dir);
+            assert(hit[k].source === 'pack', 'back-step is issued as pack: ' + k + ' got ' + hit[k].source);
+        });
+    }
+    const spent = runTick(222);
+    names.forEach((k) => assert(spent[k].dir === 0, 'after six back-steps the square holds again: ' + k + ' got ' + spent[k].dir));
     engine.resetHeap();
     delete global.Game;
 }
@@ -405,6 +410,12 @@ function testHoldBreakerSidestep() {
     const d = hit.m0.dir;
     assert(d === 3 || d === 7, 'the 9th held tick takes a lateral sidestep, got ' + d);
     names.forEach((k) => assert(hit[k].dir === d && hit[k].source === 'pack', 'sidestep is shared by all four, ' + k + ' got ' + JSON.stringify(hit[k])));
+    for (let t = 109; t <= 113; t++) {
+        const more = runTick(t);
+        names.forEach((k) => assert(more[k].dir === d && more[k].source === 'pack', 'sidestep repeats while the run lasts, tick ' + t + ': ' + k + ' got ' + JSON.stringify(more[k])));
+    }
+    const spent = runTick(114);
+    names.forEach((k) => assert(spent[k].dir === 0, 'after six sidesteps the square holds: ' + k + ' got ' + spent[k].dir));
     const gap = runTick(120);
     names.forEach((k) => assert(gap[k].dir === 0, 'after a gap the counter restarts and it holds again: ' + k));
     engine.resetHeap();

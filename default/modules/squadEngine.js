@@ -3389,6 +3389,7 @@ function otherClearDir(members, shared, costAt, stayInRoom, goal, relaxed) {
 // step one body cannot take, becomes a hold for all four.
 function lockFormedSquare(intents, members, costAt, stayInRoom, goal) {
     const HOLD_BREAK_TICKS = 8;
+    const HOLD_BREAK_STEPS = 6;
     const list = members || [];
     if (list.length !== 4 || !isSquare(list)) return;
     let shared = null;
@@ -3438,7 +3439,7 @@ function lockFormedSquare(intents, members, costAt, stayInRoom, goal) {
         else if (!(run && run.last === now)) run = {n: 1};
         run.last = now;
         heap.holdRun[key] = run;
-        if (run.n > HOLD_BREAK_TICKS && !mixed && shared) {
+        if (run.n > HOLD_BREAK_TICKS && !mixed && shared && (run.steps || 0) < HOLD_BREAK_STEPS) {
             const level = run.n > 2 * HOLD_BREAK_TICKS ? 2 : 1;
             const relaxedAlt = otherClearDir(list, shared, costAt, stayInRoom, goal, level);
             if (relaxedAlt) {
@@ -3446,7 +3447,7 @@ function lockFormedSquare(intents, members, costAt, stayInRoom, goal) {
                     if (!list[i]) continue;
                     intents[list[i].name] = {dir: relaxedAlt, source: 'pack', action: 'square', reason: 'clear'};
                 }
-                run.n = 0;
+                run.steps = (run.steps || 0) + 1;
                 return;
             }
         }
@@ -3460,6 +3461,7 @@ function lockFormedSquare(intents, members, costAt, stayInRoom, goal) {
             ok: ok,
             alt: alt,
             run: run ? run.n : 0,
+            steps: run ? (run.steps || 0) : 0,
             pos: list.map(function (m) { return m ? m.x + ',' + m.y : '?'; }).join(' '),
             why: why,
         });
