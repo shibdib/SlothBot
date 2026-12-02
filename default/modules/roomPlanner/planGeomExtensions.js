@@ -247,6 +247,19 @@ function shouldDeferDynamicSpecials(room) {
 }
 
 /**
+ * Factory, power spawn, nuker, observer and labs wait while a staged rebuild
+ * runs, and while the room has no storage or no terminal. Separate from
+ * shouldDeferDynamicSpecials on purpose: that one also reshapes the extension
+ * plan, and flipping it for a rebuild would re-plan the extension layer twice.
+ */
+function specialsHeldForCore(room) {
+    if (!room || !room.controller) return false;
+    if (room.memory && room.memory.rebuild && room.memory.rebuild.on) return true;
+    const level = room.controller.level | 0;
+    return (level >= 4 && !room.storage) || (level >= 6 && !room.terminal);
+}
+
+/**
  * Drop only the extension plan (keep special slot packing stable across deficit swings).
  * C3: also clear plan.layers.extensions / corridors packs.
  */
@@ -321,9 +334,12 @@ function resolveLabHubXY(room) {
 
 function provisionalLabCenter(room) {
     if (!room || !room.memory || !room.memory.dynamicLayout) return null;
-    if (room.memory._provLab && room.memory._provLab.x != null) return room.memory._provLab;
     const hub = resolveHubXY(room);
     if (!hub || !labTemplate) return null;
+    const cached = room.memory._provLab;
+    // A hub move (E44S23 9,37 -> 18,40) used to keep a stale center next to the old bunker.
+    if (cached && cached.x != null && cached.hx === hub.x && cached.hy === hub.y) return cached;
+    if (cached) delete room.memory._provLab;
     let terrain = null;
     try {
         terrain = Game.map.getRoomTerrain(room.name);
@@ -352,7 +368,7 @@ function provisionalLabCenter(room) {
                 const cx = hub.x + dx;
                 const cy = hub.y + dy;
                 if (!openAt(cx, cy)) continue;
-                const found = {x: cx, y: cy};
+                const found = {x: cx, y: cy, hx: hub.x, hy: hub.y};
                 room.memory._provLab = found;
                 return found;
             }
@@ -361,14 +377,39 @@ function provisionalLabCenter(room) {
     return null;
 }
 
+function plannedLabCap(room) {
+    const plan = room && room.memory && room.memory.plan;
+    if (plan && plan.anchors && plan.anchors.labCap != null) return plan.anchors.labCap | 0;
+    if (room && room.memory && room.memory.labCap != null) return room.memory.labCap | 0;
+    const cache = room && room.memory && room.memory.labClusterCache;
+    if (cache && cache.tiles && cache.tiles.length && cache.tiles.length < 10) {
+        return cache.tiles.length | 0;
+    }
+    return 10;
+}
+
 function labStampKeys(room) {
     if (!room) return new Set();
     if (room._labStampKeysTick === Game.time && room._labStampKeys) return room._labStampKeys;
     const keys = new Set();
-    const hub = resolveLabHubXY(room) || provisionalLabCenter(room);
-    if (hub && labTemplate) {
-        for (let i = 0; i < labTemplate.length; i++) {
-            keys.add(`${hub.x + labTemplate[i].x},${hub.y + labTemplate[i].y}`);
+    const cap = plannedLabCap(room);
+    // Cook (cap 10, today's diamond) keeps the template reservation so extras
+    // do not sit on the 10-pack. Boost packs reserve the committed tiles.
+    if (cap < 10) {
+        let tiles = null;
+        try {
+            const hub = resolveLabHubXY(room);
+            if (hub) tiles = require('planAnchors').labPlacementTiles(room, hub);
+        } catch (e) { /* optional */ }
+        if (tiles && tiles.length) {
+            for (let i = 0; i < tiles.length; i++) keys.add(`${tiles[i].x},${tiles[i].y}`);
+        }
+    } else {
+        const hub = resolveLabHubXY(room) || provisionalLabCenter(room);
+        if (hub && labTemplate) {
+            for (let i = 0; i < labTemplate.length; i++) {
+                keys.add(`${hub.x + labTemplate[i].x},${hub.y + labTemplate[i].y}`);
+            }
         }
     }
     room._labStampKeys = keys;
@@ -381,16 +422,36 @@ function labCollarKeys(room) {
     if (!room) return new Set();
     if (room._labCollarKeysTick === Game.time && room._labCollarKeys) return room._labCollarKeys;
     const keys = new Set();
-    const hub = resolveLabHubXY(room) || provisionalLabCenter(room);
-    if (hub && labRoadTemplate) {
-        for (let i = 0; i < labRoadTemplate.length; i++) {
-            const x = hub.x + labRoadTemplate[i].x;
-            const y = hub.y + labRoadTemplate[i].y;
-            // Stamp extras are the plan. A lab walk that needs those tiles
-            // stands on another collar road instead of punching a 1-wide
-            // hub-ring hole.
-            if (fastfillPlannedExtension(room, x, y)) continue;
-            keys.add(`${x},${y}`);
+    const cap = plannedLabCap(room);
+    if (cap < 10) {
+        const stamp = labStampKeys(room);
+        stamp.forEach((k) => {
+            const comma = k.indexOf(',');
+            const lx = +k.slice(0, comma);
+            const ly = +k.slice(comma + 1);
+            for (let dy = -1; dy <= 1; dy++) {
+                for (let dx = -1; dx <= 1; dx++) {
+                    if (!dx && !dy) continue;
+                    const x = lx + dx;
+                    const y = ly + dy;
+                    if (fastfillPlannedExtension(room, x, y)) continue;
+                    const nk = `${x},${y}`;
+                    if (!stamp.has(nk)) keys.add(nk);
+                }
+            }
+        });
+    } else {
+        const hub = resolveLabHubXY(room) || provisionalLabCenter(room);
+        if (hub && labRoadTemplate) {
+            for (let i = 0; i < labRoadTemplate.length; i++) {
+                const x = hub.x + labRoadTemplate[i].x;
+                const y = hub.y + labRoadTemplate[i].y;
+                // Stamp extras are the plan. A lab walk that needs those tiles
+                // stands on another collar road instead of punching a 1-wide
+                // hub-ring hole.
+                if (fastfillPlannedExtension(room, x, y)) continue;
+                keys.add(`${x},${y}`);
+            }
         }
     }
     room._labCollarKeys = keys;
@@ -746,9 +807,14 @@ function getExtensionPlacementLimit(room) {
     // Leave one room slot for labs once they unlock — otherwise 5 extension
     // sites fill the shardX cap and placeLabs never gets a turn.
     if (budget > 0 && room.controller && room.controller.level >= 6 && room.storage) {
-        const labCap = (typeof CONTROLLER_STRUCTURES !== 'undefined'
+        const rclLab = (typeof CONTROLLER_STRUCTURES !== 'undefined'
             && CONTROLLER_STRUCTURES[STRUCTURE_LAB]
             && CONTROLLER_STRUCTURES[STRUCTURE_LAB][room.controller.level]) || 0;
+        let plannedCap = rclLab;
+        const plan = room.memory && room.memory.plan;
+        if (plan && plan.anchors && plan.anchors.labCap != null) plannedCap = plan.anchors.labCap | 0;
+        else if (room.memory && room.memory.labCap != null) plannedCap = room.memory.labCap | 0;
+        const labCap = Math.min(rclLab, plannedCap > 0 ? plannedCap : rclLab);
         const builtLabs = room.labs ? room.labs.length : 0;
         let labSites = 0;
         const sites = room.constructionSites || [];
@@ -4417,6 +4483,7 @@ module.exports = {
     countPlaceableBunkerExtensionsAt,
     assessHubExtensionCapacity,
     shouldDeferDynamicSpecials,
+    specialsHeldForCore,
     getDynamicSpecialAssignments,
     collectCriticalAccessGroups,
     provisionalLabCenter,

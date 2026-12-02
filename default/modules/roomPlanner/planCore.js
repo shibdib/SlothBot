@@ -31,6 +31,7 @@ const {
 const {
     getDynamicSpecialAssignments,
     shouldDeferDynamicSpecials,
+    specialsHeldForCore,
     getExtensionDeficit,
     DYNAMIC_SPECIAL_EXTENSION_DEFICIT_GATE,
     DYNAMIC_SPECIAL_SITE_TYPES,
@@ -480,7 +481,7 @@ function relocateHubObserver(room) {
         if (destReady || (site && !isHubPos(hub, site.pos))) {
             return {ok: true, reason: 'ready'};
         }
-        if (shouldDeferDynamicSpecials(room)) return {ok: true, reason: 'defer'};
+        if (shouldDeferDynamicSpecials(room) || specialsHeldForCore(room)) return {ok: true, reason: 'defer'};
 
         const placed = dest.createConstructionSite(STRUCTURE_OBSERVER);
         if (placed === OK) {
@@ -837,12 +838,13 @@ function replaceOffPlanFastfillCore(room, hub) {
                 }
             } catch (e) { /* ignore */ }
         }
-        // Old seal: once the replanned seal is fully built, retire its strays
-        // a few per beat (rebuildGate holds everything before that).
+        // Old seal: strays of the replanned seal retire at the start, a few per
+        // beat. Never while the seal set is empty (rebuildGate and
+        // isRemovableStrayBarrier both refuse that).
         if (!fastfill) {
             try {
                 const st = require('planGeomRamparts').rebuildSealState(room);
-                if (st.complete) {
+                if (st.spots) {
                     const r = require('planRamparts').cleanupOffPlanBarriers(room, {maxDestroy: 3, force: true});
                     if (r && r.removed) destroyed += r.removed;
                 }
@@ -953,6 +955,20 @@ function placeCoreStamps(room, options) {
             const type = entry.structureType;
             let typePlaced = 0;
             const typeHave = entry.have;
+
+            // Rebuild phase order: terminal, then storage, each after the layer
+            // before it; stamped specials wait for the core.
+            if (!shadow && entry.have < entry.needed) {
+                const phase = (type === STRUCTURE_TERMINAL || type === STRUCTURE_STORAGE)
+                    ? require('planDoc').rebuildPhaseHold(room, type) : null;
+                const held = phase || ((type === STRUCTURE_FACTORY || type === STRUCTURE_POWER_SPAWN
+                    || type === STRUCTURE_NUKER || type === STRUCTURE_OBSERVER) && specialsHeldForCore(room)
+                    ? 'core-first' : null);
+                if (held) {
+                    details.push({type, status: 'phase-hold', why: held});
+                    continue;
+                }
+            }
 
             for (let t = 0; t < entry.tiles.length; t++) {
                 if (placed >= max) break outer;
@@ -1070,6 +1086,19 @@ function placeSpecials(room, options) {
 
     if (!room.controller || room.controller.level < 7) {
         return {placed: 0, destroyedExtensions: 0, details: [], skipped: 'rcl'};
+    }
+
+    // A staged rebuild, or a room with no storage or terminal, places no
+    // specials: the new core and seal come first.
+    if (specialsHeldForCore(room)) {
+        return {
+            placed: 0,
+            destroyedExtensions: 0,
+            details: [],
+            skipped: 'core-first',
+            deficit: specialsPlan.deficit,
+            gate: specialsPlan.gate,
+        };
     }
 
     // Idle special sites are cancelled to free the room cap while extensions

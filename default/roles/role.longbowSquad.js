@@ -2946,7 +2946,8 @@ class RoleLongbowSquad {
         const misc = creep.memory && (creep.memory.misc || (creep.memory.misc = {}));
         if (typeof log !== 'undefined' && log.a && (!misc || !misc.formAbortLog || Game.time - misc.formAbortLog >= FORM_ABORT_LOG_TICKS)) {
             if (misc) misc.formAbortLog = Game.time;
-            log.a(`Recycling forming wave in ${roomLink(dest)} — ${detail}.`, 'OPERATIONS:');
+            const where = dest ? roomLink(dest) : ((creep.room && creep.room.name) || 'unknown');
+            log.a(`Recycling forming wave in ${where} — ${detail}.`, 'OPERATIONS:');
         }
         const wave = this.sameWaveLive(creep);
         const members = wave && wave.length ? wave : [creep];
