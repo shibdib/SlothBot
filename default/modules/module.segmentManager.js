@@ -128,12 +128,16 @@ function wantedOn(r, tick) {
     return true;
 }
 
+// `tick` is the planned tick (Game.time + 1). The gate must stay in lockstep with the one in
+// storeIntel() so the intel segments are loaded on the tick the store actually runs.
 function intelStoreDue(tick) {
     if (!intelSegmentChecked) return false;
     if (!lastIntelStore) return true;
     return lastIntelStore + INTEL_EVERY < tick;
 }
 
+// `tick` is the planned tick (Game.time + 1). The gates must stay in lockstep with the ones in
+// storePathing() so segments 69/70 are loaded on the tick the store actually runs.
 function pathingStoreDue(tick) {
     if (!pathingSegmentChecked) return false;
     const life = typeof CREEP_LIFE_TIME === 'number' ? CREEP_LIFE_TIME : 1500;
