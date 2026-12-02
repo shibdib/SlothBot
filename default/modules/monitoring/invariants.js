@@ -86,25 +86,12 @@ function gather(ctx) {
   const M = Memory.creeps || {};
   ctx.byRole = {};
   ctx.creeps = [];
-  // Reuse the walk spawnCounts already did this tick (eachGameCreep reads
-  // world.allCreeps when present, else Game.creeps). Same order, same filter.
-  const addCreep = (n, c) => {
+  for (const n in Game.creeps) {
     const m = M[n];
-    if (!m) return;
-    const e = {c: c, m: m, name: n};
+    if (!m) continue;
+    const e = {c: Game.creeps[n], m: m, name: n};
     ctx.creeps.push(e);
     (ctx.byRole[m.role] || (ctx.byRole[m.role] = [])).push(e);
-  };
-  let counts = null;
-  try {
-    counts = require('spawnCounts');
-  } catch (e) {
-    counts = null;
-  }
-  if (counts && typeof counts.eachGameCreep === 'function') {
-    counts.eachGameCreep((n, c) => addCreep(n, c));
-  } else {
-    for (const n in Game.creeps) addCreep(n, Game.creeps[n]);
   }
   ctx.sites = [];
   for (const id in Game.constructionSites) ctx.sites.push(Game.constructionSites[id]);
