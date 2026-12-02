@@ -143,6 +143,8 @@ class RoleRemoteHarvester {
             step = 'rm.hk';
         } else {
             if (fs) fs.mark('rm.hk.chk');
+            // rm.hv covers everything harvestSource() does: corridor travelRouteHops,
+            // moveToContainerSpot / shibMove in dest, harvestThenBuildPad, and the harvest intent.
             this.harvestSource();
             tag = 'rm.hv';
             step = 'rm.hv';
