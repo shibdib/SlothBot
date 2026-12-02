@@ -21,6 +21,7 @@ let lastSaveTick = -1;
 let epochTick = -1;
 // Egg names whose Memory.creeps entry was already part of a saved Memory.
 // Module-level: lost on global reset, which is fine (a reset reloads the saved string).
+// module.cleanup also skips spawning eggs, so an egg's entry survives until it hatches.
 let savedEggs = Object.create(null);
 
 const STATS_PHASE_DEFAULT = 13;
