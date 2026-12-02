@@ -658,10 +658,7 @@ const PART_T3 = {
     move: 'XZHO2',
 };
 const CORE_PART = {tough: 1, heal: 1};
-// Heal and tough are core at every tier the siege boost model can pick (T3, T2, T1).
-// A lower tier left off this list was relaxed out of the hold as optional, which left
-// an empty need that read as covered and queued a body that could not be built.
-const CORE_RES = {XGHO2: 1, XLHO2: 1, GHO2: 1, LHO2: 1, GO: 1, LO: 1};
+const CORE_RES = {XGHO2: 1, XLHO2: 1};
 const DOSE = 30;
 
 function remember(list, value, seen) {

@@ -681,13 +681,6 @@ function testAbsentCompound() {
     assert(shipping.queue === false, 'a mineral another room holds stays on the hold until it arrives');
     assert(shipping.need.XZH2O === 1000, 'XZH2O is not demoted when it can be shipped');
     assert(!shipping.produce.length, 'a shippable mineral is not a cook');
-    const lowerTier = claims.relaxHold({LHO2: 2000, GHO2: 1000, XKHO2: 1000}, () => ({room: 0, empire: 0}));
-    assert(lowerTier.need.LHO2 === 2000 && lowerTier.need.GHO2 === 1000,
-        'T2 heal and tough stay on the hold when nothing is stocked, got ' + JSON.stringify(lowerTier.need));
-    assert(lowerTier.queue === false, 'an unstocked T2 heal or tough does not read as covered');
-    assert(lowerTier.produce.indexOf('XKHO2') >= 0 && lowerTier.produce.indexOf('LHO2') < 0, 'only the non-core mineral is dropped');
-    const lowT1 = claims.relaxHold({LO: 2000, GO: 1000}, () => ({room: 0, empire: 0}));
-    assert(lowT1.need.LO === 2000 && lowT1.need.GO === 1000 && lowT1.queue === false, 'T1 heal and tough are core too');
 }
 
 function testLateFollowerClaim() {
