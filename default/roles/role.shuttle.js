@@ -43,6 +43,7 @@ function policyPad(room) {
 }
 
 // The pad check only runs when a pad exists, same as the inline version.
+// Pad and warehouse come from the same per-tick memo, so this adds no extra walk.
 function policyPreferPad(room) {
     return memoOnce(roomPolicy(room), 'preferPad', () => {
         const pad = policyPad(room);
