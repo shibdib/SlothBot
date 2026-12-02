@@ -29,6 +29,19 @@ function noteStrongholdBlocked(room) {
     }
 }
 
+// Boost tier comes from the tower/heal model in siegeReserve. Lazy require:
+// siegeReserve is optional at boot, and the legacy T3 requirement is the
+// fallback when the model cannot load.
+function assignTierBoosts(op, intel, roomName) {
+    try {
+        require('siegeReserve').assignSiegeBoosts(op, intel, roomName, SIEGE_REQUIRED_BOOSTS, SIEGE_OPTIONAL_BOOSTS);
+    } catch (e) {
+        op.boostTier = 't3';
+        op.boosts = SIEGE_REQUIRED_BOOSTS.slice();
+        op.optionalBoosts = SIEGE_OPTIONAL_BOOSTS.slice();
+    }
+}
+
 function inheritEscalation(entry, room) {
     if (!entry || !room) return;
     const intel = typeof INTEL !== 'undefined' ? INTEL[room] : null;
@@ -112,9 +125,9 @@ function promoteToRoomDenial(roomName) {
     existing.camping = undefined;
     if (sectorCrush) existing.sectorCrush = true;
     if (intel.towers) {
-        existing.boosts = SIEGE_REQUIRED_BOOSTS.slice();
-        existing.optionalBoosts = SIEGE_OPTIONAL_BOOSTS.slice();
+        assignTierBoosts(existing, intel, roomName);
     } else {
+        existing.boostTier = undefined;
         existing.boosts = undefined;
         existing.optionalBoosts = undefined;
     }

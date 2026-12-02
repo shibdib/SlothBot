@@ -605,12 +605,97 @@ function testMissingBoostWaits() {
         'a pad that received the wave is not a timeout');
 }
 
+// --- model-driven boost tier ------------------------------------------------
+
+function testUnboostedTier() {
+    Game.time = 9500;
+    const base = {healParts: 20, bodies: 1};
+    const op = {type: 'roomDenial', assignedRoom: 'E37S16', tick: Game.time};
+    Memory.targetRooms = {E37S12: op};
+    Memory._siegeQueueWhy = {};
+    delete Memory._boostHold;
+
+    // One tower, planned work-tile dump 180: unboosted heal covers it.
+    const light = plan.assignSiegeBoosts(op, {towers: 1, name: 'E37S12'}, 'E37S12',
+        ['tough', 'heal'], ['ranged_attack', 'move'], Object.assign({damage: 180}, base));
+    assert(light && light.tier === 'none', 'one light tower is viable unboosted, got ' + JSON.stringify(light));
+    assert(op.boosts === undefined && op.optionalBoosts === undefined, 'the unboosted op has no boosts');
+    assert(plan.readyToQueue('E37S12', 'ranged', 1) === true, 'an unboosted op queues with no hold');
+    assert(!Memory._boostHold, 'an unboosted op does not arm a boost hold');
+    assert(/unboosted/.test(Memory._siegeQueueWhy.E37S12 || ''), 'the unboosted decision is stamped');
+
+    // Heavy dump: boosts required, minimal viable tier.
+    const mid = plan.assignSiegeBoosts(op, {towers: 3, name: 'E37S12'}, 'E37S12',
+        ['tough', 'heal'], ['ranged_attack', 'move'], Object.assign({damage: 600}, base));
+    assert(mid.tier === 't2' && op.boostTier === 't2' && op.boosts.length === 2,
+        'a mid dump requires the minimal tier, got ' + JSON.stringify(mid));
+    const heavy = plan.assignSiegeBoosts(op, {towers: 6, name: 'E37S12'}, 'E37S12',
+        ['tough', 'heal'], ['ranged_attack', 'move'], Object.assign({damage: 1800}, base));
+    assert(heavy.tier === 't3' && op.boosts.length === 2 && op.optionalBoosts.length === 2,
+        'a heavy dump requires boosts at T3, got ' + JSON.stringify(heavy));
+}
+
+function testNoBoostStockDowngrade() {
+    Game.rooms = {};
+    Game._byId = {};
+    makeRoom('E41S23', 'core', {terminal: {energy: 20000}, storage: {energy: 80000}});
+    makeRoom('E37S16', 'frontier', {terminal: {energy: 20000}, storage: {}});
+    global.MY_ROOMS = ['E41S23', 'E37S16'];
+    Memory._banker = {marketHub: 'E41S23'};
+    Game.time = 9000;
+    const op = {
+        type: 'roomDenial', assignedRoom: 'E37S16', tick: Game.time, boostTier: 't3',
+        waves: 0, routeLosses: 0, bodyFails: 0,
+    };
+    Memory.targetRooms = {E37S12: op};
+    Memory._siegeQueueWhy = {};
+    Memory._spawnWhy = {};
+    delete Memory._boostHold;
+
+    const ready = plan.readyToQueue('E37S12', 'ranged', 4);
+    assert(ready === false, 'a required tier with no stock does not queue');
+    assert(op.boostDecision === 'no-boost-stock' && op.boostDecisionTick === 9000,
+        'the no-stock decision is recorded with its tick, got ' + JSON.stringify(op));
+    assert(Array.isArray(op.boostShort) && op.boostShort.some((s) => s.indexOf('XLHO2') === 0),
+        'the short list names the missing heal boost, got ' + JSON.stringify(op.boostShort));
+    assert(/no-boost-stock/.test(Memory._siegeQueueWhy.E37S12 || ''), 'the queue reason is stamped');
+    assert(/no-boost-stock/.test(Memory._spawnWhy.E37S12 || ''), 'the spawn reason is stamped');
+
+    // Still inside the bounded wait: the decision tick does not move.
+    Game.time = 9010;
+    assert(plan.readyToQueue('E37S12', 'ranged', 4) === false, 'the wait continues inside the bound');
+    assert(op.boostDecisionTick === 9000, 'the decision tick stays fixed so the wait can expire');
+    assert(plan.boostWaitState('E37S12', Game.time) === '', 'no timeout before the bound');
+    assert(gate.siegeAbortReason(op, Game.time, 'E37S12') === '', 'no abort before the bound');
+
+    // After HOLD_TICKS the existing abort gate says 'body'.
+    Game.time = 9000 + plan.HOLD_TICKS;
+    assert(plan.readyToQueue('E37S12', 'ranged', 4) === false, 'still not queued after the bound');
+    assert(op.boostDecisionTick === 9000, 'a later call does not restart the wait');
+    assert(plan.boostWaitState('E37S12', Game.time) === 'timeout', 'the bounded wait times out');
+    const why = gate.siegeAbortReason(op, Game.time, 'E37S12');
+    assert(why === 'body', 'the abort reason is body, got ' + why);
+    assert(gate.downgradeStall(why, 'roomDenial', true) === true, 'a dest with remotes downgrades to remoteDenial');
+    assert(gate.downgradeStall(why, 'roomDenial', false) === false, 'a dest with no remotes aborts through the backoff');
+
+    // Stock arriving clears the decision.
+    const pad = Game.rooms.E37S16;
+    pad.storage.store = store({XLHO2: 2000, XGHO2: 1000, XKHO2: 1000, XZHO2: 1500});
+    delete pad._whBagTick;
+    delete pad._whBag;
+    Game.time += 1;
+    plan.readyToQueue('E37S12', 'ranged', 4);
+    assert(op.boostDecision === undefined, 'a stocked pad clears the no-stock decision');
+}
+
 testHoldExtendsWhilePulling();
 const world = testHubExportsBelowShelf();
 testStorageStaging(world);
 testEnergyRestock(world);
 testStallWaits(world);
 testMissingBoostWaits();
+testUnboostedTier();
+testNoBoostStockDowngrade();
 
 if (failed) {
     console.error(failed + ' failed');

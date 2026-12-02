@@ -116,6 +116,71 @@ function testHealProduction() {
     assert(plan.holdHealFeed('LO', 5000) === false, 'LO sells again once T3 covers a wave');
 }
 
+function testBoostTier() {
+    const base = {healParts: 20, bodies: 1};
+    const withDamage = (damage) => Object.assign({damage: damage}, base);
+    const light = plan.siegeBoostPlan({towers: 1}, 'E37S12', withDamage(180));
+    assert(light.tier === 'none', 'a light dump is out-healed unboosted, got ' + JSON.stringify(light));
+    const low = plan.siegeBoostPlan({towers: 1}, 'E37S12', withDamage(400));
+    assert(low.tier === 't1', 'the cheapest covering tier is picked (t1), got ' + JSON.stringify(low));
+    const mid = plan.siegeBoostPlan({towers: 3}, 'E37S12', withDamage(600));
+    assert(mid.tier === 't2', 'the minimal viable tier is t2, not always T3, got ' + JSON.stringify(mid));
+    const heavy = plan.siegeBoostPlan({towers: 6}, 'E37S12', withDamage(1800));
+    assert(heavy.tier === 't3', 'a heavy dump needs T3, got ' + JSON.stringify(heavy));
+    const blind = plan.siegeBoostPlan({towers: 1}, 'E37S12', {damage: 0});
+    assert(blind.tier === 't3', 'no modeled damage keeps the T3 requirement, got ' + JSON.stringify(blind));
+
+    const required = ['tough', 'heal'];
+    const optional = ['ranged_attack', 'move'];
+    const op = {boostDecision: 'no-boost-stock', boostDecisionTick: 5, boostShort: ['XLHO2 0/2000']};
+    plan.assignSiegeBoosts(op, {towers: 1}, 'E37S12', required, optional, withDamage(180));
+    assert(op.boostTier === 'none' && op.boosts === undefined && op.optionalBoosts === undefined,
+        'an unboosted plan leaves boosts and optionalBoosts empty, got ' + JSON.stringify(op));
+    assert(op.boostDecision === undefined, 'an unboosted plan drops a stale stock decision');
+    plan.assignSiegeBoosts(op, {towers: 6}, 'E37S12', required, optional, withDamage(1800));
+    assert(op.boostTier === 't3' && op.boosts.join() === required.join() && op.boosts !== required,
+        'a boosted plan copies the required list, got ' + JSON.stringify(op));
+    assert(op.optionalBoosts.join() === optional.join(), 'a boosted plan copies the optional list');
+
+    const none = plan.waveNeed('ranged', 4, 'none');
+    assert(Object.keys(none).length === 0, 'an unboosted wave reserves nothing, got ' + JSON.stringify(none));
+    const t2 = plan.waveNeed('ranged', 4, 't2');
+    assert(t2.LHO2 === 2000 && t2.GHO2 === 1000 && !t2.XLHO2 && !t2.XGHO2,
+        'a t2 wave reserves LHO2 and GHO2 in place of the T3, got ' + JSON.stringify(t2));
+    const t3 = plan.waveNeed('ranged', 4, 't3');
+    assert(t3.XLHO2 === 2000 && t3.XGHO2 === 1000, 'a t3 wave is the unchanged T3 reservation');
+}
+
+function testTierSubstitution() {
+    const t3Only = {XLHO2: 5000, XGHO2: 5000};
+    const a = plan.waveNeed('ranged', 4, 't2', t3Only);
+    assert(a.XLHO2 === 2000 && a.XGHO2 === 1000 && !a.LHO2 && !a.GHO2,
+        'a T3-only pad covers a t2 need with its T3, got ' + JSON.stringify(a));
+    const both = plan.waveNeed('ranged', 4, 't2', {XLHO2: 5000, XGHO2: 5000, LHO2: 5000, GHO2: 5000});
+    assert(both.LHO2 === 2000 && both.GHO2 === 1000 && !both.XLHO2, 'the asked tier is preferred when it is stocked');
+    const none = plan.waveNeed('ranged', 4, 't2', {});
+    assert(none.LHO2 === 2000 && none.GHO2 === 1000, 'with nothing stocked the need names the asked tier');
+    const short = plan.waveNeed('ranged', 4, 't2', {XLHO2: 1000, XGHO2: 5000});
+    assert(short.LHO2 === 2000 && short.XGHO2 === 1000, 'a better tier too small to cover is not used, got ' + JSON.stringify(short));
+    const t1 = plan.waveNeed('ranged', 4, 't1', {LHO2: 3000, GHO2: 3000});
+    assert(t1.LHO2 === 2000 && t1.GHO2 === 1000 && !t1.LO, 'a t1 need is covered by a stocked t2');
+    const t1none = plan.waveNeed('ranged', 4, 't1', {});
+    assert(t1none.LO === 2000 && t1none.GO === 1000, 'a t1 need with no stock names LO and GO');
+    assert(plan.waveNeed('ranged', 4, 't3', {LHO2: 9999}).XLHO2 === 2000, 't3 never falls back to a lower tier');
+
+    const base = {dest: 'W0N4', loadout: 'ranged', waitFor: 1, now: 154, hold: null, tier: 't2', spawnRoom: 'W0N1', rooms: []};
+    const padOf = (bag) => (name) => (name === 'W0N1' ? bag : {});
+    const covered = plan.decide(Object.assign({}, base, {stocksOf: padOf({XLHO2: 10000, XGHO2: 10000, XKHO2: 10000, XZHO2: 10000})}));
+    assert(covered.queue === true && covered.reason === 'ready',
+        'a T3-stocked pad queues a t2 wave, got ' + JSON.stringify(covered));
+    const dry = plan.decide(Object.assign({}, base, {stocksOf: padOf({})}));
+    assert(dry.queue === false && dry.reason === 'pull' && dry.hold.need.LHO2 > 0,
+        'an empty pad holds for the t2 tier, got ' + JSON.stringify(dry));
+    const picked = plan.pickRoom([{name: 'A', launch: 0, dist: 1}, {name: 'B', launch: 0, dist: 5}],
+        (stocks) => plan.waveNeed('ranged', 1, 't2', stocks), (name) => (name === 'B' ? {XLHO2: 9000, XGHO2: 9000, XKHO2: 9000, XZHO2: 9000} : {}));
+    assert(picked && picked.name === 'B', 'pickRoom scores each room against its own substituted need');
+}
+
 function testWiring() {
     const fs = require('fs');
     const root = path.join(__dirname, '..');
@@ -136,12 +201,18 @@ function testWiring() {
     assert(plan.decide.toString().indexOf('spawnRoom') !== -1, 'the hold follows the assigned spawn room');
     const world = read('default/main.world.js');
     assert(world.indexOf("rollEnergyExpense('attrition'") !== -1, 'attrition is a per-tick bag, not a running total');
+    assert(spawn.indexOf('assignBoostTier(operation, rdIntel, key)') !== -1, 'room denial boosts come from the tier model');
+    assert(spawn.indexOf('assignBoostTier(operation, intel, key)') !== -1, 'stronghold boosts come from the tier model');
+    const targetsSrc = read('default/modules/highCommand/hcTargets.js');
+    assert(targetsSrc.indexOf('assignSiegeBoosts') !== -1, 'promoteToRoomDenial assigns boosts from the tier model');
 }
 
 testReservation();
 testSpawnRoomPin();
 testReservedElsewhere();
 testHealProduction();
+testBoostTier();
+testTierSubstitution();
 testWiring();
 
 if (failed) {
