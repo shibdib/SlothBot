@@ -10,6 +10,7 @@
 
 
 const {getMilitaryCreeps} = require('hcUtils');
+const {supportEach} = require('supportList');
 
 const MAX_RESPONSE_DISTANCE = 5;
 
@@ -57,14 +58,15 @@ function manageResponseForces() {
         const idx = global.getIntelIndexes ? global.getIntelIndexes(Game.time) : {};
         const ct = Game.time;
         const responseStaleCheck = (r) => !r.responseDispatched || r.responseDispatched + RESPONSE_DISPATCH_TTL < ct;
-        for (const rName of (idx.requestingSupport || [])) {
+        // requestingSupport may be a Set, Array, or a stray non-list value; supportEach never throws.
+        supportEach(idx.requestingSupport, (rName) => {
             const r = INTEL[rName];
-            if (!r) continue;
-            if (!responseStaleCheck(r)) continue;
+            if (!r) return;
+            if (!responseStaleCheck(r)) return;
             let prio = 10;
             if (r.owner === MY_USERNAME) prio += 5;
             potential.push({type: 'ownedRoomAttack', room: rName, priority: prio});
-        }
+        });
         for (const rName of (idx.threats || [])) {
             const r = INTEL[rName];
             if (!r) continue;

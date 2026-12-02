@@ -1,0 +1,55 @@
+/*
+ * Copyright for Bob "Shibdib" Sardinia - See license file for more information,(c) 2023.
+ *
+ * Shared guard for INTEL_INDEX support lists (bug-20261202-133813364).
+ * INTEL_INDEX.requestingSupport is a Set in production, but tests and older
+ * fixtures may still pass an Array, and a bad value (true, undefined, null)
+ * must never throw inside the colony module path.
+ */
+
+// Only real objects (Set, Array, other iterables) carry members. Anything else
+// (boolean, number, string, undefined, null) is treated as an empty support list.
+function isSupportObject(support) {
+    return !!support && typeof support === 'object';
+}
+
+function isIterableSupport(support) {
+    return isSupportObject(support) && typeof support[Symbol.iterator] === 'function';
+}
+
+// Membership test. Prefers .has (Set), then .indexOf (Array), then iteration.
+function supportHas(support, target) {
+    if (!target || !isSupportObject(support)) return false;
+    if (typeof support.has === 'function') return !!support.has(target);
+    if (typeof support.indexOf === 'function') return support.indexOf(target) !== -1;
+    if (isIterableSupport(support)) {
+        for (const v of support) {
+            if (v === target) return true;
+        }
+    }
+    return false;
+}
+
+// Returns true when any member satisfies the predicate. Never throws on bad shapes.
+function supportSome(support, predicate) {
+    if (!isIterableSupport(support)) return false;
+    for (const v of support) {
+        if (predicate(v)) return true;
+    }
+    return false;
+}
+
+// Visits each member. Returning exactly true from the callback stops the walk early.
+// Never throws on bad shapes.
+function supportEach(support, fn) {
+    if (!isIterableSupport(support)) return;
+    for (const v of support) {
+        if (fn(v) === true) return;
+    }
+}
+
+module.exports = {
+    supportHas,
+    supportSome,
+    supportEach,
+};
