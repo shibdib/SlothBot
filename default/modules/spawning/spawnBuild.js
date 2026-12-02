@@ -227,22 +227,8 @@ function preReserveBoostLab(room, creepName, neededBoosts, body, role, misc, ope
         if (!next) continue;
         usedLabs.add(lab.id);
         const cap = (lab.store.getCapacity && lab.store.getCapacity(reservation.boost)) || 3000;
-        mem.paused = true;
-        mem.neededBoost = next.neededBoost;
-        mem.amount = Math.min(cap, next.amount || 0);
-        mem.requested = next.requested;
-        mem.boostUntil = next.boostUntil;
-        if (next.combat) mem.combat = 1;
-        else delete mem.combat;
-        if (next.preReservedFor && next.preReservedFor.length) mem.preReservedFor = next.preReservedFor;
-        else delete mem.preReservedFor;
-        if (next.requestors && next.requestors.length) mem.requestors = next.requestors;
-        // Same pause as writeBoostClaim: a hub or reagent lab that already
-        // holds the boost stops cooking that mineral into storage.
-        if (mem.itemNeeded) {
-            mem.itemNeeded = undefined;
-            delete mem.spinCap;
-        }
+        // Owner write: same record shape and hub pause as writeBoostClaim.
+        require('module.boostClaim').writeClaim(mem, next, cap);
     }
 }
 
@@ -599,6 +585,9 @@ function spawnQueuedCreep(room, availableSpawn, queuedBuild, body) {
                 : undefined,
         }
     };
+    if (neededBoosts) {
+        require('module.boostLifecycle').open({name: name, memory: spawnOpts.memory}, {neededBoosts: neededBoosts});
+    }
     if (energyStructures) spawnOpts.energyStructures = energyStructures;
     const dirs = spawnDirectionsForRole(availableSpawn, availableSpawn.room, role);
     if (role === 'hubManager') {

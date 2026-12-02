@@ -417,6 +417,7 @@ function recalculateRampartsForRoom(room, layout, options = {}) {
     const canDestroyOffPlan = destroyOffPlan
         && !restoredFromOld
         && computedOk
+        && !(room.memory && room.memory.keepLiveLayout)
         && (newSpotSet.size > 0 || interiorSize >= 3)
         && shouldComputeBunkerRampartSpots(room);
 
@@ -730,6 +731,19 @@ function rampartBuilder(room, layout = undefined, count = false, options = {}) {
         return counter > 0;
     }
 
+    function trapTouchesLab(room, pos) {
+        const lists = [room.labs || [], room.constructionSites || []];
+        for (let L = 0; L < lists.length; L++) {
+            const list = lists[L];
+            for (let i = 0; i < list.length; i++) {
+                const s = list[i];
+                if (!s || !s.pos || (s.structureType || s.type) !== STRUCTURE_LAB) continue;
+                if (Math.max(Math.abs(s.pos.x - pos.x), Math.abs(s.pos.y - pos.y)) <= 1) return true;
+            }
+        }
+        return false;
+    }
+
     function buildQuadTraps(room) {
         if (perimeterHasMissingBuilt(room)) return false;
         if (!quadTraps[room.name]) setQuadTraps(room);
@@ -755,6 +769,9 @@ function rampartBuilder(room, layout = undefined, count = false, options = {}) {
             if (resolveTowerHubList(room).some(h => Math.max(Math.abs(pos.x - h.x), Math.abs(pos.y - h.y)) <= 2)) continue;
             if (room.extensions.some(e => pos.getRangeTo(e) <= 1 && room.sources.some(s => e.pos.getRangeTo(s) <= 2))) continue;
             if (isOnSourcePad(pos, room)) continue;
+            // A trap wall next to a lab can take that lab's last open tile and
+            // box it in (gen-controller-against-wall 36,20 sealed lab 35,21).
+            if (trapTouchesLab(room, pos)) continue;
 
             const isWallTile = (pos.x + pos.y) % 2 === 0;
             if (isWallTile) {
@@ -1622,6 +1639,13 @@ function placeRamparts(room, options) {
             shadow: true,
             reason: 'shadow',
         };
+    }
+
+    // Staged rebuild: the new seal goes up after terminal and storage stand
+    // (hostiles lift the hold). Nothing here is lost: the ring is re-cut then.
+    const phaseHold = require('planDoc').rebuildPhaseHold(room, 'ramparts');
+    if (phaseHold) {
+        return {ok: true, placed: 0, layoutPending, reason: 'rebuild-' + phaseHold};
     }
 
     consumePerimeterDirty(room);

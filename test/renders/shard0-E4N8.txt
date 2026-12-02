@@ -1,0 +1,65 @@
+shard0-E4N8 hub=29,25 mode=dynamic scale=16px
+legend:
+L link
+C container
+s filler seat
+e extension
+P spawn
+T tower
+S storage
+M terminal
+B lab
+# rampart
+x wall
+. road
+
+                                                  
+           ~  .                                   
+           ~~.           L   .                    
+            ~~.             . .                   
+            ~~~.           s   .                  
+             ~~~.             .                   
+              ~  .             .   ~      ~       
+       ~~~        .           .~  ~~  e       ~   
+   ~~   ~~~        .           .     C..     ~    
+   ~~~              .         .       .     ~~    
+   ~~                .~        .       .    ~     
+   ~                  .~      .       .    ~~     
+                     .       .        ..   ~~     
+             ~~~      .     .         .e.e~~~     
+           ~~~~      .     .        ~.e.e         
+           ~~~~       .   .         ...e          
+           ~         . . .          ~.e.e         
+                    .   .          ~.e~e          
+                ~  .             ~~~e.e.e         
+             ~~~~~  .            BBB.e.e          
+             ~~~~~~  .          BBBBe.e.e         
+         ~    ~  ~~~..         .BB B.e.e.e  ~~    
+         .~. .   ~~~~.       .N.O...e.e.e  ~~~    
+  .     . . . .~~~~~.~     ...... ..   e.e~~~     
+ . .   .       .~.~.~      .PPPL   .e  .e~~       
+    . .         .~.~       .M@SL  .e.e.e.e        
+   ~~.      ~~~  ~~.      c LLF.e.e.e.e.e~        
+            ~~~   .~        ~ .W.e.e.e.e.e        
+                   .        ~.T T.e  .e.e         
+                    .L.......~.e e    .e.e        
+                     . .#...e~e.e      .e         
+           ~           s ..T T.T        .e        
+                          e.e e         e.        
+                          T            e.e        
+   ~~                                 ~~e         
+    ~~~                              ~~~          
+     ~~~~             .             ~~~~          
+      ~~~          ~~#.             ~~~~~         
+       ~           ~x#.               ~~          
+                                                  
+                                                  
+            ~~                                    
+           ~~~~~                 ~~~~             
+           ~~~~         ~        ~~~~             
+           ~~~        ~~~        ~~~~~            
+                      ~~~         ~~~~            
+                                   ~~~            
+                                    ~             
+                                                  
+                                                  
