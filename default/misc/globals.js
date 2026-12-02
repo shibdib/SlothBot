@@ -78,13 +78,17 @@ let globals = function () {
     // every room, terminals only send to own connected terminals, 100 CPU. There
     // are no reactors or thorium, so the Season 11 logic gated on IS_SEASON stays
     // off and IS_SEASON12 carries the Season 12 guards.
-    global.IS_SEASON12 = !!(Game.shard && Game.shard.name === 'shardSeason');
-    global.IS_SEASON = false;
+    // Single season check for the whole codebase: true only on the Season server (shard 'shardSeason').
+    global.isSeason = function () {
+        return !!(Game.shard && Game.shard.name === 'shardSeason');
+    };
+    global.IS_SEASON12 = global.isSeason();
+    global.IS_SEASON = false; // legacy Season 11 (thorium) flag, stays off
     if (typeof STRUCTURE_TERMINAL_NODE === 'undefined') global.STRUCTURE_TERMINAL_NODE = 'terminalNode';
     // Season 12: a send to a room we do not hold a terminal in, or one with no
     // active node chain to us, would just fail every cycle and spam the log. Skip
     // those up front. No-op outside shardSeason.
-    if (global.IS_SEASON12 && typeof StructureTerminal !== 'undefined' && !StructureTerminal.prototype._s12SendGuard) {
+    if (global.isSeason() && typeof StructureTerminal !== 'undefined' && !StructureTerminal.prototype._s12SendGuard) {
         const nativeSend = StructureTerminal.prototype.send;
         StructureTerminal.prototype.send = function (resourceType, amount, destination, description) {
             try {
