@@ -2120,6 +2120,9 @@ function rebuildSealState(room) {
 }
 
 function isRemovableStrayBarrier(pos, room, perimeterSpotSet) {
+    // No seal planned (or the stored spots are momentarily empty): nothing is a
+    // stray, because every barrier would read as off the seal.
+    if (!perimeterSpotSet || !perimeterSpotSet.size) return false;
     if (perimeterSpotSet.has(`${pos.x},${pos.y}`)) return false;
     if (hasBarrierUnderlay(pos)) return false;
     if (isOnSourcePad(pos, room)) return false;

@@ -52,20 +52,21 @@ function testPriority() {
     assert.strictEqual(ev.resourceClass('G'), ev.resourceClass('GH'), 'ghodium is a compound');
 
     const store = {energy: 90000, H: 50000, silicon: 300, ops: 800, power: 1200, XGH2O: 400, XUH2O: 2500, UO: 5000};
-    const cands = ev.sendCandidates(store, {energy: 100000}, {reason: 'rebuild'}, false);
+    const cands = ev.sendCandidates(store, {energy: 100000}, {reason: 'rebuild', keep: 0}, false);
     assert.deepStrictEqual(cands.map((c) => c.resource),
         ['XUH2O', 'XGH2O', 'UO', 'power', 'ops', 'silicon', 'H', 'energy'],
         'T3 (biggest first), compounds, power, ops, commodities, minerals, energy last');
 
-    const dust = ev.sendCandidates({H: 40, energy: 90000}, null, {reason: 'rebuild'}, false);
+    const dust = ev.sendCandidates({H: 40, energy: 90000}, null, {reason: 'rebuild', keep: 0}, false);
     assert.deepStrictEqual(dust.map((c) => c.resource), ['energy'], 'a pile under 100 does not ship');
 
-    const pending = ev.sendCandidates({H: 5000, energy: 90000}, {energy: 1}, {reason: 'rebuild'}, true);
+    const pending = ev.sendCandidates({H: 5000, energy: 90000}, {energy: 1}, {reason: 'rebuild', keep: 0}, true);
     assert.deepStrictEqual(pending.map((c) => c.resource), ['H'], 'energy waits while stock is still outside the terminal');
 }
 
 function testKeep() {
-    assert.strictEqual(ev.energyKeep({reason: 'rebuild'}), 0);
+    assert.strictEqual(ev.energyKeep({reason: 'rebuild'}), ev.REBUILD_KEEP, 'a rebuild keeps its energy for the new core');
+    assert.strictEqual(ev.energyKeep({reason: 'rebuild', keep: 0}), 0, 'an explicit keep still wins');
     assert.strictEqual(ev.energyKeep({reason: 'siege'}), 30000);
     assert.strictEqual(ev.energyKeep({reason: 'nuke'}), 20000);
     assert.strictEqual(ev.energyKeep({reason: 'manual'}), 20000);
@@ -154,8 +155,14 @@ function testStoreMoveEnergyPhase() {
     assert.deepStrictEqual(m, {resource: 'energy', amount: 50000});
     assert.strictEqual(ev.planStoreMove({energy: 20000}, {energy: 6000}, 100000, mem), null, 'nothing above the reserve');
     assert.strictEqual(ev.planStoreMove({energy: 80000, H: 500}, {energy: 6000}, 0, mem), null, 'terminal full');
-    const rebuild = ev.planStoreMove({energy: 80000}, {energy: 6000}, 100000, {reason: 'rebuild'});
-    assert.deepStrictEqual(rebuild, {resource: 'energy', amount: 80000}, 'rebuild keeps nothing');
+    const rebuild = ev.planStoreMove({energy: 80000}, {energy: 6000}, 100000, {reason: 'rebuild', keep: 0});
+    assert.deepStrictEqual(rebuild, {resource: 'energy', amount: 80000}, 'keep 0 keeps nothing');
+    assert.strictEqual(ev.planStoreMove({energy: 80000}, {energy: 6000}, 100000, {reason: 'rebuild'}), null,
+        'rebuild default: the stock stays where it is until a structure has to go');
+    assert.deepStrictEqual(ev.planStoreMove({energy: 80000}, {energy: 6000}, 100000, {reason: 'rebuild', relocate: 'storage'}),
+        {resource: 'energy', amount: 80000}, 'storage is the one moving: it empties onto the terminal');
+    assert.deepStrictEqual(ev.planStoreMove({energy: 80000}, {energy: 6000}, 30000, {reason: 'rebuild', relocate: 'storage'}),
+        {resource: 'energy', amount: 30000}, 'bounded by what the terminal holds');
 }
 
 function testRemaining() {
@@ -362,12 +369,16 @@ function testHubTask() {
 function testRebuildHook() {
     const room = makeRoom('E1N1', {terminalStore: {H: 50000, energy: 9000}, storageStore: {energy: 400000}});
     setupGame([room], 50);
+    room.storage.structureType = 'storage';
+    room.terminal.structureType = 'terminal';
     assert.strictEqual(ev.rebuildMayDemolish(room, {store: makeStore({}, 1)}), true, 'an empty structure may go');
     assert.strictEqual(ev.rebuildMayDemolish(room, room.storage), false, 'storage with stock may not');
     assert.ok(room.memory.evacuate, 'the planner asking for demolition starts a rebuild evacuation');
     assert.strictEqual(room.memory.evacuate.reason, 'rebuild');
-    assert.strictEqual(ev.energyKeep(room.memory.evacuate), 0);
+    assert.strictEqual(ev.energyKeep(room.memory.evacuate), ev.REBUILD_KEEP, 'the rebuild keeps its energy');
+    assert.strictEqual(room.memory.evacuate.relocate, 'storage', 'the structure going is recorded');
     assert.strictEqual(ev.rebuildMayDemolish(room, room.terminal), false);
+    assert.strictEqual(room.memory.evacuate.relocate, 'terminal', 'and follows the next one');
 
     const drained = {store: makeStore({H: 90, energy: 1500}, 300000)};
     assert.strictEqual(ev.rebuildMayDemolish(room, drained), true, 'down to dust: free to demolish');
@@ -496,6 +507,47 @@ function testRunIsCheapWhenIdle() {
     assert.strictEqual(room.memory.evacuate, undefined);
 }
 
+// ---- rebuild: the stock stays for the new core, the structure going empties first ---
+function testRebuildRelocation() {
+    // The terminal goes first: its energy walks back onto the storage, fee
+    // energy stays while other stock still ships from it.
+    const waiting = ev.planTerminalMove({energy: 30000, H: 5000}, 500000, {reason: 'rebuild', relocate: 'terminal'});
+    assert.deepStrictEqual(waiting, {resource: 'energy', amount: 25000}, 'keeps the send fee while stock waits');
+    const done = ev.planTerminalMove({energy: 30000, H: 40}, 500000, {reason: 'rebuild', relocate: 'terminal'});
+    assert.deepStrictEqual(done, {resource: 'energy', amount: 30000}, 'dust does not hold the fee back');
+    assert.deepStrictEqual(ev.planTerminalMove({energy: 30000}, 12000, {reason: 'rebuild', relocate: 'terminal'}),
+        {resource: 'energy', amount: 12000}, 'bounded by the storage free space');
+    assert.strictEqual(ev.planTerminalMove({energy: 30000}, 0, {reason: 'rebuild', relocate: 'terminal'}), null, 'storage full');
+    assert.strictEqual(ev.planTerminalMove({energy: 30000}, 500000, {reason: 'rebuild', relocate: 'storage'}), null, 'only for the terminal');
+    assert.strictEqual(ev.planTerminalMove({energy: 30000}, 500000, {reason: 'siege', relocate: 'terminal'}), null, 'only for a rebuild');
+
+    // Hub task: terminal to storage while the terminal is the one going.
+    const room = makeRoom('E1N1', {terminalStore: {energy: 40000}, storageStore: {energy: 300000}});
+    setupGame([room], 10);
+    ev.begin(room, {reason: 'rebuild', relocate: 'terminal'});
+    assert.deepStrictEqual(ev.planHubTask(room, 1600),
+        {withdrawTarget: 'E1N1-term', deliveryTarget: 'E1N1-stor', resource: 'energy', amount: 1600},
+        'the terminal empties back onto the storage');
+    ev.begin(room, {relocate: 'storage'});
+    assert.deepStrictEqual(ev.planHubTask(room, 1600),
+        {withdrawTarget: 'E1N1-stor', deliveryTarget: 'E1N1-term', resource: 'energy', amount: 1600},
+        'then the storage empties onto the terminal');
+
+    // The excess above the kept energy is all that ships out.
+    const big = ev.sendCandidates({energy: 150000}, {energy: 250000}, {reason: 'rebuild'}, false);
+    assert.deepStrictEqual(big, [{resource: 'energy', amount: 150000}], 'energy above the 200k kept ships');
+    const small = ev.sendCandidates({energy: 50000}, {energy: 90000}, {reason: 'rebuild'}, false);
+    assert.deepStrictEqual(small, [], 'a rebuild with 140k in the room keeps all of it');
+
+    // The evacuation ends with the rebuild.
+    room.memory.rebuild = {on: 1};
+    ev.run(room, []);
+    assert.ok(room.memory.evacuate, 'rebuild on: the evacuation runs');
+    room.memory.rebuild.on = 0;
+    ev.run(room, []);
+    assert.strictEqual(room.memory.evacuate, undefined, 'rebuild over: the evacuation ends');
+}
+
 testPriority();
 testKeep();
 testReceiver();
@@ -507,6 +559,7 @@ testLoader();
 testLifecycle();
 testHubTask();
 testRebuildHook();
+testRebuildRelocation();
 testNukeTrigger();
 testWiring();
 testRunIsCheapWhenIdle();
