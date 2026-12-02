@@ -55,6 +55,7 @@ const LOG_TAG = 'EVAC';
 const REBUILD_KEEP = 200000;
 const DEFAULT_KEEP = {manual: 20000, rebuild: REBUILD_KEEP, siege: 30000, nuke: 20000};
 >>>>>>> origin/dev
+const REASONS = {manual: 1, rebuild: 1, siege: 1, nuke: 1};
 =======
 // Energy left in storage + terminal, by reason. Fees are paid out of the
 // terminal first and are not held back by this.
