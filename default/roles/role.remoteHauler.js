@@ -840,7 +840,6 @@ function shouldDeliver(creep) {
     else if (creep.isFull) leave = true;
     // isFull is 98%. A body a few units under that still leaves.
     else if (cap > 0 && used >= cap * 0.9) leave = true;
-    // Off dest (including SK flee): any cargo goes home. Do not scoop in the hallway.
     if (!remoteRoom || creep.room.name !== remoteRoom) return true;
     // The budget parked this remote (net or energy-per-CPU floor). Nothing
     // more is staffed here, so a part load does not wait for a pile to fill it.
