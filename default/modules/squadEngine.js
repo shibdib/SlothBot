@@ -3375,8 +3375,12 @@ function otherClearDir(members, shared, costAt, stayInRoom, goal, relaxed) {
     // Dojo SB-24 seeds 1/4/6/8: a sidestep that does not get closer is an A-B-A-B wobble
     // across the swamp band while a creep sits on the landing. Only a clear step that makes
     // progress is worth taking; otherwise the square holds and the shove clears the tile.
-    // Relaxed (stall breaker only): a lateral sidestep that keeps distance is allowed.
-    if (goal && goal.x != null && (relaxed ? bestScore < 0 : bestScore <= 0)) return 0;
+    // Relaxed levels (stall breaker only): 0 or falsy is strict. 1 (or true) allows a
+    // lateral step that keeps distance. 2 also allows one tile farther from the goal, a
+    // back-step that opens the lane when a creep blocks the forward landing.
+    const level = relaxed === true ? 1 : (relaxed || 0);
+    const floor = level >= 2 ? -1 : (level === 1 ? 0 : 1);
+    if (goal && goal.x != null && bestScore < floor) return 0;
     return best;
 }
 
@@ -3435,7 +3439,8 @@ function lockFormedSquare(intents, members, costAt, stayInRoom, goal) {
         run.last = now;
         heap.holdRun[key] = run;
         if (run.n > HOLD_BREAK_TICKS && !mixed && shared) {
-            const relaxedAlt = otherClearDir(list, shared, costAt, stayInRoom, goal, true);
+            const level = run.n > 2 * HOLD_BREAK_TICKS ? 2 : 1;
+            const relaxedAlt = otherClearDir(list, shared, costAt, stayInRoom, goal, level);
             if (relaxedAlt) {
                 for (let i = 0; i < list.length; i++) {
                     if (!list[i]) continue;

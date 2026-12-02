@@ -350,6 +350,37 @@ function testNoSidestepWobble() {
     });
 }
 
+function testHoldBreakerBackStep() {
+    const cost = (x, y) => ((y < 10 || x < 10 || x > 11) ? 255 : 1);
+    const base = [[10, 10], [11, 10], [10, 11], [11, 11]];
+    const goal = {x: 10, y: 0, range: 0};
+    const names = ['m0', 'm1', 'm2', 'm3'];
+    const runTick = (t) => {
+        global.FIND_CREEPS = global.FIND_CREEPS || 101;
+        global.FIND_CONSTRUCTION_SITES = global.FIND_CONSTRUCTION_SITES || 111;
+        global.Game = {time: t, rooms: {W0N1: {find: () => []}}};
+        const quad = base.map((o, i) => ({name: 'm' + i, x: o[0], y: o[1], room: 'W0N1', fatigue: 0}));
+        const intents = {};
+        quad.forEach((m) => { intents[m.name] = {dir: 1, source: 'pack', action: 'square'}; });
+        engine.lockFormedSquare(intents, quad, cost, false, goal);
+        return intents;
+    };
+    engine.resetHeap();
+    // Holds for ticks 200..215 (16 consecutive calls). The back-step needs run.n > 16,
+    // so the 17th consecutive call (tick 216) is the first south step.
+    for (let t = 200; t <= 215; t++) {
+        const got = runTick(t);
+        names.forEach((k) => assert(got[k].dir === 0, 'back-step hold tick ' + t + ': ' + k + ' is a hold, got ' + got[k].dir));
+    }
+    const hit = runTick(216);
+    names.forEach((k) => {
+        assert(hit[k].dir === 5, 'long hold steps back south: ' + k + ' dir 5, got ' + hit[k].dir);
+        assert(hit[k].source === 'pack', 'back-step is issued as pack: ' + k + ' got ' + hit[k].source);
+    });
+    engine.resetHeap();
+    delete global.Game;
+}
+
 function testHoldBreakerSidestep() {
     const cost = (x, y) => (y < 10 ? 255 : 1);
     const base = [[10, 10], [11, 10], [10, 11], [11, 11]];
@@ -382,6 +413,7 @@ function testHoldBreakerSidestep() {
 
 testNoSidestepWobble();
 testHoldBreakerSidestep();
+testHoldBreakerBackStep();
 testAlignIgnoresShoveableScouts();
 testNoCulDeSacHeading();
 testTravelThroughOwnHaulers();
