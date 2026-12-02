@@ -51,7 +51,6 @@ const LOG_TAG = 'EVAC';
 // Energy left in storage + terminal, by reason. Fees are paid out of the
 // terminal first and are not held back by this.
 // A rebuild keeps its energy: the new core is built from it. Only what a
-// terminal cannot hold (and the room does not need) ships out.
 // Energy left in storage + terminal, by reason. Fees are paid out of the
 // terminal first and are not held back by this.
 // A rebuild keeps its energy: the new core is built from it. Only what a
