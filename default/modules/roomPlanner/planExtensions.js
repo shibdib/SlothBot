@@ -7,7 +7,7 @@
  * These helpers remain for console / wipe recovery.
  */
 
-const {ensurePlan, getPlan, pushFailure, FailureCodes, packTiles, getPlanMode, rebuildActive, getLayerPacked} = require('planDoc');
+const {ensurePlan, getPlan, pushFailure, FailureCodes, packTiles, getPlanMode, rebuildActive, rebuildOffPlanSite, getLayerPacked} = require('planDoc');
 const siteBudget = require('planSiteBudget');
 const {isPlannerShadow} = require('planFlag');
 const {hasSpawnOrSpawnSite} = require('planActors');
@@ -15,6 +15,7 @@ const {hasSpawnOrSpawnSite} = require('planActors');
 const geom = require('planGeomExtensions');
 const {
     shouldDeferDynamicSpecials,
+    specialsHeldForCore,
     getExtensionDeficit,
     DYNAMIC_SPECIAL_EXTENSION_DEFICIT_GATE,
     DYNAMIC_SPECIAL_STRUCTURES,
@@ -83,6 +84,13 @@ function freeSiteSlotsForExtensions(room, want) {
             }
         }
     };
+    // Pass 0: staged rebuild. Sites for structures the new plan does not hold
+    // (the old layout's spawn, tower, extension, storage, terminal, lab and
+    // special sites) are not planned any more; they were filling the cap.
+    if (rebuildActive(room)) {
+        const offPlan = room.constructionSites.filter(s => rebuildOffPlanSite(room, s));
+        removeSites(offPlan);
+    }
     // Pass 1: idle stray sites only. Planned roads/barriers/stamps re-queue
     // and steal the cap from the layer that just deleted them.
     const preferIdle = [STRUCTURE_ROAD, STRUCTURE_WALL, STRUCTURE_RAMPART];
@@ -93,7 +101,7 @@ function freeSiteSlotsForExtensions(room, want) {
             s.structureType === type && !s.progress && !keep(s)));
     }
     // Pass 1b: large extension deficit — reclaim idle dynamic specials (factory etc.).
-    if (freed < want && shouldDeferDynamicSpecials(room)) {
+    if (freed < want && (shouldDeferDynamicSpecials(room) || specialsHeldForCore(room))) {
         for (const type of DYNAMIC_SPECIAL_SITE_TYPES) {
             if (freed >= want) break;
             removeSites(room.constructionSites.filter(s => s.structureType === type && !s.progress));
@@ -188,6 +196,9 @@ function ensureDynamicSpecialStructures(room) {
             deferred, deficit: getExtensionDeficit(room),
             gate: DYNAMIC_SPECIAL_EXTENSION_DEFICIT_GATE,
         };
+    }
+    if (specialsHeldForCore(room)) {
+        return {placed: 0, destroyedExtensions: 0, details: [], skipped: 'core-first'};
     }
 
     let placed = 0;

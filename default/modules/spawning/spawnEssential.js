@@ -321,6 +321,14 @@ function roomHasLiveThreat(room) {
     return readThreat(intel, Game.time) > 0;
 }
 
+function rebuildWithoutWallers(room) {
+    try {
+        return require('planDoc').rebuildActive(room) && !(room.hostileCreeps && room.hostileCreeps.length);
+    } catch (e) {
+        return false;
+    }
+}
+
 function resolveWallerNeed(room, barrierSites, spareIncome) {
     // Refresh the threat band on its own cadence (INTEL walk), then read the cache.
     let band = 0;
@@ -347,6 +355,18 @@ function resolveWallerNeed(room, barrierSites, spareIncome) {
     const nuke = nukeDefenseStatus(room);
     const spendNow = barrierEnergyState(room);
     const nukePlan = wallerNukePlan(nuke.short, nuke.eta, spendNow);
+    // Staged rebuild: no wallers while the layout moves (the barriers they would
+    // repair are the old seal's). A nuke plan keeps its count, and a hostile in
+    // the room lifts the guard.
+    if (rebuildWithoutWallers(room)) {
+        return {
+            wallerCount: nukePlan ? nukePlan.count : 0,
+            urgentWalls: !!nukePlan,
+            pumping: false,
+            nukeBand: nukePlan ? nukePlan.band : null,
+            hungry: false,
+        };
+    }
     // Above the threat-scaled target with a surplus, one waller keeps pumping toward hitsMax.
     const pumpAbove = !!(room.controller && room.controller.level >= 8)
         && minHits < Infinity && minHits >= hitsTarget && spendNow >= 3;
@@ -830,6 +850,7 @@ module.exports = {
     queueRoomDefenders,
     neighborDefenseThreat,
     resolveWallerNeed,
+    rebuildWithoutWallers,
     scanRampartHits,
     minRampartHits,
     countRampartsByHits,

@@ -1708,12 +1708,7 @@ function skWithinHopRange(colonyName, remoteName) {
 
 /** A formed invader core. Level 0 is still deploying and stays mineable. */
 function skCoreAboveZero(remoteName) {
-    const vis = Game.rooms[remoteName];
-    if (vis && vis.invaderCore && (vis.invaderCore.level || 0) > 0) return true;
-    const intel = typeof INTEL !== 'undefined' && INTEL[remoteName];
-    if (!intel || !(intel.invaderCore > Game.time)) return false;
-    if (intel.invaderCoreLevel === 0) return false;
-    return intel.invaderCoreLevel > 0 || intel.invaderCoreLevel == null;
+    return coreBlocksRoom(remoteName).block;
 }
 
 function skContainerUpkeep() {
@@ -2262,6 +2257,38 @@ function visHasInvaderCore(room) {
     return !!room.invaderCore;
 }
 
+const CORE_NONE = {block: false, reason: 'none'};
+const CORE_L0 = {block: false, reason: 'l0'};
+const CORE_TOWER = {block: true, reason: 'tower'};
+const CORE_FORMED = {block: true, reason: 'core'};
+const CORE_UNKNOWN = {block: true, reason: 'unknown'};
+
+/**
+ * One core/tower rule for every mining gate. A level-0 (deploying) core is
+ * never a shut: vision `invaderCore.level === 0`, intel `invaderCoreLevel === 0`.
+ * Level > 0 or any hostile tower (vision or intel) blocks. Unknown level is a
+ * block. Same answer for SK, sector-centre, and normal rooms.
+ * @returns {{block: boolean, reason: string}}
+ */
+function coreBlocksRoom(roomName) {
+    if (!roomName) return CORE_NONE;
+    const vis = typeof Game !== 'undefined' && Game.rooms && Game.rooms[roomName];
+    if (vis) {
+        if (visHasHostileTower(vis)) return CORE_TOWER;
+        const core = vis.invaderCore;
+        if (!core) return CORE_NONE;
+        if (core.level === 0) return CORE_L0;
+        return CORE_FORMED;
+    }
+    const intel = typeof INTEL !== 'undefined' && INTEL[roomName];
+    if (!intel) return CORE_NONE;
+    if (intel.towers) return CORE_TOWER;
+    if (!(intel.invaderCore > Game.time)) return CORE_NONE;
+    if (intel.invaderCoreLevel === 0) return CORE_L0;
+    if (intel.invaderCoreLevel > 0) return CORE_FORMED;
+    return CORE_UNKNOWN;
+}
+
 /**
  * A level-0 or level-1 invader core has no towers, so a regular attacker can
  * kill it. Level 2+ (or any core with towers) is skipped and the remote
@@ -2271,32 +2298,23 @@ function clearableInvaderCore(remoteName) {
     if (!remoteName || typeof INTEL === 'undefined') return false;
     const intel = INTEL[remoteName];
     if (!intel || !(intel.invaderCore > Game.time)) return false;
-    if (isSkRoomName(remoteName) || isSectorCenterRoomName(remoteName)) return false;
-    if (intel.owner || intel.towers) return false;
+    if (intel.owner) return false;
+    const info = coreBlocksRoom(remoteName);
+    if (info.reason === 'tower' || info.reason === 'unknown') return false;
     const vis = Game.rooms[remoteName];
     if (vis) {
-        if (visHasHostileTower(vis)) return false;
         const level = vis.invaderCore ? (vis.invaderCore.level || 0) : (intel.invaderCoreLevel || 0);
         return level <= 1;
     }
     const level = intel.invaderCoreLevel;
-    if (level == null) return true;
+    if (level == null) return false;
     return level <= 1;
 }
 
 /** Towers/cores are not a short invader wave — paper claims sit in [Er] until dropped. */
 function remotePersistentBlock(remoteName) {
     if (clearableInvaderCore(remoteName)) return false;
-    const vis = Game.rooms[remoteName];
-    if (vis) return visHasHostileTower(vis) || visHasInvaderCore(vis);
-    const intel = typeof INTEL !== 'undefined' && INTEL[remoteName];
-    if (!intel) return false;
-    if (intel.invaderCore && intel.invaderCore > Game.time) return true;
-    if (intel.sk && intel.towers) {
-        const seen = intelObservationTick(intel);
-        if (seen && seen + CREEP_LIFE_TIME > Game.time) return true;
-    }
-    return false;
+    return coreBlocksRoom(remoteName).block;
 }
 
 /**
@@ -2356,7 +2374,7 @@ function invaderOwnsController(remoteName) {
  */
 function remoteEconomySuspended(remoteName) {
     return invaderOwnsController(remoteName) || neighborStrongholdSuspends(remoteName)
-        || ledgerDropped(remoteName);
+        || ledgerDropped(remoteName) || coreBlocksRoom(remoteName).block;
 }
 
 /** Stage b: suspended after a long net-negative ledger window (module.remoteLedger). */
@@ -2542,11 +2560,11 @@ function skCombatBlocksMining(remoteName) {
     }
     const vis = Game.rooms[remoteName];
     if (vis) {
-        const blocked = visHasHostileTower(vis) || visHasInvaderCore(vis) || visionHasArmedHostiles(vis);
+        const blocked = coreBlocksRoom(remoteName).block || visionHasArmedHostiles(vis);
         skCombatBlockCache[remoteName] = blocked;
         return blocked;
     }
-    const blocked = !!(intel.invaderCore && intel.invaderCore > Game.time)
+    const blocked = coreBlocksRoom(remoteName).block
         || !!(intel.invaderTTL && intel.invaderTTL > Game.time)
         || !!(intel.threatLevel > 1 && intelObservationTick(intel) + 300 > Game.time);
     skCombatBlockCache[remoteName] = blocked;
@@ -2569,12 +2587,12 @@ function remoteCombatBlocksMining(remoteName) {
     }
     const vis = Game.rooms[remoteName];
     if (vis) {
-        let blocked = visHasHostileTower(vis) || visHasInvaderCore(vis);
+        let blocked = coreBlocksRoom(remoteName).block;
         if (!blocked && visionHasArmedHostiles(vis)) blocked = !visionCombatCovered(vis);
         remoteCombatBlockCache[remoteName] = blocked;
         return blocked;
     }
-    const blocked = !!(intel.invaderCore && intel.invaderCore > Game.time)
+    const blocked = coreBlocksRoom(remoteName).block
         || !!(intel.invaderTTL && intel.invaderTTL > Game.time)
         || !!(intel.threatLevel > 1 && intelObservationTick(intel) + 300 > Game.time);
     remoteCombatBlockCache[remoteName] = blocked;
@@ -3494,7 +3512,7 @@ function remoteIsDenied(remoteName) {
     if (remoteClosedToCivilians(intel)) return true;
     if (!intel) return false;
     if (intel.owner === 'Invader') return true;
-    return !!(intel.invaderCore && intel.invaderCore > Game.time);
+    return coreBlocksRoom(remoteName).block;
 }
 
 function remoteSignals(remoteName) {
@@ -3886,7 +3904,8 @@ function civilianSkSpook(creep) {
 }
 
 /** Civilians used to suicide on an invader core. They walk home instead. */
-function skCoreCivilianAction() {
+function skCoreCivilianAction(roomName) {
+    if (roomName && !coreBlocksRoom(roomName).block) return 'stay';
     return 'flee';
 }
 
@@ -3984,6 +4003,7 @@ module.exports = {
     skCombatBlocksMining,
     remotePersistentBlock,
     clearableInvaderCore,
+    coreBlocksRoom,
     remoteCombatBlocksMining,
     remoteEconomySuspended,
     neighborStrongholdSuspends,

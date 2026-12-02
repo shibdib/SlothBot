@@ -216,6 +216,8 @@ function resolveCandidate(room) {
     if (m && m.labRoleAuto === false) {
         return {role: 'cook', why: 'auto-off'};
     }
+    // labCap is the space rule. Do not call planDoc.getLabHub here: the dark
+    // path has no cap written, and that walk is a per-tick planner cost.
     const cap = plannedLabCap(room);
     if (cap != null && cap < COOK_LABS) {
         return {role: 'boost', why: 'planner'};

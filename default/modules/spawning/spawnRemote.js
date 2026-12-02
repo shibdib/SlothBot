@@ -351,14 +351,8 @@ function skTowersOrCombatBlock(remoteName) {
 /** 1-MOVE scouts die to SK strongholds / invader cores. Do not queue them in. */
 function scoutBlockedByThreat(remoteName) {
     if (!remoteName) return false;
+    if (remoteMining.coreBlocksRoom(remoteName).block) return true;
     if (remoteMining.skCombatBlocksMining(remoteName)) return true;
-    const intel = INTEL[remoteName];
-    if (!intel) return false;
-    if (intel.invaderCore && intel.invaderCore > Game.time) return true;
-    if (intel.sk && intel.towers) {
-        const seen = Math.max(intel.lastObservation || 0, intel.cached || 0, intel.microUpdate || 0);
-        if (seen && seen + CREEP_LIFE_TIME > Game.time) return true;
-    }
     return false;
 }
 
