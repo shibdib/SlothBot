@@ -81,9 +81,8 @@ class RoleLongbow {
         if (dy <= dx && dy <= 2) dir = pos.y < 25 ? BOTTOM : TOP;
         else if (dx <= 2) dir = pos.x < 25 ? RIGHT : LEFT;
         if (!dir) return false;
-        // Occupancy-aware: a held tile is shoved or skipped, never a silent failed move.
-        const {stepInland} = require('pathFormation');
-        return stepInland(creep, dir);
+        creep.move(dir);
+        return true;
     }
 
     operationManagement() {
