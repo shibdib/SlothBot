@@ -282,6 +282,70 @@ assert(!(sixRoom.memory.labClusterCache && sixRoom.memory.labClusterCache.skipSe
 assert(sixRoom.memory.labClusterCache && sixRoom.memory.labClusterCache.accepted, 'six-lab cluster lost accepted after fingerprint change');
 console.log('six built labs kept after fingerprint change');
 
+// Crowded seed: padding cannot reach 10 around the built labs. Below RCL8 the
+// built count is not what fits (RCL6 3 labs, RCL7 6 labs), so the hub stays a
+// growing partial cook stamp (cap 10, never a boost demotion). At RCL8 the pad
+// is final and becomes a boost pack of every padded tile.
+(function crowdedSeed() {
+    const savedGet = terrain.get;
+    const open = {};
+    [[36, 30], [36, 31], [36, 32], [37, 30], [37, 31], [37, 32], [36, 33], [37, 33]].forEach(function (xy) { open[xy[0] + ',' + xy[1]] = 1; });
+    terrain.get = function (x, y) {
+        return (x >= 32 && x <= 41 && y >= 26 && y <= 37 && !open[x + ',' + y]) ? 1 : 0;
+    };
+    const planDoc = require('planDoc');
+    [[6, [[36, 30], [36, 31], [36, 32]]], [7, [[36, 30], [36, 31], [36, 32], [37, 30], [37, 31], [37, 32]]], [8, [[36, 30], [36, 31], [36, 32], [37, 30], [37, 31], [37, 32]]]].forEach(function (row, idx) {
+        const level = row[0];
+        const xy = row[1];
+        const name = 'W0S' + (5 + idx);
+        const r = {
+            name: name,
+            memory: {bunkerHub: {x: 25, y: 25}},
+            controller: {my: true, level: level, pos: {x: 20, y: 20, roomName: name}},
+            sources: [{pos: {x: 10, y: 30, roomName: name}}, {pos: {x: 40, y: 12, roomName: name}}],
+            structures: [], constructionSites: [], labs: [], towers: [],
+        };
+        let destroyed = 0;
+        xy.forEach(function (p) {
+            const lab = {
+                structureType: 'lab', pos: {x: p[0], y: p[1], roomName: name},
+                destroy: function () { destroyed++; return 0; }, remove: function () { destroyed++; return 0; },
+            };
+            r.labs.push(lab);
+            r.structures.push(lab);
+        });
+        Game.rooms[name] = r;
+        r._planLabsAfterSeal = true;
+        Game.time += 1;
+        anchors.findLabHub(r);
+        const cache = r.memory.labClusterCache || {};
+        const tiles = (cache.tiles || []).length;
+        const hub = planDoc.getLabHub(r);
+        assert(destroyed === 0, 'crowded seed RCL' + level + ' destroyed a built lab');
+        assert(tiles >= xy.length, 'crowded seed RCL' + level + ' dropped padded/built tiles ' + tiles);
+        if (tiles >= 10) {
+            assert(hub.role === 'cook' && hub.cap === 10, 'crowded seed RCL' + level + ' reached 10 but is ' + JSON.stringify(hub));
+        } else if (level < 8) {
+            assert(hub.role === 'cook' && hub.cap === 10 && hub.partial === true,
+                'RCL' + level + ' padded ' + tiles + ' was demoted instead of staying a growing partial ' + JSON.stringify(hub));
+        } else {
+            assert(hub.role === 'boost' && hub.cap === tiles && hub.partial === false,
+                'RCL8 padded ' + tiles + ' is not a boost pack of the padded tiles ' + JSON.stringify(hub));
+        }
+        // Legacy plan written before labCap existed: partial + short cache tiles must read cook.
+        if (level < 8 && tiles < 10) {
+            const plan = r.memory.plan;
+            if (plan && plan.anchors) { plan.anchors.labCap = null; plan.anchors.labRole = null; }
+            delete r.memory.labCap;
+            delete r.memory.labRolePlan;
+            const legacy = planDoc.getLabHub(r);
+            assert(legacy.role === 'cook' && legacy.cap === 10, 'legacy partial hub infers ' + JSON.stringify(legacy));
+        }
+        console.log('crowded seed RCL' + level + ' tiles ' + tiles + ' role ' + hub.role + ' cap ' + hub.cap + ' partial ' + hub.partial);
+    });
+    terrain.get = savedGet;
+})();
+
 // No planner path destroys a built lab: dropLabCandidate used to call
 // destroyLabsNotIn(room, [], true), which bypassed mayRemoveBuilt and wiped
 // a whole live cluster (E44S23, 10 labs). Forced or not, only unbuilt lab

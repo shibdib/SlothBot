@@ -286,6 +286,9 @@ function labCapFromRoom(room) {
     const plan = room && room.memory && room.memory.plan;
     if (plan && plan.anchors && plan.anchors.labCap != null) return plan.anchors.labCap | 0;
     if (room && room.memory && room.memory.labCap != null) return room.memory.labCap | 0;
+    // A partial hub is a cook stamp still growing toward 10 (RCL6/7 build-up).
+    // Its padded tiles are not a finished boost pack.
+    if ((plan && plan.anchors && plan.anchors.labPartial) || (room && room.memory && room.memory.labHubPartial)) return 10;
     const cache = room && room.memory && room.memory.labClusterCache;
     if (cache && cache.tiles && cache.tiles.length) return cache.tiles.length | 0;
     return 10;
@@ -4075,6 +4078,7 @@ function seedBuiltLabCluster(room) {
     const by = labs[bestB].y;
     const have = new Set();
     const tiles = [];
+    let seedPartial = false;
     for (let i = 0; i < labs.length; i++) {
         const key = labs[i].x + labs[i].y * 50;
         if (have.has(key)) continue;
@@ -4125,17 +4129,14 @@ function seedBuiltLabCluster(room) {
             tiles.push(extra[i]);
             if (!labTilesReachable(room, tiles)) tiles.pop();
         }
-        // A cluster that cannot complete 10 is a boost pack. Do not keep
-        // unbuilt extras as a padded cook stamp (the old partial path).
+        // A pad that stops short of 10 keeps every reachable tile it found.
+        // Below RCL8 the labs are still being built (RCL6: 3, RCL7: 6), so the
+        // built count says nothing about what fits: stay a growing partial cook
+        // stamp (labCap 10) and never demote a room from its built-so-far count.
+        // At RCL8 the pad is final: a boost pack of the padded tiles.
         if (tiles.length < 10) {
-            tiles.length = 0;
-            have.clear();
-            for (let i = 0; i < labs.length; i++) {
-                const key = labs[i].x + labs[i].y * 50;
-                if (have.has(key)) continue;
-                have.add(key);
-                tiles.push(labs[i]);
-            }
+            const lvl = (room.controller && room.controller.level) || 0;
+            if (lvl < 8) seedPartial = true;
         }
     }
     const packed = [];
@@ -4149,14 +4150,14 @@ function seedBuiltLabCluster(room) {
         built: 1,
         accepted: 1,
         pending: 0,
-        partial: 0,
+        partial: seedPartial ? 1 : 0,
         phase: 'direct',
-        labCap: tiles.length,
-        labRole: labRoleFromTiles(tiles.length),
+        labCap: seedPartial ? 10 : tiles.length,
+        labRole: seedPartial ? 'cook' : labRoleFromTiles(tiles.length),
     };
-    commitFoundLabHub(room, {x: bx, y: by}, false, {
-        cap: tiles.length,
-        role: labRoleFromTiles(tiles.length),
+    commitFoundLabHub(room, {x: bx, y: by}, seedPartial, {
+        cap: seedPartial ? 10 : tiles.length,
+        role: seedPartial ? 'cook' : labRoleFromTiles(tiles.length),
         tiles: packed,
     });
     return true;

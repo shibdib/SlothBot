@@ -198,6 +198,12 @@ function inferLabCapRole(room, hub, partial) {
     let cap = anchors && anchors.labCap != null ? (anchors.labCap | 0) : null;
     let role = anchors && (anchors.labRole === 'boost' || anchors.labRole === 'cook')
         ? anchors.labRole : null;
+    // A partial hub is a cook stamp still growing toward 10, whatever its
+    // padded tile count (plans written before labCap existed carry <10 tiles).
+    if (cap == null && partial) {
+        cap = 10;
+        if (role == null) role = 'cook';
+    }
     if (cap == null) {
         const cache = room && room.memory && room.memory.labClusterCache;
         if (cache && cache.tiles && cache.tiles.length) cap = cache.tiles.length | 0;
