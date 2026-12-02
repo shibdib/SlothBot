@@ -750,6 +750,40 @@ function haulBalanceFor(roomName) {
     return out;
 }
 
+/**
+ * Same numbers as haulBalanceFor for every remote room, in one creep pass.
+ * The stats tick reads dozens of remotes; one walk per remote made that tick
+ * O(remotes x creeps).
+ */
+function haulBalanceMap() {
+    const out = Object.create(null);
+    if (typeof Game === 'undefined' || !Game.creeps) return out;
+    const carryPart = typeof CARRY !== 'undefined' ? CARRY : 'carry';
+    const packet = typeof CARRY_CAPACITY === 'number' ? CARRY_CAPACITY : 50;
+    eachLiveCreep((creep) => {
+        const mem = creep && creep.memory;
+        if (!mem || !mem.other) return;
+        if (mem.role === 'remoteHarvester' && mem.destination) {
+            if (!(mem.other.haulingRequired > 0)) return;
+            const row = out[mem.destination] || (out[mem.destination] = {need: 0, have: 0});
+            row.need += mem.other.haulingRequired;
+        } else if (mem.role === 'remoteHauler' && mem.other.remoteRoom) {
+            const body = creep.body;
+            let parts = 0;
+            if (body && body.length) {
+                for (let i = 0; i < body.length; i++) {
+                    if (body[i] && body[i].type === carryPart) parts++;
+                }
+            } else if (creep.getActiveBodyparts) {
+                parts = creep.getActiveBodyparts(carryPart) || 0;
+            }
+            const row = out[mem.other.remoteRoom] || (out[mem.other.remoteRoom] = {need: 0, have: 0});
+            row.have += parts * packet;
+        }
+    });
+    return out;
+}
+
 function sourceNetEnergyPerTick(colonyRoom, sourceEntry, haulers) {
     const remoteName = sourceEntry && sourceEntry.room;
     const rate = sourceHarvestRate(colonyRoom, sourceEntry, true);
@@ -3884,6 +3918,7 @@ module.exports = {
     cachedHaulTicks,
     noteHaulPath,
     haulBalanceFor,
+    haulBalanceMap,
     bestEnergyPile,
     HAUL_MARGIN,
     HAUL_OVERHEAD,

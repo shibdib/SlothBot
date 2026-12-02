@@ -1440,6 +1440,20 @@ function heapUsedMb() {
     }
 }
 
+// One creep pass per collect() instead of one per remote.
+let remoteHaulMap = null;
+
+function remoteHaul(roomName) {
+    if (!remoteHaulMap) {
+        try {
+            remoteHaulMap = require('remoteMining').haulBalanceMap();
+        } catch (e) {
+            remoteHaulMap = Object.create(null);
+        }
+    }
+    return remoteHaulMap[roomName] || {need: 0, have: 0};
+}
+
 function collectRemote(roomName) {
     const snap = energyTracker.snapshot(roomName);
     const intel = (typeof INTEL !== 'undefined' && INTEL[roomName]) || {};
@@ -1450,11 +1464,7 @@ function collectRemote(roomName) {
         cpuStat = require('remoteCpu').statsFor(roomName);
     } catch (e) { /* boot */
     }
-    let haul = null;
-    try {
-        haul = require('remoteMining').haulBalanceFor(roomName);
-    } catch (e) { /* boot */
-    }
+    const haul = remoteHaul(roomName);
     let est = null;
     try {
         // Heap cache only. collectRemote runs on GRAFANA_INTERVAL (20 ticks);
@@ -1823,6 +1833,7 @@ function snapshotPrev(stats) {
 }
 
 function collect() {
+    remoteHaulMap = null;
     const rooms = Object.create(null);
     const remotes = Object.create(null);
     const owned = global.MY_ROOMS || [];
