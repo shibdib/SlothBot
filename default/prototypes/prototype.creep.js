@@ -802,7 +802,9 @@ Object.defineProperty(Creep.prototype, "idle", {
 });
 
 function roomSourceKeepersLive(room) {
-    if (!room) return false;
+    // A room object without a creep list (stub, or not yet visible) has no
+    // keepers to see. roomSourceKeepers would throw on room.creeps.filter.
+    if (!room || !room.creeps) return false;
     const sks = typeof roomSourceKeepers === 'function' ? roomSourceKeepers(room) : null;
     return !!(sks && sks.length);
 }
