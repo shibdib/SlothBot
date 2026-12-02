@@ -149,6 +149,19 @@ assignedPowerRooms = ['E1N1', 'E2N1'];
 flow.refreshPowerSinks();
 assert(!flow.roomCanProcessPower(Game.rooms.E1N1), 'stock at target blocks processPower');
 
+// Both gates at once: governor on and stock at the target still blocks processPower.
+Game.time = 23;
+stock = 100000;
+Memory._energyGov = 1;
+Game.rooms = {
+    E1N1: makeRoom('E1N1', 900000, 3),
+    E2N1: makeRoom('E2N1', 300000, 2),
+};
+assignedPowerRooms = ['E1N1', 'E2N1'];
+flow.refreshPowerSinks();
+assert(!flow.roomCanProcessPower(Game.rooms.E1N1), 'governor on and stock at target blocks processPower');
+delete Memory._energyGov;
+
 // Governor off, stock below target: existing usable-energy rules still allow processing.
 Game.time = 22;
 stock = 40000;
