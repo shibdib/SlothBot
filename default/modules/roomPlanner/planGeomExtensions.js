@@ -247,6 +247,19 @@ function shouldDeferDynamicSpecials(room) {
 }
 
 /**
+ * Factory, power spawn, nuker, observer and labs wait while a staged rebuild
+ * runs, and while the room has no storage or no terminal. Separate from
+ * shouldDeferDynamicSpecials on purpose: that one also reshapes the extension
+ * plan, and flipping it for a rebuild would re-plan the extension layer twice.
+ */
+function specialsHeldForCore(room) {
+    if (!room || !room.controller) return false;
+    if (room.memory && room.memory.rebuild && room.memory.rebuild.on) return true;
+    const level = room.controller.level | 0;
+    return (level >= 4 && !room.storage) || (level >= 6 && !room.terminal);
+}
+
+/**
  * Drop only the extension plan (keep special slot packing stable across deficit swings).
  * C3: also clear plan.layers.extensions / corridors packs.
  */
@@ -4417,6 +4430,7 @@ module.exports = {
     countPlaceableBunkerExtensionsAt,
     assessHubExtensionCapacity,
     shouldDeferDynamicSpecials,
+    specialsHeldForCore,
     getDynamicSpecialAssignments,
     collectCriticalAccessGroups,
     provisionalLabCenter,

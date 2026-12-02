@@ -2213,7 +2213,12 @@ function placeLabs(room) {
     const allowed = CONTROLLER_STRUCTURES[STRUCTURE_LAB][level] || 0;
     if (allowed <= builtLabs) return {placed: 0, reason: 'have'};
 
-    const labInBuild = (room.constructionSites || []).some(s => s.structureType === STRUCTURE_LAB);
+    // Labs wait for a staged rebuild to end and for storage and terminal.
+    if (require('planGeomExtensions').specialsHeldForCore(room)) return {placed: 0, reason: 'core-first'};
+    // A lab site the new plan does not hold must not block the new pack.
+    const planDoc = require('planDoc');
+    const labInBuild = (room.constructionSites || []).some(s => s.structureType === STRUCTURE_LAB
+        && !planDoc.rebuildOffPlanSite(room, s));
     if (labInBuild) return {placed: 0, reason: 'site', busy: true};
 
     const labHub = new RoomPosition(labXY.x, labXY.y, room.name);
