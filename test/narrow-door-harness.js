@@ -350,7 +350,38 @@ function testNoSidestepWobble() {
     });
 }
 
+function testHoldBreakerSidestep() {
+    const cost = (x, y) => (y < 10 ? 255 : 1);
+    const base = [[10, 10], [11, 10], [10, 11], [11, 11]];
+    const goal = {x: 10, y: 0, range: 0};
+    const names = ['m0', 'm1', 'm2', 'm3'];
+    const runTick = (t) => {
+        global.FIND_CREEPS = global.FIND_CREEPS || 101;
+        global.FIND_CONSTRUCTION_SITES = global.FIND_CONSTRUCTION_SITES || 111;
+        global.Game = {time: t, rooms: {W0N1: {find: () => []}}};
+        const quad = base.map((o, i) => ({name: 'm' + i, x: o[0], y: o[1], room: 'W0N1', fatigue: 0}));
+        const intents = {};
+        quad.forEach((m) => { intents[m.name] = {dir: 1, source: 'pack', action: 'square'}; });
+        engine.lockFormedSquare(intents, quad, cost, false, goal);
+        return intents;
+    };
+    engine.resetHeap();
+    for (let t = 100; t <= 107; t++) {
+        const got = runTick(t);
+        names.forEach((k) => assert(got[k].dir === 0, 'held tick ' + t + ': ' + k + ' is a hold, got ' + got[k].dir));
+    }
+    const hit = runTick(108);
+    const d = hit.m0.dir;
+    assert(d === 3 || d === 7, 'the 9th held tick takes a lateral sidestep, got ' + d);
+    names.forEach((k) => assert(hit[k].dir === d && hit[k].source === 'pack', 'sidestep is shared by all four, ' + k + ' got ' + JSON.stringify(hit[k])));
+    const gap = runTick(120);
+    names.forEach((k) => assert(gap[k].dir === 0, 'after a gap the counter restarts and it holds again: ' + k));
+    engine.resetHeap();
+    delete global.Game;
+}
+
 testNoSidestepWobble();
+testHoldBreakerSidestep();
 testAlignIgnoresShoveableScouts();
 testNoCulDeSacHeading();
 testTravelThroughOwnHaulers();

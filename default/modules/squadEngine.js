@@ -68,6 +68,7 @@ const heap = {
 
 function resetHeap() {
     heap.plans = Object.create(null);
+    heap.holdRun = Object.create(null);
     heap.paths = Object.create(null);
     heap.tiles = Object.create(null);
 }
@@ -3353,7 +3354,7 @@ function yieldableOn(room, x, y, members) {
     return false;
 }
 
-function otherClearDir(members, shared, costAt, stayInRoom, goal) {
+function otherClearDir(members, shared, costAt, stayInRoom, goal, relaxed) {
     let best = 0;
     let bestScore = -1e9;
     for (let dir = 1; dir <= 8; dir++) {
@@ -3374,7 +3375,8 @@ function otherClearDir(members, shared, costAt, stayInRoom, goal) {
     // Dojo SB-24 seeds 1/4/6/8: a sidestep that does not get closer is an A-B-A-B wobble
     // across the swamp band while a creep sits on the landing. Only a clear step that makes
     // progress is worth taking; otherwise the square holds and the shove clears the tile.
-    if (goal && goal.x != null && bestScore <= 0) return 0;
+    // Relaxed (stall breaker only): a lateral sidestep that keeps distance is allowed.
+    if (goal && goal.x != null && (relaxed ? bestScore < 0 : bestScore <= 0)) return 0;
     return best;
 }
 
@@ -3382,6 +3384,7 @@ function otherClearDir(members, shared, costAt, stayInRoom, goal) {
 // uses a different dir per body on purpose. Any other mix, or a shared
 // step one body cannot take, becomes a hold for all four.
 function lockFormedSquare(intents, members, costAt, stayInRoom, goal) {
+    const HOLD_BREAK_TICKS = 8;
     const list = members || [];
     if (list.length !== 4 || !isSquare(list)) return;
     let shared = null;
@@ -3403,16 +3406,44 @@ function lockFormedSquare(intents, members, costAt, stayInRoom, goal) {
     // A column through a gap uses a different file step per body.
     if (filing && mixed) return;
     const ok = !mixed && !!shared && formedDirOk(list, shared, costAt, stayInRoom);
-    if (ok) return;
+    const key = list.map(function (m) { return m.name; }).sort().join(',');
+    const now = (typeof Game !== 'undefined' && Game && Game.time != null) ? Game.time : null;
+    if (!heap.holdRun) heap.holdRun = Object.create(null);
+    if (ok) {
+        delete heap.holdRun[key];
+        return;
+    }
     let alt = 0;
     if (!mixed && shared) {
         alt = otherClearDir(list, shared, costAt, stayInRoom, goal);
         if (alt) {
+            delete heap.holdRun[key];
             for (let i = 0; i < list.length; i++) {
                 if (!list[i]) continue;
                 intents[list[i].name] = {dir: alt, source: 'pack', action: 'square', reason: 'clear'};
             }
             return;
+        }
+    }
+    // Stall breaker: a 2x2 held more than HOLD_BREAK_TICKS ticks in a row may take
+    // one lateral zero-progress sidestep. Without Game.time nothing is counted.
+    let run = null;
+    if (now !== null) {
+        run = heap.holdRun[key];
+        if (run && run.last === now - 1) run.n++;
+        else if (!(run && run.last === now)) run = {n: 1};
+        run.last = now;
+        heap.holdRun[key] = run;
+        if (run.n > HOLD_BREAK_TICKS && !mixed && shared) {
+            const relaxedAlt = otherClearDir(list, shared, costAt, stayInRoom, goal, true);
+            if (relaxedAlt) {
+                for (let i = 0; i < list.length; i++) {
+                    if (!list[i]) continue;
+                    intents[list[i].name] = {dir: relaxedAlt, source: 'pack', action: 'square', reason: 'clear'};
+                }
+                run.n = 0;
+                return;
+            }
         }
     }
     if (typeof Memory !== 'undefined' && Memory && Memory.dojoDebug === true) {
@@ -3423,6 +3454,7 @@ function lockFormedSquare(intents, members, costAt, stayInRoom, goal) {
             mixed: mixed,
             ok: ok,
             alt: alt,
+            run: run ? run.n : 0,
             pos: list.map(function (m) { return m ? m.x + ',' + m.y : '?'; }).join(' '),
             why: why,
         });
