@@ -668,6 +668,14 @@ const KEEP_SITE_TYPES = {
 function isPlannedConstructionSite(room, site) {
     if (!site || !site.pos) return true;
     const t = site.structureType;
+    // Staged rebuild: a site for something the new plan does not hold is not
+    // part of the plan, whatever its type.
+    if (room && room.memory && room.memory.rebuild && room.memory.rebuild.on) {
+        try {
+            if (require('planDoc').rebuildOffPlanSite(room, site)) return false;
+        } catch (e) { /* keep */
+        }
+    }
     if (KEEP_SITE_TYPES[t]) return true;
     if (t === STRUCTURE_ROAD) return isOnOwnedRoadPlan(room, site.pos.x, site.pos.y);
     if (t === STRUCTURE_WALL || t === STRUCTURE_RAMPART) {

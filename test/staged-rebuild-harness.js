@@ -294,11 +294,11 @@ function rebuiltRoom() {
     // C. ramparts: the seal stays for every reason but hostile
     assert.strictEqual(gate(oldRampart, 'fastfill-replace').ok, false);
     assert.ok(['seal-held', 'seal-unplanned'].indexOf(gate(oldRampart, 'fastfill-replace').why) !== -1);
-    // A replanned seal that is not fully built holds every old barrier;
-    // a barrier on the new seal is never retired.
+    // A planned seal that is not built yet no longer holds the old strays (see
+    // rebuild-order-harness); a barrier on the new seal is never retired.
     global.ROOM_RAMPART_SPOTS = global.ROOM_RAMPART_SPOTS || {};
     global.ROOM_RAMPART_SPOTS[room.name] = JSON.stringify([{x: 20, y: 21}, {x: 21, y: 21}]);
-    assert.strictEqual(gate(oldRampart, 'fastfill-replace').why, 'seal-held', 'new seal unbuilt: old ring stays');
+    assert.notStrictEqual(gate(oldRampart, 'fastfill-replace').why, 'seal-held', 'a planned seal no longer holds strays until it is built');
     const onSeal = obj('rampart', 20, 21);
     assert.strictEqual(gate(onSeal, 'fastfill-replace').why, 'on-seal');
     delete global.ROOM_RAMPART_SPOTS[room.name];

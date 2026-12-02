@@ -857,6 +857,7 @@ function runRoomPhases(room, lastRun, ctx, report) {
         && (forceLayout || Game.time % 5 === (room.name.charCodeAt(0) % 5))) {
         safeRun(PHASE.REBUILD, () => {
             const hub = require('planDoc').getHub(room);
+            report.rebuildSwept = require('planDoc').sweepOffPlanSites(room);
             const core = hub ? coreLayer.replaceOffPlanFastfillCore(room, hub) : {destroyed: 0};
             const ext = extLayer.retireOffPlanFastfillExtensions(room);
             report.rebuildRetired = (core.destroyed || 0) + (ext.destroyed || 0);
