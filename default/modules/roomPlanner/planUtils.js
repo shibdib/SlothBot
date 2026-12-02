@@ -1095,6 +1095,122 @@ function preferredSourceContainerPos(source) {
     return pos;
 }
 
+function isHubLinkId(room, id) {
+    return !!(id && room && room.memory && room.memory.hubLink && id === room.memory.hubLink);
+}
+
+function posOf(obj) {
+    if (!obj) return null;
+    if (obj.x != null && obj.y != null) return obj;
+    return obj.pos || null;
+}
+
+function harvestStandWalkable(pos) {
+    if (!pos || pos.x < 1 || pos.x > 48 || pos.y < 1 || pos.y > 48) return false;
+    if (pos.checkForWall && pos.checkForWall()) return false;
+    if (pos.checkForObstacleStructure && pos.checkForObstacleStructure()) return false;
+    return true;
+}
+
+/**
+ * Walkable tile adjacent to both the source and the dump link so a 0-MOVE
+ * harvester can harvest and transfer without stepping off the pad.
+ */
+function harvestStandPos(source, link) {
+    const src = posOf(source);
+    const lp = posOf(link);
+    if (!src || !lp) return null;
+    const roomName = src.roomName || (lp && lp.roomName);
+    let best = null;
+    const container = source && source.memory
+        ? Game.getObjectById(source.memory.container || source.memory.containerID)
+        : null;
+    for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+            if (!dx && !dy) continue;
+            const x = src.x + dx;
+            const y = src.y + dy;
+            if (x === lp.x && y === lp.y) continue;
+            if (Math.max(Math.abs(x - lp.x), Math.abs(y - lp.y)) > 1) continue;
+            const pos = roomName ? new RoomPosition(x, y, roomName) : {x, y};
+            if (!harvestStandWalkable(pos)) continue;
+            if (container && container.pos && container.pos.x === x && container.pos.y === y) return pos;
+            if (!best) best = pos;
+        }
+    }
+    return best;
+}
+
+function sourceDumpLink(source, room) {
+    if (!source || !source.pos) return null;
+    room = room || Game.rooms[source.pos.roomName];
+    const consider = (link) => {
+        if (!link || (link.structureType && link.structureType !== STRUCTURE_LINK)) return null;
+        if (isHubLinkId(room, link.id)) return null;
+        if (link.isActive && !link.isActive()) return null;
+        if (room && room.memory && room.memory.controllerLink && link.id === room.memory.controllerLink) {
+            const ctrl = room.controller;
+            if (!(ctrl && source.pos.getRangeTo(ctrl) <= 2)) return null;
+        }
+        if (!harvestStandPos(source, link)) return null;
+        return link;
+    };
+    const remembered = source.memory && source.memory.link && Game.getObjectById(source.memory.link);
+    const hit = consider(remembered);
+    if (hit) return hit;
+    if (remembered && isHubLinkId(room, remembered.id) && source.memory) {
+        source.memory.link = undefined;
+    }
+    const links = (room && room.links) || [];
+    for (let i = 0; i < links.length; i++) {
+        const link = links[i];
+        if (!link || !link.pos || link.pos.getRangeTo(source) > 2) continue;
+        const ok = consider(link);
+        if (ok) {
+            if (source.memory) source.memory.link = ok.id;
+            return ok;
+        }
+    }
+    return null;
+}
+
+function sourceDumpLinkSite(source, room) {
+    if (!source || !source.pos) return null;
+    room = room || Game.rooms[source.pos.roomName];
+    const sites = (room && room.constructionSites) || [];
+    for (let i = 0; i < sites.length; i++) {
+        const site = sites[i];
+        if (!site || site.structureType !== STRUCTURE_LINK || !site.pos) continue;
+        if (site.pos.getRangeTo(source) > 2) continue;
+        if (harvestStandPos(source, site)) return site;
+    }
+    return null;
+}
+
+function dumpLinkEnergized(link, room, source) {
+    if (!link || !(link.hits > 0)) return false;
+    if (link.isActive && !link.isActive()) return false;
+    const store = link.store;
+    const energy = store
+        ? ((store[RESOURCE_ENERGY] != null ? store[RESOURCE_ENERGY] : store.energy) || 0)
+        : 0;
+    if (energy > 0) return true;
+    const creeps = room && room.myCreeps;
+    if (!creeps || !creeps.length) return true;
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        if (!c || c.spawning || !c.memory) continue;
+        if (c.memory.role !== 'stationaryHarvester') continue;
+        const assigned = (c.memory.other && c.memory.other.source) || c.memory.assignment;
+        if (assigned === source.id) return false;
+    }
+    return true;
+}
+
+function sourceNeedsHarvestPad(source, room) {
+    return !sourceDumpLink(source, room) && !sourceDumpLinkSite(source, room);
+}
+
 function determineTowerDamage(range) {
     if (range <= TOWER_OPTIMAL_RANGE) return TOWER_POWER_ATTACK;
     const falloff = typeof TOWER_FALLOFF === 'number' ? TOWER_FALLOFF : 0.75;
@@ -1572,7 +1688,9 @@ function sourceHasBuiltContainer(source, room) {
 function roomHasUnbuiltSourcePad(room) {
     if (!room || !room.sources) return false;
     for (let i = 0; i < room.sources.length; i++) {
-        if (!sourceHasBuiltContainer(room.sources[i], room)) return true;
+        const source = room.sources[i];
+        if (!sourceNeedsHarvestPad(source, room)) continue;
+        if (!sourceHasBuiltContainer(source, room) && !hasSourceContainerSite(source)) return true;
     }
     return false;
 }
@@ -1606,6 +1724,11 @@ function ensureSourceContainerSite(source, room) {
         return source._ensuredSite;
     }
     room = room || Game.rooms[source.pos.roomName];
+    if (!sourceNeedsHarvestPad(source, room)) {
+        source._ensuredSiteTick = Game.time;
+        source._ensuredSite = null;
+        return null;
+    }
     const built = resolveSourceContainer(source, room);
     if (built) {
         source._ensuredSiteTick = Game.time;
@@ -1788,5 +1911,11 @@ module.exports = {
     ensureSourceContainerSite,
 
     sourceContainersAdjacent,
+
+    harvestStandPos,
+    sourceDumpLink,
+    sourceDumpLinkSite,
+    dumpLinkEnergized,
+    sourceNeedsHarvestPad,
 
 };

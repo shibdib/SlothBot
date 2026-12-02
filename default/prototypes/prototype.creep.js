@@ -51,7 +51,7 @@ const {
     barrierHitsTarget,
 } = require('spawnFlow');
 const {isOptionalSiegeBoost} = require('bodySiegeBoosts');
-const {hasLiveHubManager, haulerEnergyStructures, stepExtensionFill} = require('spawnHub');
+const {hasLiveHubManager, stepExtensionFill, haulerFillTargets} = require('spawnHub');
 const {noteIdle, expireIdle, clearIdle, noteRecycling} = require('idleReuse');
 
 
@@ -165,7 +165,7 @@ function haulerShouldFillNuker(room) {
 function computeHaulerNeedsStockpileEnergy(room) {
     // Hub-adjacent spawn/extensions belong to the hub manager. Pulling storage
     // for those tiles makes the hauler withdraw and dump back into storage.
-    if (haulerEnergyStructures(room, hungrySpawnEnergy(room)).length) return true;
+    if (haulerFillTargets(room, hungrySpawnEnergy(room)).length) return true;
     if (lowestTowerUnder(room, towerFillFloor(room))) return true;
 
     const storageEnergy = room.storage ? (room.storage.store[RESOURCE_ENERGY] || 0) : 0;
@@ -1712,7 +1712,7 @@ Creep.prototype.haulerDelivery = function () {
         }
     }
 
-    let targets = haulerEnergyStructures(this.room, hungrySpawnEnergy(this.room));
+    let targets = haulerFillTargets(this.room, hungrySpawnEnergy(this.room));
     const allLabs = this.room.labs || [];
 
     if (targets.length) {
@@ -2576,6 +2576,18 @@ function planCoversExpectedBoosts(creep, plan) {
 
 function isWaitForWave(creep) {
     return !!(creep.memory.misc && creep.memory.misc.waitFor > 1);
+}
+
+// Only a pinned boost (neededBoosts) or a wave member is worth holding on
+// an empty plan. Opportunistic misc.boosts / requested parts (upgrader,
+// waller, longbow...) leave at once, as bc88ff4a did: holding them re-ran
+// buildBoostPlan every tick for SOLO_BOOST_WAIT_TICKS (cpu-scale steady p95
+// +12%) and kept eco creeps idle with no mineral in the room.
+function creepWantsBoosts(creep) {
+    const mem = creep && creep.memory;
+    if (!mem) return false;
+    if (mem.neededBoosts) return true;
+    return isWaitForWave(creep);
 }
 
 function isSiegeBoostOp(creep) {
@@ -3764,6 +3776,12 @@ function clearBoostPinsIfDone(creep) {
 // neededBoosts=null, claim=true 21 ticks later).
 function closeFinishedBoostClaim(creep) {
     if (!creep || !creep.memory || creep.memory.boostAttempt) return false;
+    // No lab map and no pins: reconcile and staleBoostClaim are no-ops, so
+    // only a body that is already done can close here. Same result, no
+    // count/claim work on every eco creep every tick.
+    if (!creep.memory.boosts && !creep.memory.neededBoosts) {
+        if (!boostedPartsOnBody(creep).done) return false;
+    }
     if (clearBoostPinsIfDone(creep)) {
         finishBoosting(creep);
         return true;
@@ -3800,13 +3818,27 @@ function bodyPartCount(creep, part) {
     return n;
 }
 
+// Part types do not change inside a tick (a boost lands on the type, not
+// the count), so tryToBoost, closeFinishedBoostClaim and finishBoosting share
+// one scan per creep per tick. Callers only read the map.
 function partCountsForBoost(creep) {
-    const counts = {};
     const body = creep && creep.body;
-    if (!body) return counts;
+    if (!body) return {};
+    const tick = (typeof Game !== 'undefined' && Game) ? Game.time : undefined;
+    if (tick !== undefined && creep._boostCountsTick === tick
+        && creep._boostCountsBody === body && creep._boostCountsLen === body.length) {
+        return creep._boostCounts;
+    }
+    const counts = {};
     for (let i = 0; i < body.length; i++) {
         const part = body[i] && body[i].type;
         if (part) counts[part] = (counts[part] || 0) + 1;
+    }
+    if (tick !== undefined) {
+        creep._boostCounts = counts;
+        creep._boostCountsTick = tick;
+        creep._boostCountsBody = body;
+        creep._boostCountsLen = body.length;
     }
     return counts;
 }
@@ -4036,6 +4068,13 @@ Creep.prototype.tryToBoost = function (bodyPart = []) {
                     this.recycleCreep();
                     return true;
                 }
+            }
+            // No pin and no wave (fresh eco creep, opportunistic misc.boosts
+            // or requested parts): leave now, as bc88ff4a did. The solo wait
+            // is only for a creep whose boost is required.
+            if (!creepWantsBoosts(this)) {
+                finishBoosting(this);
+                return false;
             }
             if (isWaitForWave(this)) return false;
             if (!this.memory.boostWaitTick) this.memory.boostWaitTick = Game.time;

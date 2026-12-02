@@ -47,7 +47,7 @@ function queueFastFillers(room, spawnReboot, recovery) {
         if (plan && plan.mode === 'fastfill' && !spawnReboot && !recovery) {
             const templates = require('planTemplates');
             const level = (room.controller && room.controller.level) || 0;
-            quota = templates.fastfillFillerQuota(level);
+            quota = templates.fastfillFillerQuota(level, templates.fastfillRotationOf(room), templates.fastfillVariantOf(room));
             seats = templates.fastfillSeatsFromRoom(room);
         }
     } catch (e) {
@@ -771,6 +771,8 @@ function essentialCreepQueue(room) {
         }
     }
     if (missingUpgradePad) upgraderAmount = 0;
+    // An evacuating room does not start new upgraders.
+    if (room.memory && room.memory.evacuate) upgraderAmount = 0;
     if (upgraderAmount > 0 && typeof IS_SEASON !== 'undefined' && IS_SEASON) {
         try {
             if (require('module.season').shouldStarveHubUpgraders(room)) upgraderAmount = 0;
@@ -824,6 +826,7 @@ function essentialCreepQueue(room) {
 
 module.exports = {
     essentialCreepQueue,
+    queueFastFillers,
     queueRoomDefenders,
     neighborDefenseThreat,
     resolveWallerNeed,
