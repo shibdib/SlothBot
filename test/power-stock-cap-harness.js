@@ -158,6 +158,73 @@ assignedPowerRooms = ['E1N1', 'E2N1'];
 flow.refreshPowerSinks();
 assert(flow.roomCanProcessPower(Game.rooms.E1N1), 'stock below target with usable energy still processes');
 
+// Harvest hysteresis survives a global reset: the heap flag is rebuilt from
+// Memory, and with no Memory flag the band [50k, 100k) defaults to paused.
+function freshFlow() {
+    delete require.cache[require.resolve(SPAWN_FLOW)];
+    return require(SPAWN_FLOW);
+}
+
+Game.rooms = {};
+global.MY_ROOMS = [];
+assignedPowerRooms = [];
+let resetTime = 100;
+
+function resetWith(memory, s) {
+    global.Memory = memory;
+    stock = s;
+    Game.time = ++resetTime;
+    return freshFlow();
+}
+
+function step(f, s) {
+    stock = s;
+    Game.time = ++resetTime;
+    return f.empireNeedsPower();
+}
+
+{
+    const f = resetWith({_ed: {tick: 0, harvestOpen: 0}}, 80000);
+    assert(f.empireNeedsPower() === false, 'reset with harvestOpen=0 at 80k stays closed');
+    assert(step(f, 60000) === false, 'closed flag stays closed at 60k');
+    assert(step(f, 49999) === true, 'closed flag opens below 50k');
+}
+
+{
+    const f = resetWith({_ed: {tick: 0, harvestOpen: 0}}, 50000);
+    assert(f.empireNeedsPower() === false, 'reset with harvestOpen=0 at exactly 50k stays closed');
+}
+
+{
+    const f = resetWith({}, 99900);
+    assert(f.empireNeedsPower() === false, 'reset with no Memory flag at 99900 stays closed');
+    assert(step(f, 70000) === false, 'default-closed band stays closed at 70k');
+}
+
+{
+    const f = resetWith({}, 40000);
+    assert(f.empireNeedsPower() === true, 'reset with no flag below 50k opens');
+    assert(step(f, 80000) === true, 'climbing back to 80k stays open');
+    assert(step(f, 99999) === true, 'open stays open until 100000');
+    assert(step(f, 100000) === false, '100000 closes');
+    assert(step(f, 80000) === false, 'closed again at 80k after the pause');
+}
+
+{
+    const f = resetWith({_ed: {tick: 0, harvestOpen: 1}}, 80000);
+    assert(f.empireNeedsPower() === true, 'reset with harvestOpen=1 at 80k stays open');
+    assert(step(f, 120000) === false, 'an open flag still pauses at 100k+');
+}
+
+{
+    // Memory._ed is rebuilt every tick by other modules; the durable flag keeps the pause.
+    const f1 = resetWith({}, 100000);
+    assert(f1.empireNeedsPower() === false, 'pause at 100k');
+    delete Memory._ed;
+    const f2 = resetWith(Memory, 70000);
+    assert(f2.empireNeedsPower() === false, 'a wiped Memory._ed still restores the pause');
+}
+
 if (failed) {
     console.error(failed + ' failed');
     console.error('power-stock-cap-harness: FAIL');

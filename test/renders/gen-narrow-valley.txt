@@ -1,0 +1,65 @@
+gen-narrow-valley hub=19,22 mode=fastfill scale=16px
+legend:
+L link
+C container
+s filler seat
+e extension
+P spawn
+T tower
+S storage
+M terminal
+B lab
+# rampart
+x wall
+. road
+
+                                                  
+                  ~~#.       #~~                  
+                  ~.#.########.~                  
+                  ~............~                  
+                  ~~ .        ~~                  
+                  ~~ .        ~~                  
+                  ~L .        ~~                  
+                  ~~ .        ~~                  
+                  ~~ s        ~~                  
+                  ~~ .        ~~                  
+                  ~~ .        ~~                  
+                  ~~ .        ~~                  
+                  ~~ .        ~~                  
+                  ~~ eeeeeeeee~~                  
+                  ~~ e.......e~~                  
+                  ~~ e.TeeeP.e~~                  
+                  ~~ e.esese.e~~                  
+                  ~~ e.CeLeC.e~~                  
+                  ~~ e.esese.e~~                  
+                  ~~eT.eeeeT. ~~                  
+                  .OLN....... ~~                  
+                  MLS.eBBBB.e ~~                  
+                  .@eseBBBB.e ~~                  
+                  PFWTeB B .e ~~                  
+                  C~ e....... ~~                  
+                 e...e.TeeeP. ~~                  
+                  .~ e.esese. ~~                  
+                  ~~  .Ce eC. ~~                  
+                  ~~  .esese. ~~                  
+                  ~~  .eeeeT. ~~                  
+                  ~~  .L..... ~~                  
+                  ~~     .    ~~                  
+                  ~~     c.   ~~                  
+                  ~~       .  ~~                  
+                  ~~        . ~~                  
+                  ~~        . ~~                  
+                  ~~        . ~~                  
+                  ~~        . ~~                  
+                  ~~        . ~~                  
+                  ~~        . ~~                  
+                  ~~      L . ~~                  
+                  ~~        . ~~                  
+                  ~~       .s ~~                  
+                  ~~      .   ~~                  
+                  ~~     .    ~~                  
+                  ~~    .     ~~                  
+                  ~............~                  
+                  ~.##.#######.~                  
+                  ~~#.       #~~                  
+                                                  

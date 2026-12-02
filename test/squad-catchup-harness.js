@@ -155,6 +155,18 @@ function square(r, label) {
         && Object.keys(intents).length === 0, 'no stepDir: no intents');
 }
 
+// 9. Skewed diagonal where nobody can step (dojo 266da681 formup s9, dir 8):
+// the body behind would land on a mate already at the front. Re-form instead
+// of holding 'square-broken' on the same stepDir forever.
+{
+    const r = run([['A', 33, 4], ['B', 32, 2], ['C', 32, 3], ['D', 31, 3]], 8);
+    assert(r.res === 'reform', 'stuck diagonal: catch-up asks for a re-form (got ' + JSON.stringify(r.res) + ')');
+    for (const n of Object.keys(r.land)) {
+        assert(!r.land[n].dir, 'stuck diagonal: ' + n + ' holds this tick');
+        assert(r.intents[n] && r.intents[n].reason === 'reform', 'stuck diagonal: ' + n + ' hold reason is reform');
+    }
+}
+
 if (failed) {
     console.error('squad catch-up harness: ' + failed + ' failure(s)');
     process.exit(1);

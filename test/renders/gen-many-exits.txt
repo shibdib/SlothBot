@@ -1,0 +1,65 @@
+gen-many-exits hub=22,25 mode=fastfill scale=16px
+legend:
+L link
+C container
+s filler seat
+e extension
+P spawn
+T tower
+S storage
+M terminal
+B lab
+# rampart
+x wall
+. road
+
+                                                  
+                      .                           
+                      .                           
+                     .                            
+                    .                             
+                   .                              
+                  .                               
+                 .                                
+               ..                                 
+         x    .x x x                              
+        ##   #.#### x x x x x x x x x             
+       x#. e .....##################              
+        #.C..    ..................#x             
+       x#.  .                     .#              
+        #.   .                    .#x             
+       x#.  .e.                   .#              
+        #. . e.......eee.......   .#              
+       x#..  e.PeCeT.....PeCeT.   .#              
+      L #.   e.esese..  .esese.   .#              
+       #..   e.eeLee.   .eeLee.   .#              
+       .s.   e.esese.   .esese.   .#x             
+      .##.   e.TeCee.  ..TeCee.   .#              
+     .  #.   e.......eee........  .#x             
+    .   #.   eeeeeeTs.sTeeeeee  . .#              
+   .    #.         eeSeL         ..#x             
+ ..    x#.       BB .L@F c        .#        ..... 
+        #.       BBB.M.PN .      ...x      .      
+       x#.....   BBB. W.O.  ......##.     .       
+        #####.    BB.e  .   .###### x.L  .        
+       x x x#.     .        .# x x x  . .         
+            #.              .#x        .s         
+           x#..        ......#        .           
+            ##..........######x      .            
+           x ############x x x      .             
+                x x x x x          .              
+                                  .               
+                                 .                
+                                .                 
+                               .                  
+                              .                   
+                             .                    
+                            .                     
+                           .                      
+                          .                       
+                         .                        
+                        .                         
+                       .                          
+                      .                           
+                      .                           
+                                                  
