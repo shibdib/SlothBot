@@ -417,6 +417,7 @@ function recalculateRampartsForRoom(room, layout, options = {}) {
     const canDestroyOffPlan = destroyOffPlan
         && !restoredFromOld
         && computedOk
+        && !(room.memory && room.memory.keepLiveLayout)
         && (newSpotSet.size > 0 || interiorSize >= 3)
         && shouldComputeBunkerRampartSpots(room);
 
@@ -1638,6 +1639,13 @@ function placeRamparts(room, options) {
             shadow: true,
             reason: 'shadow',
         };
+    }
+
+    // Staged rebuild: the new seal goes up after terminal and storage stand
+    // (hostiles lift the hold). Nothing here is lost: the ring is re-cut then.
+    const phaseHold = require('planDoc').rebuildPhaseHold(room, 'ramparts');
+    if (phaseHold) {
+        return {ok: true, placed: 0, layoutPending, reason: 'rebuild-' + phaseHold};
     }
 
     consumePerimeterDirty(room);

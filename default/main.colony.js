@@ -18,6 +18,7 @@ const {shouldRecycleUnguardedSkCreep} = require('remoteMining');
 const {averageTickCpu} = require('hcReadiness');
 const scheduler = require('module.scheduler');
 const breachEvac = require('module.breachEvac');
+const evacuate = require('module.evacuate');
 const safeModeStock = require('module.safeModeStock');
 const creepFault = require('module.creepFault');
 const lowPower = require('module.lowPower');
@@ -76,6 +77,13 @@ class Colony {
             }
         } catch (e) {
             log.e(`breach evac ${room.name}: ${e && e.message || e}`);
+        }
+        try {
+            // Room evacuation (console, planner, or a lost siege / nuke from
+            // breachEvac above). Quiet rooms never enter.
+            if (room.memory && room.memory.evacuate) evacuate.run(room, this.creeps);
+        } catch (e) {
+            log.e(`evacuate ${room.name}: ${e && e.message || e}`);
         }
         try {
             safeModeStock.consider(room, this.creeps);
@@ -310,6 +318,7 @@ class Colony {
         // Holds the creep until the terminal is loaded or the safe-mode
         // charge exists. Runs before the idle skip so the job cannot stall.
         if (minion.memory && minion.memory.breachLoad && breachEvac.driveLoad(minion)) return;
+        if (minion.memory && minion.memory.evacLoad && evacuate.driveLoad(minion)) return;
         if (minion.memory && minion.memory.safeModeJob && safeModeStock.drive(minion)) return;
 
         // Full room: remote miners and haulers drop a haul that is still

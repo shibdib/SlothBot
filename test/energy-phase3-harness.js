@@ -188,8 +188,11 @@ assert(termBudget.mineralFeeAllowed(1000, 5000, {buffer: buffer, emergency: true
     'an emergency mineral send is not fee-gated');
 
 assert(lowPower.parkDecision({
-    lowPower: false, netPark: true, role: 'remoteHauler', energy: 400, outside: true,
-}).park === true, 'a net-vetoed hauler parks even when the colony is not low power');
+    lowPower: false, netPark: true, role: 'remoteHauler', energy: 0, outside: true,
+}).park === true, 'an empty net-vetoed hauler parks even when the colony is not low power');
+assert(lowPower.parkDecision({
+    lowPower: false, netPark: true, role: 'remoteHauler', energy: 400, cargo: 400, outside: true,
+}).park === false, 'a loaded net-vetoed hauler walks its cargo home instead of parking or dropping it');
 assert(lowPower.parkDecision({
     lowPower: false, netPark: true, role: 'remoteHarvester', sk: true,
 }).park === false, 'a keeper-room creep is not idled in the keeper room');

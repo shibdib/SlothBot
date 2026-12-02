@@ -81,6 +81,12 @@ module.exports.cleanup = function () {
                     require('invariants').noteDeath(name, Memory.creeps[name]);
                 } catch (e) { /* ignore */
                 }
+                if (Memory.creeps[name] && (Memory.creeps[name].neededBoosts || Memory.creeps[name].boosts)) {
+                    try {
+                        require('module.boostLifecycle').close({name: name, memory: Memory.creeps[name]}, 'dead');
+                    } catch (e) { /* claim close is best-effort */
+                    }
+                }
                 delete Memory.creeps[name];
                 if (global.CREEP_HEAP) delete global.CREEP_HEAP[name];
                 deadBoostNames.push(name);
@@ -97,6 +103,10 @@ module.exports.cleanup = function () {
             try {
                 require('module.boostClaim').forgetCreeps(deadBoostNames);
             } catch (e) { /* claim expiry is best-effort */
+            }
+            try {
+                require('module.boostLifecycle').sweep();
+            } catch (e) { /* lifecycle sweep is best-effort */
             }
         }
         try {
