@@ -298,6 +298,10 @@ function destParkFree(room, resource, inbound) {
 }
 
 function canUseTerminal(roomName) {
+    // An evacuating room neither sends nor receives through the planners.
+    // module.evacuate drives its terminal directly.
+    const rm = typeof Memory !== 'undefined' && Memory.rooms ? Memory.rooms[roomName] : null;
+    if (rm && rm.evacuate) return false;
     return !state.usedTerminals[roomName] || state.usedTerminals[roomName].tick <= Game.time;
 }
 
@@ -1763,6 +1767,10 @@ function recordTransferEnergyCost(terminal, resource, amount, destRoom) {
     }
     const {recordSendCost} = require('termBudget');
     recordSendCost(energyCost);
+    try {
+        require('module.energyLedger').noteSendFee(terminal.room.name, txCost);
+    } catch (e) { /* ledger optional */
+    }
     return txCost;
 }
 

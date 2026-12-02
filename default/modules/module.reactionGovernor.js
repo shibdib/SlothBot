@@ -37,17 +37,19 @@ let supplyRooms = null;
 // True while rebuild() is running. Nested calls (supply check -> termKeep ->
 // intermediateInDemand -> rebuild) must not start another full build.
 let rebuilding = false;
-// Jobs/byBoost published mid-build, before the supply-based feasibility pass.
-// A re-entered rebuild() with no previous cache reads this so termKeep still
-// sees which intermediates are in demand (an empty ledger made it fall back to
-// the full core stockpile floor and cache that for the tick).
-let partial = null;
 let labCountTick = -1;
 let labCountCached = 0;
+let boostCountTick = -1;
+let boostCountCached = 0;
+// The last finished ledger is kept as `cache`. A build never publishes a
+// half-built object; `rebuilding` only tells nested calls to reuse `cache`.
 let setpointTick = -1;
 let setpointBag = null;
 let stagingTick = -1;
 let stagingCached = null;
+// Finished demand view (jobs + byBoost) of the build in progress. Only read by
+// nested demand checks while rebuilding is true. It is never published as cache.
+let demandDraft = null;
 
 function clearReactionCache() {
     cacheTick = -1;
@@ -59,14 +61,32 @@ function clearReactionCache() {
     supplyRooms = null;
     labCountTick = -1;
     labCountCached = 0;
+    boostCountTick = -1;
+    boostCountCached = 0;
     setpointTick = -1;
     setpointBag = null;
     stagingTick = -1;
     stagingCached = null;
+    demandDraft = null;
 }
 
 function isCombatResource(resource) {
     return isCombatT3Boost(resource);
+}
+
+let labRoleApi = null;
+let labRoleMissing = false;
+function roomLabRole(room) {
+    if (labRoleMissing) return 'cook';
+    if (!labRoleApi) {
+        try {
+            labRoleApi = require('module.labRole');
+        } catch (e) {
+            labRoleMissing = true;
+            return 'cook';
+        }
+    }
+    return labRoleApi.labRoleOf(room);
 }
 
 function roomCanCook(room) {
@@ -74,7 +94,8 @@ function roomCanCook(room) {
     const level = room.level || room.controller.level || 0;
     if (level < 6) return false;
     const labs = room.labs;
-    return !!(labs && labs.length >= 2);
+    if (!(labs && labs.length >= 2)) return false;
+    return roomLabRole(room) === 'cook';
 }
 
 function countLabRooms() {
@@ -88,6 +109,21 @@ function countLabRooms() {
     }
     labCountTick = now;
     labCountCached = n;
+    return n;
+}
+
+function countBoostRooms() {
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (boostCountTick === now) return boostCountCached;
+    const names = (typeof MY_ROOMS !== 'undefined' && MY_ROOMS) || [];
+    let n = 0;
+    for (let i = 0; i < names.length; i++) {
+        const room = typeof Game !== 'undefined' && Game.rooms && Game.rooms[names[i]];
+        if (!room || !room.terminal || !room.labs || !room.labs.length) continue;
+        if (roomLabRole(room) === 'boost') n++;
+    }
+    boostCountTick = now;
+    boostCountCached = n;
     return n;
 }
 
@@ -105,7 +141,9 @@ function setpoint(resource) {
         setpointBag = Object.create(null);
     }
     if (Object.prototype.hasOwnProperty.call(setpointBag, resource)) return setpointBag[resource];
-    const value = plan.globalCombatSetpoint(oneWave(resource), countLabRooms());
+    let value = plan.globalCombatSetpoint(oneWave(resource), countLabRooms());
+    const boostRooms = countBoostRooms();
+    if (boostRooms > 0) value += (localKeep(resource) || 0) * boostRooms;
     setpointBag[resource] = value;
     return value;
 }
@@ -348,15 +386,12 @@ function buildJobs(staging) {
         }
         cursor += 1;
     }
+    // Demand is final here (every job and byBoost row exists). Nested demand
+    // reads during feasibility use this view, so termKeep never sees an empty
+    // ledger and memoizes the core stockpile floor for the tick.
+    demandDraft = {jobs: jobs, byBoost: byBoost};
     // Feasibility asks reagentSupply, which can re-enter rebuild() through
-    // termKeep. Expose the job list first so that nested call sees real demand.
-    partial = {
-        jobs: jobs,
-        byBoost: byBoost,
-        assignments: Object.create(null),
-        staging: staging,
-        labRooms: 0,
-    };
+    // termKeep. Nested calls get the draft demand or the last complete cache.
     const memo = Object.create(null);
     const supplyOf = (res) => reagentSupply(res);
     for (let i = 0; i < jobs.length; i++) {
@@ -397,10 +432,9 @@ function rebuild() {
     const now = (typeof Game !== 'undefined' && Game.time) || 0;
     if (cache && cacheTick === now) return cache;
     // Re-entered from the supply check while building: hand back the last
-    // ledger (or an empty one) instead of recursing into another full build.
-    if (rebuilding) return cache || partial || emptyLedger();
+    // complete ledger (or an empty one) instead of starting another build.
+    if (rebuilding) return cache || emptyLedger();
     rebuilding = true;
-    partial = null;
     try {
         // One storage/terminal/factory/lab walk for the whole ledger.
         warehouseEmpireBag();
@@ -408,18 +442,20 @@ function rebuild() {
         const built = buildJobs(staging);
         const rooms = buildRooms();
         const assignments = plan.assignLabTargets(rooms, built.jobs);
-        cache = {
+        // Publish once, only when every field is final.
+        const finished = {
             jobs: built.jobs,
             byBoost: built.byBoost,
             assignments: assignments,
             staging: staging,
             labRooms: rooms.length,
         };
+        cache = finished;
         cacheTick = now;
-        return cache;
+        return finished;
     } finally {
         rebuilding = false;
-        partial = null;
+        demandDraft = null;
     }
 }
 
@@ -431,7 +467,10 @@ function assignedBoost(roomName) {
 
 function intermediateRow(resource) {
     if (!resource || isCombatT3Boost(resource)) return null;
-    const row = rebuild().byBoost[resource];
+    // While a build is running, answer from its finished demand view rather
+    // than the empty re-entry ledger.
+    const data = rebuilding && demandDraft ? demandDraft : rebuild();
+    const row = data.byBoost[resource];
     if (!row || row.root) return null;
     return row;
 }
@@ -469,6 +508,10 @@ function combatSellKeep(resource) {
     return keep;
 }
 
+function peekLedger() {
+    return cache;
+}
+
 module.exports = {
     WORKING_BATCH,
     REAGENT_NEED,
@@ -476,7 +519,9 @@ module.exports = {
     clearReactionCache,
     isCombatResource,
     isNoncombatT3Boost,
+    roomCanCook,
     countLabRooms,
+    countBoostRooms,
     setpoint,
     localKeep,
     empireTarget,
@@ -487,4 +532,5 @@ module.exports = {
     intermediateReserve,
     combatSellKeep,
     rebuild,
+    peekLedger,
 };

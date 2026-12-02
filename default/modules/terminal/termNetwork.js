@@ -152,6 +152,14 @@ function collectDemand(resources) {
                 if (!mem || !mem.neededBoost) continue;
                 boostNeed[mem.neededBoost] = (boostNeed[mem.neededBoost] || 0) + (mem.amount || 0);
             }
+            try {
+                const standing = require('module.labRole').standingNeed(room);
+                if (standing) {
+                    for (const res in standing) {
+                        if ((standing[res] || 0) > (boostNeed[res] || 0)) boostNeed[res] = standing[res];
+                    }
+                }
+            } catch (e) { /* standing need optional */ }
             for (const resource in boostNeed) {
                 const target = boostNeed[resource];
                 if (!target) continue;

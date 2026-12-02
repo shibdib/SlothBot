@@ -29,6 +29,7 @@ const {
     spawnEnergyHungry,
     rcl8SurplusUpgradeWork,
     RCL8_BARRIER_FLOOR,
+    roomLowIncomeEconomy,
 } = require('spawnFlow');
 
 function bodyEnergyState(room) {
@@ -68,12 +69,27 @@ function wallerRampartsAtTarget(room) {
     return min >= target;
 }
 
+/**
+ * Low-income / no-remote RCL8 room: drip even while the seal is still under
+ * the 10M / threat target. A live hostile or a nuke keeps today's full body.
+ */
+function wallerLowIncomeDrip(room) {
+    if (!room || !room.controller || (room.controller.level || 0) < 8) return false;
+    if (room.hostileCreeps && room.hostileCreeps.length) return false;
+    if (room.memory && typeof room.memory.nuke === 'number') return false;
+    if (typeof roomLowIncomeEconomy !== 'function') return false;
+    return !!roomLowIncomeEconomy(room);
+}
+
 function wallerShouldDrip(room, spareIncome) {
+    if (wallerLowIncomeDrip(room)) return true;
     if (!(spareIncome < WALLER_LOW_INCOME_SPARE)) return false;
     return wallerRampartsAtTarget(room);
 }
 
-function applyLowIncomeWallerCap(wallerCount, spendState, spareIncome, nukePlan, atTarget) {
+function applyLowIncomeWallerCap(wallerCount, spendState, spareIncome, nukePlan, atTarget, lowIncome) {
+    // A low-income room keeps one waller even when the seal is not at target.
+    if (lowIncome && !nukePlan) return Math.min(wallerCount, 1);
     if (spendState < 2 && spareIncome < WALLER_LOW_INCOME_SPARE && !nukePlan && atTarget) {
         return Math.min(wallerCount, 1);
     }
@@ -840,6 +856,45 @@ function buildPreHauler(gen) {
     return {carry: carry};
 }
 
+/** Carry parts for a no-remote, linked, low-income room: overflow, mineral, lab, terminal work. */
+const LEAN_HAULER_CARRY = 8;
+
+function liveHomeLink(id) {
+    if (!id || typeof Game === 'undefined' || !Game || !Game.getObjectById) return false;
+    const obj = Game.getObjectById(id);
+    const linkType = typeof STRUCTURE_LINK !== 'undefined' ? STRUCTURE_LINK : 'link';
+    return !!(obj && obj.structureType === linkType);
+}
+
+/** A hub link, or every home source on a link. */
+function roomHomeLinked(room) {
+    if (!room) return false;
+    if (liveHomeLink(room.memory && room.memory.hubLink)) return true;
+    const sources = room.sources || [];
+    if (!sources.length) return false;
+    for (let i = 0; i < sources.length; i++) {
+        if (!liveHomeLink(sources[i] && sources[i].memory && sources[i].memory.link)) return false;
+    }
+    return true;
+}
+
+/**
+ * Lean hauler only where pad backlog is not a risk: RCL7+, low income, no
+ * assigned remotes, and linked home sources or a hub link.
+ */
+function leanHaulerMode(room) {
+    if (!room || (room.level || 0) < 7) return false;
+    if (typeof roomLowIncomeEconomy !== 'function' || !roomLowIncomeEconomy(room)) return false;
+    let noRemotes = false;
+    try {
+        const profile = require('module.colonyProfile');
+        noRemotes = typeof profile.roomHasNoRemotes === 'function' && !!profile.roomHasNoRemotes(room);
+    } catch (e) { /* profile optional */
+    }
+    if (!noRemotes) return false;
+    return roomHomeLinked(room);
+}
+
 function buildHauler(gen) {
     const roadsBuilt = colonyRoadsBuilt(gen.room.name);
     let carry = Math.floor(gen.energyAmount / (BODYPART_COST[CARRY] + (roadsBuilt ? BODYPART_COST[MOVE] * 0.5 : BODYPART_COST[MOVE]))) || 1;
@@ -847,6 +902,7 @@ function buildHauler(gen) {
         ? maxBodyNonMoveParts(roadsBuilt)
         : (gen.room.level >= 6 ? gen.room.level * 2 : gen.room.level * 4);
     carry = Math.min(carry, maxHaulerCarry);
+    if (leanHaulerMode(gen.room)) carry = Math.min(carry, LEAN_HAULER_CARRY);
     // Recovery already sizes from 300 energy. Shrinking at energyState 0
     // left 8-CARRY haulers in 18 rooms and filled every source pad.
     return {carry, halfMove: roadsBuilt || undefined};
@@ -974,8 +1030,16 @@ const builders = {
         let carry = Math.floor(gen.energyAmount / (BODYPART_COST[CARRY] + BODYPART_COST[MOVE])) || 1;
         const cap = gen.room.level >= 8 ? 32 : 20;
         carry = Math.min(carry, cap);
-        const halfMove = colonyRoadsBuilt(gen.room.name) || undefined;
-        return {carry, halfMove};
+        // Roads: 1 MOVE per 2 CARRY. Never 0 MOVE — fatigue does not decay
+        // without a working MOVE part, and a 0-MOVE tech is towed (needsTow).
+        // If that tow breaks, fatigue sticks (dojo SB-24 seed 5: 200 at 35,29).
+        const roads = colonyRoadsBuilt(gen.room.name);
+        if (roads) {
+            const move = Math.max(1, Math.ceil(carry / 2));
+            if (carry + move > 50) carry = Math.max(1, 50 - move);
+            return {carry, move};
+        }
+        return {carry};
     },
     hauler: buildHauler,
     preHauler: buildPreHauler,
@@ -1038,5 +1102,9 @@ module.exports = {
     WALLER_LOW_INCOME_SPARE,
     wallerRampartsAtTarget,
     wallerShouldDrip,
+    wallerLowIncomeDrip,
     applyLowIncomeWallerCap,
+    LEAN_HAULER_CARRY,
+    roomHomeLinked,
+    leanHaulerMode,
 };

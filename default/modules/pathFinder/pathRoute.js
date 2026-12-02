@@ -102,17 +102,31 @@ function hostileTowersInRoom(intel) {
     return true;
 }
 
-function skHasInvaderCore(intel) {
-    return !!(intel && intel.invaderCore && intel.invaderCore > Game.time);
+function coreShutsRoom(roomName) {
+    try {
+        const rm = require('remoteMining');
+        if (rm && typeof rm.coreBlocksRoom === 'function') return rm.coreBlocksRoom(roomName).block;
+    } catch (e) { /* pathing harness / load cycle */ }
+    const intel = typeof INTEL !== 'undefined' && INTEL[roomName];
+    if (!intel) return false;
+    if (intel.towers) return true;
+    if (!(intel.invaderCore > Game.time)) return false;
+    if (intel.invaderCoreLevel === 0) return false;
+    return true;
+}
+
+function skHasInvaderCore(intel, roomName) {
+    if (roomName) return coreShutsRoom(roomName);
+    return !!(intel && intel.invaderCore && intel.invaderCore > Game.time && intel.invaderCoreLevel !== 0);
 }
 
 // In-room matrix already hugs the rim / live keepers. Route cost should skip
 // an SK room when an equal-length plains path exists, not when a highway lap
 // of 8–12 rooms exists. Unscouted SK used to be 25 vs highway 2.
-// Invader towers / a live core mean a stronghold — blocked, same as player towers.
+// Invader towers / a formed core (not a deploying L0) mean a stronghold.
 function skTransitCost(roomName, intel, shortest) {
     if (!roomIsSk(roomName, intel)) return null;
-    if (hostileTowersInRoom(intel) || skHasInvaderCore(intel)) return Infinity;
+    if (hostileTowersInRoom(intel) || coreShutsRoom(roomName)) return Infinity;
     return shortest ? 1.2 : 4;
 }
 
@@ -305,7 +319,7 @@ function isRoomBlocked(roomName, origin, destination, options) {
     if (isAvoided(roomName, options)) return true;
     if (Memory.avoidRooms?.includes(roomName)) return true;
     if (hostileTowersInRoom(intel)) return true;
-    if (roomIsSk(roomName, intel) && skHasInvaderCore(intel)) return true;
+    if (roomIsSk(roomName, intel) && coreShutsRoom(roomName)) return true;
     if (options.blockHostileOwned && intel?.owner && !FRIENDLIES.includes(intel.owner)) return true;
     return false;
 }
