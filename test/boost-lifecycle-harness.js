@@ -58,6 +58,23 @@ global.BOOST_USE = {};
 global.log = {a() {}, e() {}, w() {}, d() {}};
 global.PathFinder = {CostMatrix: function CostMatrix() {}, search() { return {path: [], ops: 0}; }};
 global.CREEP_LIFE_TIME = 1500;
+// Modules such as pathTraffic and spawnHub read direction and body constants
+// at load time. Define them before anything is required.
+const HARNESS_DIRS = ['TOP', 'TOP_RIGHT', 'RIGHT', 'BOTTOM_RIGHT', 'BOTTOM', 'BOTTOM_LEFT', 'LEFT', 'TOP_LEFT'];
+for (let d = 0; d < HARNESS_DIRS.length; d++) {
+    if (global[HARNESS_DIRS[d]] == null) global[HARNESS_DIRS[d]] = d + 1;
+}
+const HARNESS_CONSTS = {
+    MOVE: 'move', WORK: 'work', CARRY: 'carry', ATTACK: 'attack', RANGED_ATTACK: 'ranged_attack',
+    HEAL: 'heal', TOUGH: 'tough', CLAIM: 'claim',
+    OK: 0, ERR_NOT_OWNER: -1, ERR_NO_PATH: -2, ERR_BUSY: -4, ERR_NOT_FOUND: -5,
+    ERR_NOT_ENOUGH_RESOURCES: -6, ERR_INVALID_TARGET: -7, ERR_FULL: -8, ERR_NOT_IN_RANGE: -9,
+    ERR_TIRED: -11, ERR_NO_BODYPART: -12,
+    TERRAIN_MASK_WALL: 1, TERRAIN_MASK_SWAMP: 2,
+};
+for (const key in HARNESS_CONSTS) {
+    if (global[key] == null) global[key] = HARNESS_CONSTS[key];
+}
 // tools.profiler reads Screeps globals at load time. Stub the ones not defined here.
 const SCREEPS_STUBS = [
     'RawMemory', 'InterShardMemory', 'ConstructionSite', 'Creep', 'Deposit', 'Flag', 'Mineral', 'Nuke',
@@ -390,6 +407,65 @@ function leftoverOnLab(rec, name) {
     };
     assert(planner.dumpUnrelatedBeforeBoost(trip[1]) === false,
         'a storage-bound claim empty does not detour to deposit the carry');
+
+    // Ordering: an unrelated dirty lab is listed first. The first empty is
+    // still a lab assigned to a needed boost, and one trip clears all three
+    // claim labs (one selection instead of one per lab).
+    const room2 = makeRoom('W3N2');
+    const storage2 = {id: 'st2', structureType: 'storage', store: {energy: 50000}};
+    global._byId.st2 = storage2;
+    room2.storage = storage2;
+    function dirty2(id, mineral, amount, mem) {
+        room2.memory._structureMemory[id] = mem;
+        const l = {
+            id: id, room: room2, memory: mem, structureType: 'lab',
+            mineralType: mineral, store: {[mineral]: amount},
+        };
+        room2.labs.push(l);
+        global._byId[id] = l;
+        return l;
+    }
+    dirty2('junk2', 'OH', 300, {});
+    const claimIds = ['c-xlho', 'c-xgho', 'c-xzho'];
+    dirty2('c-xlho', 'UH2O', 300, {neededBoost: 'XLHO2', amount: 300, paused: true, preReservedFor: ['lsqD']});
+    dirty2('c-xgho', 'ZO', 300, {neededBoost: 'XGHO2', amount: 300, paused: true, preReservedFor: ['lsqD']});
+    dirty2('c-xzho', 'KO', 300, {neededBoost: 'XZHO2', amount: 300, paused: true, preReservedFor: ['lsqD']});
+
+    const planner2 = Object.create(RoleLabTech.prototype);
+    planner2.room = room2;
+    planner2.creep = {
+        memory: {role: 'labTech'},
+        store: {
+            getCapacity: () => 1000,
+            getFreeCapacity: () => 1000,
+            getUsedCapacity: () => 0,
+        },
+    };
+    const structMem2 = room2.memory._structureMemory;
+    let selections = 0;
+    let firstId = null;
+    while (selections < 6) {
+        const pick = planner2.findLabWrongMineralTask(room2.labs, structMem2, storage2, undefined, new Set());
+        if (!pick) break;
+        selections++;
+        if (selections === 1) firstId = pick.withdrawTarget;
+        const batch = planner2.batchTasks(pick);
+        for (let b = 0; b < batch.length; b++) {
+            const emptied = global._byId[batch[b].withdrawTarget];
+            if (emptied && emptied.structureType === 'lab') {
+                emptied.mineralType = null;
+                emptied.store = {};
+            }
+        }
+        if (claimIds.every(id => !global._byId[id].mineralType)) break;
+    }
+    assert(claimIds.indexOf(firstId) >= 0,
+        'the first empty is a lab assigned to a needed boost, not the unrelated dirty lab, got ' + firstId);
+    assert(claimIds.every(id => !global._byId[id].mineralType),
+        'every claim lab is clear after the selections');
+    assert(selections < 3,
+        'one batched trip clears all three claim labs, selections=' + selections);
+    assert(!!global._byId.junk2.mineralType, 'the unrelated dirty lab is left for later');
 }());
 
 if (failed) {

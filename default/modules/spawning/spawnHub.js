@@ -9,24 +9,39 @@
  * hub link exists.
  */
 
-const DIR_BY_DELTA = {
-    '0,-1': TOP,
-    '1,-1': TOP_RIGHT,
-    '1,0': RIGHT,
-    '1,1': BOTTOM_RIGHT,
-    '0,1': BOTTOM,
-    '-1,1': BOTTOM_LEFT,
-    '-1,0': LEFT,
-    '-1,-1': TOP_LEFT,
-};
+// Built on first use so loading this module does not need the Screeps
+// direction constants to exist yet.
+let dirByDeltaCache = null;
+let allSpawnDirsCache = null;
 
-const ALL_SPAWN_DIRS = [TOP, TOP_RIGHT, RIGHT, BOTTOM_RIGHT, BOTTOM, BOTTOM_LEFT, LEFT, TOP_LEFT];
+function dirByDelta() {
+    if (!dirByDeltaCache) {
+        dirByDeltaCache = {
+            '0,-1': TOP,
+            '1,-1': TOP_RIGHT,
+            '1,0': RIGHT,
+            '1,1': BOTTOM_RIGHT,
+            '0,1': BOTTOM,
+            '-1,1': BOTTOM_LEFT,
+            '-1,0': LEFT,
+            '-1,-1': TOP_LEFT,
+        };
+    }
+    return dirByDeltaCache;
+}
+
+function allSpawnDirs() {
+    if (!allSpawnDirsCache) {
+        allSpawnDirsCache = [TOP, TOP_RIGHT, RIGHT, BOTTOM_RIGHT, BOTTOM, BOTTOM_LEFT, LEFT, TOP_LEFT];
+    }
+    return allSpawnDirsCache;
+}
 
 function directionToAdjacent(from, to) {
     const dx = to.x - from.x;
     const dy = to.y - from.y;
     if (dx < -1 || dx > 1 || dy < -1 || dy > 1 || (!dx && !dy)) return null;
-    return DIR_BY_DELTA[dx + ',' + dy] || null;
+    return dirByDelta()[dx + ',' + dy] || null;
 }
 
 function hubSlotSpawnDirection(spawn, room) {
@@ -74,7 +89,7 @@ function spawnDirectionsForRole(spawn, room, role) {
     if (!hubDir) return undefined;
     const hubLink = room && room.memory && room.memory.hubLink && Game.getObjectById(room.memory.hubLink);
     if (!hubLink) return undefined;
-    return ALL_SPAWN_DIRS.filter(d => d !== hubDir);
+    return allSpawnDirs().filter(d => d !== hubDir);
 }
 
 /**

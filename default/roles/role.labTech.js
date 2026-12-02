@@ -1301,8 +1301,26 @@ class RoleLabTech {
         };
     }
 
+    // A lab assigned to a boost a live creep still needs, holding a foreign
+    // mineral. Emptied before any unrelated wrong-mineral cleanup. The live
+    // check is the per-tick cached boostClaimWants, so this adds no scan.
+    findClaimLabWrongMineral(labs, labStructMem, storeTarget) {
+        if (!storeTarget || !labs) return null;
+        for (const lab of labs) {
+            if (!lab || !lab.mineralType) continue;
+            const mem = labStructMem && labStructMem[lab.id];
+            if (!mem || !mem.neededBoost || mem.neededBoost === lab.mineralType) continue;
+            if (!this.boostClaimWants(mem.neededBoost)) continue;
+            const task = this.emptyLabTask(lab, storeTarget);
+            if (task) return task;
+        }
+        return null;
+    }
+
     findLabWrongMineralTask(labs, labStructMem, storeTarget, producingBoost, hubIds) {
         if (!storeTarget) return null;
+        const claimEmpty = this.findClaimLabWrongMineral(labs, labStructMem, storeTarget);
+        if (claimEmpty) return claimEmpty;
         for (const lab of labs) {
             if (!hubIds.has(lab.id) || !lab.mineralType) continue;
             const mem = labStructMem && labStructMem[lab.id];
