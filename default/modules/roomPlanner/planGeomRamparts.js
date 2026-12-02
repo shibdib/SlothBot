@@ -209,6 +209,10 @@ function floodWalkableFrom(terrain, origin, maxDist) {
     while (qi < q.length) {
         const x = q[qi++];
         const y = q[qi++];
+        // Mid-flood CPU gate, checked every 64 pops. Uses the same budget as
+        // sealBudgetSpent without touching room state. Construction-direct runs
+        // bypass it inside cpuBudgetExhausted, so layout stays deterministic.
+        if ((qi & 127) === 0 && require('planState').cpuBudgetExhausted(require('planState').CPU_RESERVE_MINCUT)) break;
         const d = dist[xyKey(x, y)];
         if (d >= cap) continue;
         for (let i = 0; i < 8; i++) {
@@ -225,7 +229,8 @@ function floodWalkableFrom(terrain, origin, maxDist) {
             q.push(nx, ny);
         }
     }
-    return {set, dist};
+    // partial: the walk stopped on the CPU gate before its queue drained.
+    return {set, dist, partial: qi < q.length};
 }
 
 function getHubWalkableFlood(room, maxDist) {
@@ -240,6 +245,12 @@ function getHubWalkableFlood(room, maxDist) {
         return empty;
     }
     const result = floodWalkableFrom(Game.map.getRoomTerrain(room.name), hub, cap);
+    if (result.partial) {
+        // CPU ran out mid-flood. Never cache a partial walk set; mark the seal deferred
+        // so the caller keeps the last complete ring.
+        sealBudgetSpent(room);
+        return result;
+    }
     room[cacheKey] = result;
     room._hubWalkTick = Game.time;
     return result;
@@ -1143,6 +1154,12 @@ function findHubLeakPath(terrain, hub, spotSet) {
     while (qi < q.length && !leakKey) {
         const x = q[qi++];
         const y = q[qi++];
+        // Mid-BFS CPU gate. An abort is unknown, not "sealed", so return undefined.
+        // Callers treat undefined as an incomplete check and defer the seal.
+        if ((qi & 127) === 0) {
+            const state = require('planState');
+            if (state.cpuBudgetExhausted(state.CPU_RESERVE_MINCUT)) return undefined;
+        }
         if (x === 0 || y === 0 || x === 49 || y === 49) {
             leakKey = xyKey(x, y);
             break;
@@ -1193,6 +1210,11 @@ function plugHubLeaks(terrain, hub, spots, room) {
             break;
         }
         const path = findHubLeakPath(terrain, hub, spotSet);
+        if (path === undefined) {
+            // CPU ran out mid-BFS. Keep the spots placed so far and defer the seal.
+            if (room) room._sealDeferred = Game.time;
+            return out;
+        }
         if (!path) return out;
         // path is exit → hub. First buildable tile closes the hole even if it
         // currently sits in the flooded interior (that is the leak).
@@ -1289,10 +1311,22 @@ function computeFloodfillPerimeter(room, layout) {
     // the hub walk region so the seal is a core ring. A whole-room wall drags
     // tower hubs out to the exits and leaves the core towers/labs unplaced.
     let spots = computeMinCutSpots(room.name, protect);
+    // The min-cut solve cannot be interrupted. If it ran the tick out, drop its result.
+    if (sealBudgetSpent(room)) {
+        empty.aborted = true;
+        empty.deferred = 'cpu';
+        return empty;
+    }
     if (spots && spots.length) {
         const wholeCut = new Set();
         for (let i = 0; i < spots.length; i++) wholeCut.add(xyKey(spots[i].x, spots[i].y));
-        if (floodInteriorFromHub(terrain, hub, wholeCut).size > SEAL_MAX_INTERIOR) {
+        const wholeInterior = floodInteriorFromHub(terrain, hub, wholeCut);
+        if (sealBudgetSpent(room)) {
+            empty.aborted = true;
+            empty.deferred = 'cpu';
+            return empty;
+        }
+        if (wholeInterior.size > SEAL_MAX_INTERIOR) {
             let x1 = 50, y1 = 50, x2 = 0, y2 = 0;
             for (let i = 0; i < protect.length; i++) {
                 const s = protect[i];
@@ -1310,6 +1344,11 @@ function computeFloodfillPerimeter(room, layout) {
             }
             if (!bounded || !bounded.length) {
                 bounded = computeMinCutSpots(room.name, protect, flood.set);
+            }
+            if (sealBudgetSpent(room)) {
+                empty.aborted = true;
+                empty.deferred = 'cpu';
+                return empty;
             }
             if (bounded && bounded.length) {
                 const boundCut = new Set();
@@ -1388,6 +1427,12 @@ function computeFloodfillPerimeter(room, layout) {
 
     if (spots && !spots.length && hubLeaksToExit(terrain, hub, new Set())) {
         spots = null;
+    }
+    // A leak check that aborted mid-BFS reads as "not leaking". Do not trust it.
+    if (sealBudgetSpent(room)) {
+        empty.aborted = true;
+        empty.deferred = 'cpu';
+        return empty;
     }
     if (!spots) {
         if (sealBudgetSpent(room)) {
