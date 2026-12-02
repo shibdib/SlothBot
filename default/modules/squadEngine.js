@@ -3270,6 +3270,50 @@ function yieldThreats(members, dir) {
     return yieldTiles(members, landingTiles(members, dir));
 }
 
+// Diagnostic mirror of formedDirOk. Names the first reason a dir fails.
+// Pure: reads only, never throws.
+function formedDirWhy(members, dir, costAt, stayInRoom) {
+    try {
+        if (!dir) return 'dir0';
+        const list = members || [];
+        const vacated = Object.create(null);
+        for (let i = 0; i < list.length; i++) {
+            const m = list[i];
+            if (m) vacated[m.x + ',' + m.y] = 1;
+        }
+        for (let i = 0; i < list.length; i++) {
+            const m = list[i];
+            const creep = m && m.creep;
+            if (!m) return 'tired:?';
+            if ((m.fatigue || 0) !== 0 || (creep && (creep.fatigue || 0) !== 0)) return 'tired:' + m.name;
+            if (creep && typeof Game !== 'undefined' && creep._movedThisTick === Game.time) return 'already:' + m.name;
+            const nx = m.x + DX[dir];
+            const ny = m.y + DY[dir];
+            if (!edgeExitStep(m.x, m.y, dir) && (nx < 0 || ny < 0 || nx > 49 || ny > 49)) return 'oob:' + m.name;
+            if (stayInRoom && onEdge(nx, ny)) return 'edge:' + m.name;
+            const blocked = !edgeExitStep(m.x, m.y, dir) && costAt && costAt(nx, ny) >= BLOCKED && !vacated[nx + ',' + ny];
+            if (blocked && !yieldableOn(m.room, nx, ny, list)) return 'blocked:' + nx + ',' + ny;
+            if (!blocked && !memberCanDelta(m, dir, costAt, stayInRoom)) return 'delta:' + m.name;
+        }
+        const threats = threatsNear(list, dir);
+        for (let i = 0; i < threats.length; i++) {
+            const c = threats[i];
+            if (!canShove(c)) {
+                const mem = c.memory || {};
+                return 'threat:' + (c.name || c.id) + '@' + c.pos.x + ',' + c.pos.y
+                    + ' shove=' + canShove(c)
+                    + ' mine=' + c.my
+                    + ' stat=' + !!(mem.other && mem.other.stationary)
+                    + ' grp=' + !!mem.grouped
+                    + ' fat=' + c.fatigue;
+            }
+        }
+        return 'ok';
+    } catch (e) {
+        return 'err';
+    }
+}
+
 function formedDirOk(members, dir, costAt, stayInRoom) {
     if (!dir) return false;
     const vacated = Object.create(null);
@@ -3360,8 +3404,9 @@ function lockFormedSquare(intents, members, costAt, stayInRoom, goal) {
     if (filing && mixed) return;
     const ok = !mixed && !!shared && formedDirOk(list, shared, costAt, stayInRoom);
     if (ok) return;
+    let alt = 0;
     if (!mixed && shared) {
-        const alt = otherClearDir(list, shared, costAt, stayInRoom, goal);
+        alt = otherClearDir(list, shared, costAt, stayInRoom, goal);
         if (alt) {
             for (let i = 0; i < list.length; i++) {
                 if (!list[i]) continue;
@@ -3369,6 +3414,18 @@ function lockFormedSquare(intents, members, costAt, stayInRoom, goal) {
             }
             return;
         }
+    }
+    if (typeof Memory !== 'undefined' && Memory && Memory.dojoDebug === true) {
+        const why = Object.create(null);
+        for (let d = 1; d <= 8; d++) why[d] = formedDirWhy(list, d, costAt, stayInRoom);
+        dbg('square', {
+            shared: shared,
+            mixed: mixed,
+            ok: ok,
+            alt: alt,
+            pos: list.map(function (m) { return m ? m.x + ',' + m.y : '?'; }).join(' '),
+            why: why,
+        });
     }
     for (let i = 0; i < list.length; i++) {
         if (!list[i]) continue;
