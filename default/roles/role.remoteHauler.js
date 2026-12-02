@@ -1186,7 +1186,7 @@ function waitAtPickup(creep) {
         || (INTEL[creep.room.name] && INTEL[creep.room.name].sk))) {
         const sourceId = creep.memory.other && creep.memory.other.source;
         const source = sourceId && Game.getObjectById(sourceId);
-        if (skThreat.trySkIdle(creep, source)) return true;
+        if (skThreat.trySkIdle(creep, source, 8)) return true;
     }
     return creep.idleFor(5);
 }

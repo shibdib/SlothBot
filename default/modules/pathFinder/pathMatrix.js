@@ -1174,7 +1174,7 @@ function sourceSafeTile(room, origin, sourceId) {
     const stamp = threat.stamp || '';
     const cache = room._skSafeTile;
     if (cache && cache.tick > Game.time - 15 && cache.sourceId === (sourceId || '')
-        && cache.stamp === stamp) {
+        && cache.stamp === stamp && cache.ox === origin.x && cache.oy === origin.y) {
         return cache;
     }
     const terrain = Game.map.getRoomTerrain(room.name);
@@ -1197,7 +1197,10 @@ function sourceSafeTile(room, origin, sourceId) {
         }
     }
     if (!best) return null;
-    room._skSafeTile = {tick: Game.time, sourceId: sourceId || '', stamp: stamp, x: best.x, y: best.y};
+    room._skSafeTile = {
+        tick: Game.time, sourceId: sourceId || '', stamp: stamp,
+        ox: origin.x, oy: origin.y, x: best.x, y: best.y,
+    };
     return room._skSafeTile;
 }
 
@@ -1282,6 +1285,7 @@ module.exports = {
     skInShot,
     skStepOut,
     skEscapeDirection,
+    sourceSafeTile,
     SK_BLOCK_RANGE,
     SK_SHOT_RANGE,
     SK_BLOCK_COST,

@@ -43,6 +43,16 @@ Module.prototype.require = function (id) {
 };
 
 global.OK = 0;
+global.TOP = 1;
+global.TOP_RIGHT = 2;
+global.RIGHT = 3;
+global.BOTTOM_RIGHT = 4;
+global.BOTTOM = 5;
+global.BOTTOM_LEFT = 6;
+global.LEFT = 7;
+global.TOP_LEFT = 8;
+global.TERRAIN_MASK_WALL = 1;
+global.TERRAIN_MASK_SWAMP = 2;
 global.MOVE = 'move';
 global.CARRY = 'carry';
 global.ATTACK = 'attack';
@@ -190,6 +200,73 @@ try {
     threw = true;
 }
 assert(!threw, 'a room without a creep list does not throw in the idle read');
+
+// trySkIdle maxTicks cap and spook precedence.
+const skThreat = require(path.join(ROOT, 'default/modules/skThreat.js'));
+{
+    skThreat.reset();
+    Game.time = 41000;
+    const plainRoom = {name: 'E24N14', memory: {}, hostileCreeps: [], creeps: [], sources: [], myCreeps: [], keeperLairs: []};
+    const src = {id: 'regen-src', ticksToRegeneration: 300};
+
+    const capped = makeCreep('cap' + (serial++), 'remoteHauler', 'E24N14');
+    capped.room = plainRoom;
+    capped.idleFor = function (n) { this.idleTicks = n; return true; };
+    assert(skThreat.trySkIdle(capped, src, 8) === true, 'trySkIdle with maxTicks 8 idles on a long regen');
+    assert(capped.idleTicks <= 8 && capped.idleTicks === 8, 'trySkIdle with maxTicks 8 caps the idle at 8, got ' + capped.idleTicks);
+
+    const uncapped = makeCreep('nocap' + (serial++), 'remoteHarvester', 'E24N14');
+    uncapped.room = plainRoom;
+    uncapped.idleFor = function (n) { this.idleTicks = n; return true; };
+    assert(skThreat.trySkIdle(uncapped, src) === true, 'trySkIdle without maxTicks idles');
+    assert(uncapped.idleTicks === 300, 'trySkIdle without maxTicks keeps the regen bound, got ' + uncapped.idleTicks);
+
+    skThreat.reset();
+    Game.time = 41001;
+    const lair = {
+        id: 'L-spook',
+        ticksToSpawn: 20,
+        pos: {
+            x: 10, y: 10,
+            inRangeTo(pos, max) { return Math.max(Math.abs(this.x - pos.x), Math.abs(this.y - pos.y)) <= max; },
+        },
+    };
+    const skRoom = {
+        name: 'E24N16',
+        memory: {sk: true},
+        hostileCreeps: [],
+        creeps: [],
+        sources: [],
+        keeperLairs: [lair],
+        myCreeps: [{id: 'g-spook', memory: {role: 'SKAttacker', destination: 'E24N16', arrived: true}, pos: {x: 10, y: 11}}],
+    };
+    const spookCreep = makeCreep('spook' + (serial++), 'remoteHauler', 'E24N16');
+    spookCreep.room = skRoom;
+    spookCreep.idleFor = function (n) { this.idleTicks = n; return true; };
+    assert(skThreat.trySkIdle(spookCreep, src, 8) === true, 'trySkIdle still idles next to a lair with a guard');
+    assert(spookCreep.idleTicks === 6, 'a smaller spook bound (20-13-1=6) still wins over maxTicks, got ' + spookCreep.idleTicks);
+}
+
+// sourceSafeTile cache must not hand one origin's tile to another origin.
+{
+    const stubsPathState = {
+        MATRIX_CACHE: Object.create(null),
+        ROOM_BASE_MATRIX_CACHE: Object.create(null),
+        notePath() {},
+    };
+    stubs['tools.profiler'] = {registerFN: (fn) => fn, registerClass() {}};
+    stubs.pathState = stubsPathState;
+    stubs.skThreat = skThreat;
+    const pm = require(path.join(ROOT, 'default/modules/pathFinder/pathMatrix.js'));
+    skThreat.reset();
+    Game.time = 42000;
+    Game.map = {getRoomTerrain() { return {get() { return 0; }}; }};
+    const safeRoom = {name: 'E24N24', memory: {}, hostileCreeps: [], creeps: [], sources: [], myCreeps: [], keeperLairs: []};
+    const ta = pm.sourceSafeTile(safeRoom, {x: 10, y: 10}, undefined);
+    const tb = pm.sourceSafeTile(safeRoom, {x: 30, y: 30}, undefined);
+    assert(ta && ta.x === 10 && ta.y === 10, 'sourceSafeTile returns the tile for origin A');
+    assert(tb && tb.x === 30 && tb.y === 30, 'sourceSafeTile does not reuse origin A tile for origin B');
+}
 
 if (failed) {
     console.error(failed + ' failed');

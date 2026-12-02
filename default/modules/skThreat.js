@@ -363,8 +363,9 @@ function civilianIdleTicks(creep, source) {
     return n | 0;
 }
 
-function trySkIdle(creep, source) {
-    const n = civilianIdleTicks(creep, source);
+function trySkIdle(creep, source, maxTicks) {
+    let n = civilianIdleTicks(creep, source);
+    if (maxTicks > 0 && n > maxTicks) n = maxTicks;
     if (!(n > 0)) return false;
     if (creep.memory && creep.memory.role) noteSkIdle(creep.memory.role, n);
     if (creep.idleFor) creep.idleFor(n);
