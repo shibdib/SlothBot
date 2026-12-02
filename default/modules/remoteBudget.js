@@ -443,6 +443,38 @@ function selectRows(rows, budget, opts) {
         usedSources += item.sources;
     }
 
+    // Swaps follow the greedy decision. A held room that fails fits() is
+    // displaced at that moment and paired only with an admitted non-held room
+    // that outranks it by the hysteresis (candidate.epc > drop.epc * (1 + hyst)).
+    // Each room appears in at most one swap. Add-ons never take part.
+    const swaps = [];
+    const admitted = [];
+    const pairedAdd = Object.create(null);
+
+    function reasonOf(item) {
+        if (roomCap && usedRooms >= roomCap) return 'roomCap';
+        if (sourceCap && usedSources + item.sources > sourceCap) return 'sourceCap';
+        return 'allowance';
+    }
+
+    function pairDisplaced(drop) {
+        if (!o.colony) return;
+        for (let i = 0; i < admitted.length; i++) {
+            const add = admitted[i];
+            if (pairedAdd[add.room]) continue;
+            if (!(add.epc > drop.epc * (1 + hyst))) continue;
+            pairedAdd[add.room] = 1;
+            swaps.push({
+                colony: o.colony,
+                drop: drop.room,
+                add: add.room,
+                dropEpc: drop.epc,
+                addEpc: add.epc,
+            });
+            return;
+        }
+    }
+
     const addons = [];
     for (let i = 0; i < rest.length; i++) {
         const item = rest[i];
@@ -454,11 +486,15 @@ function selectRows(rows, budget, opts) {
         const ceil = (!item.measured && item.held) ? slack : budget;
         if (fits(item, ceil)) {
             take(item);
+            if (!item.held) admitted.push(item);
             continue;
         }
         closed = true;
         skip[item.room] = skipKind(item, have, rest, boost);
         if (item.epc > marginal) marginal = item.epc;
+        if (item.held) {
+            pairDisplaced({room: item.room, epc: item.epc, reason: reasonOf(item), cpu: item.cpu});
+        }
     }
     for (let i = 0; i < addons.length; i++) {
         const item = addons[i];
@@ -468,26 +504,6 @@ function selectRows(rows, budget, opts) {
             continue;
         }
         skip[item.room] = item.parent && have[item.parent] ? 'allowance' : 'allowance';
-    }
-
-    const swaps = [];
-    if (o.colony) {
-        const dropped = [];
-        for (let i = 0; i < rest.length; i++) {
-            if (rest[i].held && !rest[i].addon && !have[rest[i].room]) dropped.push(rest[i]);
-        }
-        for (let i = 0; i < rest.length; i++) {
-            if (rest[i].held || rest[i].addon || !have[rest[i].room]) continue;
-            const drop = dropped.shift();
-            if (!drop) break;
-            swaps.push({
-                colony: o.colony,
-                drop: drop.room,
-                add: rest[i].room,
-                dropEpc: drop.epc,
-                addEpc: rest[i].epc,
-            });
-        }
     }
 
     return {
