@@ -231,7 +231,8 @@ function powerOriginSkipReason() {
 
 /**
  * Shared planner inputs. DPS is UNBOOSTED on purpose: boosts are optional and
- * not applied live, and relay waves do not overlap (see powerCalendarTicks).
+ * not applied live. Relay replacements are timed to arrive as incumbents die,
+ * so the calendar overlaps waves (see powerCalendarTicks).
  */
 function powerPlanOpts(rName, r, linear) {
     const hits = r.powerHits != null ? r.powerHits : POWER_BANK_MAX_HITS;

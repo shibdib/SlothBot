@@ -295,6 +295,27 @@ assert(noSticky.rooms.indexOf('W9N9') === -1,
     ];
     const later = mining.canIngestRemoteSource(room, {room: NEAR_B, source: 'b2', score: 30});
     assert(later === true, '(f) the cap lifts once the colony has its own storage');
+
+    // (a)/(b) keep-up: one reserver body unless it cannot hold the reservation.
+    const KEEP = 'E8S8';
+    const T = global.Game.time;
+    const wantedBodies = (over, claim) => {
+        global.INTEL[KEEP] = Object.assign({name: KEEP, sources: 1, reserverCap: 2}, over || {});
+        return mining.reserverBodiesWanted(KEEP, claim || 2);
+    };
+    assert(wantedBodies({reservation: 'Sloth', reservationExpires: T + 500}) === 1,
+        '(a) a 2-CLAIM body with positive net does not add a second reserver under 1000 ticks');
+    assert(wantedBodies({}) === 1, '(a) an unreserved remote with one 2-CLAIM body is one reserver');
+    assert(wantedBodies({reservation: 'Sloth', reservationExpires: T + 900}) === 1,
+        '(a) a 900-tick reservation with positive net is one reserver');
+    assert(wantedBodies({reservation: 'Sloth', reservationExpires: T + 100, attackReservationParts: 2}) === 2,
+        '(b) enemy attack drain past one body queues a second reserver');
+    assert(wantedBodies({attackReservationParts: 2, reserverCap: 1}) === 1,
+        '(b) one stand tile never gets a second reserver');
+    assert(wantedBodies({reserveDrainPerTick: 0.5}, 2) === 2,
+        '(b) drain that cannot reach the hold floor within one CLAIM life needs a second body');
+    assert(wantedBodies({reserveDrainPerTick: 0.2}, 3) === 1,
+        '(b) a 3-CLAIM body that still reaches the hold floor in one life is one reserver');
 })();
 
 // (g) dead keeper window and long-blocked keeper are floor-parked (sk autoprune).
@@ -367,6 +388,81 @@ assert(stats.estEpc >= FLOOR, '(h) the compact epc matches the estimate');
     assert(est.EST_TTL >= 100 && est.EST_TTL <= 500, '(i) EST_TTL is in the 100-500 tick band');
     if (prevGame === undefined) delete global.Game; else global.Game = prevGame;
     if (prevIntel === undefined) delete global.INTEL; else global.INTEL = prevIntel;
+})();
+
+// (j) a parked remote's residual window is not blended into the estimate.
+(function parkedResidual() {
+    delete global._remoteEst;
+    const prev = {Game: global.Game, INTEL: global.INTEL, Memory: global.Memory};
+    global.INTEL = {E3N3: {name: 'E3N3', sources: 1, reservation: 'Sloth'}};
+    global.Game = {
+        time: 900,
+        cpu: {bucket: 10000, limit: 20, getUsed() { return 0; }},
+        rooms: {},
+        map: {getRoomLinearDistance() { return 1; }},
+    };
+    global.Memory = {};
+    const room = {name: 'E1S1', level: 7, energyCapacityAvailable: 5600, controller: {level: 7}};
+    const opts = {sources: 1, keeper: false, reserved: true, hops: 1, walk: 50, roads: true};
+    const residual = {ticks: 1500, energyTicks: 1500, cpu: 0.1, net: -4.2, energyPerCpu: -42};
+    const live = est.forRemote(room, 'E3N3', Object.assign({stat: residual}, opts));
+    assert(live.w === 1 && live.bEpc < 0, '(j) an unparked room blends its live window');
+    global.Memory._netPark = {E3N3: {probe: 5000, reset: 0, floor: 1}};
+    assert(est.residualParked('E3N3') === true, '(j) a floor hold is a parked residual');
+    const parked = est.forRemote(room, 'E3N3', Object.assign({stat: residual}, opts));
+    assert(parked.w === 0 && parked.bNet === parked.net && Math.abs(parked.bEpc - parked.epc) < 1e-9,
+        '(j) a parked room stays on the pre-harvest estimate, residual ignored');
+    global.Memory._netPark.E3N3 = {probe: 800, reset: 1};
+    assert(est.residualParked('E3N3') === false, '(j) an armed probe is not a parked residual');
+    const armed = est.forRemote(room, 'E3N3', Object.assign({stat: residual}, opts));
+    assert(armed.w === 1 && armed.bEpc < 0, '(j) an armed probe blends its fresh live window again');
+    if (prev.Game === undefined) delete global.Game; else global.Game = prev.Game;
+    if (prev.INTEL === undefined) delete global.INTEL; else global.INTEL = prev.INTEL;
+    if (prev.Memory === undefined) delete global.Memory; else global.Memory = prev.Memory;
+})();
+
+// (k) decayed actual/estimate correction (remoteBudget owns it; same line for SK and normal).
+(function correction() {
+    assert(rb.CORRECTION_HALF_LIFE === 20000, '(k) the correction half-life is 20000');
+    const base = {net: 6, cpu: 2, epc: 3};
+    const none = rb.correctedEstimate(base, null, NOW);
+    assert(none.epc === 3 && none.ratioNet === 1 && none.ratioCpu === 1, '(k) no snapshot is the raw estimate');
+    const snap = {an: -5, ac: 2.5, en: 6, ec: 2, t: 1000};
+    const c0 = rb.correctedEstimate(base, snap, 1000);
+    assert(Math.abs(c0.ratioNet - (-5 / 6)) < 1e-9 && Math.abs(c0.ratioCpu - 1.25) < 1e-9,
+        '(k) at age 0 the correction is the raw ratio');
+    assert(Math.abs(c0.epc - (-2)) < 1e-9, '(k) a -5 / -2 actual overrides a paper epc of 3.0, got ' + c0.epc);
+    const half = rb.correctedEstimate(base, snap, 1000 + 20000);
+    assert(Math.abs(half.decay - 0.5) < 1e-9, '(k) one half-life halves the correction');
+    assert(Math.abs(half.ratioNet - (1 + (-5 / 6 - 1) * 0.5)) < 1e-9, '(k) usedRatio = 1 + (raw - 1) * decay');
+    const mid = rb.correctedEstimate(base, snap, 1000 + 40000);
+    const late = rb.correctedEstimate(base, snap, 1000 + 60000);
+    assert(mid.epc < RESTORE && late.epc >= RESTORE, '(k) the correction fades under restore only after about 2.6 half-lives');
+    const far = rb.correctedEstimate(base, snap, 1000 + 400000);
+    assert(Math.abs(far.epc - 3) < 0.01, '(k) the correction fades to 1.0');
+    const tiny = rb.correctedEstimate({net: 0.001, cpu: 0.001, epc: 1},
+        {an: 50, ac: 50, en: 0.001, ec: 0.001, t: 0}, 0);
+    assert(Math.abs(tiny.ratioNet) <= 4 && tiny.ratioCpu <= 4, '(k) a near-zero estimate cannot explode the ratio');
+    const good = rb.correctedEstimate(base, {an: 6, ac: 2, en: 6, ec: 2, t: 1000}, 1500);
+    assert(Math.abs(good.epc - 3) < 1e-9, '(k) an actual that matches the estimate keeps it');
+})();
+
+// (e) a remote that needs two concurrent reservers carries twice the CLAIM spawn cost; one body does not.
+(function reserverBodies() {
+    const base = {
+        sources: 1, keeper: false, reserved: true, hops: 1, walk: 50,
+        roads: true, level: 7, energy: 5600, threat: 0,
+    };
+    const one = est.estimate(Object.assign({}, base));
+    const oneExplicit = est.estimate(Object.assign({reserverBodies: 1}, base));
+    const two = est.estimate(Object.assign({reserverBodies: 2}, base));
+    assert(one.reserverBodies === 1 && oneExplicit.reserverBodies === 1, '(e) one reserver body by default');
+    assert(Math.abs(one.spawn - oneExplicit.spawn) < 1e-9, '(e) an explicit single body costs the same as the default');
+    assert(two.reserverBodies === 2, '(e) a two-body remote is marked as two reservers');
+    // RCL7 CLAIM is 3 parts: (3 * 650) / 600 = 3.25 spawn energy per tick per body.
+    assert(Math.abs((two.spawn - one.spawn) - 3.25) < 1e-9,
+        '(e) the second reserver adds one more CLAIM body of spawn cost, got ' + (two.spawn - one.spawn));
+    assert(two.cpu > 0 && one.cpu > 0, '(e) staffing CPU is charged for both cases');
 })();
 
 if (failed) {

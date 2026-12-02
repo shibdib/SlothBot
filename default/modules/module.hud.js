@@ -126,6 +126,11 @@ class HUD {
         for (const name in _roomHudCache) {
             if (!stillOwned[name]) delete _roomHudCache[name];
         }
+        if (this._roomHudMeta) {
+            for (const name in this._roomHudMeta) {
+                if (!stillOwned[name]) delete this._roomHudMeta[name];
+            }
+        }
 
         try {
             this.renderMapHUD();
@@ -275,12 +280,42 @@ class HUD {
         if (fillW > 0) room.visual.rect(x, barY, fillW, barH, {fill: color, opacity: 0.72});
     }
 
+    dashboardSignature(room) {
+        // Inputs that change what the panel shows. Storage/terminal are bucketed to
+        // 1k so a trickle of energy does not force a rebuild every tick.
+        const info = room.energyInfo || {};
+        const storage = room.storage ? Math.floor(room.storage.store[RESOURCE_ENERGY] / 1000) : 0;
+        const terminal = room.terminal ? Math.floor(room.terminal.store[RESOURCE_ENERGY] / 1000) : 0;
+        const intel = (typeof INTEL !== 'undefined' && INTEL[room.name]) || {};
+        return [
+            Math.floor(Game.gcl.progress),
+            room.controller.level,
+            Math.floor(room.controller.progress || 0),
+            room.controller.safeMode ? 1 : 0,
+            this._opCount || 0,
+            info.income, info.expense, info.trend, info.flowStressed ? 1 : 0,
+            room.hostileCreeps ? room.hostileCreeps.length : 0,
+            intel.threatLevel || 0,
+            storage,
+            terminal,
+        ].join('|');
+    }
+
     paintRoomDashboard(room, persistOnly) {
-        if (persistOnly) {
-            const cached = _roomHudCache[room.name];
-            if (cached) room.visual.import(cached);
+        // Room visuals last one tick. Replay the cached panel on most ticks and only
+        // pay for the render + double export when inputs changed or the cadence is due.
+        const DASH_REBUILD_EVERY = 5;
+        const sig = this.dashboardSignature(room);
+        const meta = this._roomHudMeta || (this._roomHudMeta = {});
+        const cached = _roomHudCache[room.name];
+        const last = meta[room.name];
+        const fresh = !!last && last.sig === sig && Game.time - last.tick < DASH_REBUILD_EVERY;
+        if (cached && (persistOnly || fresh)) {
+            room.visual.import(cached);
             return;
         }
+        if (persistOnly) return;
+
         let before = '';
         try {
             before = room.visual.export() || '';
@@ -291,8 +326,10 @@ class HUD {
         try {
             const after = room.visual.export() || '';
             _roomHudCache[room.name] = after.length >= before.length ? after.substring(before.length) : after;
+            meta[room.name] = {sig, tick: Game.time};
         } catch (e) {
             delete _roomHudCache[room.name];
+            delete meta[room.name];
         }
     }
 

@@ -18,7 +18,7 @@ const MINED_SHORTAGE_RATIO = 0.25;
 
 function isValidMarketHub(name) {
     const room = Game.rooms[name];
-    return !!(name && room?.terminal && !room.memory.dangerousAttack && _.includes(MY_ROOMS, name));
+    return !!(name && room?.terminal && !room.memory.dangerousAttack && !room.memory.evacuate && _.includes(MY_ROOMS, name));
 }
 
 function empireHasCoreHub() {

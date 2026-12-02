@@ -81,6 +81,44 @@ check(!!Memory.targetRooms && !!Memory.targetRooms.E36S15,
 check(targets.strongholdBlockedCount() === 1,
     'blocked counter is unchanged when enabled, got ' + targets.strongholdBlockedCount());
 
+// Mining gates: a deploying L0 core is not a stronghold and does not shut the room.
+const remoteSrc = fs.readFileSync(path.join(ROOT, 'default/modules/spawning/remoteMining.js'), 'utf8');
+check(remoteSrc.indexOf('function coreBlocksRoom(roomName)') !== -1, 'coreBlocksRoom is the shared core/tower rule');
+check(remoteSrc.indexOf('if (clearableInvaderCore(remoteName)) return false;') !== -1,
+    'clearable L0/L1 cores still skip the persistent block');
+const gateSrc = remoteSrc.match(/function visHasHostileTower\([\s\S]*?\nfunction remotePersistentBlock\([\s\S]*?\n}\n/);
+const liveSrc = remoteSrc.match(/function liveStronghold\(roomName\) \{\n[\s\S]*?\n}\n/);
+check(!!gateSrc, 'coreBlocksRoom block is extractable');
+check(!!liveSrc, 'liveStronghold is extractable');
+if (gateSrc && liveSrc) {
+    const api = new Function('INTEL', 'Game',
+        gateSrc[0] + '\n' + liveSrc[0]
+        + '\nreturn {coreBlocksRoom, clearableInvaderCore, remotePersistentBlock, liveStronghold};');
+    let Game = {time: 40000, rooms: {}};
+    let INTEL = {E36S15: {invaderCore: 50000, invaderCoreLevel: 0}};
+    let g = api(INTEL, Game);
+    check(g.coreBlocksRoom('E36S15').block === false, 'intel L0 core does not block mining');
+    check(g.liveStronghold('E36S15') === false, 'L0 core without towers is not a live stronghold');
+    INTEL = {E36S15: {invaderCore: 50000, invaderCoreLevel: 1}};
+    g = api(INTEL, Game);
+    check(g.coreBlocksRoom('E36S15').block === true, 'L1 core blocks mining');
+    INTEL = {E36S15: {invaderCore: 50000, invaderCoreLevel: 0, towers: 2}};
+    g = api(INTEL, Game);
+    check(g.coreBlocksRoom('E36S15').reason === 'tower', 'any core plus intel towers blocks');
+    check(g.liveStronghold('E36S15') === true, 'core plus towers is a live stronghold');
+    INTEL = {E36S15: {invaderCore: 50000, invaderCoreLevel: 0}};
+    Game.rooms.E36S15 = {towers: [], invaderCore: {level: 0}};
+    g = api(INTEL, Game);
+    check(g.coreBlocksRoom('E36S15').block === false, 'visible L0 core does not block mining');
+    Game.rooms.E36S15 = {towers: [{my: false}], invaderCore: {level: 0}};
+    g = api(INTEL, Game);
+    check(g.coreBlocksRoom('E36S15').reason === 'tower', 'visible L0 plus hostile tower blocks');
+    INTEL = {E36S15: {invaderCore: 50000}};
+    Game.rooms = {};
+    g = api(INTEL, Game);
+    check(g.coreBlocksRoom('E36S15').reason === 'unknown', 'unknown core level blocks (safe)');
+}
+
 if (failed) {
     console.error(failed + ' failed');
     process.exit(1);

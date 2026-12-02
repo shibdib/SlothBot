@@ -174,7 +174,7 @@ function largestOther(store, skip) {
 
 function consider(room, creeps) {
     if (!room || !room.controller || !room.controller.my || !room.memory) return;
-    if (room.memory.breachEvac) return;
+    if (room.memory.breachEvac || room.memory.evacuate) return;
     const nukeEta = room.memory.nuke;
     if (typeof nukeEta === 'number' && nukeEta <= 200) return;
     const cost = stockCost();
@@ -216,7 +216,7 @@ function drive(creep) {
         clearJob(creep, home);
         return false;
     }
-    if (home.memory && home.memory.breachEvac) {
+    if (home.memory && (home.memory.breachEvac || home.memory.evacuate)) {
         clearJob(creep, home);
         return false;
     }

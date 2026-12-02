@@ -243,6 +243,14 @@ class RoleHubManager {
     // new request does not wait on the warehouse plan TTL.
     warehouseTask() {
         const cap = this.creep.store.getCapacity() || 0;
+        // Evacuating: storage goes onto the terminal, nothing comes back.
+        if (this.room.memory && this.room.memory.evacuate) {
+            const evac = require('module.evacuate').planHubTask(this.room, cap);
+            if (!evac) return null;
+            if (!adjacentTo(this.creep, Game.getObjectById(evac.withdrawTarget))
+                || !adjacentTo(this.creep, Game.getObjectById(evac.deliveryTarget))) return null;
+            return evac;
+        }
         const drain = RoleLabTech.planTerminalEnergyDrain(this.room, cap);
         if (drain
             && adjacentTo(this.creep, Game.getObjectById(drain.withdrawTarget))
@@ -354,6 +362,12 @@ class RoleHubManager {
     // Harvest already in the hub may still drip. Do not pull warehouse energy
     // for upgrades once storage+terminal (above the terminal buffer) is at the floor.
     controllerFeedStockOk() {
+        // Evacuating: only the downgrade guard still draws from the warehouse.
+        if (this.room.memory && this.room.memory.evacuate) {
+            const ctrl = this.room.controller;
+            const max = typeof CONTROLLER_DOWNGRADE !== 'undefined' && ctrl ? CONTROLLER_DOWNGRADE[ctrl.level] : 0;
+            return !!(max && typeof ctrl.ticksToDowngrade === 'number' && ctrl.ticksToDowngrade < max * 0.25);
+        }
         const storage = this.room.storage;
         const terminal = this.room.terminal;
         const storageE = storage ? (storage.store[RESOURCE_ENERGY] || 0) : 0;
