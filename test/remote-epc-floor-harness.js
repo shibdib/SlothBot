@@ -196,6 +196,186 @@ assert(i3.veto === true && i3.hold && i3.hold.floor === 1 && i3.hold.probe === 5
     }
 })();
 
+// (k) A parked room's residual window is ignored. Re-admission uses the
+// pre-harvest estimate corrected by the decayed actual/estimate snapshot.
+(function correctedReadmit() {
+    const Module = require('module');
+    const origLoad = Module._load;
+    const prev = {Game: global.Game, Memory: global.Memory, MY: global.MY_ROOMS, TG: global.ROOM_REMOTE_TARGETS};
+    const resets = [];
+    const seen = [];
+    let stat = null;
+    const est = {net: 6, cpu: 2, epc: 3};
+    const fakeCpu = {windowStats() { return stat; }, resetWindow(name) { resets.push(name); }};
+    const fakeMining = {
+        isExitNeighbor() { return false; },
+        isKeeperYieldRoom() { return false; },
+        dropRemoteFromColony() {},
+    };
+    const fakeEst = {
+        forRemote(room, name, opts) {
+            const s = opts && opts.stat;
+            seen.push(s ? 'stat' : 'none');
+            const row = {net: est.net, cpu: est.cpu, epc: est.epc, bNet: est.net, bCpu: est.cpu, bEpc: est.epc};
+            if (s) {
+                row.bNet = s.net;
+                row.bCpu = s.cpu;
+                row.bEpc = s.energyPerCpu;
+            }
+            return row;
+        },
+        cached() { return null; },
+    };
+    Module._load = function (request) {
+        if (request === 'remoteCpu') return fakeCpu;
+        if (request === 'remoteMining') return fakeMining;
+        if (request === 'remoteEstimate') return fakeEst;
+        return origLoad.apply(this, arguments);
+    };
+    function pass(time, staffed) {
+        global.MY_ROOMS = ['E1S1'];
+        global.ROOM_REMOTE_TARGETS = {E1S1: [{room: 'E2S1'}]};
+        global.Game = {
+            time: time,
+            cpu: {bucket: 10000, limit: 20},
+            rooms: {E1S1: {storage: {my: true}}},
+            creeps: staffed ? {h1: {memory: {role: 'remoteHarvester', destination: 'E2S1'}}} : {},
+        };
+        resets.length = 0;
+        seen.length = 0;
+        return rb.refresh();
+    }
+    function full(cpu, net, epc, delivered) {
+        return {ticks: 1500, energyTicks: 1500, cpu: cpu, net: net, energyPerCpu: epc, delivered: delivered};
+    }
+    function holdOf() {
+        return global.Memory._netPark && global.Memory._netPark.E2S1;
+    }
+    const residual = full(0.1, -4.2, -42, 0);
+    try {
+        // (a) healthy ACTIVE actuals, then parked with a bad residual: re-admitted.
+        global.Memory = {};
+        est.net = 6; est.cpu = 2; est.epc = 3;
+        stat = full(2, 6, 3, 9);
+        pass(20000, true);
+        let snap = rb.snapOf('E2S1');
+        assert(snap && snap.t === 20000 && snap.an === 6 && snap.ac === 2 && snap.en === 6 && snap.ec === 2,
+            '(k)(a) a staffed full window writes the active snapshot under Memory._netPark');
+        assert(!holdOf(), '(k)(a) a healthy staffed window is not parked');
+        global.Memory._netPark.E2S1 = {probe: 21000, reset: 0, floor: 1};
+        stat = residual;
+        let saved = pass(22000, false);
+        assert(seen[0] === 'none', '(k)(a) the parked residual window is not handed to the estimator');
+        assert(holdOf() && holdOf().reset === 1 && !holdOf().floor,
+            '(k)(a) a parked healthy remote is re-admitted from the corrected estimate');
+        assert(saved.rooms.indexOf('E2S1') !== -1, '(k)(a) the re-admitted room takes a budget slot');
+        assert(resets.indexOf('E2S1') !== -1, '(k)(a) the residual window is cleared on re-admit');
+        assert(rb.netHeld('E2S1') === false, '(k)(a) netHeld agrees with the re-admit');
+        assert(rb.snapOf('E2S1').t === 20000, '(k)(a) a parked residual never rewrites the snapshot');
+
+        // (b) a proven loser stays out until the correction fades.
+        global.Memory = {};
+        stat = full(2.5, -5, -2, 1);
+        pass(20000, true);
+        assert(holdOf() && holdOf().floor === 1 && holdOf().probe === 20000 + rb.MIN_SAMPLE,
+            '(k)(b) a staffed full window at epc -2 is floor-parked');
+        snap = rb.snapOf('E2S1');
+        assert(snap && snap.an === -5 && snap.ac === 2.5 && snap.en === 6 && snap.ec === 2,
+            '(k)(b) the loser snapshot records actual and estimate net / CPU');
+        const fade = function (age) {
+            const d = Math.pow(0.5, age / rb.CORRECTION_HALF_LIFE);
+            return 3 * (1 + (-5 / 6 - 1) * d) / (1 + (1.25 - 1) * d);
+        };
+        stat = residual;
+        saved = pass(21500, false);
+        let c = rb.correctedEstimate(est, snap, 21500);
+        assert(Math.abs(c.epc - fade(1500)) < 1e-9 && c.epc < rb.ENERGY_PER_CPU_RESTORE,
+            '(k)(b) shortly after the park the corrected epc stays under restore, got ' + c.epc);
+        assert(holdOf() && holdOf().floor === 1 && holdOf().reset === 0 && holdOf().probe === 21500 + rb.MIN_SAMPLE,
+            '(k)(b) the hold is renewed even though the paper estimate is 3.0 and the budget is open');
+        assert(saved.rooms.indexOf('E2S1') === -1, '(k)(b) the loser is not in the budget set');
+        assert(rb.netHeld('E2S1') === true, '(k)(b) netHeld agrees with the renewed hold');
+        saved = pass(60000, false);
+        c = rb.correctedEstimate(est, snap, 60000);
+        assert(c.epc < rb.ENERGY_PER_CPU_RESTORE && Math.abs(c.epc - fade(40000)) < 1e-9,
+            '(k)(b) two half-lives on, the correction is still too strong, got ' + c.epc);
+        assert(holdOf() && holdOf().reset === 0 && holdOf().probe === 60000 + rb.MIN_SAMPLE,
+            '(k)(b) still out at two half-lives');
+        saved = pass(80000, false);
+        c = rb.correctedEstimate(est, snap, 80000);
+        assert(c.epc >= rb.ENERGY_PER_CPU_RESTORE && Math.abs(c.epc - fade(60000)) < 1e-9,
+            '(k)(b) three half-lives on, the faded correction clears restore, got ' + c.epc);
+        assert(holdOf() && holdOf().reset === 1, '(k)(b) after the decay the loser gets a retry');
+        assert(saved.rooms.indexOf('E2S1') !== -1, '(k)(b) the retry takes a budget slot');
+
+        // (c) no ACTIVE actuals: the raw pre-harvest estimate decides.
+        global.Memory = {_netPark: {E2S1: {probe: 21000, reset: 0, floor: 1}}};
+        est.net = 6; est.cpu = 2; est.epc = 3;
+        stat = residual;
+        pass(22000, false);
+        assert(holdOf() && holdOf().reset === 1, '(k)(c) a snapshot-less parked room with estEpc 3.0 re-admits');
+        assert(rb.snapOf('E2S1') === null, '(k)(c) a residual is never treated as actuals');
+        global.Memory = {_netPark: {E2S1: {probe: 21000, reset: 0, floor: 1}}};
+        est.net = 3.2; est.cpu = 2; est.epc = 1.6;
+        saved = pass(22000, false);
+        assert(holdOf() && holdOf().reset === 0 && holdOf().floor === 1 && holdOf().probe === 22000 + rb.MIN_SAMPLE,
+            '(k)(c) a snapshot-less parked room with estEpc 1.6 stays out');
+        assert(saved.rooms.indexOf('E2S1') === -1, '(k)(c) the 1.6 room is not in the budget set');
+        assert(rb.snapOf('E2S1') === null, '(k)(c) still no actuals after the second pass');
+        est.net = 6; est.cpu = 2; est.epc = 3;
+
+        // A staffed full window at epc 0.8 still parks.
+        const park08 = rb.applyNetDecision(null, {net: 1.6, measured: true, epc: 0.8}, NOW);
+        assert(park08.veto === true && park08.hold && park08.hold.floor === 1,
+            '(k) a staffed full window at epc 0.8 still parks');
+
+        // A closed budget blocks a qualifying room that does not fit.
+        global.Memory = {};
+        const sel = rb.selectRows([
+            {room: 'E2S1', cpu: 9, energyPerCpu: 3, measured: false, held: false, veto: false},
+            {room: 'E3S1', cpu: 2, energyPerCpu: 2.5, measured: false, held: false, veto: false},
+        ], 7, {hysteresis: 0.15, holdSlack: 1.15, defaultCpu: 1.2});
+        assert(sel.rooms.indexOf('E2S1') === -1 && sel.rooms.indexOf('E3S1') !== -1 && sel.closed === true,
+            '(k) a qualifying room that does not fit the budget is left out');
+        global.Memory._remoteBudget = {rooms: sel.rooms, closed: 1, tick: 20000};
+        assert(rb.admit('E2S1') === false, '(k) a closed budget blocks the room that does not fit');
+        assert(rb.admit('E3S1') === true, '(k) the room that fits is admitted');
+
+        // SK and normal remotes use the same line and the same correction.
+        const sk = rb.selectRows([
+            {room: 'N1', cpu: 2, energyPerCpu: 2.5, measured: false, held: false, veto: false, keeper: false},
+            {room: 'K1', cpu: 2, energyPerCpu: 3.5, measured: false, held: false, veto: false, keeper: true},
+        ], 3, {hysteresis: 0.15, holdSlack: 1.15, defaultCpu: 1.2});
+        assert(sk.rooms.length === 1 && sk.rooms[0] === 'K1', '(k) a better SK candidate takes the slot from a worse normal remote');
+        const nk = rb.selectRows([
+            {room: 'N1', cpu: 2, energyPerCpu: 4, measured: false, held: false, veto: false, keeper: false},
+            {room: 'K1', cpu: 2, energyPerCpu: 3.5, measured: false, held: false, veto: false, keeper: true},
+        ], 3, {hysteresis: 0.15, holdSlack: 1.15, defaultCpu: 1.2});
+        assert(nk.rooms.length === 1 && nk.rooms[0] === 'N1', '(k) a better normal remote takes the slot from a worse SK candidate');
+        const badSnap = {an: -5, ac: 2.5, en: 6, ec: 2, t: 100};
+        const cn = rb.correctedEstimate({net: 6, cpu: 2, epc: 3}, badSnap, 5000);
+        const ck = rb.correctedEstimate({net: 6, cpu: 2, epc: 3}, badSnap, 5000);
+        assert(cn.epc === ck.epc, '(k) keeper and normal remotes share the same corrected estimate');
+
+        // readmitOk follows the corrected estimate for a parked room whose probe is due.
+        global.Game = {time: 22000, cpu: {bucket: 10000, limit: 20}};
+        global.Memory = {_netPark: {E2S1: {probe: 21000, reset: 0, floor: 1}}};
+        assert(rb.readmitOk('E2S1', {net: 3.2, cpu: 2, epc: 1.6}) === false, '(k) readmitOk keeps a 1.6 room out');
+        assert(rb.readmitOk('E2S1', {net: 6, cpu: 2, epc: 3}) === true, '(k) readmitOk lets a 3.0 room back');
+        rb.writeSnap('E2S1', {an: -5, ac: 2.5, en: 6, ec: 2, t: 22000});
+        assert(rb.readmitOk('E2S1', {net: 6, cpu: 2, epc: 3}) === false,
+            '(k) readmitOk keeps a proven loser out right after its sample');
+        assert(global.Memory._netPark._act && global.Memory._netPark._act.E2S1,
+            '(k) the snapshot lives under Memory._netPark, not a new root');
+    } finally {
+        Module._load = origLoad;
+        if (prev.Game === undefined) delete global.Game; else global.Game = prev.Game;
+        if (prev.Memory === undefined) delete global.Memory; else global.Memory = prev.Memory;
+        if (prev.MY === undefined) delete global.MY_ROOMS; else global.MY_ROOMS = prev.MY;
+        if (prev.TG === undefined) delete global.ROOM_REMOTE_TARGETS; else global.ROOM_REMOTE_TARGETS = prev.TG;
+    }
+})();
+
 if (failed) {
     console.error(failed + ' failed');
     process.exit(1);
