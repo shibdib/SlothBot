@@ -39,6 +39,8 @@ let supplyRooms = null;
 let rebuilding = false;
 let labCountTick = -1;
 let labCountCached = 0;
+let boostCountTick = -1;
+let boostCountCached = 0;
 // The last finished ledger is kept as `cache`. A build never publishes a
 // half-built object; `rebuilding` only tells nested calls to reuse `cache`.
 let setpointTick = -1;
@@ -59,6 +61,8 @@ function clearReactionCache() {
     supplyRooms = null;
     labCountTick = -1;
     labCountCached = 0;
+    boostCountTick = -1;
+    boostCountCached = 0;
     setpointTick = -1;
     setpointBag = null;
     stagingTick = -1;
@@ -70,12 +74,28 @@ function isCombatResource(resource) {
     return isCombatT3Boost(resource);
 }
 
+let labRoleApi = null;
+let labRoleMissing = false;
+function roomLabRole(room) {
+    if (labRoleMissing) return 'cook';
+    if (!labRoleApi) {
+        try {
+            labRoleApi = require('module.labRole');
+        } catch (e) {
+            labRoleMissing = true;
+            return 'cook';
+        }
+    }
+    return labRoleApi.labRoleOf(room);
+}
+
 function roomCanCook(room) {
     if (!room || !room.terminal || !room.controller || !room.controller.my) return false;
     const level = room.level || room.controller.level || 0;
     if (level < 6) return false;
     const labs = room.labs;
-    return !!(labs && labs.length >= 2);
+    if (!(labs && labs.length >= 2)) return false;
+    return roomLabRole(room) === 'cook';
 }
 
 function countLabRooms() {
@@ -89,6 +109,21 @@ function countLabRooms() {
     }
     labCountTick = now;
     labCountCached = n;
+    return n;
+}
+
+function countBoostRooms() {
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (boostCountTick === now) return boostCountCached;
+    const names = (typeof MY_ROOMS !== 'undefined' && MY_ROOMS) || [];
+    let n = 0;
+    for (let i = 0; i < names.length; i++) {
+        const room = typeof Game !== 'undefined' && Game.rooms && Game.rooms[names[i]];
+        if (!room || !room.terminal || !room.labs || !room.labs.length) continue;
+        if (roomLabRole(room) === 'boost') n++;
+    }
+    boostCountTick = now;
+    boostCountCached = n;
     return n;
 }
 
@@ -106,7 +141,9 @@ function setpoint(resource) {
         setpointBag = Object.create(null);
     }
     if (Object.prototype.hasOwnProperty.call(setpointBag, resource)) return setpointBag[resource];
-    const value = plan.globalCombatSetpoint(oneWave(resource), countLabRooms());
+    let value = plan.globalCombatSetpoint(oneWave(resource), countLabRooms());
+    const boostRooms = countBoostRooms();
+    if (boostRooms > 0) value += (localKeep(resource) || 0) * boostRooms;
     setpointBag[resource] = value;
     return value;
 }
@@ -471,6 +508,10 @@ function combatSellKeep(resource) {
     return keep;
 }
 
+function peekLedger() {
+    return cache;
+}
+
 module.exports = {
     WORKING_BATCH,
     REAGENT_NEED,
@@ -478,7 +519,9 @@ module.exports = {
     clearReactionCache,
     isCombatResource,
     isNoncombatT3Boost,
+    roomCanCook,
     countLabRooms,
+    countBoostRooms,
     setpoint,
     localKeep,
     empireTarget,
@@ -489,4 +532,5 @@ module.exports = {
     intermediateReserve,
     combatSellKeep,
     rebuild,
+    peekLedger,
 };

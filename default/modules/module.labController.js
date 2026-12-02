@@ -96,6 +96,21 @@ function labHasLiveBoostClaim(lab) {
     return require('module.boostClaim').isLocked(lab && lab.memory, lab && lab.room && lab.room.name);
 }
 
+let labRoleApi = null;
+let labRoleMissing = false;
+function roomLabRole(room) {
+    if (labRoleMissing) return 'cook';
+    if (!labRoleApi) {
+        try {
+            labRoleApi = require('module.labRole');
+        } catch (e) {
+            labRoleMissing = true;
+            return 'cook';
+        }
+    }
+    return labRoleApi.labRoleOf(room);
+}
+
 function clearStaleBoostClaim(mem) {
     require('module.boostClaim').clearClaim(mem);
 }
@@ -138,6 +153,11 @@ class LabManager {
         if (!lastClean[room.name] || lastClean[room.name] + 100 < Game.time) {
             this.cleanLabs(labs);
             lastClean[room.name] = Game.time;
+        }
+
+        if (roomLabRole(room) === 'boost') {
+            if (room.memory.producingBoost) this.stopBoostCook(room, labs);
+            return;
         }
 
         this.hub = this.getLabHub(room);
@@ -448,6 +468,22 @@ class LabManager {
                 if (!lab) continue;
                 const mem = lab.memory;
                 if (mem) mem.itemNeeded = undefined;
+            }
+        }
+    }
+
+    // Boost-only rooms never cook. Drop reagent marks so claims can take the
+    // labs; do not look up a hub pair (those rooms have no input/output roles).
+    stopBoostCook(room, labs) {
+        this.stopProduction(room, 'boost-only room');
+        const structMem = room.memory && room.memory._structureMemory;
+        const list = labs || room.labs || [];
+        for (let i = 0; i < list.length; i++) {
+            const lab = list[i];
+            if (!lab) continue;
+            if (lab.memory && lab.memory.itemNeeded) lab.memory.itemNeeded = undefined;
+            if (structMem && structMem[lab.id] && structMem[lab.id].itemNeeded) {
+                structMem[lab.id].itemNeeded = undefined;
             }
         }
     }
@@ -1529,7 +1565,10 @@ class LabManager {
 
 // seg30 `labs`: empire lab uptime and dry holds (one walk on the stats tick).
 LabManager.stats = function () {
-    const out = {active: 0, idle: 0, cookingRooms: 0, dryRooms: 0, stuckWaits: 0, oldestWaitTicks: 0, deadDrops: deadDrops};
+    const out = {
+        active: 0, idle: 0, cookingRooms: 0, cookRooms: 0, boostRooms: 0,
+        dryRooms: 0, stuckWaits: 0, oldestWaitTicks: 0, deadDrops: deadDrops,
+    };
     const names = (typeof MY_ROOMS !== 'undefined' && MY_ROOMS) || [];
     for (let i = 0; i < names.length; i++) {
         const room = Game.rooms[names[i]];
@@ -1541,7 +1580,13 @@ LabManager.stats = function () {
         }
         out.active += busy;
         out.idle += room.labs.length - busy;
-        if (busy) out.cookingRooms++;
+        const role = roomLabRole(room);
+        if (role === 'boost') {
+            out.boostRooms++;
+        } else {
+            if (role === 'cook') out.cookRooms++;
+            if (busy) out.cookingRooms++;
+        }
         const mem = room.memory || {};
         const w = mem.labProductionWaiting;
         if (mem.producingBoost && w && w.boost === mem.producingBoost) {

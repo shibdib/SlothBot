@@ -2810,6 +2810,9 @@ global.hubLabIdSet = function (room) {
     const ids = new Set();
     room._hubLabIdSetTick = Game.time;
     room._hubLabIdSet = ids;
+    try {
+        if (require('module.labRole').labRoleOf(room) === 'boost') return ids;
+    } catch (e) { /* role optional */ }
     let hub = null;
     try {
         const res = require('planDoc').getLabHub(room);

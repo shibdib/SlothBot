@@ -161,6 +161,12 @@ function empireRemoteNeed(skipRoom) {
             }
             if (dest.memory.producingBoost) addNeed(dest.memory.producingBoost, REACTION_AMOUNT);
             if (dest.memory.neededCommodity) addNeed(dest.memory.neededCommodity, REACTION_AMOUNT);
+            try {
+                const standing = require('module.labRole').standingNeed(dest);
+                if (standing) {
+                    for (const res in standing) addNeed(res, standing[res]);
+                }
+            } catch (e) { /* standing need optional */ }
             // A reserved siege wave. Without this, T3 held in other rooms'
             // storage never reached a terminal, so nothing could send it.
             try {
@@ -793,6 +799,8 @@ class RoleLabTech {
                 if (outputClog) return outputClog;
             }
         }
+        const standingFill = this.findStandingFillTask(labs, labStructMem, storage, terminal);
+        if (standingFill) return standingFill;
         const resourceNeededLabs = labs.filter(s => {
             const mem = labStructMem && labStructMem[s.id];
             return mem && mem.itemNeeded
@@ -987,9 +995,41 @@ class RoleLabTech {
     // pile of the boost stays put so the fill hauls it across, including
     // a hub lab whose reagent no longer matches.
     holdBoostMineral(lab, mem) {
-        if (!lab || !lab.mineralType || !this.boostClaimWants(lab.mineralType)) return false;
+        if (!lab || !lab.mineralType) return false;
+        if (this.standingHeldResource(lab) === lab.mineralType) {
+            // A claim that wants a different compound still empties the lab.
+            return !(mem && mem.neededBoost && mem.neededBoost !== lab.mineralType);
+        }
+        if (!this.boostClaimWants(lab.mineralType)) return false;
         if (mem && mem.neededBoost && mem.neededBoost !== lab.mineralType) return false;
         return true;
+    }
+
+    // Standing slot stock in a boost-only room is inventory, not a leftover.
+    // Without this the lab-empty step drains a loaded slot lab (no claim, no
+    // producingBoost) to storage and the standing fill hauls it straight back.
+    // One slot walk per room per tick; cook rooms get an empty map.
+    standingHeldResource(lab) {
+        const room = this.room;
+        if (!room || !lab) return null;
+        if (room._standingHeldTick !== Game.time || !room._standingHeld) {
+            const held = Object.create(null);
+            try {
+                const api = require('module.labRole');
+                if (api && api.labRoleOf(room) === 'boost') {
+                    const rows = api.standingAssignment(room);
+                    for (let i = 0; i < rows.length; i++) {
+                        const row = rows[i];
+                        if (row.lab && row.resource && row.lab.mineralType === row.resource) {
+                            held[row.lab.id] = row.resource;
+                        }
+                    }
+                }
+            } catch (e) { /* role optional */ }
+            room._standingHeldTick = Game.time;
+            room._standingHeld = held;
+        }
+        return room._standingHeld[lab.id] || null;
     }
 
     hubLabNeedsFill(lab, resource, target = LAB_HUB_INPUT_TARGET) {
@@ -1336,6 +1376,41 @@ class RoleLabTech {
         if (this._hubLabIds) return this._hubLabIds;
         this._hubLabIds = (typeof hubLabIdSet === 'function') ? hubLabIdSet(this.room) : new Set();
         return this._hubLabIds;
+    }
+
+    findStandingFillTask(labs, labStructMem, storage, terminal) {
+        let api;
+        try {
+            api = require('module.labRole');
+        } catch (e) {
+            return null;
+        }
+        if (!api || api.labRoleOf(this.room) !== 'boost') return null;
+        const rows = api.standingAssignment(this.room);
+        if (!rows || !rows.length) return null;
+        for (let i = 0; i < rows.length; i++) {
+            const row = rows[i];
+            const lab = row.lab;
+            const res = row.resource;
+            if (!lab || !res) continue;
+            const mem = (labStructMem && labStructMem[lab.id]) || lab.memory;
+            if (mem && mem.neededBoost) continue;
+            if (lab.mineralType && lab.mineralType !== res) continue;
+            const have = (lab.store && (lab.store.getUsedCapacity ? lab.store.getUsedCapacity(res) : lab.store[res])) || 0;
+            const target = api.slotLoadTarget(this.room, res);
+            if (!(have < target)) continue;
+            const supplier = this.pickBestSupplier(res);
+            if (!supplier) continue;
+            const amount = Math.min(target - have, supplier.store[res] || 0);
+            if (!(amount > 0)) continue;
+            return {
+                withdrawTarget: supplier.id,
+                deliveryTarget: lab.id,
+                resource: res,
+                amount: amount,
+            };
+        }
+        return null;
     }
 
     findLabProductionTask(labs, labStructMem, storage, terminal) {
@@ -3101,3 +3176,4 @@ module.exports.warehouseTaskFromCache = warehouseTaskFromCache;
 module.exports.planWarehouseTask = RoleLabTech.planWarehouseTask;
 module.exports.WAREHOUSE_PLAN_TTL = WAREHOUSE_PLAN_TTL;
 module.exports.BALANCE_MIN_TRANSFER = BALANCE_MIN_TRANSFER;
+module.exports.empireRemoteNeed = empireRemoteNeed;
