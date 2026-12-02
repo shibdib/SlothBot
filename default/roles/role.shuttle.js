@@ -9,6 +9,63 @@ const {
     colonyControllerPadDump, resolveColonyWarehouse, shouldPreferControllerPad, spawnEnergyHungry,
 } = require('spawnFlow');
 
+// Per-room, per-tick policy memo. Every shuttle in a room asks the same
+// warehouse / pad / tower questions on the same tick, and the answers only
+// change when the tick changes. One snapshot per room per tick keeps the
+// second and later shuttles from walking myCreeps or re-resolving the pad.
+// The memo only caches what the helpers return; who gets energy does not change.
+let policyTick = -1;
+let policyByRoom = Object.create(null);
+
+function roomPolicy(room) {
+    if (policyTick !== Game.time) {
+        policyTick = Game.time;
+        policyByRoom = Object.create(null);
+    }
+    let memo = policyByRoom[room.name];
+    if (!memo) memo = policyByRoom[room.name] = Object.create(null);
+    return memo;
+}
+
+function memoOnce(memo, key, compute) {
+    if (key in memo) return memo[key];
+    const value = compute();
+    memo[key] = value;
+    return value;
+}
+
+function policyWarehouse(room) {
+    return memoOnce(roomPolicy(room), 'warehouse', () => resolveColonyWarehouse(room));
+}
+
+function policyPad(room) {
+    return memoOnce(roomPolicy(room), 'pad', () => colonyControllerPadDump(room));
+}
+
+// The pad check only runs when a pad exists, same as the inline version.
+function policyPreferPad(room) {
+    return memoOnce(roomPolicy(room), 'preferPad', () => {
+        const pad = policyPad(room);
+        return !!(pad && shouldPreferControllerPad(room, policyWarehouse(room)));
+    });
+}
+
+function policyHungry(room) {
+    return memoOnce(roomPolicy(room), 'hungry', () => spawnEnergyHungry(room));
+}
+
+function policyTowerThreat(room) {
+    return memoOnce(roomPolicy(room), 'threat', () => roomTowerThreat(room));
+}
+
+function policyTowerFloor(room) {
+    return memoOnce(roomPolicy(room), 'floor', () => towerFillFloor(room));
+}
+
+function policyLowestTowerUnder(room, floor) {
+    return memoOnce(roomPolicy(room), 'lowest:' + floor, () => lowestTowerUnder(room, floor));
+}
+
 class RoleShuttle {
     constructor(creep) {
         this.creep = creep;
@@ -49,15 +106,15 @@ class RoleShuttle {
         }
 
         // Half-empty (or any gap while under attack) beats the controller pad.
-        if (this.deliverTower(this.roomUnderTowerThreat() ? towerFillFloor(this.room) : TOWER_FILL_URGENT)) return;
+        if (this.deliverTower(this.roomUnderTowerThreat() ? policyTowerFloor(this.room) : TOWER_FILL_URGENT)) return;
 
-        const warehouse = resolveColonyWarehouse(this.room);
-        const pad = colonyControllerPadDump(this.room);
-        const preferPad = !!(pad && shouldPreferControllerPad(this.room, warehouse));
+        const warehouse = policyWarehouse(this.room);
+        const pad = policyPad(this.room);
+        const preferPad = policyPreferPad(this.room);
 
         // Spawn/extensions before pad or warehouse. Empty storage is famine for
         // the spawn even if energyState 0 is "below target" rather than empty.
-        if (spawnEnergyHungry(this.room) && this.creep.haulerDelivery()) return;
+        if (policyHungry(this.room) && this.creep.haulerDelivery()) return;
 
         if (preferPad) {
             const result = this.creep.transfer(pad, RESOURCE_ENERGY);
@@ -68,7 +125,7 @@ class RoleShuttle {
         }
 
         // Near-full towers still beat a storage dump.
-        if (!this.roomUnderTowerThreat() && this.deliverTower(towerFillFloor(this.room))) return;
+        if (!this.roomUnderTowerThreat() && this.deliverTower(policyTowerFloor(this.room))) return;
 
         if (warehouse && !lowPower.isOn(this.room)) {
             for (const resourceType in this.creep.store) {
@@ -117,7 +174,7 @@ class RoleShuttle {
     }
 
     roomUnderTowerThreat() {
-        return roomTowerThreat(this.room);
+        return policyTowerThreat(this.room);
     }
 
     idleView() {
@@ -128,8 +185,8 @@ class RoleShuttle {
         const used = creep.store ? creep.store.getUsedCapacity() : 0;
         return {
             lowPower: lowPower.isOn(room),
-            towerLow: !!(room && closestTowerUnder(creep.pos, room, towerFillFloor(room))),
-            spawnHungry: !!(room && spawnEnergyHungry(room)),
+            towerLow: !!(room && closestTowerUnder(creep.pos, room, policyTowerFloor(room))),
+            spawnHungry: !!(room && policyHungry(room)),
             carriedOther: used > energy,
             job: !!(creep.memory && (creep.memory.safeModeJob || creep.memory.breachLoad)),
         };
@@ -194,8 +251,8 @@ function isAssignedPadPickup(dest, container) {
 
 function shuttleShouldRefillTowers(room) {
     if (!room || !room.storage || !(room.storage.store[RESOURCE_ENERGY] > 0)) return false;
-    const floor = roomTowerThreat(room) ? towerFillFloor(room) : TOWER_FILL_URGENT;
-    return !!lowestTowerUnder(room, floor);
+    const floor = policyTowerThreat(room) ? policyTowerFloor(room) : TOWER_FILL_URGENT;
+    return !!policyLowestTowerUnder(room, floor);
 }
 
 profiler.registerClass(RoleShuttle, 'Shuttle');
