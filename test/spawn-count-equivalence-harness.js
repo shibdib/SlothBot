@@ -208,7 +208,10 @@ for (let tick = 1; tick <= 6; tick++) {
         const m = world.creeps[name].memory;
         const args = [undefined, m.role, m.destination, m.operation, m.colony, m.assignment || (m.other && m.other.source)];
         assert(oldMod.getCreepCount.apply(null, args) === newMod.getCreepCount.apply(null, args), 'tick ' + tick + ' getCreepCount ' + name);
-        assert(oldMod.creepExpiringSoon.apply(null, args) === newMod.creepExpiringSoon.apply(null, args), 'tick ' + tick + ' creepExpiringSoon ' + name);
+        // Reserver windows now include travel (replacementLeadTime); checked in the reserver section below.
+        if (m.role !== 'reserver') {
+            assert(oldMod.creepExpiringSoon.apply(null, args) === newMod.creepExpiringSoon.apply(null, args), 'tick ' + tick + ' creepExpiringSoon ' + name);
+        }
     }
 }
 assert(keyTotal > 100, 'the fixture exercises many count keys, got ' + keyTotal);
@@ -398,6 +401,45 @@ assert(Object.keys(MEMS).length > 400, 'the fixture has the live creep set');
     const o = run(oldMod);
     const n = run(newMod);
     console.log(`per-tick rebuild (node, 456 creeps): old ${o.toFixed(3)} ms, new ${n.toFixed(3)} ms`);
+}
+
+// (c) reserver replacement window: replace when the incumbent at the destination
+// is down to travel + spawn + margin. Healthy bodies and in-transit bodies do not queue one.
+{
+    const RES_BODY = 50;
+    const mkReserver = (world, name, ttl, roomName) => {
+        const c = {
+            name: name, id: 'id' + name, my: true, spawning: false,
+            memory: {role: 'reserver', colony: 'E1N1', destination: 'E2N1'},
+            body: new Array(RES_BODY), room: {name: roomName},
+            ticksToLive: ttl,
+        };
+        world.creeps[name] = c;
+        world.byId[c.id] = c;
+    };
+    const reserverWorld = (tick, fill) => {
+        const world = {creeps: {}, byId: {}};
+        fill(world);
+        setGame(tick, world);
+        newMod.invalidateCreepCountCache();
+        newMod.primeCreepCounts();
+    };
+    const lead = newMod.replacementLeadTime('reserver', RES_BODY, 'E1N1', 'E2N1');
+    assert(lead === 3 * RES_BODY + 80, 'the reserver lead is spawn + overlap, got ' + lead);
+
+    reserverWorld(500, (wd) => mkReserver(wd, 'rsHealthy', 1000, 'E2N1'));
+    assert(newMod.creepExpiringSoon(undefined, 'reserver', 'E2N1', undefined, 'E1N1') === false,
+        '(c) a healthy incumbent does not queue a replacement');
+
+    reserverWorld(501, (wd) => mkReserver(wd, 'rsWindow', 230, 'E2N1'));
+    assert(newMod.creepExpiringSoon(undefined, 'reserver', 'E2N1', undefined, 'E1N1') === true,
+        '(c) an incumbent at spawn + overlap queues a replacement');
+    assert(newMod.getCreepCount(undefined, 'reserver', 'E2N1', undefined, 'E1N1') === 1,
+        '(c) the replacement window still counts exactly one incumbent');
+
+    reserverWorld(502, (wd) => mkReserver(wd, 'rsTransit', 100, 'E1N1'));
+    assert(newMod.creepExpiringSoon(undefined, 'reserver', 'E2N1', undefined, 'E1N1') === false,
+        '(c) an in-transit body does not by itself queue another');
 }
 
 if (failed) {

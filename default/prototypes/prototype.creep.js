@@ -1110,7 +1110,8 @@ Creep.prototype.skSafety = function (opts) {
 
     // Civilians used to suicide on a core. Walk home instead. Transit roles
     // pass noSuicide so a core on the ring does not turn them around.
-    if (this.room.invaderCore && !opts.noSuicide && remoteMining.skCoreCivilianAction() === 'flee') {
+    // A deploying (level-0) core is not a shut — same rule as every other gate.
+    if (!opts.noSuicide && remoteMining.coreBlocksRoom(this.room.name).block) {
         this.fleeHome(true);
         return true;
     }
@@ -2810,6 +2811,9 @@ global.hubLabIdSet = function (room) {
     const ids = new Set();
     room._hubLabIdSetTick = Game.time;
     room._hubLabIdSet = ids;
+    try {
+        if (require('module.labRole').labRoleOf(room) === 'boost') return ids;
+    } catch (e) { /* role optional */ }
     let hub = null;
     try {
         const res = require('planDoc').getLabHub(room);
@@ -3598,8 +3602,13 @@ function applyBoost(creep, entryKey) {
             if (isWaitForWave(creep)) return false;
             if (!creep.memory.boostWaitTick) creep.memory.boostWaitTick = Game.time;
             if (Game.time - creep.memory.boostWaitTick >= SOLO_BOOST_WAIT_TICKS) {
+                // Timed out with no reachable lab: release the whole plan and
+                // let the creep go work unboosted instead of waiting forever.
                 delete creep.memory.boosts.requestedBoosts[entryKey];
                 if (creep.memory.boosts.labs) delete creep.memory.boosts.labs[entryKey];
+                noteDojoBoost(creep, 'give-up', {reason: 'no lab claim', res: boostNeeded});
+                finishBoosting(creep);
+                return false;
             }
             return true;
         }
@@ -3685,6 +3694,8 @@ function applyBoost(creep, entryKey) {
             settleWaveClaim(creep, lab, boostNeeded, amountNeeded);
             delete creep.memory.boosts.requestedBoosts[entryKey];
             if (creep.memory.boosts.labs) delete creep.memory.boosts.labs[entryKey];
+            // Last entry done and the required set is in: this is the terminal exit.
+            if (!_.size(creep.memory.boosts.requestedBoosts) && requiredSiegeDone(creep)) finishBoosting(creep);
             creep.say(ICONS.testFinished);
             if (clearBoostPinsIfDone(creep)) finishBoosting(creep);
             return true;
@@ -3715,19 +3726,12 @@ function applyBoost(creep, entryKey) {
 // creep as done attempting. Use for any terminal exit (TTL too low, all
 // boosts applied, plan failed) — never silently abandon a reservation since
 // labtech will keep hauling mineral until the lab times out.
+// Every terminal exit goes through module.boostLifecycle.close(). Pins, the
+// boosts map, and lab reservations clear together there.
 function releaseAllBoostLabs(creep) {
-    if (creep.memory.boosts) {
-        const labs = creep.memory.boosts.labs || {};
-        const requested = creep.memory.boosts.requestedBoosts || {};
-        for (const entryKey of Object.keys(labs)) {
-            const lab = Game.getObjectById(labs[entryKey]);
-            if (!lab) continue;
-            const amount = requested[entryKey] ? requested[entryKey].amount : 0;
-            releaseBoostLab(creep, lab, amount);
-        }
-        creep.memory.boosts = undefined;
-    }
-    dropBoostReservations(creep);
+    const prior = creep.memory.boostAttempt;
+    require('module.boostLifecycle').close(creep, 'recycled', {force: true});
+    creep.memory.boostAttempt = prior;
 }
 
 function boostedPartsOnBody(creep) {
@@ -3797,7 +3801,7 @@ function closeFinishedBoostClaim(creep) {
 
 function finishBoosting(creep) {
     noteDojoBoost(creep, 'finish', {boosts: creep.memory && creep.memory.hasBoosted});
-    releaseAllBoostLabs(creep);
+    require('module.boostLifecycle').close(creep, 'fully-boosted', {force: true});
     creep.memory.boostAttempt = true;
     const counts = partCountsForBoost(creep);
     const boosted = boostedPartsOnBody(creep).boosted;
@@ -4107,6 +4111,7 @@ Creep.prototype.tryToBoost = function (bodyPart = []) {
                 reserved.add(lab.id);
             }
         }
+        require('module.boostLifecycle').open(this, {});
         this.memory.boosts = {requestedBoosts: plan, labs};
         noteDojoBoost(this, 'attempt', {plan: Object.keys(plan), labs: Object.keys(labs)});
         if (isWaitForWave(this) && !Object.keys(labs).length) return false;
@@ -4208,7 +4213,12 @@ Creep.prototype.leaveBoostPad = function (lab) {
     return stepOffBoostLab(this, lab);
 };
 
-Creep.prototype.clearBoostLabs = function () {
+Creep.prototype.clearBoostLabs = function (reason) {
+    if (reason === 'recycled') {
+        // Terminal exit for a body that is being given up. Same single owner.
+        require('module.boostLifecycle').close(this, 'recycled', {force: true});
+        return;
+    }
     finishBoosting(this);
 };
 
@@ -4457,7 +4467,9 @@ Creep.prototype.recycleCreep = function () {
     // Release labs on the first recycle tick, or when a claim record came
     // back. Repeating it every tick walked every lab (twice with a home
     // room) for every recycling creep; the death sweep still clears names.
-    if (!this.memory.recycling || this.memory.boosts || !this.memory.boostAttempt) this.clearBoostLabs();
+    if (!this.memory.recycling || this.memory.boosts || !this.memory.boostAttempt) {
+        this.clearBoostLabs('recycled');
+    }
     if (!this.hasActiveBodyparts(MOVE) && !MY_ROOMS.includes(this.room.name)) return this.suicide();
     this.memory.recycling = true;
     // Recycle is terminal for this body's boost plan. A leftover MOVE pin

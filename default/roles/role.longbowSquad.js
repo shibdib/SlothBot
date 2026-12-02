@@ -2939,7 +2939,8 @@ class RoleLongbowSquad {
             detail = bits.join(', ');
         }
         if (typeof log !== 'undefined' && log.a) {
-            log.a(`Recycling forming wave in ${roomLink(dest)} — ${detail}.`, 'OPERATIONS:');
+            const where = dest ? roomLink(dest) : ((creep.room && creep.room.name) || 'unknown');
+            log.a(`Recycling forming wave in ${where} — ${detail}.`, 'OPERATIONS:');
         }
         const wave = this.sameWaveLive(creep);
         const members = wave && wave.length ? wave : [creep];
