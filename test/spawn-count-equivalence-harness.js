@@ -425,15 +425,15 @@ assert(Object.keys(MEMS).length > 400, 'the fixture has the live creep set');
         newMod.primeCreepCounts();
     };
     const lead = newMod.replacementLeadTime('reserver', RES_BODY, 'E1N1', 'E2N1');
-    assert(lead === 3 * RES_BODY + 50 + 80, 'the reserver lead is spawn + travel + overlap, got ' + lead);
+    assert(lead === 3 * RES_BODY + 80, 'the reserver lead is spawn + overlap, got ' + lead);
 
     reserverWorld(500, (wd) => mkReserver(wd, 'rsHealthy', 1000, 'E2N1'));
     assert(newMod.creepExpiringSoon(undefined, 'reserver', 'E2N1', undefined, 'E1N1') === false,
         '(c) a healthy incumbent does not queue a replacement');
 
-    reserverWorld(501, (wd) => mkReserver(wd, 'rsWindow', 280, 'E2N1'));
+    reserverWorld(501, (wd) => mkReserver(wd, 'rsWindow', 230, 'E2N1'));
     assert(newMod.creepExpiringSoon(undefined, 'reserver', 'E2N1', undefined, 'E1N1') === true,
-        '(c) an incumbent at travel + spawn + margin queues a replacement');
+        '(c) an incumbent at spawn + overlap queues a replacement');
     assert(newMod.getCreepCount(undefined, 'reserver', 'E2N1', undefined, 'E1N1') === 1,
         '(c) the replacement window still counts exactly one incumbent');
 
