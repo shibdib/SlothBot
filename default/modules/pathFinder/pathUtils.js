@@ -793,6 +793,7 @@ function getMoveWeight(creep, options = {}) {
     }
 
     const combat = COMBAT_ROLES.includes(creep.memory.role) ? 1 : 0;
+    // The key covers every input to the decision below, so a same-tick hit is exact.
     const key = move + '|' + weight + '|' + combat;
     const memo = creep._moveWeightMemo;
     if (memo && memo.tick === Game.time && memo.key === key) {
