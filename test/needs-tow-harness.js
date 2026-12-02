@@ -385,6 +385,52 @@ results.push(test('settled-on-work-tile trailer releases its truck for another t
     assert.strictEqual(truck.memory.trailer, other.id);
 }));
 
+results.push(test('two trailers in one room get their own trucks', () => {
+    const s = poolScenario(2);
+    for (let i = 0; i < 2; i++) {
+        assert.strictEqual(s.trailers[i].memory.towCreep, s.trucks[i].id, 'trailer ' + i + ' truck');
+        assert.strictEqual(s.trucks[i].memory.trailer, s.trailers[i].id, 'truck ' + i + ' trailer');
+        assert.deepStrictEqual(s.trucks[i].pulls, [s.trailers[i].id], 'truck ' + i + ' pulled once');
+    }
+}));
+
+results.push(test('busy trucks and paired trailers stay excluded', () => {
+    poolNextTick();
+    const room = poolRoom('W5N5');
+    const paired = poolTrailer(room, 2, 2);
+    const pairedTruck = poolTruck(room, 3, 3);
+    paired.memory.towCreep = pairedTruck.id;
+    pairedTruck.memory.trailer = paired.id;
+
+    const busy = poolTruck(room, 3, 22, {trailer: 'someone-else'});
+    const free = poolTruck(room, 20, 40);
+    const waiting = poolTrailer(room, 2, 21);
+
+    assignTowsForRoom(room);
+    assert.strictEqual(paired.memory.towCreep, pairedTruck.id, 'paired trailer keeps its truck');
+    assert.strictEqual(pairedTruck.memory.trailer, paired.id, 'paired truck keeps its trailer');
+    assert.strictEqual(busy.memory.trailer, 'someone-else', 'busy truck is untouched');
+    assert.strictEqual(waiting.memory.towCreep, free.id, 'waiting trailer takes the free truck, not the nearer busy one');
+    assert.strictEqual(free.memory.trailer, waiting.id);
+}));
+
+results.push(test('existing pairs persist across a new tick and late trucks are found', () => {
+    poolNextTick();
+    const room = poolRoom('W6N6');
+    const t1 = poolTrailer(room, 2, 2);
+    const a = poolTruck(room, 3, 3);
+    assignTowsForRoom(room);
+    assert.strictEqual(t1.memory.towCreep, a.id, 'first tick pairs the first truck');
+
+    poolNextTick();
+    const t2 = poolTrailer(room, 2, 22);
+    const c = poolTruck(room, 3, 23);
+    assignTowsForRoom(room);
+    assert.strictEqual(t1.memory.towCreep, a.id, 'existing pair is kept');
+    assert.strictEqual(t2.memory.towCreep, c.id, 'a truck added on the new tick is found');
+    assert.strictEqual(c.memory.trailer, t2.id);
+}));
+
 const failures = results.filter(ok => !ok).length;
 if (failures) {
     console.log(failures + ' test(s) failed');
