@@ -247,6 +247,19 @@ function shouldDeferDynamicSpecials(room) {
 }
 
 /**
+ * Factory, power spawn, nuker, observer and labs wait while a staged rebuild
+ * runs, and while the room has no storage or no terminal. Separate from
+ * shouldDeferDynamicSpecials on purpose: that one also reshapes the extension
+ * plan, and flipping it for a rebuild would re-plan the extension layer twice.
+ */
+function specialsHeldForCore(room) {
+    if (!room || !room.controller) return false;
+    if (room.memory && room.memory.rebuild && room.memory.rebuild.on) return true;
+    const level = room.controller.level | 0;
+    return (level >= 4 && !room.storage) || (level >= 6 && !room.terminal);
+}
+
+/**
  * Drop only the extension plan (keep special slot packing stable across deficit swings).
  * C3: also clear plan.layers.extensions / corridors packs.
  */
@@ -321,9 +334,12 @@ function resolveLabHubXY(room) {
 
 function provisionalLabCenter(room) {
     if (!room || !room.memory || !room.memory.dynamicLayout) return null;
-    if (room.memory._provLab && room.memory._provLab.x != null) return room.memory._provLab;
     const hub = resolveHubXY(room);
     if (!hub || !labTemplate) return null;
+    const cached = room.memory._provLab;
+    // A hub move (E44S23 9,37 -> 18,40) used to keep a stale center next to the old bunker.
+    if (cached && cached.x != null && cached.hx === hub.x && cached.hy === hub.y) return cached;
+    if (cached) delete room.memory._provLab;
     let terrain = null;
     try {
         terrain = Game.map.getRoomTerrain(room.name);
@@ -352,7 +368,7 @@ function provisionalLabCenter(room) {
                 const cx = hub.x + dx;
                 const cy = hub.y + dy;
                 if (!openAt(cx, cy)) continue;
-                const found = {x: cx, y: cy};
+                const found = {x: cx, y: cy, hx: hub.x, hy: hub.y};
                 room.memory._provLab = found;
                 return found;
             }
@@ -361,14 +377,39 @@ function provisionalLabCenter(room) {
     return null;
 }
 
+function plannedLabCap(room) {
+    const plan = room && room.memory && room.memory.plan;
+    if (plan && plan.anchors && plan.anchors.labCap != null) return plan.anchors.labCap | 0;
+    if (room && room.memory && room.memory.labCap != null) return room.memory.labCap | 0;
+    const cache = room && room.memory && room.memory.labClusterCache;
+    if (cache && cache.tiles && cache.tiles.length && cache.tiles.length < 10) {
+        return cache.tiles.length | 0;
+    }
+    return 10;
+}
+
 function labStampKeys(room) {
     if (!room) return new Set();
     if (room._labStampKeysTick === Game.time && room._labStampKeys) return room._labStampKeys;
     const keys = new Set();
-    const hub = resolveLabHubXY(room) || provisionalLabCenter(room);
-    if (hub && labTemplate) {
-        for (let i = 0; i < labTemplate.length; i++) {
-            keys.add(`${hub.x + labTemplate[i].x},${hub.y + labTemplate[i].y}`);
+    const cap = plannedLabCap(room);
+    // Cook (cap 10, today's diamond) keeps the template reservation so extras
+    // do not sit on the 10-pack. Boost packs reserve the committed tiles.
+    if (cap < 10) {
+        let tiles = null;
+        try {
+            const hub = resolveLabHubXY(room);
+            if (hub) tiles = require('planAnchors').labPlacementTiles(room, hub);
+        } catch (e) { /* optional */ }
+        if (tiles && tiles.length) {
+            for (let i = 0; i < tiles.length; i++) keys.add(`${tiles[i].x},${tiles[i].y}`);
+        }
+    } else {
+        const hub = resolveLabHubXY(room) || provisionalLabCenter(room);
+        if (hub && labTemplate) {
+            for (let i = 0; i < labTemplate.length; i++) {
+                keys.add(`${hub.x + labTemplate[i].x},${hub.y + labTemplate[i].y}`);
+            }
         }
     }
     room._labStampKeys = keys;
@@ -381,16 +422,36 @@ function labCollarKeys(room) {
     if (!room) return new Set();
     if (room._labCollarKeysTick === Game.time && room._labCollarKeys) return room._labCollarKeys;
     const keys = new Set();
-    const hub = resolveLabHubXY(room) || provisionalLabCenter(room);
-    if (hub && labRoadTemplate) {
-        for (let i = 0; i < labRoadTemplate.length; i++) {
-            const x = hub.x + labRoadTemplate[i].x;
-            const y = hub.y + labRoadTemplate[i].y;
-            // Stamp extras are the plan. A lab walk that needs those tiles
-            // stands on another collar road instead of punching a 1-wide
-            // hub-ring hole.
-            if (fastfillPlannedExtension(room, x, y)) continue;
-            keys.add(`${x},${y}`);
+    const cap = plannedLabCap(room);
+    if (cap < 10) {
+        const stamp = labStampKeys(room);
+        stamp.forEach((k) => {
+            const comma = k.indexOf(',');
+            const lx = +k.slice(0, comma);
+            const ly = +k.slice(comma + 1);
+            for (let dy = -1; dy <= 1; dy++) {
+                for (let dx = -1; dx <= 1; dx++) {
+                    if (!dx && !dy) continue;
+                    const x = lx + dx;
+                    const y = ly + dy;
+                    if (fastfillPlannedExtension(room, x, y)) continue;
+                    const nk = `${x},${y}`;
+                    if (!stamp.has(nk)) keys.add(nk);
+                }
+            }
+        });
+    } else {
+        const hub = resolveLabHubXY(room) || provisionalLabCenter(room);
+        if (hub && labRoadTemplate) {
+            for (let i = 0; i < labRoadTemplate.length; i++) {
+                const x = hub.x + labRoadTemplate[i].x;
+                const y = hub.y + labRoadTemplate[i].y;
+                // Stamp extras are the plan. A lab walk that needs those tiles
+                // stands on another collar road instead of punching a 1-wide
+                // hub-ring hole.
+                if (fastfillPlannedExtension(room, x, y)) continue;
+                keys.add(`${x},${y}`);
+            }
         }
     }
     room._labCollarKeys = keys;
@@ -746,9 +807,14 @@ function getExtensionPlacementLimit(room) {
     // Leave one room slot for labs once they unlock — otherwise 5 extension
     // sites fill the shardX cap and placeLabs never gets a turn.
     if (budget > 0 && room.controller && room.controller.level >= 6 && room.storage) {
-        const labCap = (typeof CONTROLLER_STRUCTURES !== 'undefined'
+        const rclLab = (typeof CONTROLLER_STRUCTURES !== 'undefined'
             && CONTROLLER_STRUCTURES[STRUCTURE_LAB]
             && CONTROLLER_STRUCTURES[STRUCTURE_LAB][room.controller.level]) || 0;
+        let plannedCap = rclLab;
+        const plan = room.memory && room.memory.plan;
+        if (plan && plan.anchors && plan.anchors.labCap != null) plannedCap = plan.anchors.labCap | 0;
+        else if (room.memory && room.memory.labCap != null) plannedCap = room.memory.labCap | 0;
+        const labCap = Math.min(rclLab, plannedCap > 0 ? plannedCap : rclLab);
         const builtLabs = room.labs ? room.labs.length : 0;
         let labSites = 0;
         const sites = room.constructionSites || [];
@@ -3412,14 +3478,49 @@ function compactPackEnabled(room) {
     return !!room.memory.compactPack || freshDynamicRebuild(room);
 }
 
+/**
+ * #338 pattern (planGeomRamparts seal): a long pass checks the tick CPU
+ * budget every 128 iterations. cpuBudgetExhausted is a no-op on
+ * construction-direct runs (constructionLayoutRun), so harness layouts stay
+ * deterministic.
+ */
+function compactCpuTripped() {
+    const ps = require('planState');
+    return ps.cpuBudgetExhausted(ps.CPU_RESERVE_BFS);
+}
+
 function selectCompactExtensions(room, hub, seeds, groups, blocked, excluded, keep) {
     if (!hub) return [];
+    // Returns null when the tick CPU budget cut the pass short. The caller
+    // keeps the previous complete layout; nothing partial is cached or persisted.
+    let work = 0;
+    let deferred = false;
     const activeGroups = filterCurrentlyReachableGroups(seeds, blocked, groups);
     const fresh = freshDynamicRebuild(room);
     // Haul roads and reserved hub/source/controller walks keep their veto;
     // the exit-owner corridors do not (inside a seal they are not walked).
+    // A staged dynamic rebuild replaces the whole layout, and the planned road
+    // net still follows the old extensions (it is replanned around the new
+    // ones). Honouring it locked the rebuild pack into the old checkerboard's
+    // holes, so no cross fit. Keep the trunk lanes (hub to sources/controller/
+    // mineral) and the reserved walks. A normal room and a top-up (keep) still
+    // honour the whole road plan: those roads stay.
+    const freshPack = fresh && !keep;
     const opts = {skipWrap: true, skipExitCorridor: true, skipParity: true,
-        liveExtOk: true, ignoreLive: fresh};
+        liveExtOk: true, ignoreLive: fresh, skipRoadAvoid: freshPack};
+    let trunkKeys = null;
+    if (freshPack) {
+        trunkKeys = new Set();
+        try {
+            const lanes = require('planGeomRoads').getTrunkRoadTiles(room);
+            if (lanes && lanes.forEach) {
+                lanes.forEach(function (key) {
+                    const tile = roadKeyToTile(key);
+                    if (tile) trunkKeys.add(tile);
+                });
+            }
+        } catch (e) { /* trunk optional */ }
+    }
     // walk order from the hub through tiles the layout leaves open
     const dist = new Map();
     const order = [];
@@ -3427,6 +3528,7 @@ function selectCompactExtensions(room, hub, seeds, groups, blocked, excluded, ke
     dist.set(k0, 0);
     const q = [{x: hub.x, y: hub.y, key: k0}];
     for (let qi = 0; qi < q.length; qi++) {
+        if ((++work & 127) === 0 && compactCpuTripped()) return null;
         const c = q[qi];
         const d = dist.get(c.key);
         for (const [dx, dy] of OCTALS) {
@@ -3446,9 +3548,10 @@ function selectCompactExtensions(room, hub, seeds, groups, blocked, excluded, ke
     }
     const validCache = new Map();
     const valid = (t) => {
-        if (!t) return false;
+        if (!t || deferred) return false;
         if (validCache.has(t.key)) return validCache.get(t.key);
-        let ok = t.x >= 2 && t.x <= 47 && t.y >= 2 && t.y <= 47 && !excluded.has(t.key);
+        let ok = t.x >= 2 && t.x <= 47 && t.y >= 2 && t.y <= 47 && !excluded.has(t.key)
+            && !(trunkKeys && trunkKeys.has(t.key));
         if (ok) ok = classifyExtensionTile(room, new RoomPosition(t.x, t.y, room.name), excluded, opts) === 'ok';
         validCache.set(t.key, ok);
         return ok;
@@ -3501,6 +3604,8 @@ function selectCompactExtensions(room, hub, seeds, groups, blocked, excluded, ke
     })();
     let reached = floodWalkReached(seeds, blocked, chosenSet);
     const tryAdd = (tiles) => {
+        if (!deferred && (++work & 127) === 0 && compactCpuTripped()) deferred = true;
+        if (deferred) return false;
         for (let i = 0; i < tiles.length; i++) chosenSet.add(tiles[i].key);
         let ok = true;
         for (let i = 0; i < tiles.length && ok; i++) {
@@ -3535,32 +3640,117 @@ function selectCompactExtensions(room, hub, seeds, groups, blocked, excluded, ke
         return true;
     };
     const TARGET = DYNAMIC_EXTENSION_TARGET;
+    const ARMS = [[0, -1], [-1, 0], [1, 0], [0, 1]];
+    const armOf = (c) => {
+        const arm = [c];
+        for (const [dx, dy] of ARMS) arm.push(byKey.get(tileKey(c.x + dx, c.y + dy)));
+        return arm;
+    };
+    const crossFits = (c, inArea) => {
+        if (chosenSet.has(c.key)) return null;
+        const arm = armOf(c);
+        return arm.every((t) => t && inArea.has(t.key) && !chosenSet.has(t.key) && valid(t)) ? arm : null;
+    };
+    // Tiles cardinally next to a placed cross are its road ring: fillers stand
+    // there. Checkerboard and loose tiles keep off the ring while there is
+    // other room, so leftovers go to strips too narrow for a cross.
+    const ringOf = new Set();
+    const crossCenters = [];
+    const markRing = (arm) => {
+        const own = new Set(arm.map((t) => t.key));
+        for (let i = 0; i < arm.length; i++) {
+            for (const [dx, dy] of ARMS) {
+                const k = tileKey(arm[i].x + dx, arm[i].y + dy);
+                if (!own.has(k)) ringOf.add(k);
+            }
+        }
+    };
+    const addCross = (c, inArea) => {
+        if (chosen.length + 5 > TARGET) return false;
+        const arm = crossFits(c, inArea);
+        if (!arm || arm.some((t) => ringOf.has(t.key))) return false;
+        if (!tryAdd(arm)) return false;
+        markRing(arm);
+        crossCenters.push({x: c.x, y: c.y});
+        return true;
+    };
+    // Crosses tile the floor on a lattice (centre steps (3,1) and (-1,3), or
+    // its mirror): every cross keeps a one-tile road ring that the next one
+    // shares. Pick the phase that fits the most crosses near the hub, then
+    // place any other cross that still fits.
+    const LATTICES = [[[3, 1], [-1, 3]], [[3, -1], [1, 3]]];
+    const latticeIdx = (b, x, y) => {
+        // index of (x,y) mod the lattice b (determinant 10)
+        const det = b[0][0] * b[1][1] - b[0][1] * b[1][0];
+        // coordinates in the basis, times det; phase = residue class
+        const u = ((x * b[1][1] - y * b[1][0]) % det + det) % det;
+        const v = ((-x * b[0][1] + y * b[0][0]) % det + det) % det;
+        return u + ':' + v;
+    };
+    const pickLattice = (area, inArea) => {
+        let best = null;
+        for (let li = 0; li < LATTICES.length; li++) {
+            const tally = new Map();
+            for (let i = 0; i < area.length; i++) {
+                const c = area[i];
+                if (!crossFits(c, inArea)) continue;
+                const ph = latticeIdx(LATTICES[li], c.x - hub.x, c.y - hub.y);
+                const cur = tally.get(ph) || {n: 0, walk: 0};
+                cur.n++;
+                cur.walk += c.walk;
+                tally.set(ph, cur);
+            }
+            tally.forEach((v, ph) => {
+                if (!best || v.n > best.n || (v.n === best.n && v.walk < best.walk)) {
+                    best = {li, ph, n: v.n, walk: v.walk};
+                }
+            });
+        }
+        return best;
+    };
     for (let step = 0; step < COMPACT_AREA_STEPS.length && chosen.length < TARGET; step++) {
         const area = order.slice(0, COMPACT_AREA_STEPS[step]);
         const inArea = new Set(area.map((t) => t.key));
         areaKeys = new Set(order.slice(0, COMPACT_AREA_STEPS[step] + 60).map((t) => t.key));
-        // crosses
-        for (let i = 0; i < area.length && chosen.length + 5 <= TARGET; i++) {
-            const c = area[i];
-            if (chosenSet.has(c.key)) continue;
-            const arm = [c];
-            for (const [dx, dy] of [[0, -1], [-1, 0], [1, 0], [0, 1]]) arm.push(byKey.get(tileKey(c.x + dx, c.y + dy)));
-            if (!arm.every((t) => t && inArea.has(t.key) && !chosenSet.has(t.key) && valid(t))) continue;
-            tryAdd(arm);
+        // crosses on the best lattice phase, then any cross that still fits
+        const lat = pickLattice(area, inArea);
+        if (lat) {
+            for (let i = 0; i < area.length && chosen.length + 5 <= TARGET; i++) {
+                const c = area[i];
+                if (latticeIdx(LATTICES[lat.li], c.x - hub.x, c.y - hub.y) !== lat.ph) continue;
+                addCross(c, inArea);
+            }
         }
-        // hub-parity checkerboard
+        for (let i = 0; i < area.length && chosen.length + 5 <= TARGET; i++) addCross(area[i], inArea);
+        // hub-parity checkerboard, then any tile, off the cross road rings
+        for (let i = 0; i < area.length && chosen.length < TARGET; i++) {
+            const t = area[i];
+            if (chosenSet.has(t.key) || ringOf.has(t.key) || !isHubRelativeExtensionParity(hub, t.x, t.y) || !valid(t)) continue;
+            tryAdd([t]);
+        }
+        for (let i = 0; i < area.length && chosen.length < TARGET; i++) {
+            const t = area[i];
+            if (chosenSet.has(t.key) || ringOf.has(t.key) || !valid(t)) continue;
+            tryAdd([t]);
+        }
+    }
+    // Still short: the rings are the only room left, so use them.
+    if (chosen.length < TARGET && ringOf.size) {
+        const last = COMPACT_AREA_STEPS[COMPACT_AREA_STEPS.length - 1];
+        const area = order.slice(0, last);
+        areaKeys = new Set(order.slice(0, last + 60).map((t) => t.key));
         for (let i = 0; i < area.length && chosen.length < TARGET; i++) {
             const t = area[i];
             if (chosenSet.has(t.key) || !isHubRelativeExtensionParity(hub, t.x, t.y) || !valid(t)) continue;
             tryAdd([t]);
         }
-        // any tile
         for (let i = 0; i < area.length && chosen.length < TARGET; i++) {
             const t = area[i];
             if (chosenSet.has(t.key) || !valid(t)) continue;
             tryAdd([t]);
         }
     }
+    if (deferred) return null;
     return chosen;
 }
 
@@ -3581,6 +3771,11 @@ function compactTopUp(room, extensions) {
     const groups = collectCriticalAccessGroups(room, terrain, blocked);
     const seeds = collectLayoutPathSeeds(room, terrain, blocked);
     const out = selectCompactExtensions(room, hub, seeds, groups, blocked, excluded, extensions);
+    if (out === null) {
+        // Deferred on tick CPU: retry on a later tick, not under this key.
+        room.memory.compactTopUp = undefined;
+        return null;
+    }
     return out.length > extensions.length ? out : extensions;
 }
 
@@ -3618,9 +3813,15 @@ function liveExtensionSet(room) {
     return set;
 }
 
-/** Extension must keep at least one cardinal walkable neighbour for refill creeps. */
+/**
+ * Extension must keep at least one walkable neighbour for refill creeps.
+ * Transfer range is 1 in all eight directions, so a diagonal stand counts: a
+ * cross (plus of five extensions) fills its centre from the four diagonals.
+ * A cardinal-only test rejected every cross centre, which left compact packs
+ * as pure checkerboard.
+ */
 function extensionHasWalkAccess(x, y, blocked, extensionSet) {
-    for (const [dx, dy] of CARDINALS) {
+    for (const [dx, dy] of OCTALS) {
         const nx = x + dx;
         const ny = y + dy;
         if (nx < 0 || nx > 49 || ny < 0 || ny > 49) continue;
@@ -3630,9 +3831,9 @@ function extensionHasWalkAccess(x, y, blocked, extensionSet) {
     return false;
 }
 
-/** Cardinal neighbour that is on the hub-reachable walk (refill stand). */
+/** Neighbour (any of eight) that is on the hub-reachable walk (refill stand). */
 function extensionHasReachedStand(x, y, reached) {
-    for (const [dx, dy] of CARDINALS) {
+    for (const [dx, dy] of OCTALS) {
         const nx = x + dx;
         const ny = y + dy;
         if (nx < 0 || nx > 49 || ny < 0 || ny > 49) continue;
@@ -3962,6 +4163,29 @@ function persistDynamicExtensionPacks(room, extPacked, corrPacked, access) {
     return false;
 }
 
+/**
+ * A pass cut short by the tick CPU budget keeps the last complete layout
+ * (the #338 pattern). Nothing is persisted and nothing is cached this tick,
+ * so the next tick retries the full pass.
+ */
+function deferredLayout(room) {
+    room._extensionDeferred = Game.time;
+    const prev = dynamicLayoutCache[room.name];
+    if (prev && prev.extensions) return prev;
+    const stored = resolveStoredDynamicPacks(room);
+    if (stored) {
+        return {
+            extensions: unpackPackedTiles(stored.extPacked),
+            corridors: unpackPackedTiles(stored.corrPacked),
+            access: stored.access,
+            tick: Game.time,
+            packSource: stored.source,
+            deferred: true,
+        };
+    }
+    return {extensions: [], corridors: [], access: null, tick: Game.time, deferred: true};
+}
+
 function computeDynamicLayoutTiles(room) {
     // Same-tick only — never reuse a filtered free-tile list across ticks (tiles free up).
     const heapHit = dynamicLayoutCache[room.name];
@@ -3995,7 +4219,9 @@ function computeDynamicLayoutTiles(room) {
                 // The lab pack landed on some of the compact tiles. Keep the
                 // rest of the plan (so the seal does not move) and pack the
                 // missing ones from the hub outward, once per lab hub.
-                extensions = compactTopUp(room, extensions);
+                const topped = compactTopUp(room, extensions);
+                if (topped === null) return deferredLayout(room);
+                extensions = topped;
             }
             if (extensions.length < DYNAMIC_EXTENSION_TARGET) {
                 const excludedFill = buildLayoutExcluded(room);
@@ -4053,7 +4279,10 @@ function computeDynamicLayoutTiles(room) {
     let extensions = null;
     let compact = false;
     if (compactPackEnabled(room)) {
-        extensions = selectCompactExtensions(room, hub, seeds, groups, blocked, excluded);
+        const picked = selectCompactExtensions(room, hub, seeds, groups, blocked, excluded);
+        // null = deferred on tick CPU: keep the previous layout, persist nothing.
+        if (picked === null) return deferredLayout(room);
+        extensions = picked;
         compact = extensions.length >= DYNAMIC_EXTENSION_TARGET;
         if (!compact) extensions = null;
     }
@@ -4298,12 +4527,15 @@ module.exports = {
     getExtensionPlacementLimit,
     classifyExtensionTile,
     compactPackEnabled,
+    extensionHasWalkAccess,
+    extensionHasReachedStand,
     fastfillPlannedExtension,
     extensionRoadAvoid,
     countPlaceableBunkerExtensions,
     countPlaceableBunkerExtensionsAt,
     assessHubExtensionCapacity,
     shouldDeferDynamicSpecials,
+    specialsHeldForCore,
     getDynamicSpecialAssignments,
     collectCriticalAccessGroups,
     provisionalLabCenter,

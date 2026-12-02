@@ -21,6 +21,13 @@
  * restore line (2.0) live on remoteCpu; this module only produces the
  * number those gates read.
  *
+ * A parked remote (Memory._netPark hold that is not an armed probe) keeps
+ * accumulating a residual window: tiny CPU, leftover decay, huge negative
+ * epc. That residual is not evidence, so forRemote ignores any stat passed
+ * for a parked room and leaves bNet / bCpu / bEpc on the pre-harvest
+ * estimate. The decayed actual/estimate correction that re-admits such a
+ * room is applied by remoteBudget on top of this unblended estimate.
+ *
  * The cache key is derived from the estimator's inputs: every field that
  * inputsOf returns and the role-CPU values staffScore reads. Any change to
  * that key is a miss, even inside EST_TTL, so the heavy path runs. The live
@@ -146,10 +153,11 @@ function guardCost(walk) {
     return (SK_GUARD_COST / LIFE) * lifeMod;
 }
 
-function reserverE(level) {
+function reserverE(level, bodies) {
     if (!(level >= 4)) return 0;
     const claim = level >= 7 ? 3 : 2;
-    return claim * (CLAIM_COST + MOVE_COST) / 600;
+    const n = bodies > 1 ? bodies : 1;
+    return n * claim * (CLAIM_COST + MOVE_COST) / 600;
 }
 
 function haulerE(carryParts, roads) {
@@ -163,11 +171,11 @@ function staffScore(haulers, p) {
     const haulCap = haulers * p.carryParts * CARRY_E / trip;
     const delivered = Math.min(p.produced, haulCap);
     const haulE = haulers * haulerE(p.carryParts, p.roads) * (p.keeper ? SK_HAUL_PREMIUM : 1);
-    const spawnE = p.harvesters * HARVESTER_E + (p.reserver ? reserverE(p.level) : 0) + (p.keeper ? guardCost(p.walk) : 0);
+    const spawnE = p.harvesters * HARVESTER_E + (p.reserver ? reserverE(p.level, p.reserverBodies) : 0) + (p.keeper ? guardCost(p.walk) : 0);
     const net = delivered - spawnE - haulE - p.road - p.container - p.invader;
     const cpu = p.harvesters * roleCpu('remoteHarvester')
         + haulers * (roleCpu('remoteHauler') + p.hops * PATH_CPU)
-        + (p.keeper ? roleCpu('SKAttacker') : (p.reserver ? roleCpu('reserver') : 0))
+        + (p.keeper ? roleCpu('SKAttacker') : (p.reserver ? roleCpu('reserver') * (p.reserverBodies > 1 ? p.reserverBodies : 1) : 0))
         + roleCpu('remoteBuilder');
     const epc = cpu > 0.01 ? net / cpu : 0;
     return {haulers: haulers, delivered: delivered, net: net, cpu: cpu, epc: epc, spawn: spawnE, haul: haulE};
@@ -195,10 +203,12 @@ function estimate(p) {
     const container = CONTAINER_E * sources;
     const invader = invaderLoss(o.threat, keeper, reserved);
     const reserver = !keeper && level >= 4;
+    const reserverBodies = reserver ? (o.reserverBodies > 1 ? 2 : 1) : 0;
     const base = {
         produced: produced,
         harvesters: sources,
         reserver: reserver,
+        reserverBodies: reserverBodies,
         keeper: keeper,
         walk: walk,
         hops: hops,
@@ -224,6 +234,7 @@ function estimate(p) {
         walk: walk,
         haulers: best.haulers,
         harvesters: sources,
+        reserverBodies: reserverBodies,
         gross: gross,
         produced: best.delivered,
         spawn: best.spawn,
@@ -320,6 +331,15 @@ function sourceCount(remoteName, fallback) {
     return fallback > 0 ? fallback : 1;
 }
 
+function reserverBodiesOf(remoteName, level, keeper) {
+    if (keeper || !(level >= 4)) return 1;
+    try {
+        return require('remoteMining').reserverBodiesWanted(remoteName, level >= 7 ? 3 : 2) || 1;
+    } catch (e) {
+        return 1;
+    }
+}
+
 function inputsOf(colonyRoom, remoteName, opts) {
     const o = opts || {};
     const colonyName = colonyRoom && colonyRoom.name;
@@ -340,6 +360,7 @@ function inputsOf(colonyRoom, remoteName, opts) {
         level: level,
         energy: (colonyRoom && colonyRoom.energyCapacityAvailable) || 0,
         threat: (intel && intel.threatLevel) || 0,
+        reserverBodies: o.reserverBodies != null ? o.reserverBodies : reserverBodiesOf(remoteName, level, keeper),
     };
 }
 
@@ -347,6 +368,20 @@ function cachePut(remoteName, row) {
     if (!remoteName || !row) return row;
     bag().rooms[remoteName] = row;
     return row;
+}
+
+/**
+ * True while the remote holds a Memory._netPark hold that is not an armed
+ * probe. An armed probe (reset set, probe due) is staffed on trial and its
+ * live window counts again.
+ */
+function residualParked(remoteName) {
+    if (!remoteName || typeof Memory === 'undefined' || !Memory._netPark) return false;
+    const hold = Memory._netPark[remoteName];
+    if (!hold) return false;
+    if (typeof hold !== 'object') return true;
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    return !(hold.reset && hold.probe <= now);
 }
 
 /** The four window fields blend() reads. Nothing else in the window is keyed. */
@@ -420,7 +455,20 @@ function forRemote(colonyRoom, remoteName, opts) {
     const o = opts || {};
     const now = (typeof Game !== 'undefined' && Game.time) || 0;
     const prev = bag().rooms[remoteName];
-    const wkey = windowKey(o.stat);
+    // A parked room's residual window is not blended in.
+    const parked = residualParked(remoteName);
+    const stat = parked ? null : o.stat;
+    const wkey = windowKey(stat);
+    // A parked room that already holds a fresh row reuses it. Gathering every
+    // estimator input (route hops, walk ticks, road flags, reserver slots) and
+    // building the key string on each call was the cost the parked loop paid
+    // every remote pass. force, invalidate and the EST_TTL refresh still
+    // rebuild the row; the parked residual window stays unblended.
+    if (parked && prev && !o.force && now >= prev.tick && now - prev.tick < EST_TTL) {
+        if (prev.wkey === wkey) return prev;
+        prev.wkey = wkey;
+        return clearBlend(prev);
+    }
     const input = inputsOf(colonyRoom, remoteName, o);
     const key = estimateKey(input);
     // A row stamped after `now` (clock rewind, harness reset, or a reused heap)
@@ -429,7 +477,7 @@ function forRemote(colonyRoom, remoteName, opts) {
     if (!due && prev.key === key) {
         if (prev.wkey === wkey) return prev;
         prev.wkey = wkey;
-        return o.stat ? blendInto(prev, o.stat) : clearBlend(prev);
+        return stat ? blendInto(prev, stat) : clearBlend(prev);
     }
     bag().heavy = (bag().heavy || 0) + 1;
     const est = estimate(input);
@@ -437,7 +485,7 @@ function forRemote(colonyRoom, remoteName, opts) {
     est.wkey = wkey;
     est.tick = now;
     est.room = remoteName;
-    const b = blend(est, o.stat);
+    const b = blend(est, stat);
     est.bNet = b.net;
     est.bCpu = b.cpu;
     est.bEpc = b.epc;
@@ -483,6 +531,7 @@ module.exports = {
     statsFor: statsFor,
     invalidate: invalidate,
     heavyCount: heavyCount,
+    residualParked: residualParked,
     roleCpu: roleCpu,
     noteRoleCpu: noteRoleCpu,
     coverHaulers: coverHaulers,
