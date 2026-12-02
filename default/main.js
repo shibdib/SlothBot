@@ -7,6 +7,9 @@
 require("require");
 let memWipe, running;
 let tools, world, cleanUp;
+// Ticks after a global reset that skip the heavy loop (parse/boot + load tick
+// budget). The load tick after loadLoopModules() always defers one more tick.
+const BOOT_SKIP_TICKS = 3;
 const segments = require('module.segmentManager');
 const profiler = require('tools.profiler');
 const cpuWatch = require('module.cpuWatch');
@@ -81,28 +84,27 @@ module.exports.loop = function () {
         cpuWatch.startTick();
 
         try {
-        // First loop after this global: require("require") already paid parse + globals().
-        // Running World/intel/roles on the same tick is what trips
-        // "Script execution timed out: CPU time limit reached". Skip the heavy loop;
-        // POST_RESET_DANGER_TICKS / intel / hub bootstrap still run starting next tick.
-        if (!global._postResetBootSkip) {
-            global._postResetBootSkip = true;
+        // First BOOT_SKIP_TICKS loops after this global: require("require") already paid
+        // parse + globals(). Running World/intel/roles on these ticks with cold caches is
+        // what trips "Script execution timed out: CPU time limit reached". Skip the heavy
+        // loop for the whole window; towers and segment requests still run on each tick.
+        const bootSkipped = global._postResetBootSkip || 0;
+        if (bootSkipped < BOOT_SKIP_TICKS) {
+            global._postResetBootSkip = bootSkipped + 1;
             requestBootSegments();
             bootTickTowers();
-            logBootSkip('boot tick — skipped main loop');
+            logBootSkip(`boot tick ${bootSkipped + 1}/${BOOT_SKIP_TICKS} — skipped main loop`);
             return;
         }
 
         if (!world) {
             loadLoopModules();
-            // World/planner parse can still eat most of tickLimit. Defer the loop
-            // one more tick if we would not have a safe margin to actually run it.
-            if (tickLimitHeadroom() < 100) {
-                requestBootSegments();
-                bootTickTowers();
-                logBootSkip('load tick — world parsed, deferred loop');
-                return;
-            }
+            // World/planner parse leaves an unknown amount of tickLimit behind, and the
+            // first full loop after it runs on cold caches. Always defer the loop one tick.
+            requestBootSegments();
+            bootTickTowers();
+            logBootSkip('load tick — world parsed, deferred loop');
+            return;
         }
 
         if (PROFILER_ENABLED && !global._profilerEnabled) {
