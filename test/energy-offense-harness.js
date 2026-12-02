@@ -114,9 +114,10 @@ function testGate() {
     assert(gate.ENERGY_FLOOR === 150000, 'offensive floor is 150k');
     assert(gate.SPAWN_CAP === 1, 'one offensive spawn per room');
     const rich = {energy: 150000, rampartMin: 200000, rampartTarget: 200000};
-    assert(gate.roomEligible(rich) === true, '150k and a rampart on target may spawn offense');
+    assert(gate.roomEligible(rich) === true, '150k and a quiet origin may spawn offense');
     assert(gate.roomEligible({energy: 149999, rampartMin: 9e6, rampartTarget: 1e6}) === false, 'under 150k is gated');
-    assert(gate.roomEligible({energy: 400000, rampartMin: 199999, rampartTarget: 200000}) === false, 'a rampart under target is gated');
+    assert(gate.roomEligible({energy: 400000, rampartMin: 199999, rampartTarget: 200000}) === true, 'our own rampart state is not a gate');
+    assert(gate.roomEligible({energy: 400000, threat: 'under attack'}) === false, 'a threatened origin is gated');
     assert(gate.roomEligible({energy: 0, rampartMin: 0, rampartTarget: 1e6, defense: true}) === true, 'defense ignores the gate');
     assert(gate.roomEligible({energy: 400000, rampartMin: 0, rampartTarget: 0}) === true, 'no rampart target does not block a rich room');
 
@@ -131,8 +132,8 @@ function testGate() {
     assert(gate.isOffensiveWork({role: 'scout', operation: 'roomDenial'}, false) === false, 'a scout is not an offensive body');
     assert(gate.isOffensiveWork({role: 'longbow', operation: 'harass'}, false) === true, 'harass longbows are offensive');
     assert(gate.isOffensiveWork({role: 'longbowSquad', operation: 'borderPatrol'}, false) === false, 'border-patrol squads are defense, not offense');
-    assert(gate.isOffensiveWork({role: 'longbow', operation: 'borderPatrol'}, false) === false, 'a border-patrol longbow is not gated under the rampart floor');
-    assert(gate.roomEligible({energy: 400000, rampartMin: 199999, rampartTarget: 200000}) === false, 'the rampart floor still blocks offense');
+    assert(gate.isOffensiveWork({role: 'longbow', operation: 'borderPatrol'}, false) === false, 'a border-patrol longbow is not gated by the offensive origin gate');
+    assert(gate.roomEligible({energy: 400000, threat: 'recently attacked'}) === false, 'a recent attack still blocks offense');
     assert(gate.isOffensiveWork({role: 'longbow', operation: 'stronghold'}, false) === true, 'stronghold stays gated under the same floor');
     assert(gate.isOffensiveWork({role: 'longbow', operation: 'harass'}, false) === true, 'harass stays gated under the same floor');
     assert(gate.isOffensiveWork({role: 'longbowSquad', operation: 'stronghold'}, false) === true, 'stronghold squads are offensive');

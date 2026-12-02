@@ -198,6 +198,7 @@ const FORMING_STALL_TICKS = 500;
 // Assembled wave waiting on labs. Past this, commit if required boosts landed
 // or recycle a siege that never got HEAL/TOUGH.
 const BOOST_WAIT_TICKS = 300;
+const FORM_ABORT_LOG_TICKS = 100;
 
 // Top off unassembled bodies on an idle spawn. 25 below cap so a fresh 1500
 // spawn does not walk back for a single tick. Assembled waves boost instead —
@@ -2926,8 +2927,10 @@ class RoleLongbowSquad {
         this.offerReuseWave(creep);
     }
 
-    recycleForming(creep, gaps) {
-        const dest = creep.memory && creep.memory.destination;
+    // destWas: the caller may already have parked this body (park clears the
+    // destination), so the log must not read it back from memory.
+    recycleForming(creep, gaps, destWas) {
+        const dest = destWas || (creep.memory && creep.memory.destination);
         const list = gaps || [];
         let detail = list.length ? '' : 'form aborted';
         if (list.length) {
@@ -2938,7 +2941,11 @@ class RoleLongbowSquad {
             }
             detail = bits.join(', ');
         }
-        if (typeof log !== 'undefined' && log.a) {
+        // One line per abort. A body that could not leave the form used to
+        // log this every tick until it died.
+        const misc = creep.memory && (creep.memory.misc || (creep.memory.misc = {}));
+        if (typeof log !== 'undefined' && log.a && (!misc || !misc.formAbortLog || Game.time - misc.formAbortLog >= FORM_ABORT_LOG_TICKS)) {
+            if (misc) misc.formAbortLog = Game.time;
             const where = dest ? roomLink(dest) : ((creep.room && creep.room.name) || 'unknown');
             log.a(`Recycling forming wave in ${where} — ${detail}.`, 'OPERATIONS:');
         }
@@ -2950,20 +2957,31 @@ class RoleLongbowSquad {
         for (let i = 0; i < members.length; i++) {
             const c = members[i];
             if (!c || (!everyone && !stuck[c.name])) continue;
-            this.dropWaveWait(c);
+            this.dropWaveWait(c, true);
         }
     }
 
     // Park clears waitFor. A body that cannot park used to keep it, so the
     // next spawn saw healers at 0 and weapons at 4.
-    dropWaveWait(creep) {
+    // dissolve: the wave itself is being given up (it can never reach waitFor
+    // or never got its boosts), so a fully boosted body is not a "stale claim to
+    // keep" any more. It parks (boosts kept) or recycles. Without this a lone
+    // boosted body skipped both and re-logged the abort every tick until TTL.
+    dropWaveWait(creep, dissolve) {
         if (!creep) return;
         // The leader's tick must not move a mate. The mate recycles on its own tick.
         if (creep !== this.creep) {
-            if (creep.memory) creep.memory.recycleAsk = Game.time;
+            if (creep.memory) {
+                creep.memory.recycleAsk = Game.time;
+                creep.memory.recycleDissolve = dissolve ? 1 : undefined;
+            }
             return;
         }
-        if (creep.memory) creep.memory.recycleAsk = undefined;
+        const dissolveNow = !!dissolve || !!(creep.memory && creep.memory.recycleDissolve);
+        if (creep.memory) {
+            creep.memory.recycleAsk = undefined;
+            creep.memory.recycleDissolve = undefined;
+        }
         const claim = require('module.boostClaim');
         const counts = {};
         const boosted = {};
@@ -2981,7 +2999,7 @@ class RoleLongbowSquad {
         // a recycle. r12 recycled boosted military ~400 ticks after boosting.
         if (claim.skipBoostRecycle(creep.memory, counts, boosted)) {
             if (creep.clearBoostLabs) creep.clearBoostLabs();
-            return;
+            if (!dissolveNow) return;
         }
         if (idleMilitary.park(creep)) return;
         const mem = creep.memory;
@@ -3132,6 +3150,7 @@ class RoleLongbowSquad {
             || this.creepBoostOpen(creep) || this.waveHasOpenBoost(creep))) {
             const age = this.boostProgressAge(creep);
             if (!ttlFailed && age < BOOST_WAIT_TICKS) return true;
+            const destWas = creep.memory.destination;
             const ready = [];
             const wave = this.squadForWave(creep);
             for (let i = 0; i < wave.length; i++) {
@@ -3157,7 +3176,7 @@ class RoleLongbowSquad {
                 this.walkToShape(creep);
                 return true;
             }
-            this.recycleForming(creep, report.gaps);
+            this.recycleForming(creep, report.gaps, destWas);
             return true;
         }
         if (ttlFailed || !this.holdBoostStall(creep)) {
@@ -5418,7 +5437,8 @@ class RoleLongbowSquad {
         if (inland) {
             const next = posAfterMove(creep.pos, inland);
             if (next && next.roomName === creep.pos.roomName && !onExitTile(next)
-                && !(next.checkForImpassible && next.checkForImpassible(false, true))) {
+                && !(next.checkForImpassible && next.checkForImpassible(false, true))
+                && !(next.checkForCreep && next.checkForCreep())) {
                 let ontoMelee = false;
                 for (let i = 0; i < meleeThreats.length; i++) {
                     if (next.isEqualTo(meleeThreats[i].pos)) {

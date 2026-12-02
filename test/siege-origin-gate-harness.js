@@ -1,8 +1,11 @@
 /*
- * Offensive-gate rule: a committed wave-ready / _boostHold origin is never
- * blocked (so resolveAssignment will not unassign it), and an attack's own
- * target does not count toward the near-threat rampart band that gates that
- * same attack. The live 10M / 30M / 100M pump targets stay unchanged.
+ * Offensive-gate rule: our own rampart state does not gate offense for any op
+ * type. An origin is blocked only by the 150k energy floor, the empire
+ * governor, spawn readiness, or active threat / a recent attack on the origin
+ * (room.memory.dangerousAttack, a hostile player creep in the room, or the
+ * decaying INTEL threat anchor). A committed origin (boost hold, forming wave,
+ * assigned harass/remote op) is never unassigned. The waller pump's
+ * 10M / 30M / 100M targets stay unchanged.
  * No Screeps VM. Run: node test/siege-origin-gate-harness.js
  */
 
@@ -154,78 +157,176 @@ check(Array.isArray(flow.RAMPART_THREAT_TARGET)
     'threat bands stay 0 / 30M / 100M');
 check(rampartThreat.NEAR_RANGE === 5, 'near-threat range stays 5 rooms');
 
-// --- dojo-shaped case: dest is the only nearby hostile, hold is set ---
+const OPS = ['harass', 'remoteDenial', 'contestRemote', 'roomDenial', 'stronghold'];
+function opItem(op, dest) {
+    return {role: op === 'harass' ? 'harasser' : 'longbowSquad', operation: op, destination: dest};
+}
+
+// --- ramparts are not a gate, for every op type, even beside a hostile owner ---
 resetWorld();
-const home = makeRoom('W0N1');
+const home = makeRoom('W0N1', {_storedE: 540000});
 setDist('W0N1', 'W0N4', 3);
-INTEL.W0N4 = {owner: 'Enemy'};
-Memory.targetRooms.W0N4 = {type: 'roomDenial', assignedRoom: 'W0N1'};
-rampartThreat.refreshRampartThreat(home, 154);
-check(rampartThreat.rampartThreatLevel(home, 154) === 0,
-    'waller cache stays band 0 when the only nearby hostile is the attack dest');
-check(flow.barrierHitsTarget(home, false) === 10000000,
-    'waller pump stays on the 10M floor when the dest is excluded from the scan');
-check(flow.barrierHitsTarget(home, false, {excludeThreatDests: ['W0N4']}) === 10000000,
-    'gate target ignores the attack dest and stays on the 10M floor');
-check(rampartThreat.rampartThreatLevelExcluding(home, ['W0N4'], 154) === 0,
-    'live gate band is 0 when the only nearby hostile is the attack dest');
-
-const item = denial('W0N4');
-const viewOpen = gate.roomView(home, item);
-check(viewOpen.rampartTarget === 10000000 && viewOpen.rampartMin === 12000000,
-    'roomView for this attack uses the dest-excluded 10M target');
-check(gate.roomEligible(viewOpen) === true, '12M ramparts clear the dest-excluded 10M floor');
-check(gate.roomBlocked(home, item) === false,
-    'uncommitted origin is not blocked once the dest is excluded from the gate band');
-
-// Hold-committed origin stays unblocked even if a *different* hostile would 30M-gate it.
 setDist('W0N1', 'W0N2', 2);
+INTEL.W0N4 = {owner: 'Enemy'};
 INTEL.W0N2 = {owner: 'Other'};
-home._offViewTick = 0;
-home._offViews = {};
-Game.time = 180;
-check(rampartThreat.refreshRampartThreat(home, 180) === 1,
-    'a third-party hostile still lifts the waller cache to band 1');
+rampartThreat.refreshRampartThreat(home, 154);
 check(flow.barrierHitsTarget(home, false) === 30000000,
-    'a third-party hostile still lifts the waller pump to 30M');
-check(rampartThreat.rampartThreatLevelExcluding(home, ['W0N4'], 180) === 1,
-    'a second hostile within 5 rooms still lifts the gate band to 1');
-check(gate.roomView(home, item).rampartTarget === 30000000,
-    'a third-party hostile still 30M-gates a new (uncommitted) attack');
-check(gate.roomBlocked(home, item) === true,
-    'uncommitted origin is blocked when another hostile lifts the target above 12M');
+    'nearby hostile owners still lift the waller pump to 30M');
+OPS.forEach((op) => {
+    check(gate.roomBlocked(home, opItem(op, 'W0N3')) === false,
+        op + ' from a 12M-rampart room is not blocked by the 30M waller target');
+});
+home.ramparts = [{id: 'r0', hits: 1}];
+home.barriers = [{id: 'r0', hits: 1}];
+home._offViewTick = 0;
+OPS.forEach((op) => {
+    check(gate.roomBlocked(home, opItem(op, 'W0N3')) === false,
+        op + ' from a room with 1-hit ramparts is not blocked either');
+});
+home.ramparts = [];
+home.barriers = [];
+home._offViewTick = 0;
+check(gate.roomBlocked(home, opItem('roomDenial', 'W0N3')) === false,
+    'a room with no ramparts at all is not blocked on ramparts');
+check(gate.roomEligible({energy: 540000, rampartMin: 0, rampartTarget: 100000000}) === true,
+    'roomEligible ignores legacy rampart fields');
 
+// --- quiet room passes, view caches per tick ---
+resetWorld();
+const quiet = makeRoom('W0N1', {_storedE: 540000});
+check(gate.originThreat(quiet) === '', 'a quiet room has no origin threat');
+check(gate.roomView(quiet).threat === '' && gate.roomView(quiet).energy === 540000,
+    'quiet room view is energy only');
+OPS.forEach((op) => {
+    check(gate.roomBlocked(quiet, opItem(op, 'W0N3')) === false, op + ' passes from a quiet room');
+});
+
+// --- active threat blocks every op type ---
+function blockedAll(room, label) {
+    room._offViewTick = 0;
+    OPS.forEach((op) => {
+        check(gate.roomBlocked(room, opItem(op, 'W0N3')) === true, op + ' is blocked: ' + label);
+    });
+}
+resetWorld();
+const dangerous = makeRoom('W0N1', {_storedE: 540000, memory: {dangerousAttack: true}});
+check(gate.originThreat(dangerous) === 'under attack', 'dangerousAttack reads as under attack');
+blockedAll(dangerous, 'room.memory.dangerousAttack');
+
+resetWorld();
+const playerIn = makeRoom('W0N1', {_storedE: 540000, hostileCreeps: [{owner: {username: 'Enemy'}}]});
+check(gate.originThreat(playerIn) === 'hostile player in room', 'a hostile player creep reads as a threat');
+blockedAll(playerIn, 'hostile player creep in the room');
+
+resetWorld();
+const npcIn = makeRoom('W0N1', {_storedE: 540000, hostileCreeps: [{owner: {username: 'Invader'}}]});
+check(gate.originThreat(npcIn) === '', 'an Invader creep alone is not a player-threat signal here');
+
+// --- recent attack blocks, then clears when the decay window ends ---
+resetWorld();
+const hit = makeRoom('W0N1', {_storedE: 540000});
+INTEL.W0N1 = {_tp: 4, _tt: 100};
+Game.time = 154;
+check(gate.originThreat(hit) === 'recently attacked', 'a threat-4 sighting 54 ticks ago is a recent attack');
+blockedAll(hit, 'a recent attack (54 ticks ago)');
+INTEL.W0N1 = {_tp: 4, _tt: 100};
+Game.time = 100 + 199;
+hit._offViewTick = 0;
+check(gate.originThreat(hit) === 'recently attacked', 'still recent one tick before the 200-tick tail ends');
+Game.time = 100 + 200;
+hit._offViewTick = 0;
+check(gate.originThreat(hit) === '', 'the recent-attack window ends after 200 ticks');
+OPS.forEach((op) => {
+    check(gate.roomBlocked(hit, opItem(op, 'W0N3')) === false, op + ' passes once the window has ended');
+});
+INTEL.W0N1 = {threatLevel: 3};
+hit._offViewTick = 0;
+check(gate.originThreat(hit) === 'recently attacked', 'live INTEL threat 3 blocks');
+INTEL.W0N1 = {_tp: 2, _tt: 150};
+Game.time = 154;
+hit._offViewTick = 0;
+check(gate.originThreat(hit) === '', 'an Invader-scale (2) contact does not count as a recent attack');
+
+// --- hostile owner next door is not a threat on the origin ---
+resetWorld();
+const near = makeRoom('W0N1', {_storedE: 540000});
+setDist('W0N1', 'W0N4', 1);
+INTEL.W0N4 = {owner: 'Enemy', threatLevel: 5};
+check(gate.originThreat(near) === '', 'a hostile room next door is not a threat on the origin');
+check(gate.roomBlocked(near, opItem('harass', 'W0N4')) === false, 'harass vs the neighbor passes from a quiet origin');
+
+// --- energy floor, governor, readiness unchanged ---
+resetWorld();
+const lowE = makeRoom('W0N1', {_storedE: 100000});
+OPS.forEach((op) => {
+    check(gate.roomBlocked(lowE, opItem(op, 'W0N3')) === true, op + ' under the 150k energy floor is blocked');
+});
+const okE = makeRoom('W0N1', {_storedE: 540000});
+STUBS['module.energyGovernor'].discretionarySpendAllowed = function () { return false; };
+check(gate.roomBlocked(okE, opItem('harass', 'W0N3')) === true, 'a closed empire governor blocks');
+STUBS['module.energyGovernor'].discretionarySpendAllowed = function () { return true; };
+okE._offViewTick = 0;
+STUBS.hcReadiness.militarySpawnHeld = function () { return true; };
+check(gate.roomBlocked(okE, opItem('harass', 'W0N3')) === true, 'militarySpawnHeld blocks');
+STUBS.hcReadiness.militarySpawnHeld = function () { return false; };
+check(gate.SPAWN_CAP === 1 && gate.canStartSpawn({offensive: true, energy: 540000, threat: '', busy: 1}) === false,
+    'SPAWN_CAP still holds one offensive spawn per room');
+check(gate.canStartSpawn({offensive: true, energy: 540000, threat: '', busy: 0}) === true, 'free spawn on a quiet room starts');
+check(gate.canStartSpawn({offensive: true, energy: 540000, threat: 'under attack', busy: 0}) === false,
+    'canStartSpawn respects the threat');
+check(gate.roomEligible({defense: true, energy: 0, threat: 'under attack'}) === true, 'defense is never gated');
+
+// --- committed origins: boost hold / forming wave never unassigned ---
+resetWorld();
+const hc = makeRoom('W0N1', {_storedE: 540000});
+const denItem = opItem('roomDenial', 'W0N4');
+Memory.targetRooms.W0N4 = {type: 'roomDenial', assignedRoom: 'W0N1'};
 Memory._boostHold = {room: 'W0N1', dest: 'W0N4', tick: 154, since: 154, need: {XLHO2: 2000}};
-check(gate.committedAttackOrigin(home, item) === true, 'hold + assignedRoom is a committed origin');
-check(gate.roomBlocked(home, item) === false,
-    'roomBlocked is false for a _boostHold origin, so resolveAssignment will not unassign');
-
-// Forming wave, no hold.
+check(gate.committedAttackOrigin(hc, denItem) === true, 'hold + assignedRoom is a committed origin');
+hc._storedE = 100000;
+hc.memory.dangerousAttack = true;
+hc._offViewTick = 0;
+check(gate.roomBlocked(hc, denItem) === false, 'a committed hold origin is not unassigned for low energy or threat');
 Memory._boostHold = null;
 STUBS.militaryBudget.opCounts = function () { return {forming: 2, live: 0}; };
-check(gate.committedAttackOrigin(home, item) === true, 'a forming waitFor wave is a committed origin');
-check(gate.roomBlocked(home, item) === false,
-    'roomBlocked is false for a forming wave-ready origin');
-
-// Hold for a different dest does not commit this attack.
+check(gate.committedAttackOrigin(hc, denItem) === true, 'a forming waitFor wave is a committed origin');
+check(gate.roomBlocked(hc, denItem) === false, 'roomBlocked is false for a forming wave origin');
 STUBS.militaryBudget.opCounts = function () { return {forming: 0, live: 0}; };
 Memory._boostHold = {room: 'W0N1', dest: 'W0N8', tick: 154, since: 154, need: {}};
-check(gate.committedAttackOrigin(home, item) === false, 'a hold for another dest does not commit this attack');
-check(gate.roomBlocked(home, item) === true, 'a foreign hold does not bypass the gate');
+check(gate.committedAttackOrigin(hc, denItem) === false, 'a hold for another dest does not commit this attack');
+check(gate.roomBlocked(hc, denItem) === true, 'a foreign hold does not bypass the gate');
 
-// Energy / governor floors still apply to uncommitted origins.
-Memory._boostHold = null;
-INTEL = {W0N4: {owner: 'Enemy'}};
-home._offViewTick = 0;
-home._offViews = {};
-home._storedE = 561500;
-check(gate.roomBlocked(home, item) === false, 'dest-only threat plus full energy is not blocked');
-home._storedE = 100000;
-home._offViewTick = 0;
-home._offViews = {};
-check(gate.roomBlocked(home, item) === true, 'uncommitted origin under the 150k energy floor is still blocked');
-Memory._boostHold = {room: 'W0N1', dest: 'W0N4', tick: 154, since: 154, need: {}};
-check(gate.roomBlocked(home, item) === false, 'a committed origin is not unassigned for a low energy floor either');
+// --- an assigned remote op keeps its home and records why it waits ---
+resetWorld();
+const committed = makeRoom('W0N1', {_storedE: 540000});
+Memory.auxiliaryTargets.W0N3 = {type: 'harass', assignedRoom: 'W0N1'};
+const hItem = opItem('harass', 'W0N3');
+check(gate.committedAttackOrigin(committed, hItem) === true, 'an assigned harass origin is committed');
+check(gate.committedAttackOrigin(committed, opItem('remoteDenial', 'W0N3')) === true,
+    'an assigned remoteDenial origin is committed');
+check(gate.recordShortOpWait(committed, hItem) === '', 'a quiet, funded committed origin has no wait reason');
+
+committed._storedE = 100000;
+committed._offViewTick = 0;
+check(gate.roomBlocked(committed, hItem) === false, 'a committed harass origin is not unassigned for low energy');
+check(/energy/.test(gate.recordShortOpWait(committed, hItem)), 'low energy records a harass wait reason');
+check(Memory._spawnWhy && /energy/.test(Memory._spawnWhy.W0N3),
+    'the energy wait reason is stamped on Memory._spawnWhy for the dest');
+
+committed._storedE = 540000;
+committed.memory.dangerousAttack = true;
+committed._offViewTick = 0;
+check(gate.roomBlocked(committed, hItem) === false, 'a committed harass origin under attack is not unassigned');
+const thWhy = gate.recordShortOpWait(committed, hItem);
+check(/threat/.test(thWhy) && /under attack/.test(thWhy), 'active threat records a harass wait reason');
+check(/origin wait: .*threat/.test(Memory._spawnWhy.W0N3), 'the threat wait reason is stamped on Memory._spawnWhy');
+
+committed.memory.dangerousAttack = undefined;
+committed._offViewTick = 0;
+check(gate.recordShortOpWait(committed, hItem) === '', 'the wait clears once the origin is quiet');
+committed.ramparts = [{id: 'r0', hits: 1}];
+committed._offViewTick = 0;
+check(gate.recordShortOpWait(committed, hItem) === '', 'weak ramparts never record a wait');
 
 if (failed) {
     console.error(failed + ' failure(s)');
