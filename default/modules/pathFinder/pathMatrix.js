@@ -893,6 +893,24 @@ function pruneSkAvoidCache() {
     for (const key in SK_AVOID_CACHE) delete SK_AVOID_CACHE[key];
 }
 
+// Ids of the lairs that pass the inclusion gate (ticks <= lead). The avoid
+// result depends only on this set, so it is the cache key, not a clock bucket.
+function lairGateKey(room, threat, lead, ignoreLair) {
+    if (!room) return '';
+    const lairs = (threat && threat.lairs && threat.lairs.length)
+        ? threat.lairs
+        : (room.keeperLairs || []);
+    let key = '';
+    for (let i = 0; i < lairs.length; i++) {
+        const lair = lairs[i];
+        const ticks = lair.ticksToSpawn;
+        if (ticks == null || ticks > lead) continue;
+        if (ignoreLair && lair.id === ignoreLair) continue;
+        key += (lair.id || ('#' + i)) + ',';
+    }
+    return key;
+}
+
 function computeSkAvoid(roomName, creep, options) {
     pruneSkAvoidCache();
     const intel = typeof INTEL !== 'undefined' ? INTEL[roomName] : undefined;
@@ -915,11 +933,14 @@ function computeSkAvoid(roomName, creep, options) {
     const hole = room ? harvestHole(creep, room) : null;
     const holeKey = hole ? hole.x + ',' + hole.y : '';
     const lead = onSiteAttacker ? 0 : leadTicks(creep, roomName);
-    const leadBucket = Math.ceil(lead / 10);
+    const skKeepersOnly = !!(options && options.skKeepersOnly);
+    // The lair gate is ticks <= lead. Key on the lairs that pass it, so a lair
+    // crossing the gate always changes the key, even when the stamp is stable.
+    const gate = (onSiteAttacker || skKeepersOnly) ? '' : lairGateKey(room, threat, lead, ignoreLair);
     const stamp = (threat && threat.stamp) || '';
     const cacheKey = roomName + '|' + stamp + '|' + ignoreKeeper + '|' + ignoreLair
-        + '|' + (onSiteAttacker ? 1 : 0) + '|' + holeKey + '|' + leadBucket + '|' + exitDir
-        + '|' + ((options && options.skKeepersOnly) ? 1 : 0);
+        + '|' + (onSiteAttacker ? 1 : 0) + '|' + holeKey + '|' + gate + '|' + exitDir
+        + '|' + (skKeepersOnly ? 1 : 0);
     const cached = SK_AVOID_CACHE[cacheKey];
     if (cached) return cached;
 
