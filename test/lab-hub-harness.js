@@ -137,6 +137,10 @@ for (let i = 0; i < labTemplate.length; i++) {
     assert(cheby > 1, 'lab sits on the hub apron ' + x + ',' + y);
 }
 console.log('lab hub ' + first);
+const firstCap = room.memory.plan && room.memory.plan.anchors && room.memory.plan.anchors.labCap;
+const firstRole = room.memory.plan && room.memory.plan.anchors && room.memory.plan.anchors.labRole;
+assert(firstCap === 10, 'open room labCap is ' + firstCap + ', want 10');
+assert(firstRole === 'cook', 'open room labRole is ' + firstRole + ', want cook');
 if (hub) {
     for (let i = 0; i < labTemplate.length; i++) {
         const x = hub.x + labTemplate[i].x;
@@ -361,6 +365,46 @@ assert(anchors.labTilesReachable(reachRoom, twoRows) === true, 'two-row lab bloc
 reachRoom.structures.push({structureType: 'constructedWall', pos: {x: 31, y: 30, roomName: 'W0N3'}});
 assert(anchors.labTilesReachable(reachRoom, boxRing.filter(function (t) { return !(t.x === 31 && t.y === 30); })) === false, 'lab sealed by a wall accepted');
 console.log('lab padding rejects boxed-in labs');
+
+// Walls fill the seal except a 2x2 pocket. A 10-pack cannot seat; findLabHub
+// must commit a 4-lab boost pack instead of missing or padding a fake 10.
+ROOM_RAMPART_SPOTS.W0N4 = ROOM_RAMPART_SPOTS.W0N0;
+const pocket = {
+    name: 'W0N4',
+    memory: {bunkerHub: {x: 25, y: 25}},
+    controller: {my: true, level: 8, pos: {x: 20, y: 20, roomName: 'W0N4'}},
+    sources: [{pos: {x: 10, y: 30, roomName: 'W0N4'}}],
+    structures: [], constructionSites: [], labs: [], towers: [],
+};
+Game.rooms.W0N4 = pocket;
+for (let y = 11; y <= 39; y++) {
+    for (let x = 11; x <= 39; x++) {
+        if (Math.max(Math.abs(x - 25), Math.abs(y - 25)) <= 3) continue;
+        if (x >= 28 && x <= 29 && y >= 28 && y <= 29) continue;
+        if (x >= 25 && x <= 28 && y === 28) continue;
+        pocket.structures.push({
+            structureType: 'constructedWall',
+            pos: {x: x, y: y, roomName: 'W0N4'},
+        });
+    }
+}
+pocket._planLabsAfterSeal = true;
+Game.time += 1;
+let pocketOk = false;
+for (let n = 0; n < 400 && !pocketOk; n++) {
+    pocketOk = anchors.findLabHub(pocket);
+    if (!pocketOk) Game.time += 1;
+}
+const pocketCap = pocket.memory.plan && pocket.memory.plan.anchors && pocket.memory.plan.anchors.labCap;
+const pocketRole = pocket.memory.plan && pocket.memory.plan.anchors && pocket.memory.plan.anchors.labRole;
+const pocketTiles = (pocket.memory.labClusterCache && pocket.memory.labClusterCache.tiles) || [];
+assert(pocketOk === true, 'findLabHub did not commit a boost pack in a 2x2 pocket');
+assert(pocketRole === 'boost', 'pocket labRole is ' + pocketRole + ', want boost');
+assert(pocketCap >= 4 && pocketCap < 10, 'pocket labCap is ' + pocketCap + ', want 4..9');
+assert(pocketTiles.length === pocketCap, 'pocket cache tiles ' + pocketTiles.length + ' != labCap ' + pocketCap);
+assert(!(pocket.memory.plan && pocket.memory.plan.anchors && pocket.memory.plan.anchors.labPartial),
+    'boost pack was marked partial');
+console.log('boost pocket labCap ' + pocketCap + ' role ' + pocketRole);
 
 // Towers dev already planned stay off the lab stamp and the access road.
 const towerXY = [[13, 41], [16, 43], [17, 31], [19, 31]];

@@ -598,7 +598,11 @@ function collectProtectSeeds(room, layout) {
             }
         } else {
             const labHub = resolveLabHubXY(room);
-            if (labHub && labTemplate) {
+            let cap = 10;
+            const plan = room.memory && room.memory.plan;
+            if (plan && plan.anchors && plan.anchors.labCap != null) cap = plan.anchors.labCap | 0;
+            else if (room.memory && room.memory.labCap != null) cap = room.memory.labCap | 0;
+            if (labHub && labTemplate && cap >= 10) {
                 for (let i = 0; i < labTemplate.length; i++) {
                     addSeed(seeds, seen, labHub.x + labTemplate[i].x, labHub.y + labTemplate[i].y);
                 }

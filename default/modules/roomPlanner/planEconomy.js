@@ -2199,18 +2199,22 @@ function placeLabs(room) {
     // C4: plan.anchors.lab first.
     let labXY = null;
     let partial = false;
+    let labCap = 10;
     try {
         const res = require('planDoc').getLabHub(room);
         labXY = res && res.hub;
         partial = !!(res && res.partial);
+        if (res && res.cap != null) labCap = res.cap | 0;
     } catch (e) {
         labXY = room.memory.labHub;
         partial = !!room.memory.labHubPartial;
+        if (room.memory.labCap != null) labCap = room.memory.labCap | 0;
     }
     if (!labXY) return {placed: 0, reason: 'no-lab-hub'};
 
     const builtLabs = room.labs ? room.labs.length : 0;
-    const allowed = CONTROLLER_STRUCTURES[STRUCTURE_LAB][level] || 0;
+    const rclCap = CONTROLLER_STRUCTURES[STRUCTURE_LAB][level] || 0;
+    const allowed = Math.min(rclCap, labCap > 0 ? labCap : rclCap);
     if (allowed <= builtLabs) return {placed: 0, reason: 'have'};
 
     const labInBuild = (room.constructionSites || []).some(s => s.structureType === STRUCTURE_LAB);
@@ -2229,10 +2233,13 @@ function placeLabs(room) {
     }
     if (!planned || !planned.length) {
         planned = [];
-        for (let i = 0; i < labTemplate.length; i++) {
-            planned.push({x: labHub.x + labTemplate[i].x, y: labHub.y + labTemplate[i].y});
+        if (labCap >= 10) {
+            for (let i = 0; i < labTemplate.length; i++) {
+                planned.push({x: labHub.x + labTemplate[i].x, y: labHub.y + labTemplate[i].y});
+            }
         }
     }
+    if (labCap > 0 && planned.length > labCap) planned = planned.slice(0, labCap);
 
     for (let i = 0; i < planned.length; i++) {
         const pos = new RoomPosition(planned[i].x, planned[i].y, room.name);
@@ -2879,7 +2886,17 @@ function inspectEconomy(room) {
             }
         })(),
         labs: room.labs ? room.labs.length : 0,
-        labAllowed: CONTROLLER_STRUCTURES[STRUCTURE_LAB][level] || 0,
+        labAllowed: Math.min(
+            CONTROLLER_STRUCTURES[STRUCTURE_LAB][level] || 0,
+            (() => {
+                try {
+                    const res = require('planDoc').getLabHub(room);
+                    return res && res.cap != null ? res.cap | 0 : 10;
+                } catch (e) {
+                    return 10;
+                }
+            })()
+        ),
         extractor: !!(room.extractor),
         extractorContainer: room.memory.extractorContainer,
         links: room.links ? room.links.length : 0,

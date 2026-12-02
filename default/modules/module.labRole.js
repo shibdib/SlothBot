@@ -216,6 +216,12 @@ function resolveCandidate(room) {
     if (m && m.labRoleAuto === false) {
         return {role: 'cook', why: 'auto-off'};
     }
+    try {
+        const doc = require('planDoc').getLabHub(room);
+        if (doc && doc.role === 'boost') {
+            return {role: 'boost', why: 'planner'};
+        }
+    } catch (e) { /* planner optional */ }
     const cap = plannedLabCap(room);
     if (cap != null && cap < COOK_LABS) {
         return {role: 'boost', why: 'planner'};
