@@ -37,6 +37,7 @@ const {findYieldDirection, markMoveBlocked, isTileWalkable} = require('pathTraff
 const {stepInlandOffExit, isSquadCreep, isQuadCreep} = require('pathFormation');
 const {skInShot, skStepOut} = require('pathMatrix');
 const remoteMining = require('remoteMining');
+const skThreat = require('skThreat');
 const {
     roomCanBurnSurplus,
     usableEnergyState,
@@ -800,6 +801,14 @@ Object.defineProperty(Creep.prototype, "idle", {
     }
 });
 
+function roomSourceKeepersLive(room) {
+    // A room object without a creep list (stub, or not yet visible) has no
+    // keepers to see. roomSourceKeepers would throw on room.creeps.filter.
+    if (!room || !room.creeps) return false;
+    const sks = typeof roomSourceKeepers === 'function' ? roomSourceKeepers(room) : null;
+    return !!(sks && sks.length);
+}
+
 function readIdle(creep, heap) {
         if (heap.idle === undefined) return 0;
         // A squad body must reach its role. Idle used to move it back to the
@@ -812,9 +821,16 @@ function readIdle(creep, heap) {
 
         const now = Game.time;
         const hostiles = creep.room.hostileCreeps;
+        // Damage since the idle began wakes the role this tick. Start hits are
+        // kept in the heap (no Memory schema). A missing record never wakes.
+        const hitsDropped = heap.idleHits !== undefined && creep.hits < heap.idleHits;
+        // A live source keeper can be absent from hostileCreeps. Reuse the
+        // per-tick keeper list the SK code already builds for this room.
+        const keeperLive = creep.room.name !== undefined && !!roomSourceKeepersLive(creep.room);
         if (heap.idle <= now ||
             (creep.ticksToLive >= 1485 || creep.hasActiveBodyparts(CLAIM)) ||
             (hostiles && hostiles.length) ||
+            hitsDropped || keeperLive ||
             (INTEL[creep.room.name] && INTEL[creep.room.name].threatLevel)) {
             // A timer that simply ran out can be refreshed by the role this
             // tick. Hostiles, a fresh spawn, or a claim part drop the listing.
@@ -987,6 +1003,8 @@ Creep.prototype.idleFor = function (ticks = 0) {
     if (this.hits < this.hitsMax && this.hasActiveBodyparts(HEAL)) return this.heal(this);
     if (ticks > 0) {
         idleOffExitFirst(this);
+        const startHeap = creepIdleState(this);
+        if (startHeap.idle === undefined) startHeap.idleHits = this.hits;
         this.idle = Game.time + ticks;
         clearShibMove(this);
         const heap = creepIdleState(this);
@@ -1070,26 +1088,31 @@ Creep.prototype.skSafety = function (opts) {
         if (this.room.controller.owner && FRIENDLIES.includes(this.room.controller.owner.username) && this.room.towers[0]) return false;
     }
 
-    const armedEnemy = this.room.hostileCreeps.find(c => c.hasActiveBodyparts(ATTACK) || c.hasActiveBodyparts(RANGED_ATTACK));
-    if (this.hits < this.hitsMax * 0.5 && armedEnemy && this.pos.getRangeTo(armedEnemy) <= 4) {
+    const threat = skThreat.skRoomThreat(this.room);
+    const armed = skThreat.nearestArmed(threat, this.pos);
+    const armedPos = armed && (armed.pos || armed);
+    if (this.hits < this.hitsMax * 0.5 && armedPos && this.pos.getRangeTo(armedPos) <= 4) {
         this.fleeHome(true);
         return true;
     }
 
-    // A lair inside range 4 that spawns in under 13 ticks flees for 14 ticks,
-    // including after the creep has stepped into the next room. Adapted from
-    // tigga civilianSpookedSK.
+    // A lair inside range 4 that spawns in under 13 ticks. Guard on that lair
+    // => step aside and keep cargo; no guard => fleeHome. Drop only under fire.
     if (this.memory.role !== 'SKAttacker' && this.memory.role !== 'invaderKillerSk') {
         const spook = remoteMining.civilianSkSpook(this);
         if (spook) {
             if (spook.drop) this.drop(RESOURCE_ENERGY);
+            if (spook.stepAside) {
+                skStepOut(this);
+                return true;
+            }
             if (!this.fleeHome(true)) this.idleFor(3);
             return true;
         }
     }
 
     const intel = INTEL[this.room.name];
-    const isSkRoom = !!(intel?.sk || this.room.keeperLairs.length ||
+    const isSkRoom = !!(threat.isSk || intel?.sk ||
         (global.isSourceKeeperRoomName && global.isSourceKeeperRoomName(this.room.name)));
     if (!isSkRoom && (this.room.controller || intel)) return false;
 
@@ -1099,12 +1122,6 @@ Creep.prototype.skSafety = function (opts) {
     const shotRange = Math.min(3, opts.range || 3);
     if (this.memory.role !== 'SKAttacker' && skInShot(this, shotRange)) {
         skStepOut(this);
-        const move = getShibMove(this);
-        if (move) {
-            delete move.path;
-            delete move.pathPos;
-            move.pathPosTime = 0;
-        }
         return true;
     }
 
