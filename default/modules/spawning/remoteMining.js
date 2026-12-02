@@ -749,7 +749,7 @@ function poolHaulRow(remote) {
     if (!row) {
         row = poolHaul[remote] = {
             lap: 0, fill: 0, modelLap: 0, noted: 0, seeded: 0,
-            applied: 0, stepAt: 0, hSum: 0, hFrom: 0,
+            applied: 0, stepAt: 0, trimAt: 0, hSum: 0, hFrom: 0,
         };
     }
     return row;
@@ -775,6 +775,7 @@ function seedPoolHaul(remote, opts) {
     row.seeded = 1;
     row.applied = o.applied != null ? o.applied : 0;
     row.stepAt = o.stepAt != null ? o.stepAt : 0;
+    row.trimAt = o.trimAt != null ? o.trimAt : 0;
 }
 
 /** Delivery-end to delivery-end ticks. Cold rooms keep the model lap. */
@@ -825,6 +826,20 @@ function poolHarvestRate(remote, cap) {
 function peekPooledCarryNeed(remoteName) {
     const row = remoteName && poolHaul[remoteName];
     return (row && row.applied > 0) ? row.applied : 0;
+}
+
+/** One recycle per pool per HAUL_POOL_STEP_TICKS. Spawn steps on the same clock. */
+function poolTrimReady(remoteName) {
+    const row = remoteName && poolHaul[remoteName];
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (row && row.trimAt > 0 && now - row.trimAt < HAUL_POOL_STEP_TICKS) return false;
+    return true;
+}
+
+function notePoolTrim(remoteName) {
+    if (!remoteName) return;
+    const row = poolHaulRow(remoteName);
+    row.trimAt = (typeof Game !== 'undefined' && Game.time) || 0;
 }
 
 function poolHaulFill(remoteName) {
@@ -1517,7 +1532,7 @@ function pruneRemoteRoomCount(colonyName, colonyRoom) {
         seenDrop[name] = 1;
         drop.push(name);
     }
-    for (let i = 0; i < drop.length; i++) dropRemoteFromColony(colonyName, drop[i]);
+    for (let i = 0; i < drop.length; i++) dropRemoteFromColony(colonyName, drop[i], 'roomCap');
 }
 
 function getColonySkRooms(colonyName) {
@@ -1906,7 +1921,18 @@ function ensureAdjacentMiningRoute(colonyName, remoteName) {
     return INTEL[remoteName].miningRoutes[colonyName];
 }
 
-function dropRemoteFromColony(colonyName, remoteName) {
+function logRemoteDrop(colonyName, remoteName, reason) {
+    if (!remoteName || !isSkRoomName(remoteName)) return;
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    const row = {t: now, colony: colonyName, room: remoteName, why: reason || '?'};
+    if (typeof Memory !== 'undefined') {
+        if (!Memory._skDrop) Memory._skDrop = [];
+        Memory._skDrop.push(row);
+        if (Memory._skDrop.length > 12) Memory._skDrop.shift();
+    }
+}
+
+function dropRemoteFromColony(colonyName, remoteName, reason) {
     const targets = ROOM_REMOTE_TARGETS[colonyName];
     if (!targets || !targets.length) return;
     const removed = [];
@@ -1921,6 +1947,7 @@ function dropRemoteFromColony(colonyName, remoteName) {
     }
     if (!removed.length && next.length === targets.length) return;
     ROOM_REMOTE_TARGETS[colonyName] = next;
+    logRemoteDrop(colonyName, remoteName, reason || 'drop');
     unindexColonyRemote(colonyName, remoteName, removed);
     bumpEstimate(remoteName);
 }
@@ -2035,8 +2062,11 @@ function skRoomNetValue(colonyRoom, remoteName) {
 function skPickScore(colonyRoom, remoteName, assigned) {
     if (!skRoomPickable(colonyRoom, remoteName)) return -1;
     const net = skRoomNetValue(colonyRoom, remoteName);
-    if (!(net > 0)) return -1;
-    return assigned ? net * SK_STICKY_MULT : net;
+    if (net > 0) return assigned ? net * SK_STICKY_MULT : net;
+    // Source count is 0 until the guard sees the room. Assigned claims stay
+    // through that gap; a fresh room with no net stays out.
+    if (assigned && !(skSourceCount(remoteName) > 0)) return SK_STICKY_MULT;
+    return -1;
 }
 
 function skRoomPickable(colonyRoom, remoteName) {
@@ -2188,6 +2218,8 @@ function pruneExcessSkRooms(colonyName) {
     }
     ROOM_REMOTE_TARGETS[colonyName] = next;
     for (const remoteName in removedByRoom) {
+        const score = skPickScore(colonyRoom, remoteName, true);
+        logRemoteDrop(colonyName, remoteName, score > 0 ? 'skCap' : 'skScore');
         unindexColonyRemote(colonyName, remoteName, removedByRoom[remoteName]);
     }
 }
@@ -2825,7 +2857,12 @@ function remoteCombatBlocksMining(remoteName) {
 
 function shouldSkipRemotePrune(colonyRoom, remoteName) {
     if (Memory.avoidRemotes && _.includes(Memory.avoidRemotes, remoteName)) return true;
-    if (!INTEL[remoteName]) return true;
+    if (!INTEL[remoteName]) {
+        // Assigned SK rooms keep their claim through a vision gap. Source
+        // ids return with the next guard; dropping here emptied the list
+        // around first-gen attacker death (~t1850) while pickable stayed true.
+        return !isSkRoomName(remoteName);
+    }
     // Funnel keeps adj SK through the pickColony skip. Those claims sit
     // unstaffed (spawn is for upgraders) and block RCL8 parents.
     try {
@@ -2916,26 +2953,43 @@ function pruneRoomRemoteTargets(colonyName, colonyRoom) {
     for (let i = 0; i < targets.length; i++) {
         const s = targets[i];
         let keep = true;
-        if (shouldSkipRemotePrune(colonyRoom, s.room)) keep = false;
-        else if (isExitNeighbor(colonyName, s.room)) {
-            if (pickColonyForAdjacentRemote(s.room) !== colonyName) keep = false;
-            else if (adjacentPaperShouldDrop(colonyName, s.room)) keep = false;
+        let why = '';
+        if (shouldSkipRemotePrune(colonyRoom, s.room)) {
+            keep = false;
+            why = 'skipPrune';
+        } else if (isExitNeighbor(colonyName, s.room)) {
+            if (pickColonyForAdjacentRemote(s.room) !== colonyName) {
+                keep = false;
+                why = 'otherColony';
+            } else if (adjacentPaperShouldDrop(colonyName, s.room)) {
+                keep = false;
+                why = 'adjacentPaper';
+            }
         } else if (isRemoteClaimedByOther(colonyName, s.room, s.source)) {
             const prefer = preferredColonyForRemote(s.room);
-            if (prefer && prefer !== colonyName) keep = false;
-        } else if (!isRemoteSourceWorthMining(colonyRoom, s, {assigned: true})) keep = false;
-        else if (!isSkRoomName(s.room) && !isSectorCenterRoomName(s.room)
+            if (prefer && prefer !== colonyName) {
+                keep = false;
+                why = 'claimedByOther';
+            }
+        } else if (!isRemoteSourceWorthMining(colonyRoom, s, {assigned: true})) {
+            keep = false;
+            why = 'notWorth';
+        } else if (!isSkRoomName(s.room) && !isSectorCenterRoomName(s.room)
             && !hasLiveRemoteStaff(colonyName, s.room)
             && !remoteCombatBlocksMining(s.room)
             && !neighborStrongholdSuspends(s.room)) {
             // Far paper with only a reserver/builder still counted as live work.
             // A neighbor stronghold keeps the claim; spawn stays skipped.
             keep = false;
+            why = 'noStaff';
         }
         if (keep) {
             kept.push(s);
         } else if (s.source) {
-            if (!removedByRoom[s.room]) removedByRoom[s.room] = [];
+            if (!removedByRoom[s.room]) {
+                removedByRoom[s.room] = [];
+                logRemoteDrop(colonyName, s.room, why || 'prune');
+            }
             removedByRoom[s.room].push(s.source);
         }
     }
@@ -4256,6 +4310,8 @@ module.exports = {
     poolHarvestRate,
     applyPooledMeasure,
     peekPooledCarryNeed,
+    poolTrimReady,
+    notePoolTrim,
     poolHaulFill,
     resetPoolHaulStats,
     seedPoolHaul,

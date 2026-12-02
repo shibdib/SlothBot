@@ -531,9 +531,11 @@ function dropUnchosen(colonyName) {
             const now = (typeof Game !== 'undefined' && Game.time) || 0;
             writeHold(name, {probe: now + MIN_SAMPLE, reset: 0, floor: true});
         }
-        drop.push(name);
+        drop.push({room: name, why: floorLow ? 'floorPark' : 'budgetUnchosen'});
     }
-    for (let i = 0; i < drop.length; i++) mining.dropRemoteFromColony(colonyName, drop[i]);
+    for (let i = 0; i < drop.length; i++) {
+        mining.dropRemoteFromColony(colonyName, drop[i].room, drop[i].why);
+    }
 }
 
 function stats() {

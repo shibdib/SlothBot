@@ -243,6 +243,25 @@ assert(remote.maxSkRoomsPerColony('E23N24') === 1, 'RCL7 cap stays 1');
 remote.pruneExcessSkRooms('E23N24');
 const kept = roomsOf('E23N24');
 assert(kept.length === 1 && kept[0] === 'E25N24', 'cap keeps the stronger 2-hop room, got ' + kept.join(','));
+assert(global.Memory._skDrop && global.Memory._skDrop.some((r) => r.room === 'E24N24' && r.why === 'skCap'),
+    'dropping an SK room over cap logs skCap, got ' + JSON.stringify(global.Memory._skDrop));
+
+global.ROOM_REMOTE_TARGETS.E23N24 = [{room: 'E24N24', source: 'weak', score: 32}];
+skIntel('E24N24', 0);
+assert(remote.skRoomPickable(home, 'E24N24') === true, 'no sources yet is still pickable');
+assert(remote.skPickScore(home, 'E24N24', true) > 0,
+    'assigned SK with no sources keeps a sticky score, got ' + remote.skPickScore(home, 'E24N24', true));
+remote.pruneExcessSkRooms('E23N24');
+assert(roomsOf('E23N24')[0] === 'E24N24',
+    'prune keeps the only assigned SK through a source-count gap, got ' + roomsOf('E23N24').join(','));
+delete global.INTEL.E24N24;
+assert(remote.skRoomPickable(home, 'E24N24') === true, 'missing INTEL is still pickable for an SK name');
+assert(remote.skPickScore(home, 'E24N24', true) > 0, 'assigned SK with missing INTEL keeps a sticky score');
+global.ROOM_REMOTE_TARGETS.E23N24 = [{room: 'E24N24', source: 'weak', score: 32}];
+remote.pruneExcessSkRooms('E23N24');
+assert(roomsOf('E23N24')[0] === 'E24N24',
+    'prune keeps assigned SK when INTEL is gone, got ' + roomsOf('E23N24').join(','));
+skIntel('E24N24', 1);
 
 global.Game.time = 30015;
 global.ROOM_REMOTE_TARGETS.E23N24 = [{room: 'E24N24', source: 'weak', score: 32}];
@@ -593,6 +612,10 @@ remote.seedPoolHaul('E24N44', {lap: 153, fill: 0.9, applied: 5500, stepAt: Game.
 Game.time += 500;
 assert(remote.peekPooledCarryNeed('E24N44') === 5500,
     'peekPooledCarryNeed does not step applied, got ' + remote.peekPooledCarryNeed('E24N44'));
+remote.notePoolTrim('E24N44');
+assert(remote.poolTrimReady('E24N44') === false, 'notePoolTrim blocks a second trim in the step window');
+Game.time += remote.HAUL_POOL_STEP_TICKS;
+assert(remote.poolTrimReady('E24N44') === true, 'the next step window allows another trim');
 
 if (failed) {
     console.error(failed + ' failed');

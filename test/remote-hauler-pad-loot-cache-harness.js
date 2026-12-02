@@ -80,6 +80,8 @@ const stubs = {
         notePoolFill() {},
         notePoolLap() {},
         peekPooledCarryNeed() { return 0; },
+        poolTrimReady() { return true; },
+        notePoolTrim() {},
     },
     bodyHelpers: {
         getHaulersBySource() { return {}; },
