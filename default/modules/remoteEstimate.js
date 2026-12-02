@@ -456,8 +456,19 @@ function forRemote(colonyRoom, remoteName, opts) {
     const now = (typeof Game !== 'undefined' && Game.time) || 0;
     const prev = bag().rooms[remoteName];
     // A parked room's residual window is not blended in.
-    const stat = residualParked(remoteName) ? null : o.stat;
+    const parked = residualParked(remoteName);
+    const stat = parked ? null : o.stat;
     const wkey = windowKey(stat);
+    // A parked room that already holds a fresh row reuses it. Gathering every
+    // estimator input (route hops, walk ticks, road flags, reserver slots) and
+    // building the key string on each call was the cost the parked loop paid
+    // every remote pass. force, invalidate and the EST_TTL refresh still
+    // rebuild the row; the parked residual window stays unblended.
+    if (parked && prev && !o.force && now >= prev.tick && now - prev.tick < EST_TTL) {
+        if (prev.wkey === wkey) return prev;
+        prev.wkey = wkey;
+        return clearBlend(prev);
+    }
     const input = inputsOf(colonyRoom, remoteName, o);
     const key = estimateKey(input);
     // A row stamped after `now` (clock rewind, harness reset, or a reused heap)

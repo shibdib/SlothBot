@@ -164,13 +164,26 @@ function holdParked(hold, now) {
     return !(hold.reset && hold.probe <= now);
 }
 
+// The estimator module is resolved once it loads. A failed lookup is retried.
+let estimatorMod = null;
+
+function estimator() {
+    if (!estimatorMod) estimatorMod = require('remoteEstimate');
+    return estimatorMod;
+}
+
 function cachedEstimate(roomName) {
     try {
-        return require('remoteEstimate').cached(roomName);
+        return estimator().cached(roomName);
     } catch (e) {
         return null;
     }
 }
+
+// Per-tick memo of the corrected re-admit verdict. admit() runs for every
+// source of a parked room on each remote pass. The memo is keyed on the hold,
+// snapshot and estimate it was computed from, so any write is a miss.
+const readmitMemo = {tick: -1, rooms: Object.create(null)};
 
 /**
  * False while a parked room's corrected estimate is still under restore.
@@ -182,7 +195,19 @@ function readmitOk(roomName, row) {
     if (!holdParked(hold, now)) return true;
     const est = row || cachedEstimate(roomName);
     if (!est) return true;
-    return correctedEstimate(est, snapOf(roomName), now).epc >= ENERGY_PER_CPU_RESTORE;
+    const snap = snapOf(roomName);
+    if (readmitMemo.tick !== now) {
+        readmitMemo.tick = now;
+        readmitMemo.rooms = Object.create(null);
+    }
+    const hit = readmitMemo.rooms[roomName];
+    if (hit && hit.hold === hold && hit.snap === snap && hit.est === est
+        && hit.net === est.net && hit.cpu === est.cpu && hit.epc === est.epc) {
+        return hit.ok;
+    }
+    const ok = correctedEstimate(est, snap, now).epc >= ENERGY_PER_CPU_RESTORE;
+    readmitMemo.rooms[roomName] = {hold: hold, snap: snap, est: est, net: est.net, cpu: est.cpu, epc: est.epc, ok: ok};
+    return ok;
 }
 
 function netEnergy(parts) {
