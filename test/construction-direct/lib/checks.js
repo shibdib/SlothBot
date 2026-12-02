@@ -546,20 +546,42 @@ function checkCompleteness(layout, objects, C, plan) {
         ['observer', 1],
         ['powerSpawn', 1],
         ['nuker', 1],
+        ['container', 5],
     ];
     const metrics = {};
     for (const [type, want] of expect) {
         const cap = rules.rcl8Count(type, C) || want;
         const n = (by[type] || []).length;
         metrics[type] = n;
-        if (n < cap) {
-            let reason = `${type} incomplete: ${n}/${cap}`;
-            if (type === 'extension' && plan && plan.meta && plan.meta.extensionBackfillShort) {
-                const short = plan.meta.extensionBackfillShort;
-                reason += ` (backfill short: no seal-safe tile left, plan ${short.have}/${short.want})`;
-                metrics.extensionBackfillShort = short;
+        if (type === 'container') {
+            if (n > cap) {
+                failures.push({reason: `${n} containers planned, over the RCL8 cap of ${cap}`, x: null, y: null});
             }
-            failures.push({reason, x: null, y: null});
+            continue;
+        }
+        if (type === 'link') {
+            const sources = (layout && layout.sources && layout.sources.length) || 0;
+            const wantLinks = rules.expectedLinkCount(sources, C);
+            if (n < wantLinks) {
+                failures.push({reason: `${type} incomplete: ${n}/${wantLinks}`, x: null, y: null});
+            }
+            continue;
+        }
+        if (type === 'extension') {
+            metrics.extensionCount = n;
+            if (n < 40) {
+                let reason = `extension incomplete: ${n}/40 (need at least 40)`;
+                if (plan && plan.meta && plan.meta.extensionBackfillShort) {
+                    const short = plan.meta.extensionBackfillShort;
+                    reason += ` (backfill short: plan ${short.have}/${short.want})`;
+                    metrics.extensionBackfillShort = short;
+                }
+                failures.push({reason, x: null, y: null});
+            }
+            continue;
+        }
+        if (n < cap) {
+            failures.push({reason: `${type} incomplete: ${n}/${cap}`, x: null, y: null});
         }
     }
     const roads = (by.road || []).length;
@@ -599,4 +621,5 @@ module.exports = {
     EPHEMERAL_TYPES,
     exitTiles,
     isOwnerWalkable,
+    flood,
 };

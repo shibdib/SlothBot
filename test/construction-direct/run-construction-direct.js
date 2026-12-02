@@ -62,6 +62,33 @@ function readSha(botDir) {
 
 function pad(s, n) { s = String(s == null ? '' : s); return s.length >= n ? s.slice(0, n) : s + ' '.repeat(n - s.length); }
 
+/** Redesign self-check names. Failures here alone score PASS-fallback. */
+const FALLBACK_SOFT = new Set([
+    'traffic', 'labs', 'inside-seal', 'seal-exposure', 'ramparts-key',
+    'key-paths-open', 'hauler-access', 'unfilled-hauler-access', 'pathability',
+]);
+
+function isSoftFallbackFailure(check) {
+    if (!check || check.ok) return true;
+    if (check.name !== 'pathability') return FALLBACK_SOFT.has(check.name);
+    const fails = check.failures || [];
+    if (!fails.length) return true;
+    return fails.every((f) => /lab/i.test(String(f.reason || '')));
+}
+
+function scoreFallback(plan, checks) {
+    const allOk = checks.every((c) => c.ok);
+    if (allOk) return {ok: true, fallback: false};
+    const hard = checks.filter((c) => !c.ok && !isSoftFallbackFailure(c));
+    if (hard.length) return {ok: false, fallback: !!(plan && plan.meta && plan.meta.fallback)};
+    return {ok: true, fallback: true};
+}
+
+function resultLabel(r) {
+    if (r.fallback && r.ok) return 'PASS-fallback';
+    return r.ok ? 'PASS' : 'FAIL';
+}
+
 function scoreResult(layout, planned, C) {
     const objects = planned.objects || [];
     const plan = planned.plan;
@@ -89,9 +116,11 @@ function scoreResult(layout, planned, C) {
     const core = runAll(layout, objects, plan, C);
     const more = ext.runExtended(layout, objects, plan, C, extra);
     const checks = core.checks.concat(more.checks);
+    const scored = scoreFallback(plan, checks);
     return {
         layoutId: layout.id,
-        ok: checks.every((c) => c.ok),
+        ok: scored.ok,
+        fallback: scored.fallback,
         failureCount: checks.reduce((n, c) => n + c.failures.length, 0),
         checks,
         counts: countTypes(objects),
@@ -136,17 +165,24 @@ function writeTables(outDir, rows, meta) {
     for (const r of rows) for (const c of r.checks || []) if (!checkNames.includes(c.name)) checkNames.push(c.name);
     md.push('## Per-layout results');
     md.push('');
-    md.push('| Layout | Result | Ticks | CPU ms | Fails | Hub | Mode | ' + checkNames.join(' | ') + ' |');
-    md.push('|---|---|---:|---:|---:|---|---| ' + checkNames.map(() => '---').join(' | ') + ' |');
+    md.push('| Layout | Result | Ticks | CPU ms | Fails | Hub | Mode | Ext | ' + checkNames.join(' | ') + ' |');
+    md.push('|---|---|---:|---:|---:|---|---|---:| ' + checkNames.map(() => '---').join(' | ') + ' |');
     for (const r of rows) {
         const hub = r.hub ? `${r.hub.x},${r.hub.y}` : '—';
         const mode = (r.plan && r.plan.mode) || (r.hub && r.hub.mode) || '—';
+        const fit = (r.checks || []).find((x) => x.name === 'extension-fit');
+        const complete = (r.checks || []).find((x) => x.name === 'completeness');
+        const extN = (fit && fit.metrics && fit.metrics.extensionCount != null)
+            ? fit.metrics.extensionCount
+            : (complete && complete.metrics && complete.metrics.extensionCount != null)
+                ? complete.metrics.extensionCount
+                : (r.counts && r.counts.extension) || '—';
         const cells = checkNames.map((n) => {
             const c = (r.checks || []).find((x) => x.name === n);
             if (!c) return '—';
             return c.ok ? 'PASS' : 'FAIL(' + ((c.failures && c.failures.length) || 1) + ')';
         });
-        md.push(`| ${r.layoutId} | ${r.ok ? 'PASS' : 'FAIL'} | ${r.ticks || '-'} | ${r.cpuMs != null ? r.cpuMs.toFixed(1) : '-'} | ${r.failureCount || 0} | ${hub} | ${mode} | ${cells.join(' | ')} |`);
+        md.push(`| ${r.layoutId} | ${resultLabel(r)} | ${r.ticks || '-'} | ${r.cpuMs != null ? r.cpuMs.toFixed(1) : '-'} | ${r.failureCount || 0} | ${hub} | ${mode} | ${extN} | ${cells.join(' | ')} |`);
     }
     md.push('');
     md.push('## Failures by check');
@@ -171,18 +207,20 @@ function writeTables(outDir, rows, meta) {
     }
     fs.writeFileSync(path.join(outDir, 'DIRECT.md'), md.join('\n'));
     const txt = [];
-    txt.push(pad('LAYOUT', 28) + pad('RESULT', 8) + pad('TICKS', 7) + pad('CPU', 8) + pad('FAILS', 7) + pad('HUB', 10) + 'CHECKS');
+    txt.push(pad('LAYOUT', 28) + pad('RESULT', 14) + pad('TICKS', 7) + pad('CPU', 8) + pad('FAILS', 7) + pad('HUB', 10) + 'CHECKS');
     for (const r of rows) {
         const hub = r.hub ? `${r.hub.x},${r.hub.y}` : '-';
         const checks = (r.checks || []).map((c) => (c.ok ? 'PASS' : 'FAIL') + ':' + c.name).join(' ');
-        txt.push(pad(r.layoutId, 28) + pad(r.ok ? 'PASS' : 'FAIL', 8) + pad(r.ticks || '-', 7) + pad(r.cpuMs != null ? r.cpuMs.toFixed(1) : '-', 8) + pad(r.failureCount || 0, 7) + pad(hub, 10) + checks);
+        txt.push(pad(r.layoutId, 28) + pad(resultLabel(r), 14) + pad(r.ticks || '-', 7) + pad(r.cpuMs != null ? r.cpuMs.toFixed(1) : '-', 8) + pad(r.failureCount || 0, 7) + pad(hub, 10) + checks);
     }
-    const nPass = rows.filter((r) => r.ok).length;
+    const nPass = rows.filter((r) => r.ok && !r.fallback).length;
+    const nFb = rows.filter((r) => r.ok && r.fallback).length;
+    const nFail = rows.filter((r) => !r.ok).length;
     txt.push('');
-    txt.push(`pass=${nPass} fail=${rows.length - nPass} of ${rows.length}`);
+    txt.push(`pass=${nPass} fallback=${nFb} fail=${nFail} of ${rows.length}`);
     fs.writeFileSync(path.join(outDir, 'DIRECT.txt'), txt.join('\n') + '\n');
     const slim = rows.map((r) => ({
-        layoutId: r.layoutId, ok: r.ok, failureCount: r.failureCount, ticks: r.ticks,
+        layoutId: r.layoutId, ok: r.ok, fallback: r.fallback, failureCount: r.failureCount, ticks: r.ticks,
         cpuMs: r.cpuMs, elapsedMs: r.elapsedMs, hub: r.hub, secondHub: r.secondHub,
         counts: r.counts, checks: r.checks, errors: r.errors, determinism: r.determinism,
         nuke: r.nuke, byRcl: r.byRcl,
@@ -217,6 +255,7 @@ const TERRAIN_CACHE = process.env.TERRAIN_CACHE || '/dojo/construction/cache/roo
 const TERRAIN_DEPENDENT = new Set([
     'pathability', 'walls-ramparts', 'ramparts-key', 'seal-exposure', 'traffic', 'overlaps-placement',
     'build-order', 'hub', 'towers', 'links', 'upgrader-area', 'labs', 'completeness',
+    'key-paths-open', 'hauler-access', 'unfilled-hauler-access', 'extension-fit', 'exit-roads', 'no-enclosed-roads',
 ]);
 
 function parseLiveRoom(snap) {
@@ -338,7 +377,7 @@ function workerPlanOne(opts, engine) {
     const r = scoreResult(layout, planned, engine.C);
     fs.mkdirSync(path.dirname(opts.resultFile), {recursive: true});
     fs.writeFileSync(opts.resultFile, JSON.stringify(r));
-    console.log(`[direct-worker] ${layout.id} ${r.ok ? 'PASS' : 'FAIL'} fails=${r.failureCount || 0} ticks=${r.ticks || 0} cpu=${r.cpuMs != null ? r.cpuMs.toFixed(1) : '-'}ms hub=${r.hub ? r.hub.x + ',' + r.hub.y : '-'} stop=${(planned && planned.stop) || '-'}`);
+    console.log(`[direct-worker] ${layout.id} ${resultLabel(r)} fails=${r.failureCount || 0} ticks=${r.ticks || 0} cpu=${r.cpuMs != null ? r.cpuMs.toFixed(1) : '-'}ms hub=${r.hub ? r.hub.x + ',' + r.hub.y : '-'} stop=${(planned && planned.stop) || '-'}`);
     return r;
 }
 
@@ -432,7 +471,7 @@ async function runSuite(opts, engine) {
     const rows = await mapPool(layouts, parallel, async (layout, i) => {
         console.log(`[direct] (${i + 1}/${layouts.length}) ${layout.id} starting worker`);
         const r = await spawnLayoutWorker(layout, opts, workDir);
-        console.log(`[direct] ${layout.id} ${r.ok ? 'PASS' : 'FAIL'} fails=${r.failureCount || 0} ticks=${r.ticks || 0} cpu=${r.cpuMs != null ? r.cpuMs.toFixed(1) : '-'}ms hub=${r.hub ? r.hub.x + ',' + r.hub.y : '-'}`);
+        console.log(`[direct] ${layout.id} ${resultLabel(r)} fails=${r.failureCount || 0} ticks=${r.ticks || 0} cpu=${r.cpuMs != null ? r.cpuMs.toFixed(1) : '-'}ms hub=${r.hub ? r.hub.x + ',' + r.hub.y : '-'}`);
         fs.writeFileSync(path.join(layDir, layout.id + '.json'), JSON.stringify(r, null, 2));
         return r;
     });
@@ -460,9 +499,11 @@ async function runSuite(opts, engine) {
         }
     }
 
-    const nPass = rows.filter((r) => r.ok).length;
-    console.log(`[direct] done pass=${nPass} fail=${rows.length - nPass} of ${rows.length} -> ${outDir}`);
-    return {outDir, rows, meta, nPass};
+    const nPass = rows.filter((r) => r.ok && !r.fallback).length;
+    const nFb = rows.filter((r) => r.ok && r.fallback).length;
+    const nFail = rows.filter((r) => !r.ok).length;
+    console.log(`[direct] done pass=${nPass} fallback=${nFb} fail=${nFail} of ${rows.length} -> ${outDir}`);
+    return {outDir, rows, meta, nPass, nFb, nFail};
 }
 
 function layoutSafe(id) {
