@@ -328,6 +328,35 @@ function pathedCreep(name, tile) {
     check(c.moves.length === 1, 'the first call of a new tick still moves, got ' + c.moves.length);
 }
 
+// executePath issues the move and stamps the tick so a second shibMove returns early.
+{
+    resetPathTicks(900);
+    const c = pathedCreep('em1', {x: 10, y: 10});
+    c._shib.pathPos = undefined;
+    const far = new PosStub(40, 40, 'W1N1');
+    const ok = move.executePath(c, c._shib, {}, c.pos, far, far);
+    check(ok === true, 'executePath returns true after issuing a move, got ' + ok);
+    check(c.moves.length === 1 && c.moves[0] === RIGHT_CONST,
+        'executePath moves along the stored path step, moves=' + JSON.stringify(c.moves));
+    check(c._shibMovedTick === 900, 'executePath stamps _shibMovedTick, got ' + c._shibMovedTick);
+}
+
+// No unresolved merge conflict markers may ship in source or tests.
+{
+    const MARKER = /^(<{7} |={7}$|>{7} )/m;
+    const dirs = [path.join(ROOT, 'default'), path.join(ROOT, 'test')];
+    const bad = [];
+    const walk = (dir) => {
+        for (const ent of fs.readdirSync(dir, {withFileTypes: true})) {
+            const p = path.join(dir, ent.name);
+            if (ent.isDirectory()) walk(p);
+            else if (ent.name.endsWith('.js') && MARKER.test(fs.readFileSync(p, 'utf8'))) bad.push(p);
+        }
+    };
+    for (const d of dirs) if (fs.existsSync(d)) walk(d);
+    check(bad.length === 0, 'no merge conflict markers in default/ or test/: ' + bad.join(', '));
+}
+
 // Silence the unused-constant lint for the top-direction constant kept for readability.
 void TOP_CONST;
 
