@@ -995,9 +995,41 @@ class RoleLabTech {
     // pile of the boost stays put so the fill hauls it across, including
     // a hub lab whose reagent no longer matches.
     holdBoostMineral(lab, mem) {
-        if (!lab || !lab.mineralType || !this.boostClaimWants(lab.mineralType)) return false;
+        if (!lab || !lab.mineralType) return false;
+        if (this.standingHeldResource(lab) === lab.mineralType) {
+            // A claim that wants a different compound still empties the lab.
+            return !(mem && mem.neededBoost && mem.neededBoost !== lab.mineralType);
+        }
+        if (!this.boostClaimWants(lab.mineralType)) return false;
         if (mem && mem.neededBoost && mem.neededBoost !== lab.mineralType) return false;
         return true;
+    }
+
+    // Standing slot stock in a boost-only room is inventory, not a leftover.
+    // Without this the lab-empty step drains a loaded slot lab (no claim, no
+    // producingBoost) to storage and the standing fill hauls it straight back.
+    // One slot walk per room per tick; cook rooms get an empty map.
+    standingHeldResource(lab) {
+        const room = this.room;
+        if (!room || !lab) return null;
+        if (room._standingHeldTick !== Game.time || !room._standingHeld) {
+            const held = Object.create(null);
+            try {
+                const api = require('module.labRole');
+                if (api && api.labRoleOf(room) === 'boost') {
+                    const rows = api.standingAssignment(room);
+                    for (let i = 0; i < rows.length; i++) {
+                        const row = rows[i];
+                        if (row.lab && row.resource && row.lab.mineralType === row.resource) {
+                            held[row.lab.id] = row.resource;
+                        }
+                    }
+                }
+            } catch (e) { /* role optional */ }
+            room._standingHeldTick = Game.time;
+            room._standingHeld = held;
+        }
+        return room._standingHeld[lab.id] || null;
     }
 
     hubLabNeedsFill(lab, resource, target = LAB_HUB_INPUT_TARGET) {
