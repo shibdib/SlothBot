@@ -6,6 +6,7 @@
 
 const {getRoute, nativeFindRoute} = require('pathRoute');
 const {ENERGY_ACCRUAL_FLOOR, usableEnergyState} = require('spawnFlow');
+const skThreat = require('skThreat');
 
 function eachLiveCreep(fn) {
     const list = typeof global !== 'undefined' && global.world && global.world.allCreeps;
@@ -3281,6 +3282,8 @@ function skGuardBlocksWork(colonyName, remoteName) {
     const guard = skGuardRoom(colonyName, remoteName);
     if (!guard || !isSkRoomName(guard)) return false;
     if (skCombatBlocksMining(guard)) return true;
+    const vis = Game.rooms[guard];
+    if (vis && skThreat.skRoomThreat(vis).guardOnSite) return false;
     return !hasSkAttackerOnSite(guard);
 }
 
@@ -3862,45 +3865,14 @@ function skShouldPrespawn(role, destination, ttl, bodyLen, hopTravel) {
     return !skReplacementInFlight(role, destination);
 }
 
-function creepStoreFull(creep) {
-    const store = creep && creep.store;
-    if (!store || !store[RESOURCE_ENERGY]) return false;
-    if (store.getFreeCapacity) return store.getFreeCapacity(RESOURCE_ENERGY) === 0;
-    return false;
-}
-
-function creepInSkRoom(creep) {
-    const room = creep && creep.room;
-    if (!room) return false;
-    if (isSkRoomName(room.name)) return true;
-    return !!(room.keeperLairs && room.keeperLairs.length);
-}
-
 /**
- * Parked civilians: a lair within 4 tiles that spawns in under 13 ticks
- * starts a 14-tick flee. Adapted from tigga civilianSpookedSK.
- * @returns {{drop: boolean}|null}
+ * Parked civilians: a lair within 4 tiles that spawns in under 13 ticks.
+ * Guard camping that lair => step aside (keep cargo). No guard => fleeHome.
+ * Drop only when the creep is actually under fire.
+ * @returns {{drop: boolean, fleeHome?: boolean, stepAside?: boolean}|null}
  */
 function civilianSkSpook(creep) {
-    if (!creep || !creep.memory) return null;
-    const role = creep.memory.role;
-    if (role === 'SKAttacker' || role === 'invaderKillerSk') return null;
-    if (creep.memory.skSpook) {
-        if (creep.memory.skSpook > Game.time) return {drop: creepStoreFull(creep)};
-        delete creep.memory.skSpook;
-    }
-    if (!creepInSkRoom(creep) || !creep.pos) return null;
-    const lairs = creep.room.keeperLairs;
-    if (!lairs) return null;
-    for (let i = 0; i < lairs.length; i++) {
-        const lair = lairs[i];
-        const ticks = lair && lair.ticksToSpawn;
-        if (!(ticks > 0) || ticks >= SK_SPOOK_SPAWN) continue;
-        if (!lair.pos || !lair.pos.inRangeTo || !lair.pos.inRangeTo(creep.pos, SK_SPOOK_RANGE)) continue;
-        creep.memory.skSpook = Game.time + SK_SPOOK_FLEE;
-        return {drop: creepStoreFull(creep)};
-    }
-    return null;
+    return skThreat.civilianSkSpook(creep);
 }
 
 /** Civilians used to suicide on an invader core. They walk home instead. */

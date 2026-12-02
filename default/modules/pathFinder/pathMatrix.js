@@ -13,6 +13,7 @@ const {MATRIX_CACHE, ROOM_BASE_MATRIX_CACHE, notePath} = require('pathState');
 
 const {hashStructures, applyLookObstaclesToMatrix, lookObstacleHash, creepTravelRoom} = require('pathUtils');
 const {isHomeRoomYieldingSquad, getOccupancyPaint} = require('pathTraffic');
+const skThreat = require('skThreat');
 
 // Terrain never changes. Structure-hash misses used to re-walk 2500 tiles.
 const TERRAIN_MATRIX = Object.create(null);
@@ -883,7 +884,35 @@ function centerRange(x, y, center) {
     return range;
 }
 
+const SK_AVOID_CACHE = Object.create(null);
+let skAvoidPruneAt = 0;
+
+function pruneSkAvoidCache() {
+    if (typeof Game === 'undefined' || Game.time < skAvoidPruneAt) return;
+    skAvoidPruneAt = Game.time + 50;
+    for (const key in SK_AVOID_CACHE) delete SK_AVOID_CACHE[key];
+}
+
+// Ids of the lairs that pass the inclusion gate (ticks <= lead). The avoid
+// result depends only on this set, so it is the cache key, not a clock bucket.
+function lairGateKey(room, threat, lead, ignoreLair) {
+    if (!room) return '';
+    const lairs = (threat && threat.lairs && threat.lairs.length)
+        ? threat.lairs
+        : (room.keeperLairs || []);
+    let key = '';
+    for (let i = 0; i < lairs.length; i++) {
+        const lair = lairs[i];
+        const ticks = lair.ticksToSpawn;
+        if (ticks == null || ticks > lead) continue;
+        if (ignoreLair && lair.id === ignoreLair) continue;
+        key += (lair.id || ('#' + i)) + ',';
+    }
+    return key;
+}
+
 function computeSkAvoid(roomName, creep, options) {
+    pruneSkAvoidCache();
     const intel = typeof INTEL !== 'undefined' ? INTEL[roomName] : undefined;
     const nameIsSk = roomIsSkName(roomName, intel);
     // Keeper lairs exist only in SK rooms. Touching keeperLairs here used to
@@ -891,8 +920,9 @@ function computeSkAvoid(roomName, creep, options) {
     if (!nameIsSk) return null;
     const room = Game.rooms[roomName];
     const mem = creep && creep.memory;
-    let sks = [];
-    if (room) sks = sourceKeepers(room);
+    const threat = room ? skThreat.skRoomThreat(room) : null;
+    let sks = (threat && threat.isSk) ? threat.keepers : [];
+    if (room && !threat) sks = sourceKeepers(room);
 
     const onSiteAttacker = !!(mem && mem.role === 'SKAttacker' && mem.destination === roomName);
     const ignoreKeeper = (options && options.ignoreKeeper)
@@ -901,41 +931,65 @@ function computeSkAvoid(roomName, creep, options) {
     const ignoreLair = (mem && mem.role === 'SKAttacker' && mem.lair) || '';
     const exitDir = exitDirToward(roomName, creepTravelRoom(creep) || (mem && mem.destination));
     const hole = room ? harvestHole(creep, room) : null;
+    const holeKey = hole ? hole.x + ',' + hole.y : '';
+    const lead = onSiteAttacker ? 0 : leadTicks(creep, roomName);
+    const skKeepersOnly = !!(options && options.skKeepersOnly);
+    // The lair gate is ticks <= lead. Key on the lairs that pass it, so a lair
+    // crossing the gate always changes the key, even when the stamp is stable.
+    const gate = (onSiteAttacker || skKeepersOnly) ? '' : lairGateKey(room, threat, lead, ignoreLair);
+    const stamp = (threat && threat.stamp) || '';
+    const cacheKey = roomName + '|' + stamp + '|' + ignoreKeeper + '|' + ignoreLair
+        + '|' + (onSiteAttacker ? 1 : 0) + '|' + holeKey + '|' + gate + '|' + exitDir
+        + '|' + (skKeepersOnly ? 1 : 0);
+    const cached = SK_AVOID_CACHE[cacheKey];
+    if (cached) return cached;
 
     if (!room) {
         const points = intel && intel.skDangerPoints;
-        if (points && points.length) return {centers: points, exitDir: exitDir, hole: null, rim: false};
-        return {centers: [], exitDir: exitDir, hole: null, rim: true};
+        const miss = points && points.length
+            ? {centers: points, exitDir: exitDir, hole: null, rim: false}
+            : {centers: [], exitDir: exitDir, hole: null, rim: true};
+        SK_AVOID_CACHE[cacheKey] = miss;
+        return miss;
     }
 
     const centers = [];
     const seen = Object.create(null);
     for (let i = 0; i < sks.length; i++) {
         const sk = sks[i];
-        if (ignoreKeeper && sk.id === ignoreKeeper) continue;
-        const at = latchedXY(room, sk);
-        pushCenter(centers, seen, at.x, at.y, sk.id, '', sk.pos.x, sk.pos.y);
+        const skId = sk.id;
+        if (ignoreKeeper && skId === ignoreKeeper) continue;
+        const creepObj = sk.creep || sk;
+        if (!creepObj.pos) continue;
+        const at = latchedXY(room, creepObj);
+        pushCenter(centers, seen, at.x, at.y, skId, '', creepObj.pos.x, creepObj.pos.y);
     }
     // On-site SKAttacker walks into spawns. Everyone else treats a lair as a
     // keeper once it will pop before they are out of the room, and blocks the
     // source that keeper will stand on.
     // Route checks stay on live keepers. A lair 40 ticks out must not seal the
     // cached route for its whole TTL; the in-room matrix handles the spawn.
+    // Rebuilt when the keeper stamp changes (spawn/death / latch move), not
+    // on every ticksToSpawn decrement.
     if (!onSiteAttacker && !(options && options.skKeepersOnly)) {
-        const lead = leadTicks(creep, roomName);
-        const lairs = room.keeperLairs || [];
+        const lairs = (threat && threat.lairs && threat.lairs.length)
+            ? threat.lairs
+            : (room.keeperLairs || []);
         for (let i = 0; i < lairs.length; i++) {
             const lair = lairs[i];
-            if (lair.ticksToSpawn == null || lair.ticksToSpawn > lead) continue;
+            const ticks = lair.ticksToSpawn;
+            if (ticks == null || ticks > lead) continue;
             if (ignoreLair && lair.id === ignoreLair) continue;
-            const lx = lair.pos.x;
-            const ly = lair.pos.y;
+            const lx = lair.x != null ? lair.x : lair.pos.x;
+            const ly = lair.y != null ? lair.y : lair.pos.y;
             pushCenter(centers, seen, lx, ly, '', lair.id);
             const guarded = nearestGuarded(room, lx, ly);
             if (guarded) pushCenter(centers, seen, guarded.x, guarded.y, '', lair.id);
         }
     }
-    return {centers: centers, exitDir: exitDir, hole: hole, rim: false};
+    const result = {centers: centers, exitDir: exitDir, hole: hole, rim: false};
+    SK_AVOID_CACHE[cacheKey] = result;
+    return result;
 }
 
 function skAvoidCenters(roomName, creep, options) {
@@ -1012,6 +1066,15 @@ function addSksToMatrix(roomName, matrix, options, creep) {
 function skInShot(creep, maxRange) {
     if (!creep || !creep.pos || !creep.room) return false;
     if (creep.memory && creep.memory.role === 'SKAttacker') return false;
+    const threat = skThreat.skRoomThreat(creep.room);
+    if (threat && threat.isSk) {
+        const mem = creep.memory;
+        const dest = (mem && (mem.destination || (mem.other && mem.other.remoteRoom))) || null;
+        const exitDir = exitDirToward(creep.room.name, dest);
+        if (exitDir && onExitEdge(exitDir, creep.pos.x, creep.pos.y)) return false;
+        const limit = maxRange == null ? SK_SHOT_RANGE : Math.min(SK_SHOT_RANGE, maxRange);
+        return skThreat.inShot(creep.pos, threat, limit);
+    }
     const avoid = skAvoidCenters(creep.room.name, creep, null);
     if (!avoid || !avoid.centers || !avoid.centers.length) return false;
     if (avoid.exitDir && onExitEdge(avoid.exitDir, creep.pos.x, creep.pos.y)) return false;
@@ -1106,8 +1169,63 @@ function skEscapeDirection(creep) {
     return bestDir;
 }
 
+function sourceSafeTile(room, origin, sourceId) {
+    const threat = skThreat.skRoomThreat(room);
+    const stamp = threat.stamp || '';
+    const cache = room._skSafeTile;
+    if (cache && cache.tick > Game.time - 15 && cache.sourceId === (sourceId || '')
+        && cache.stamp === stamp && cache.ox === origin.x && cache.oy === origin.y) {
+        return cache;
+    }
+    const terrain = Game.map.getRoomTerrain(room.name);
+    const ox = origin.x;
+    const oy = origin.y;
+    let best = null;
+    let bestScore = Infinity;
+    for (let dy = -6; dy <= 6; dy++) {
+        for (let dx = -6; dx <= 6; dx++) {
+            const x = ox + dx;
+            const y = oy + dy;
+            if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+            if (terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
+            if (!skThreat.tileIsSafe(x, y, threat, SK_SHOT_RANGE)) continue;
+            const dist = dx * dx + dy * dy;
+            if (dist < bestScore) {
+                bestScore = dist;
+                best = {x: x, y: y};
+            }
+        }
+    }
+    if (!best) return null;
+    room._skSafeTile = {
+        tick: Game.time, sourceId: sourceId || '', stamp: stamp,
+        ox: origin.x, oy: origin.y, x: best.x, y: best.y,
+    };
+    return room._skSafeTile;
+}
+
+function dirToward(from, to) {
+    const dx = Math.sign(to.x - from.x);
+    const dy = Math.sign(to.y - from.y);
+    for (let i = 0; i < SK_DIRS.length; i++) {
+        if (SK_DIRS[i][1] === dx && SK_DIRS[i][2] === dy) return SK_DIRS[i][0];
+    }
+    return 0;
+}
+
 function skStepOut(creep) {
     if (!creep || creep.fatigue > 0) return false;
+    const sourceId = creep.memory && creep.memory.other && creep.memory.other.source;
+    const src = sourceId && Game.getObjectById && Game.getObjectById(sourceId);
+    const origin = (src && src.pos) || creep.pos;
+    const tile = creep.room ? sourceSafeTile(creep.room, origin, sourceId) : null;
+    if (tile && (creep.pos.x !== tile.x || creep.pos.y !== tile.y)) {
+        const dir = dirToward(creep.pos, tile);
+        if (dir) {
+            creep.move(dir);
+            return true;
+        }
+    }
     const dir = skEscapeDirection(creep);
     if (!dir) return false;
     creep.move(dir);
@@ -1167,6 +1285,7 @@ module.exports = {
     skInShot,
     skStepOut,
     skEscapeDirection,
+    sourceSafeTile,
     SK_BLOCK_RANGE,
     SK_SHOT_RANGE,
     SK_BLOCK_COST,
