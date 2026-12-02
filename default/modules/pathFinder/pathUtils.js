@@ -771,6 +771,8 @@ function hashRoomStructures(room) {
 // and trailer) and whether the role is a combat role, so that is the key. Carry
 // or trailer changes in the same tick change the weight and recompute. Caller-set
 // flags and power creeps are handled before the memo and are never memoized.
+// The combat flag is part of the key, so military creeps are never throttled or
+// skipped by a hit; the memo only reuses a decision made earlier this same tick.
 function getMoveWeight(creep, options = {}) {
     if (options.offRoad || options.ignoreRoads) return options;
     if (!creep || typeof creep.getActiveBodyparts !== 'function') return options;
