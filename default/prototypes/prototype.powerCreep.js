@@ -245,6 +245,8 @@ function shelterTiles(room) {
 }
 
 function buildShelterTiles(room) {
+    // Do not start the structure-list walk on a tight tick; the caller reuses the last complete list.
+    if (shelterCpuTight()) return null;
     const blocked = Object.create(null);
     const roads = Object.create(null);
     const walls = Object.create(null);
