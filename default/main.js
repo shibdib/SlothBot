@@ -393,8 +393,16 @@ function finishMemory() {
         let sinceReset = null;
         if (global.ticksSinceLastGlobalReset) sinceReset = global.ticksSinceLastGlobalReset();
         const cpu = Game.cpu || {};
+        // Spawning eggs carry fresh Memory.creeps entries. finishTick forces a
+        // save until each egg has been persisted once.
+        const eggs = [];
+        for (const spawnName in Game.spawns) {
+            const sp = Game.spawns[spawnName];
+            if (sp && sp.spawning && sp.spawning.name) eggs.push(sp.spawning.name);
+        }
         memoryPersist.finishTick({
             time: Game.time,
+            eggs: eggs,
             used: cpu.getUsed ? cpu.getUsed() : 0,
             limit: cpu.limit || 292,
             tickLimit: cpu.tickLimit || 500,
