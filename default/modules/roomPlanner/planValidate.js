@@ -671,6 +671,15 @@ function validateRoomPlan(room) {
     const key = planFingerprint(room);
     const cached = room.memory.planCheck;
     if (cached && cached.key === key) return cached;
+    // CPU gate (heap-only, no memory write). Skipping is safe: the next pass re-scores.
+    const cpu = Game.cpu;
+    if (cpu && typeof cpu.getUsed === 'function') {
+        if (cpu.getUsed() >= 0.35 * (cpu.tickLimit || 500)) return null;
+    }
+    // One fresh scoring per tick across rooms (heap only).
+    const scored = global._pvScored;
+    if (scored && scored.t === Game.time && scored.room !== room.name) return null;
+    global._pvScored = {t: Game.time, room: room.name};
     const pack = snapshot(room);
     if (!pack) return null;
     const fails = [];
