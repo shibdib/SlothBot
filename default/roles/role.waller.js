@@ -235,6 +235,7 @@ class RoleWaller {
 
     performRoleActions() {
         this.creep.say('🤖', true);
+        if (this.rebuildRecycle()) return;
         if (this.houseKeeping()) return;
         if (!this.creep.memory.working) {
             if (this.creep.isFull) {
@@ -245,6 +246,18 @@ class RoleWaller {
         } else {
             this.jobManager();
         }
+    }
+
+    // Staged rebuild: the room spawns no wallers (resolveWallerNeed), so a live
+    // one is recycled once. A nuke or a hostile in the room keeps it working.
+    rebuildRecycle() {
+        const room = this.room;
+        if (!room || !room.memory || !room.memory.rebuild || !room.memory.rebuild.on) return false;
+        if (typeof room.memory.nuke === 'number') return false;
+        if (room.hostileCreeps && room.hostileCreeps.length) return false;
+        this.creep.memory.recycling = true;
+        this.creep.recycleCreep();
+        return true;
     }
 
     houseKeeping() {
