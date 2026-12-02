@@ -6,7 +6,7 @@
  * a live (pre-redesign) layout; existing built structures stay up.
  */
 
-const {getHub, getPlan} = require('planDoc');
+const {getHub, getPlan, rebuildActive} = require('planDoc');
 const planLabs = require('planLabs');
 const {
     DYNAMIC_EXTENSION_FLOOR,
@@ -629,7 +629,13 @@ function validateRoomPlan(room) {
         at: Game.time,
     };
     room.memory.planCheck = {key: key, ok: result.ok, n: fails.length, at: Game.time};
-    if (!result.ok) applyFallback(room, fails);
+    // Staged rebuild: this check scores a finished layout (seal, labs, hop-12
+    // from the stamp storage). Mid-rebuild it fails by construction, and a
+    // locked fallback would freeze the rebuild (keepLiveLayout). Record the
+    // result; it is re-scored when the fingerprint changes, and enforced again
+    // once the rebuild ends.
+    if (!result.ok && !rebuildActive(room)) applyFallback(room, fails);
+    else if (!result.ok) room.memory.planCheck.rebuild = 1;
     return result;
 }
 

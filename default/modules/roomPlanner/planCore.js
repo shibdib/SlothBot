@@ -37,7 +37,7 @@ const {
     isHubRelativeExtensionParity,
 } = require('planGeomExtensions');
 
-const {ensurePlan, getPlan, pushFailure, FailureCodes, packTiles, getPlanMode} = require('planDoc');
+const {ensurePlan, getPlan, pushFailure, FailureCodes, packTiles, getPlanMode, rebuildActive, rebuildOnPlan, finishRebuildIfDone} = require('planDoc');
 const siteBudget = require('planSiteBudget');
 const {isPlannerShadow} = require('planFlag');
 const {hasSpawnOrSpawnSite} = require('planActors');
@@ -692,17 +692,68 @@ function coreOffsetOf(structureType, room) {
  * During force-fastfill, swap off-plan storage/terminal once the stamp tile is
  * free, and drop extra off-plan spawns after an on-plan spawn exists.
  */
+function stampCoreOffsetOf(structureType, room) {
+    const tpl = require('planTemplates').stampForRoom(room) || [];
+    for (let i = 0; i < tpl.length; i++) {
+        const entry = tpl[i];
+        if (entry && entry.structureType === structureType && entry.pos && entry.pos.length) return entry.pos[0];
+    }
+    return null;
+}
+
+function retireOffPlanExtension(room, hub) {
+    const exts = room.extensions || [];
+    if (!exts.length) return false;
+    const level = (room.controller && room.controller.level) | 0;
+    const cap = (typeof CONTROLLER_STRUCTURES !== 'undefined' && CONTROLLER_STRUCTURES.extension
+        && CONTROLLER_STRUCTURES.extension[level]) | 0;
+    const sites = (room.constructionSites || []).filter((c) => c && c.structureType === STRUCTURE_EXTENSION).length;
+    const off = [];
+    let blocking = null;
+    for (let i = 0; i < exts.length; i++) {
+        const e = exts[i];
+        if (!e || !e.pos || rebuildOnPlan(room, 'extension', e.pos) !== false) continue;
+        off.push(e);
+        if (!blocking && (rebuildOnPlan(room, 'spawn', e.pos) === true || rebuildOnPlan(room, 'tower', e.pos) === true
+            || rebuildOnPlan(room, 'storage', e.pos) === true || rebuildOnPlan(room, 'terminal', e.pos) === true)) {
+            blocking = e;
+        }
+    }
+    if (!off.length) return false;
+    let pick = blocking;
+    if (!pick) {
+        if (!cap || exts.length + sites < cap) return false;
+        let best = -1;
+        for (let i = 0; i < off.length; i++) {
+            const d = Math.max(Math.abs(off[i].pos.x - hub.x), Math.abs(off[i].pos.y - hub.y));
+            if (d > best) {
+                best = d;
+                pick = off[i];
+            }
+        }
+    }
+    if (!pick || !require('planRoads').mayRemoveBuilt(room, pick, 'rebuild-retire')) return false;
+    return pick.destroy() === OK;
+}
+
 function replaceOffPlanFastfillCore(room, hub) {
-    if (!room || !room.memory || !room.memory.forceFastfill) return {destroyed: 0};
+    if (!room || !room.memory) return {destroyed: 0};
     if (room.memory.keepLiveLayout) return {destroyed: 0};
-    if (getPlanMode(room) !== 'fastfill' || isPlannerShadow(room) || !hub) return {destroyed: 0};
+    if (isPlannerShadow(room) || !hub) return {destroyed: 0};
+    const fastfill = getPlanMode(room) === 'fastfill';
+    const rb = rebuildActive(room);
+    // Force-fastfill conversion, or any staged rebuild (fastfill or dynamic).
+    if (!rb && !(fastfill && room.memory.forceFastfill)) return {destroyed: 0};
     let destroyed = 0;
-    const rot = fastfillRotationOf(room);
-    const variant = fastfillVariantOf(room);
+    const rot = fastfill ? fastfillRotationOf(room) : 0;
+    const variant = fastfill ? fastfillVariantOf(room) : null;
+    const onPlan = (pos, type) => (fastfill
+        ? isOnFastfillStamp(hub, pos, type, rot, variant)
+        : rebuildOnPlan(room, type, pos) !== false);
     const swap = (existing, type) => {
         if (!existing || !existing.pos || !existing.destroy) return;
-        if (isOnFastfillStamp(hub, existing.pos, type, rot, variant)) return;
-        const off = coreOffsetOf(type, room);
+        if (onPlan(existing.pos, type)) return;
+        const off = fastfill ? coreOffsetOf(type, room) : stampCoreOffsetOf(type, room);
         if (!off) return;
         const dest = new RoomPosition(hub.x + off.x, hub.y + off.y, room.name);
         if (tileAlreadyHas(dest, type)) return;
@@ -723,14 +774,82 @@ function replaceOffPlanFastfillCore(room, hub) {
     for (let i = 0; i < spawns.length; i++) {
         const s = spawns[i];
         if (!s || !s.pos) continue;
-        if (isOnFastfillStamp(hub, s.pos, STRUCTURE_SPAWN, rot, variant)) onPlanSpawn = true;
+        if (onPlan(s.pos, STRUCTURE_SPAWN)) onPlanSpawn = true;
         else offPlan.push(s);
     }
-    if (onPlanSpawn && offPlan.length) {
+    // During a rebuild rebuildGate decides (replacement, or a cap swap).
+    if ((onPlanSpawn || rb) && offPlan.length) {
+        offPlan.sort((a, b) => (a.spawning ? 1 : 0) - (b.spawning ? 1 : 0));
         const extra = offPlan[0];
         try {
             if (require('planRoads').mayRemoveBuilt(room, extra, 'fastfill-replace')
                 && extra.destroy && extra.destroy() === OK) destroyed++;
+        } catch (e) { /* ignore */ }
+    }
+    // Staged rebuild only: an off-plan tower goes once a built on-plan tower
+    // exists (rebuildGate holds the floor). One per call.
+    if (rebuildActive(room)) {
+        const towers = room.towers || [];
+        for (let i = 0; i < towers.length; i++) {
+            const t = towers[i];
+            if (!t || !t.pos || rebuildOnPlan(room, 'tower', t.pos)) continue;
+            try {
+                if (require('planRoads').mayRemoveBuilt(room, t, 'fastfill-replace')
+                    && t.destroy && t.destroy() === OK) {
+                    destroyed++;
+                    break;
+                }
+            } catch (e) { /* ignore */ }
+        }
+        // Factory / power spawn off the specials plan (rebuildGate checks stock).
+        const specials = fastfill ? [] : (room.structures || []).filter((s) => s && s.pos
+            && (s.structureType === STRUCTURE_FACTORY || s.structureType === STRUCTURE_POWER_SPAWN));
+        for (let i = 0; i < specials.length; i++) {
+            const sp = specials[i];
+            if (rebuildOnPlan(room, sp.structureType, sp.pos) !== false) continue;
+            try {
+                if (require('planRoads').mayRemoveBuilt(room, sp, 'fastfill-replace')
+                    && sp.destroy && sp.destroy() === OK) destroyed++;
+            } catch (e) { /* ignore */ }
+        }
+        // Dynamic rebuild: old extensions only came down when something else
+        // wanted their tile, so a moved base sat at the cap with the new tiles
+        // unbuilt. Retire one off-plan extension per beat (rebuildGate paces
+        // and floors it): first any on a planned core/tower tile, then, at the
+        // cap, the one farthest from the new hub.
+        if (!fastfill) {
+            try {
+                retireOffPlanExtension(room, hub);
+            } catch (e) { /* ignore */ }
+        }
+        // Labs: an off-plan lab goes once the gate says the new pack is on
+        // its way (seal built, drained, no duty, paced).
+        if (!fastfill) {
+            try {
+                const labs = room.labs || [];
+                for (let i = 0; i < labs.length; i++) {
+                    const l = labs[i];
+                    if (!l || !l.pos || rebuildOnPlan(room, 'lab', l.pos) !== false) continue;
+                    if (require('planRoads').mayRemoveBuilt(room, l, 'rebuild-retire') && l.destroy() === OK) {
+                        destroyed++;
+                        break;
+                    }
+                }
+            } catch (e) { /* ignore */ }
+        }
+        // Old seal: once the replanned seal is fully built, retire its strays
+        // a few per beat (rebuildGate holds everything before that).
+        if (!fastfill) {
+            try {
+                const st = require('planGeomRamparts').rebuildSealState(room);
+                if (st.complete) {
+                    const r = require('planRamparts').cleanupOffPlanBarriers(room, {maxDestroy: 3, force: true});
+                    if (r && r.removed) destroyed += r.removed;
+                }
+            } catch (e) { /* ignore */ }
+        }
+        try {
+            finishRebuildIfDone(room);
         } catch (e) { /* ignore */ }
     }
     return {destroyed};
