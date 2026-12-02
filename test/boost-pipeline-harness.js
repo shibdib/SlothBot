@@ -548,10 +548,16 @@ testReservedLabFillsAndApplies();
 testFormingGuardKeepsRecycling();
 testPrefilledWaveAssignment();
 testBoostedWaveCommits();
+testOptionalPinsAndRequiredComplete();
+testNeededBoostsClearWhenBodyDone();
+testS8BoostVisitTour();
 testFormUpCommits();
 testExitCross();
 testQuadLabBudget();
-testQuadLabBudget();
+testLastBodyXzh2oClaimClears();
+testR12LeftoverLabsAndEmptyPlan();
+testR13WorkRowIsBodyPart();
+testR17LeftoverClaimAfterFullBoost();
 
 function testTwoCreepsShareLab() {
     const mem = {
@@ -585,6 +591,12 @@ function testBlockedLabTile() {
         'the creep that still needs the dose keeps the tile');
     assert(claims.shouldVacatePad({done: true, adjacent: false, mateNeeds: true}) === false,
         'a finished creep that is not on the pad does not move for it');
+    assert(claims.shouldVacatePad({done: true, range: 2, mateNeeds: true}) === true,
+        'a finished body on the Chebyshev-2 wait ring vacates');
+    assert(claims.shouldVacatePad({done: true, range: 2, incoming: true}) === true,
+        'a finished body leaves the ring while later wave bodies are still spawning');
+    assert(claims.shouldVacatePad({done: true, range: 3, mateNeeds: true}) === false,
+        'a finished body already off the ring stays put');
     assert(claims.boostQueueWait({
         range: 2,
         mates: [{needsLab: true, done: false, adjacent: true}],
@@ -958,6 +970,180 @@ function testBoostedWaveCommits() {
         'a healer with no work parts does not wait on XZH2O');
 }
 
+// Optional MOVE on neededBoosts must not recycle a forming squad, and a
+// give-up / recycle has to drop that pin so mates are not stuck waiting.
+function testOptionalPinsAndRequiredComplete() {
+    const counts = {heal: 10, tough: 6, move: 10, ranged_attack: 10};
+    const waiting = {
+        neededBoosts: {boost: 'XLHO2', boostPart: 'heal', toughBoost: 'XGHO2', moveBoost: 'XZHO2'},
+        hasBoosted: ['XLHO2', 'XGHO2'],
+    };
+    assert(claims.requiredComplete(waiting, counts) === true,
+        'heal and tough on the body are required-complete with MOVE still pinned');
+    assert(claims.boostComplete(waiting, counts) === false,
+        'full complete still waits on pinned MOVE until the give-up');
+    assert(waiting.neededBoosts && waiting.neededBoosts.moveBoost === 'XZHO2',
+        'waiting on optional MOVE does not clear the pin');
+    const gaps = claims.boostGaps(waiting, counts);
+    assert(gaps.indexOf('XZHO2') >= 0 && gaps.indexOf('XLHO2') < 0,
+        'the stall names optional MOVE, not a required that already landed, got ' + gaps.join(','));
+    const requiredGaps = claims.boostGaps(waiting, counts, true);
+    assert(requiredGaps.length === 0, 'required-only gaps ignore pinned MOVE, got ' + requiredGaps.join(','));
+
+    const give = {
+        neededBoosts: {boost: 'XLHO2', boostPart: 'heal', toughBoost: 'XGHO2', moveBoost: 'XZHO2'},
+        hasBoosted: ['XLHO2', 'XGHO2'],
+    };
+    claims.giveUpOptional(give, counts);
+    assert(give.optionalBoostReleased === 1, 'give-up sets optionalBoostReleased');
+    assert(!give.neededBoosts, 'give-up reconciles leftover MOVE off neededBoosts');
+    assert(claims.boostComplete(give, counts) === true, 'after give-up the body is complete');
+
+    const recycle = {
+        neededBoosts: {moveBoost: 'XZHO2'},
+        hasBoosted: ['XLHO2', 'XGHO2'],
+        optionalBoostReleased: 1,
+    };
+    claims.reconcileBoosts(recycle, counts);
+    assert(!recycle.neededBoosts, 'a recycle with released MOVE drops neededBoosts');
+
+    const missingHeal = {
+        neededBoosts: {boost: 'XLHO2', boostPart: 'heal', moveBoost: 'XZHO2'},
+        hasBoosted: [],
+    };
+    assert(claims.requiredComplete(missingHeal, counts) === false,
+        'a missing required heal still fails requiredComplete');
+    assert(claims.formCommit({
+        complete: false, live: 4, waitFor: 4, paired: true, stalled: true, stallAction: 'recycle',
+    }) === 'recycle', 'required boosts still recycle per the stall give-up rules');
+    assert(claims.formCommit({
+        complete: true, live: 4, waitFor: 4, paired: true, stalled: true, stallAction: 'recycle',
+    }) === 'commit', 'a wave that gave up on optional MOVE commits instead of recycling');
+
+    const role = fs.readFileSync(path.join(ROOT, 'default/roles/role.longbowSquad.js'), 'utf8');
+    assert(/requiredComplete\(c\.memory/.test(role),
+        'forming-wave ready uses requiredComplete so optional MOVE does not recycle the squad');
+    const proto = fs.readFileSync(path.join(ROOT, 'default/prototypes/prototype.creep.js'), 'utf8');
+    assert(/giveUpOptional\(this\.memory/.test(proto) && /neededBoosts = undefined/.test(proto),
+        'recycle and give-up clear leftover neededBoosts');
+}
+
+// A fully boosted body drops neededBoosts even when the pin name does not
+// match hasBoosted (T2 landed, T3 was pinned). Waiting on optional MOVE
+// still keeps that pin until give-up.
+function testNeededBoostsClearWhenBodyDone() {
+    const counts = {heal: 10, tough: 6, move: 10, ranged_attack: 10};
+    const t2Move = {
+        neededBoosts: {boost: 'XLHO2', boostPart: 'heal', toughBoost: 'XGHO2', moveBoost: 'XZHO2'},
+        hasBoosted: ['XLHO2', 'XGHO2', 'ZHO2'],
+    };
+    const prevMove = BOOST_USE.move;
+    BOOST_USE.move = ['XZHO2', 'ZHO2', 'ZO'];
+    claims.reconcileBoosts(t2Move, counts);
+    BOOST_USE.move = prevMove;
+    assert(!t2Move.neededBoosts, 'a lower-tier MOVE on the body clears the T3 pin');
+
+    const bodyDone = {
+        neededBoosts: {boost: 'XLHO2', boostPart: 'heal', toughBoost: 'XGHO2', moveBoost: 'XZHO2'},
+        hasBoosted: ['LHO2', 'GHO2'],
+    };
+    claims.reconcileBoosts(bodyDone, counts, {heal: 1, tough: 1, move: 1, ranged_attack: 1});
+    assert(!bodyDone.neededBoosts, 'every boostable part boosted clears neededBoosts');
+
+    const stillWaiting = {
+        neededBoosts: {boost: 'XLHO2', boostPart: 'heal', toughBoost: 'XGHO2', moveBoost: 'XZHO2'},
+        hasBoosted: ['XLHO2', 'XGHO2'],
+    };
+    claims.reconcileBoosts(stillWaiting, counts, {heal: 1, tough: 1});
+    assert(stillWaiting.neededBoosts && stillWaiting.neededBoosts.moveBoost === 'XZHO2',
+        'unboosted optional MOVE keeps the pin until give-up');
+
+    const given = {
+        neededBoosts: {boost: 'XLHO2', boostPart: 'heal', toughBoost: 'XGHO2', moveBoost: 'XZHO2'},
+        hasBoosted: ['XLHO2', 'XGHO2'],
+        optionalBoostReleased: 1,
+    };
+    claims.reconcileBoosts(given, counts, {heal: 1, tough: 1});
+    assert(!given.neededBoosts, 'give-up plus required parts on the body drops neededBoosts');
+
+    assert(claims.allBoostableBoosted(counts, {heal: 1, tough: 1, move: 1, ranged_attack: 1}) === true,
+        'allBoostableBoosted is true when every carried part is boosted');
+    assert(claims.allBoostableBoosted(counts, {heal: 1, tough: 1}) === false,
+        'allBoostableBoosted is false while MOVE/RA are still open');
+
+    const proto = fs.readFileSync(path.join(ROOT, 'default/prototypes/prototype.creep.js'), 'utf8');
+    assert(/function clearBoostPinsIfDone\(/.test(proto) && /function parkForLab\(/.test(proto),
+        'tryToBoost clears pins when the body is done and parks off the stand while waiting');
+    assert(/closeFinishedBoostClaim\(this\)/.test(proto) && /parkForLab\(creep, lab\)/.test(proto),
+        'tryToBoost and applyBoost wire pin-clear and the lab park');
+}
+
+// Dojo SB-24 r15 s8: body #4 (lsq8343) at 34,27 t800. XGHO2 36,31 and
+// XZHO2 37,30 were the first claims; XZH2O had been in 37,31 since ~t400
+// but landed at t838, 26 ticks after the others, missing the 21-tick
+// needed-boosts window. Visit every reserved lab that already holds its
+// mineral, nearest first. Do not camp an empty claim while a ready lab
+// is pending. After tough+move, neededBoosts must keep a WORK pin.
+function testS8BoostVisitTour() {
+    const from = {x: 34, y: 27};
+    const s8 = [
+        {key: 'XGHO2', boost: 'XGHO2', ready: true, labId: 'd1175', x: 36, y: 31},
+        {key: 'XZHO2', boost: 'XZHO2', ready: false, labId: 'bde85', x: 37, y: 30},
+        {key: 'XZH2O', boost: 'XZH2O', ready: true, labId: '4dbc5', x: 37, y: 31},
+    ];
+    const afterTough = claims.pickBoostVisit({
+        requested: s8,
+        has: ['XGHO2'],
+        from: from,
+    });
+    assert(afterTough && afterTough.boost === 'XZH2O',
+        's8: skip empty XZHO2 while XZH2O is already in 37,31, got ' + (afterTough && afterTough.boost));
+
+    const allReady = [
+        {key: 'XGHO2', boost: 'XGHO2', ready: true, labId: 'd1175', x: 36, y: 31},
+        {key: 'XZHO2', boost: 'XZHO2', ready: true, labId: 'bde85', x: 37, y: 30},
+        {key: 'XZH2O', boost: 'XZH2O', ready: true, labId: '4dbc5', x: 37, y: 31},
+    ];
+    const nearest = claims.pickBoostVisit({requested: allReady, has: [], from: from});
+    assert(nearest && nearest.boost === 'XZHO2',
+        's8: nearest ready lab from 34,27 is 37,30 XZHO2, not key-order XGHO2, got '
+            + (nearest && nearest.boost));
+
+    const closerWork = claims.pickBoostVisit({
+        requested: allReady,
+        has: ['XZHO2'],
+        from: {x: 38, y: 31},
+    });
+    assert(closerWork && closerWork.boost === 'XZH2O',
+        's8: remaining tour picks nearer XZH2O at 37,31 over XGHO2 at 36,31, got '
+            + (closerWork && closerWork.boost));
+
+    const dest = claims.boostMoveTarget({
+        requested: [
+            {boost: 'XGHO2', ready: false, labId: 'empty'},
+            {boost: 'XZH2O', ready: true, labId: '4dbc5', x: 37, y: 31},
+        ],
+        has: [],
+        from: from,
+    });
+    assert(dest === '4dbc5',
+        'boostMoveTarget skips an empty first claim for a mineral-ready lab, got ' + dest);
+
+    const dismantler = {
+        neededBoosts: {boost: 'XLHO2', boostPart: 'heal', toughBoost: 'XGHO2', moveBoost: 'XZHO2'},
+        hasBoosted: ['XGHO2', 'XZHO2'],
+    };
+    claims.reconcileBoosts(dismantler, {tough: 8, work: 32, move: 10}, {tough: 1, move: 1});
+    assert(dismantler.neededBoosts && dismantler.neededBoosts.boost === 'XZH2O'
+        && dismantler.neededBoosts.boostPart === 'work',
+        's8: dismantler keeps a WORK pin after heal/tough/move pins drop, got '
+            + JSON.stringify(dismantler.neededBoosts));
+
+    const proto = fs.readFileSync(path.join(ROOT, 'default/prototypes/prototype.creep.js'), 'utf8');
+    assert(/labHasMineral/.test(proto) && /pickBoostVisit/.test(proto),
+        'pickActiveEntry counts mineral-ready labs and uses pickBoostVisit');
+}
+
 function asMembers(pos, kinds) {
     const out = [];
     for (const name in pos) {
@@ -1103,6 +1289,339 @@ function testQuadLabBudget() {
     assert(claims.countsAsForming(sealed) === false, 'a committed wave does not block unassign');
 }
 
+// Dojo r11: 2 healers + 2 dismantlers. XZH2O is only for WORK. After the
+// last dismantler boosts (or a healer never could), the claim must clear
+// and waveOpen must close. Healers on preReservedFor used to keep both.
+function testLastBodyXzh2oClaimClears() {
+    const healerBody = [
+        {type: 'heal'}, {type: 'heal'}, {type: 'tough'}, {type: 'move'},
+    ];
+    const workBody = [
+        {type: 'work'}, {type: 'work'}, {type: 'tough'}, {type: 'move'},
+    ];
+    const workDone = [
+        {type: 'work', boost: 'XZH2O'}, {type: 'work', boost: 'XZH2O'},
+        {type: 'tough'}, {type: 'move'},
+    ];
+    assert(claims.stillNeedsBoost({
+        resource: 'XZH2O',
+        part: 'work',
+        counts: {heal: 2, tough: 1, move: 1},
+        body: healerBody,
+        requested: {XZH2O: {boost: 'XZH2O', type: 'work'}},
+    }) === false, 'a healer with no WORK does not keep an XZH2O claim');
+    assert(claims.stillNeedsBoost({
+        resource: 'XZH2O',
+        part: 'work',
+        counts: {work: 2, tough: 1, move: 1},
+        body: workBody,
+        requested: {XZH2O: {boost: 'XZH2O', type: 'work'}},
+    }) === true, 'the last dismantler still needs XZH2O');
+    assert(claims.stillNeedsBoost({
+        resource: 'XZH2O',
+        part: 'work',
+        hasBoosted: ['XZH2O'],
+        counts: {work: 2, tough: 1, move: 1},
+        boostedParts: {work: 1},
+        body: workDone,
+        requested: {XZH2O: {boost: 'XZH2O', type: 'work'}},
+    }) === false, 'a body that already landed XZH2O does not still need it');
+    assert(claims.stillNeedsBoost({
+        resource: 'XZHO2',
+        part: 'move',
+        hasBoosted: ['XZH2O'],
+        optionalReleased: 1,
+        counts: {work: 2, move: 1},
+        requested: {XZHO2: {boost: 'XZHO2', type: 'move'}},
+    }) === false, 'an optional MOVE that was given up is not still needed');
+
+    const lab = {
+        neededBoost: 'XZH2O',
+        amount: 1920,
+        paused: true,
+        preReservedFor: ['h1', 'h2', 'd1', 'd2'],
+        requestors: ['h1', 'h2', 'd1', 'd2'],
+        combat: 1,
+        forceFill: true,
+    };
+    assert(claims.release(lab, 'd1', 'd1', 960, false) === false && lab.neededBoost === 'XZH2O',
+        'the first dismantler leaving keeps the claim for the last WORK body');
+    assert(claims.settleClaim(lab, {
+        remain: 1,
+        nextNames: ['d2'],
+        resource: 'XZH2O',
+        amount: 960,
+    }) === true, 'the claim stays for the last dismantler');
+    assert(lab.preReservedFor && lab.preReservedFor.length === 1 && lab.preReservedFor[0] === 'd2',
+        'healers drop off; only the last WORK body stays, got ' + JSON.stringify(lab.preReservedFor));
+    assert(lab.amount === 960, 'the claim refills a single dose for the last body, got ' + lab.amount);
+
+    claims.release(lab, 'd2', 'd2', 960, false);
+    assert(claims.settleClaim(lab, {
+        remain: 0,
+        nextNames: [],
+        resource: 'XZH2O',
+        amount: 0,
+    }) === false, 'remain 0 does not keep the claim');
+    assert(!lab.neededBoost, 'the last body boosting XZH2O clears the claim, got ' + JSON.stringify(lab));
+
+    const leftovers = {
+        neededBoost: 'XZH2O', amount: 960, paused: true,
+        preReservedFor: ['h1', 'h2'], requestors: ['h1', 'h2'],
+    };
+    claims.settleClaim(leftovers, {remain: 0, nextNames: [], resource: 'XZH2O', amount: 0});
+    assert(!leftovers.neededBoost, 'remain 0 clears healer names off the XZH2O claim');
+
+    const zombie = {
+        neededBoost: 'XZH2O', amount: 960, paused: true,
+        preReservedFor: ['d2'], requestors: ['d2'],
+    };
+    claims.release(zombie, 'd2', 'd2', 300, false);
+    assert(!zombie.neededBoost, 'leftover pooled mineral does not keep a claim with no owners');
+
+    const h1 = {boostAttempt: true, hasBoosted: ['XLHO2', 'XGHO2']};
+    const h2 = {boostAttempt: true, hasBoosted: ['XLHO2', 'XGHO2']};
+    const d1 = {boostAttempt: true, hasBoosted: ['XGHO2', 'XZH2O']};
+    const lastOpen = {
+        hasBoosted: ['XGHO2'],
+        boosts: {requestedBoosts: {XZH2O: {boost: 'XZH2O', type: 'work'}}},
+        neededBoosts: {boost: 'XZH2O', boostPart: 'work'},
+    };
+    assert(shape.waveBoostOpen([h1, h2, d1, lastOpen]) === true,
+        'waveOpen stays true while the last body still needs XZH2O');
+    const lastLanded = {
+        hasBoosted: ['XGHO2', 'XZH2O'],
+        boosts: {requestedBoosts: {XZH2O: {boost: 'XZH2O', type: 'work'}}},
+        optionalBoostReleased: 1,
+    };
+    assert(shape.boostsPending(lastLanded) === false,
+        'XZH2O still in requested after it landed does not keep the last body pending');
+    assert(shape.waveBoostOpen([h1, h2, d1, lastLanded]) === false,
+        'waveOpen closes once every member is boosted or gave up optional boosts');
+    const lastGaveUp = {
+        hasBoosted: ['XGHO2', 'XZH2O'],
+        boosts: {requestedBoosts: {XZHO2: {boost: 'XZHO2', type: 'move'}}},
+        optionalBoostReleased: 1,
+    };
+    assert(shape.boostsPending(lastGaveUp) === false,
+        'an optional MOVE that was given up does not keep waveOpen');
+    assert(claims.boostQueueWait({
+        range: 2,
+        mates: [{needsLab: false, done: true, adjacent: true}],
+    }) === false, 'a mate that already boosted XZH2O does not block the last body');
+}
+
+// Dojo r12: leftover boosts.labs after neededBoosts cleared (~t495 / ~t825),
+// then recycle ~400 ticks later. Healers settling remain 0 emptied XZH2O
+// before dismantlers spawned, so several seeds left with 0 boosted parts.
+function testR12LeftoverLabsAndEmptyPlan() {
+    const workCounts = {work: 32, tough: 8, move: 10};
+    const leftover = {
+        hasBoosted: [],
+        neededBoosts: undefined,
+        boosts: {labs: {XZH2O: 'lab1'}, requestedBoosts: {}},
+    };
+    assert(claims.shouldFinishBoosting(leftover, workCounts, {}) === false,
+        'cleared pins with leftover labs is not an exit while WORK is unboosted');
+    assert(claims.staleBoostClaim(leftover, workCounts, {}) === false,
+        'leftover labs are not stale while the body still needs the boost');
+    assert(claims.skipBoostRecycle(leftover, workCounts, {}) === false,
+        'an unboosted body with leftover labs can still time out');
+
+    const done = {
+        hasBoosted: ['XZH2O', 'XGHO2', 'XZHO2'],
+        neededBoosts: undefined,
+        boosts: {labs: {XZH2O: 'lab1'}, requestedBoosts: {}},
+    };
+    const doneParts = {work: 1, tough: 1, move: 1};
+    assert(claims.shouldFinishBoosting(done, workCounts, doneParts) === true,
+        'a fully boosted body finishes even with leftover labs');
+    assert(claims.staleBoostClaim(done, workCounts, doneParts) === true,
+        'leftover labs after the body is done are a stale claim');
+    assert(claims.skipBoostRecycle(done, workCounts, doneParts) === true,
+        'a boosted body is not recycled for a stale lab map');
+
+    const healerLeft = {
+        hasBoosted: ['XLHO2', 'XGHO2'],
+        boosts: {labs: {XZH2O: 'lab1'}, requestedBoosts: {}},
+    };
+    const healCounts = {heal: 32, tough: 8, move: 10};
+    const healParts = {heal: 1, tough: 1};
+    assert(claims.boostStillOpen(healerLeft) === false,
+        'a healer leftover XZH2O map does not keep waveOpen');
+    assert(claims.skipBoostRecycle(healerLeft, healCounts, healParts) === true,
+        'a boosted healer is not recycled for leftover XZH2O labs');
+    assert(claims.requiredComplete(healerLeft, healCounts, healParts) === true,
+        'required heal/tough on the healer is complete without WORK');
+
+    const sameFamily = {
+        hasBoosted: ['ZH2O', 'XGHO2', 'XZHO2'],
+        neededBoosts: {boost: 'XZH2O', boostPart: 'work'},
+        boosts: {labs: {XZH2O: 'lab1'}, requestedBoosts: {XZH2O: {boost: 'XZH2O', type: 'work'}}},
+    };
+    assert(claims.staleBoostClaim(sameFamily, workCounts, doneParts) === true,
+        'same-family WORK on the body makes leftover XZH2O labs stale');
+    assert(claims.shouldFinishBoosting(sameFamily, workCounts, doneParts) === true,
+        'same-family boosted parts finish the plan');
+
+    const lab = {
+        neededBoost: 'XZH2O', amount: 1920, paused: true,
+        preReservedFor: ['h1', 'h2'], requestors: ['h1'],
+    };
+    assert(claims.settleClaim(lab, {
+        remain: 0, nextNames: [], resource: 'XZH2O', amount: 0, incoming: true,
+    }) === true && lab.neededBoost === 'XZH2O',
+        'incoming eggs keep the XZH2O claim so the lab is not emptied before spawn');
+    claims.settleClaim(lab, {remain: 0, nextNames: [], resource: 'XZH2O', amount: 0});
+    assert(!lab.neededBoost, 'remain 0 with nobody incoming still clears');
+
+    const timeout = claims.stallAction({
+        stalled: true, mineralInRoom: true, extended: true, age: 400, bound: 300,
+    });
+    assert(timeout === 'recycle', 'the r12 ~400-tick stall still times out, got ' + timeout);
+    assert(claims.skipBoostRecycle({
+        hasBoosted: ['XLHO2', 'XGHO2'],
+        boosts: {labs: {XZH2O: 'lab1'}},
+    }, healCounts, healParts) === true,
+        'that timeout must not recycle a boosted military creep for leftover labs');
+
+    const proto = fs.readFileSync(path.join(ROOT, 'default/prototypes/prototype.creep.js'), 'utf8');
+    assert(/neededBoosts = undefined/.test(proto) && /creep\.memory\.boosts = undefined/.test(proto),
+        'finishBoosting clears neededBoosts and boosts.labs together');
+    assert(/if \(usedHere\) settleWaveClaim/.test(proto),
+        'a body that did not use the lab does not settle remain 0');
+    assert(/incoming: !!\(creep\.waveStillIncoming/.test(proto),
+        'settleWaveClaim tells the claim eggs are still incoming');
+    assert(/if \(!stand\)/.test(proto) && /markLabWait\(creep\)/.test(proto),
+        'no free lab stand is a hold, not a doomed move');
+    assert(/moveNearLab\(creep, lab, 1\)/.test(proto),
+        'a ready lab steps to range 1');
+    const role = fs.readFileSync(path.join(ROOT, 'default/roles/role.longbowSquad.js'), 'utf8');
+    assert(/skipBoostRecycle/.test(role),
+        'forming recycle skips a boosted body with a stale claim');
+}
+
+// dojo SB-24 r13: a WORK plan row carried type 'dismantle' (the boost type),
+// so applyBoost found no unboosted part and dropped the XZH2O row as landed.
+// Every dismantler left with work 0/32 and an empty claim map. Rows are keyed
+// by body part like every other row, and a row for a part the live body
+// lacks does not hold the wave open.
+function testR13WorkRowIsBodyPart() {
+    const proto = fs.readFileSync(path.join(ROOT, 'default/prototypes/prototype.creep.js'), 'utf8');
+    assert(/plan\[resource\] = \{boost: resource, amount, type: bodyPart\}/.test(proto),
+        'a WORK plan row carries the body part, not the boost type (dismantle/build/harvest)');
+    assert(!/plan\[resource\] = \{boost: resource, amount, type: boostType\}/.test(proto),
+        'no plan row is typed by its boost type');
+
+    const dismantler = {
+        hasBoosted: ['XGHO2', 'XZHO2'],
+        boosts: {
+            labs: {XZH2O: 'lab1'},
+            requestedBoosts: {XZH2O: {boost: 'XZH2O', amount: 960, type: 'work'}},
+        },
+    };
+    const workCounts = {work: 32, tough: 8, move: 10};
+    assert(claims.boostStillOpen(dismantler, workCounts, {tough: 1, move: 1}) === true,
+        'a dismantler still owes XZH2O');
+
+    // The healer keeps the XZH2O row (requestedBoosts still holds it).
+    const healer = {
+        hasBoosted: ['XLHO2', 'XGHO2', 'XZHO2'],
+        boosts: {
+            labs: {XZH2O: 'lab1'},
+            requestedBoosts: {XZH2O: {boost: 'XZH2O', amount: 960, type: 'work'}},
+        },
+    };
+    const healCounts = {heal: 32, tough: 8, move: 10};
+    const healBoosted = {heal: 1, tough: 1, move: 1};
+    assert(claims.boostStillOpen(healer, healCounts, healBoosted) === false,
+        'a healer holding a requested XZH2O row (no WORK) does not keep the wave open');
+
+    const role = fs.readFileSync(path.join(ROOT, 'default/roles/role.longbowSquad.js'), 'utf8');
+    assert(/boostStillOpen\(creep && creep\.memory, counts, boostedParts\)/.test(role),
+        'the squad role reads the claim with the live body counts');
+}
+
+// Dojo SB-24 r17: body fully boosted, neededBoosts already null, but
+// boosts.labs (claim) stays set 21 ticks later. boostsPending is false
+// once every mapped compound is in hasBoosted, so vacate skipped
+// tryToBoost and finishBoosting never ran. Empty labs {} is the same
+// leftover: dojo claim is !!labs.
+function testR17LeftoverClaimAfterFullBoost() {
+    const healCounts = {heal: 32, tough: 8, move: 10};
+    const healBoosted = {heal: 1, tough: 1, move: 1};
+    const workCounts = {work: 32, tough: 8, move: 10};
+    const workBoosted = {work: 1, tough: 1, move: 1};
+
+    const s3 = {
+        hasBoosted: ['XLHO2', 'XGHO2', 'XZHO2'],
+        neededBoosts: undefined,
+        boosts: {labs: {XLHO2: 'lab1', XGHO2: 'lab2', XZHO2: 'lab3'}, requestedBoosts: {}},
+    };
+    assert(claims.boostStillOpen(s3, healCounts, healBoosted) === false,
+        'r17 healer: every mapped compound is already in hasBoosted');
+    assert(shape.boostsPending(s3) === false,
+        'r17 healer: boostsPending is false, so vacate used to skip tryToBoost');
+    assert(claims.leftoverBoostRecord(s3) === true,
+        'r17 healer: boosts.labs is leftover bookkeeping');
+    assert(claims.shouldFinishBoosting(s3, healCounts, healBoosted) === true,
+        'r17 healer: the body is done');
+    assert(claims.staleBoostClaim(s3, healCounts, healBoosted) === true,
+        'r17 healer: leftover labs after the body is done are a stale claim');
+
+    const s2 = {
+        hasBoosted: ['XGHO2', 'XZH2O', 'XZHO2'],
+        neededBoosts: undefined,
+        boosts: {labs: {XGHO2: 'lab1', XZH2O: 'lab2', XZHO2: 'lab3'}, requestedBoosts: {}},
+    };
+    assert(claims.boostStillOpen(s2, workCounts, workBoosted) === false
+        && shape.boostsPending(s2) === false,
+        'r17 dismantler: claim is leftover, not an open walk');
+    assert(claims.staleBoostClaim(s2, workCounts, workBoosted) === true,
+        'r17 dismantler: leftover labs after WORK/tough/move are stale');
+
+    const emptyLabs = {
+        hasBoosted: ['XLHO2', 'XGHO2', 'XZHO2'],
+        neededBoosts: undefined,
+        boosts: {labs: {}, requestedBoosts: {}},
+    };
+    assert(claims.leftoverBoostRecord(emptyLabs) === true,
+        'dojo claim is !!labs, including {}');
+    assert(claims.staleBoostClaim(emptyLabs, healCounts, healBoosted) === true,
+        'empty leftover labs {} on a done body is stale');
+    assert(shape.boostsPending(emptyLabs) === false,
+        'empty leftover labs do not keep boostsPending');
+
+    const healerWorkRow = {
+        hasBoosted: ['XLHO2', 'XGHO2', 'XZHO2'],
+        neededBoosts: undefined,
+        boosts: {
+            labs: {XZH2O: 'lab1'},
+            requestedBoosts: {XZH2O: {boost: 'XZH2O', amount: 960, type: 'work'}},
+        },
+    };
+    assert(claims.boostStillOpen(healerWorkRow, healCounts, healBoosted) === false,
+        'r17 healer leftover XZH2O row is not open');
+    assert(claims.staleBoostClaim(healerWorkRow, healCounts, healBoosted) === true,
+        'r17 healer leftover XZH2O row is stale once heal/tough/move are on the body');
+
+    const proto = fs.readFileSync(path.join(ROOT, 'default/prototypes/prototype.creep.js'), 'utf8');
+    assert(/function closeFinishedBoostClaim\(/.test(proto),
+        'one closer drops leftover boosts.labs after the body is done');
+    assert(/staleBoostClaim\(creep\.memory, counts, boosted\)/.test(proto)
+        && /finishBoosting\(creep\)/.test(proto),
+        'the closer finishes a leftover labs map, not only parts.done');
+    assert(/Creep\.prototype\.closeFinishedBoostClaim/.test(proto),
+        'the closer is on the creep so vacate/form-up can call it');
+
+    const role = fs.readFileSync(path.join(ROOT, 'default/roles/role.longbowSquad.js'), 'utf8');
+    const perform = role.slice(role.indexOf('performRoleActions()'), role.indexOf('vacateBoostPad(creep)'));
+    assert(/closeFinishedBoostClaim/.test(perform),
+        'performRoleActions closes leftover claims before vacate can skip tryToBoost');
+    const vacate = role.slice(role.indexOf('vacateBoostPad(creep)'), role.indexOf('bindWaveHere('));
+    assert(/closeFinishedBoostClaim/.test(vacate),
+        'vacateBoostPad closes leftover claims when boostsPending is already false');
+}
 if (failed) {
     console.error(failed + ' failed');
     process.exit(1);

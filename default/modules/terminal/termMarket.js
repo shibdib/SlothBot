@@ -18,7 +18,7 @@ const MINED_SHORTAGE_RATIO = 0.25;
 
 function isValidMarketHub(name) {
     const room = Game.rooms[name];
-    return !!(name && room?.terminal && !room.memory.dangerousAttack && _.includes(MY_ROOMS, name));
+    return !!(name && room?.terminal && !room.memory.dangerousAttack && !room.memory.evacuate && _.includes(MY_ROOMS, name));
 }
 
 function empireHasCoreHub() {
@@ -91,6 +91,8 @@ function getInboundPlannedAmount(roomName, resource, plannedTransfers = null) {
     const transfers = plannedTransfers || state.ledger?.plannedTransfers || [];
     let total = 0;
     for (const transfer of transfers) {
+        // A sent entry already sits in the dest terminal.
+        if (transfer.sentAt) continue;
         if (transfer.to === roomName && transfer.resource === resource) total += transfer.amount;
     }
     return total;

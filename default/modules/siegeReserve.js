@@ -1009,6 +1009,7 @@ module.exports = {
     stagingRoomFor: stagingRoomFor,
     stagingStockNeed: stagingStockNeed,
     combatPriorityActive: combatPriorityActive,
+    combatLeadList: combatLeadList,
     orderLabPriority: orderLabPriority,
     healLabTarget: healLabTarget,
     holdHealFeed: holdHealFeed,

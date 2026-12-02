@@ -841,49 +841,52 @@ function shouldDeliver(creep) {
     // isFull is 98%. A body a few units under that still leaves.
     else if (cap > 0 && used >= cap * 0.9) leave = true;
     // Off dest (including SK flee): any cargo goes home. Do not scoop in the hallway.
-    else if (!remoteRoom || creep.room.name !== remoteRoom) leave = true;
-    else if (ttlTooLowToWait(creep)) leave = true;
-    else {
-        // Just entered / still walking to the pad: finish the approach before
-        // dumping a trickle home from the portal. Nothing worth taking is not
-        // a reason to keep walking.
-        const pooled = pooledKeeperHauler(creep);
-        let waiting;
-        const waitingAt = () => {
-            if (waiting === undefined) {
-                waiting = pooled ? energyWaitingInPool(creep) : energyWaitingAtAssignment(creep);
-            }
-            return waiting;
-        };
-        if (!nearAssignment(creep) && waitingAt()) {
-            if (pooled) retargetPoolPickup(creep);
-            leave = false;
-        } else if (pooled && waitingAt()) {
-            const best = bestPoolEnergy(creep);
-            const fill = cap > 0 ? used / cap : 1;
-            const range = best && creep.pos && creep.pos.getRangeTo(best.pos);
-            if (fill >= POOL_LEAVE_FILL && range > POOL_CROSS_RANGE) leave = true;
-            else {
-                retargetPoolPickup(creep, best);
-                leave = false;
-            }
-        } else {
-            // Source empty / no pile: don't sit a regen cycle on a half load.
-            leave = used >= CARRY_CAPACITY && !waitingAt();
-        }
-    }
-    if (leave) noteHaulerDepartFill(creep, used, cap);
-    return leave;
+    if (!remoteRoom || creep.room.name !== remoteRoom) return true;
+    // The budget parked this remote (net or energy-per-CPU floor). Nothing
+    // more is staffed here, so a part load does not wait for a pile to fill it.
+    if (remoteParkedByBudget(remoteRoom)) return true;
+    if (ttlTooLowToWait(creep)) return true;
+    // Just entered / still walking to the pad: finish the approach before
+    // dumping a trickle home from the portal. Nothing worth taking is not
+    // a reason to keep walking.
+    // energyWaitingAtAssignment is computed at most once per call, lazily.
+    let waiting;
+    const waitingAtAssignment = () => {
+        if (waiting === undefined) waiting = energyWaitingAtAssignment(creep);
+        return waiting;
+    };
+    if (!nearAssignment(creep) && waitingAtAssignment()) return false;
+    // Source empty / no pile: don't sit a regen cycle on a half load.
+    return used >= CARRY_CAPACITY && !waitingAtAssignment();
+>>>>>>> origin/dev
+}
+=======
+    if (!remoteRoom || creep.room.name !== remoteRoom) return true;
+    // The budget parked this remote (net or energy-per-CPU floor). Nothing
+    // more is staffed here, so a part load does not wait for a pile to fill it.
+    if (remoteParkedByBudget(remoteRoom)) return true;
+    if (ttlTooLowToWait(creep)) return true;
+    // Just entered / still walking to the pad: finish the approach before
+    // dumping a trickle home from the portal. Nothing worth taking is not
+    // a reason to keep walking.
+    // energyWaitingAtAssignment is computed at most once per call, lazily.
+    let waiting;
+    const waitingAtAssignment = () => {
+        if (waiting === undefined) waiting = energyWaitingAtAssignment(creep);
+        return waiting;
+    };
+    if (!nearAssignment(creep) && waitingAtAssignment()) return false;
+    // Source empty / no pile: don't sit a regen cycle on a half load.
+    return used >= CARRY_CAPACITY && !waitingAtAssignment();
+>>>>>>> origin/dev
 }
 
-function noteHaulerDepartFill(creep, used, cap) {
-    const other = creep.memory.other;
-    if (!other || other._df) return;
-    const remote = other.remoteRoom;
-    if (!remote || !creep.room || creep.room.name !== remote) return;
-    other._df = 1;
-    const fill = cap > 0 ? used / cap : 1;
-    notePoolFill(remote, fill);
+function remoteParkedByBudget(remoteRoom) {
+    try {
+        return !!require('remoteBudget').netHeld(remoteRoom);
+    } catch (e) { /* budget module optional */
+        return false;
+    }
 }
 
 function nearAssignment(creep) {

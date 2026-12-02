@@ -244,6 +244,39 @@ const nukeRes = essential.resolveWallerNeed(nukeRoom, 0, 0);
 check(nukeRes.wallerCount >= 3, 'nuke plan still asks for its wallers');
 check(nukeRes.nukeBand === 'soon', 'nuke plan keeps its spawn band');
 
+// (i) staged rebuild: no wallers while the layout moves (the old seal's barriers
+// are not worth repairing), except a nuke plan, and a hostile lifts the guard
+Game.time = 7000;
+const rbRamparts = ramparts([20000000]);
+const rbRoom = makeRoom('E11N1', {memory: {rebuild: {on: 1, mode: 'dynamic'}}, ramparts: rbRamparts});
+const rbRes = essential.resolveWallerNeed(rbRoom, 0, 0);
+check(rbRes.wallerCount === 0, 'rebuild on: no wallers (got ' + rbRes.wallerCount + ')');
+check(rbRes.urgentWalls === false && rbRes.pumping === false, 'rebuild on: no urgent or pumping walls');
+check(essential.rebuildWithoutWallers(rbRoom) === true, 'rebuildWithoutWallers is true while the rebuild runs');
+const rbSites = essential.resolveWallerNeed(rbRoom, 5, 0);
+check(rbSites.wallerCount === 0, 'rebuild on: barrier sites do not call for wallers either');
+
+const rbFront = makeRoom('E11N2', {memory: {rebuild: {on: 1}}, ramparts: ramparts([20000000])});
+setDist('E11N2', 'E11N3', 1);
+INTEL.E11N3 = {owner: 'Raider', threatLevel: 0};
+check(essential.resolveWallerNeed(rbFront, 0, 0).wallerCount === 0, 'a frontline room waits too (no frontline extra)');
+
+const rbHostile = makeRoom('E11N4', {memory: {rebuild: {on: 1}}, hostileCreeps: [{id: 'h1', hasActiveBodyparts: () => true, owner: {username: 'Raider'}, body: [], pos: {x: 5, y: 5}}], ramparts: ramparts([20000000])});
+check(essential.rebuildWithoutWallers(rbHostile) === false, 'a hostile in the room lifts the guard');
+check(essential.resolveWallerNeed(rbHostile, 0, 0).wallerCount >= 1, 'with a hostile the wallers come back');
+
+const rbDone = makeRoom('E11N5', {memory: {rebuild: {on: 0}}, ramparts: ramparts([20000000])});
+check(essential.rebuildWithoutWallers(rbDone) === false, 'rebuild over: guard off');
+check(essential.resolveWallerNeed(rbDone, 0, 0).wallerCount >= 1, 'rebuild over: wallers as before');
+
+const rbNuke = makeRoom('E11N6', {
+    memory: {nuke: 2000, rebuild: {on: 1}},
+    ramparts: [{id: 'n', hits: 10000000, hitsMax: 300000000, structureType: 'rampart', pos: {x: 10, y: 10}}],
+});
+flow.noteNukeRepair(rbNuke, [{pos: {x: 10, y: 10}, timeToLand: 2000}]);
+const rbNukeRes = essential.resolveWallerNeed(rbNuke, 0, 0);
+check(rbNukeRes.wallerCount >= 3, 'rebuild on: the nuke plan keeps its wallers (got ' + rbNukeRes.wallerCount + ')');
+check(rbNukeRes.nukeBand === 'soon', 'rebuild on: nuke plan keeps its spawn band');
 if (failed) {
     console.error(failed + ' failed');
     console.error('rampart-threat-target-harness: FAIL');
