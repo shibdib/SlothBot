@@ -219,8 +219,32 @@ function nearSpawnApron(room, x, y) {
     return false;
 }
 
+// Below this much headroom a full tile rebuild is not started or continued.
+const SHELTER_BUILD_MIN_CPU = 40;
+
+function shelterCpuTight() {
+    const limit = (Game.cpu && Game.cpu.tickLimit) || 500;
+    return limit - Game.cpu.getUsed() < SHELTER_BUILD_MIN_CPU;
+}
+
+/**
+ * Tile list for a room. One complete build per room per tick, even if the
+ * TTL was zeroed. A tight tick reuses the last complete list and never
+ * publishes a partial scan.
+ */
 function shelterTiles(room) {
+    if (room._opTiles && room._opBuiltTick === Game.time) return room._opTiles;
     if (room._opTiles && room._opTilesTick > Game.time) return room._opTiles;
+    if (shelterCpuTight()) return room._opTiles || [];
+    const tiles = buildShelterTiles(room);
+    if (!tiles) return room._opTiles || [];
+    room._opTiles = tiles;
+    room._opBuiltTick = Game.time;
+    room._opTilesTick = Game.time + SHELTER_TILE_TTL;
+    return tiles;
+}
+
+function buildShelterTiles(room) {
     const blocked = Object.create(null);
     const roads = Object.create(null);
     const walls = Object.create(null);
@@ -241,6 +265,7 @@ function shelterTiles(room) {
     const ramparts = room.ramparts || [];
     const tiles = [];
     for (let i = 0; i < ramparts.length; i++) {
+        if ((i & 15) === 0 && shelterCpuTight()) return null;
         const rampart = ramparts[i];
         if (!rampart || !rampart.pos || !(rampart.hits > 0)) continue;
         try {
@@ -275,8 +300,6 @@ function shelterTiles(room) {
             hubBlock: hubBlock,
         });
     }
-    room._opTiles = tiles;
-    room._opTilesTick = Game.time + SHELTER_TILE_TTL;
     return tiles;
 }
 
@@ -326,6 +349,19 @@ function shelterGoal(room, selfId) {
 }
 
 /**
+ * Remove tiles whose rampart is gone. Reuses the cached list, no new walk.
+ */
+function dropDeadShelterTiles(room) {
+    if (!room._opTiles) return;
+    const kept = [];
+    for (let i = 0; i < room._opTiles.length; i++) {
+        const tile = room._opTiles[i];
+        if (tile && Game.getObjectById(tile.id)) kept.push(tile);
+    }
+    room._opTiles = kept;
+}
+
+/**
  * Idle, threatened, and damaged operators stand on an owned rampart.
  * Interior tiles beat the wall line. Roads, the spawn apron, and the hub
  * lose when another rampart is free. Returns 'move', 'stay', or 'none'.
@@ -336,7 +372,7 @@ PowerCreep.prototype.parkOnOwnedRampart = function () {
         if (!room || !room.controller || !room.controller.my || !this.pos) return 'none';
         let goal = shelterGoal(room, this.id);
         if (goal && typeof Game.getObjectById === 'function' && !Game.getObjectById(goal.id)) {
-            room._opTilesTick = 0;
+            dropDeadShelterTiles(room);
             goal = shelterGoal(room, this.id);
         }
         if (!goal) return 'none';
