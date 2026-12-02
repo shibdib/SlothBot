@@ -801,6 +801,12 @@ Object.defineProperty(Creep.prototype, "idle", {
     }
 });
 
+function roomSourceKeepersLive(room) {
+    if (!room) return false;
+    const sks = typeof roomSourceKeepers === 'function' ? roomSourceKeepers(room) : null;
+    return !!(sks && sks.length);
+}
+
 function readIdle(creep, heap) {
         if (heap.idle === undefined) return 0;
         // A squad body must reach its role. Idle used to move it back to the
@@ -813,9 +819,16 @@ function readIdle(creep, heap) {
 
         const now = Game.time;
         const hostiles = creep.room.hostileCreeps;
+        // Damage since the idle began wakes the role this tick. Start hits are
+        // kept in the heap (no Memory schema). A missing record never wakes.
+        const hitsDropped = heap.idleHits !== undefined && creep.hits < heap.idleHits;
+        // A live source keeper can be absent from hostileCreeps. Reuse the
+        // per-tick keeper list the SK code already builds for this room.
+        const keeperLive = creep.room.name !== undefined && !!roomSourceKeepersLive(creep.room);
         if (heap.idle <= now ||
             (creep.ticksToLive >= 1485 || creep.hasActiveBodyparts(CLAIM)) ||
             (hostiles && hostiles.length) ||
+            hitsDropped || keeperLive ||
             (INTEL[creep.room.name] && INTEL[creep.room.name].threatLevel)) {
             // A timer that simply ran out can be refreshed by the role this
             // tick. Hostiles, a fresh spawn, or a claim part drop the listing.
@@ -988,6 +1001,8 @@ Creep.prototype.idleFor = function (ticks = 0) {
     if (this.hits < this.hitsMax && this.hasActiveBodyparts(HEAL)) return this.heal(this);
     if (ticks > 0) {
         idleOffExitFirst(this);
+        const startHeap = creepIdleState(this);
+        if (startHeap.idle === undefined) startHeap.idleHits = this.hits;
         this.idle = Game.time + ticks;
         clearShibMove(this);
         const heap = creepIdleState(this);
