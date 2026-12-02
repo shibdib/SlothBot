@@ -295,6 +295,27 @@ assert(noSticky.rooms.indexOf('W9N9') === -1,
     ];
     const later = mining.canIngestRemoteSource(room, {room: NEAR_B, source: 'b2', score: 30});
     assert(later === true, '(f) the cap lifts once the colony has its own storage');
+
+    // (a)/(b) keep-up: one reserver body unless it cannot hold the reservation.
+    const KEEP = 'E8S8';
+    const T = global.Game.time;
+    const wantedBodies = (over, claim) => {
+        global.INTEL[KEEP] = Object.assign({name: KEEP, sources: 1, reserverCap: 2}, over || {});
+        return mining.reserverBodiesWanted(KEEP, claim || 2);
+    };
+    assert(wantedBodies({reservation: 'Sloth', reservationExpires: T + 500}) === 1,
+        '(a) a 2-CLAIM body with positive net does not add a second reserver under 1000 ticks');
+    assert(wantedBodies({}) === 1, '(a) an unreserved remote with one 2-CLAIM body is one reserver');
+    assert(wantedBodies({reservation: 'Sloth', reservationExpires: T + 900}) === 1,
+        '(a) a 900-tick reservation with positive net is one reserver');
+    assert(wantedBodies({reservation: 'Sloth', reservationExpires: T + 100, attackReservationParts: 2}) === 2,
+        '(b) enemy attack drain past one body queues a second reserver');
+    assert(wantedBodies({attackReservationParts: 2, reserverCap: 1}) === 1,
+        '(b) one stand tile never gets a second reserver');
+    assert(wantedBodies({reserveDrainPerTick: 0.5}, 2) === 2,
+        '(b) drain that cannot reach the hold floor within one CLAIM life needs a second body');
+    assert(wantedBodies({reserveDrainPerTick: 0.2}, 3) === 1,
+        '(b) a 3-CLAIM body that still reaches the hold floor in one life is one reserver');
 })();
 
 // (g) dead keeper window and long-blocked keeper are floor-parked (sk autoprune).
@@ -367,6 +388,24 @@ assert(stats.estEpc >= FLOOR, '(h) the compact epc matches the estimate');
     assert(est.EST_TTL >= 100 && est.EST_TTL <= 500, '(i) EST_TTL is in the 100-500 tick band');
     if (prevGame === undefined) delete global.Game; else global.Game = prevGame;
     if (prevIntel === undefined) delete global.INTEL; else global.INTEL = prevIntel;
+})();
+
+// (e) a remote that needs two concurrent reservers carries twice the CLAIM spawn cost; one body does not.
+(function reserverBodies() {
+    const base = {
+        sources: 1, keeper: false, reserved: true, hops: 1, walk: 50,
+        roads: true, level: 7, energy: 5600, threat: 0,
+    };
+    const one = est.estimate(Object.assign({}, base));
+    const oneExplicit = est.estimate(Object.assign({reserverBodies: 1}, base));
+    const two = est.estimate(Object.assign({reserverBodies: 2}, base));
+    assert(one.reserverBodies === 1 && oneExplicit.reserverBodies === 1, '(e) one reserver body by default');
+    assert(Math.abs(one.spawn - oneExplicit.spawn) < 1e-9, '(e) an explicit single body costs the same as the default');
+    assert(two.reserverBodies === 2, '(e) a two-body remote is marked as two reservers');
+    // RCL7 CLAIM is 3 parts: (3 * 650) / 600 = 3.25 spawn energy per tick per body.
+    assert(Math.abs((two.spawn - one.spawn) - 3.25) < 1e-9,
+        '(e) the second reserver adds one more CLAIM body of spawn cost, got ' + (two.spawn - one.spawn));
+    assert(two.cpu > 0 && one.cpu > 0, '(e) staffing CPU is charged for both cases');
 })();
 
 if (failed) {
