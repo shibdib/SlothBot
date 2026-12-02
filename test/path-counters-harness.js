@@ -357,6 +357,54 @@ function pathedCreep(name, tile) {
     check(bad.length === 0, 'no merge conflict markers in default/ or test/: ' + bad.join(', '));
 }
 
+// Military creeps get the same one-move-per-tick guard: the first call moves,
+// the second same-tick call returns early without a second move().
+{
+    resetPathTicks(1000);
+    const c = stubCreep('ml1', 10, 10, 'W1N1');
+    c.memory.military = true;
+    c._shib = {path: String(RIGHT_CONST), target: {x: 12, y: 10, roomName: 'W1N1'}, targetRoom: 'W1N1',
+        pathPos: undefined, pathPosTime: 0, pathOptions: {range: 1}};
+    const target = new PosStub(12, 10, 'W1N1');
+    const first = move.shibMove(c, target, {range: 1});
+    check(first === true && c.moves.length === 1,
+        'a military creep moves once on its first shibMove of the tick, got ' + c.moves.length);
+    const second = move.shibMove(c, target, {range: 1});
+    check(second === true && c.moves.length === 1,
+        'a military creep does not issue a second move() in the same tick, moves=' + c.moves.length);
+}
+
+// Adjacent same-room target (shibPath early branch): the move stamps the tick,
+// and a second same-tick shibMove returns early without another move().
+{
+    resetPathTicks(1100);
+    const c = stubCreep('adj1', 10, 10, 'W1N1');
+    const target = new PosStub(11, 10, 'W1N1');
+    const first = move.shibMove(c, target, {range: 0});
+    check(c.moves.length === 1 && c.moves[0] === RIGHT_CONST,
+        'an adjacent target moves one step toward it, moves=' + JSON.stringify(c.moves));
+    check(c._shibMovedTick === 1100, 'the adjacent move stamps _shibMovedTick, got ' + c._shibMovedTick);
+    const second = move.shibMove(c, target, {range: 0});
+    check(second === true && c.moves.length === 1,
+        'a second same-tick adjacent shibMove issues no extra move(), moves=' + c.moves.length);
+}
+
+// Same-tick double call on a stored path tile: pathPosTime bumps at most once.
+{
+    resetPathTicks(1200);
+    const c = stubCreep('pp2', 10, 10, 'W1N1');
+    c._shib = {path: '3333', target: {x: 40, y: 40, roomName: 'W1N1'}, targetRoom: 'W1N1',
+        pathPos: '10.10.W1N1', pathPosTime: 0, pathOptions: {range: 1}};
+    const far = new PosStub(40, 40, 'W1N1');
+    move.shibMove(c, far, {range: 1});
+    const afterFirst = c._shib ? c._shib.pathPosTime : undefined;
+    check(afterFirst === 1, 'first same-tile shibMove bumps pathPosTime to 1, got ' + afterFirst);
+    move.shibMove(c, far, {range: 1});
+    check(c._shib ? c._shib.pathPosTime === afterFirst : false,
+        'a second same-tick shibMove does not bump pathPosTime again, got ' + (c._shib && c._shib.pathPosTime));
+    check(c.moves.length === 1, 'a second same-tick shibMove does not move again, moves=' + c.moves.length);
+}
+
 // Silence the unused-constant lint for the top-direction constant kept for readability.
 void TOP_CONST;
 
