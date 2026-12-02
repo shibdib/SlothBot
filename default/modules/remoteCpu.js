@@ -853,7 +853,7 @@ function applyDrop(roomName, floor) {
     const owner = ownerOf(roomName);
     if (owner) {
         try {
-            require('remoteMining').dropRemoteFromColony(owner, roomName);
+            require('remoteMining').dropRemoteFromColony(owner, roomName, 'cpuFloor');
         } catch (e) { /* spawn module still booting */
         }
     }

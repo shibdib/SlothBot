@@ -141,9 +141,18 @@ function testShouldDeliver() {
     const b = src.indexOf('function nearAssignment(creep)');
     assert(a >= 0 && b > a, 'shouldDeliver and remoteParkedByBudget are in role.remoteHauler.js');
     let waiting = true;
-    const fn = new Function('require', 'RESOURCE_ENERGY', 'CARRY_CAPACITY', 'nearAssignment', 'ttlTooLowToWait', 'energyWaitingAtAssignment',
-        src.slice(a, b) + '\nreturn shouldDeliver;')(
-        require, 'energy', 50, () => true, () => false, () => waiting);
+    const fn = new Function(
+        'require', 'RESOURCE_ENERGY', 'CARRY_CAPACITY',
+        'nearAssignment', 'ttlTooLowToWait', 'energyWaitingAtAssignment',
+        'pooledKeeperHauler', 'energyWaitingInPool', 'retargetPoolPickup',
+        'bestPoolEnergy', 'notePoolFill', 'POOL_LEAVE_FILL', 'POOL_CROSS_RANGE',
+        src.slice(a, b) + '\nreturn shouldDeliver;'
+    )(
+        require, 'energy', 50,
+        () => true, () => false, () => waiting,
+        () => false, () => waiting, () => {},
+        () => null, () => {}, 0.7, 15
+    );
     function hauler(used, roomName) {
         return {
             store: {getUsedCapacity: () => used, getCapacity: () => 1200, energy: used},

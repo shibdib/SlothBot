@@ -28,7 +28,8 @@ let keeperRemote = false;
 let poolNeed = 0;
 let noteFills = [];
 let haulersBySource = {};
-const coveringHarvester = {
+let trimAt = 0;
+let coveringHarvester = {
     spawning: false,
     room: {name: SK_REMOTE},
     memory: {destination: SK_REMOTE, recycling: false, other: {source: 'skA', remoteRoom: SK_REMOTE}},
@@ -81,6 +82,8 @@ const stubs = {
         notePoolLap() {},
         bestEnergyPile() { return null; },
         peekPooledCarryNeed() { return poolNeed; },
+        poolTrimReady() { return !(trimAt > 0 && Game.time - trimAt < 300); },
+        notePoolTrim() { trimAt = Game.time; },
         sourceHaulUrgent() { return false; },
         harvesterCoversSource(h) { return !!(h && h.room && h.room.name === SK_REMOTE); },
     },
@@ -473,11 +476,12 @@ function carryBody(n) {
     return body;
 }
 
-function poolHaulerCreep(id, name, source, parts) {
+function poolHaulerCreep(id, name, source, parts, ttl) {
     return {
         id: id,
         name: name,
         spawning: false,
+        ticksToLive: ttl || 1400,
         body: carryBody(parts),
         store: {getUsedCapacity() { return 0; }},
         memory: {colony: COLONY, other: {source: source, remoteRoom: SK_REMOTE}},
@@ -494,6 +498,8 @@ function recycleOf(list) {
 }
 
 keeperRemote = true;
+trimAt = 0;
+Game.time = 2000;
 poolNeed = 5500;
 const under = [
     poolHaulerCreep('u1', 'a', 'skA', 24),
@@ -505,21 +511,83 @@ haulersBySource = {skA: [under[0], under[3]], skB: [under[1]], skC: [under[2]]};
 assert(recycleOf(under).length === 0,
     'a keeper pool at 4800 carry against measured 5500 does not recycle a fresh empty hauler');
 
+poolNeed = 4800;
+const halfOver = [
+    poolHaulerCreep('h1', 'a', 'skA', 24),
+    poolHaulerCreep('h2', 'b', 'skB', 24),
+    poolHaulerCreep('h3', 'c', 'skC', 24),
+    poolHaulerCreep('h4', 'd', 'skA', 24),
+    poolHaulerCreep('h5', 'e', 'skB', 24),
+];
+haulersBySource = {skA: [halfOver[0], halfOver[3]], skB: [halfOver[1], halfOver[4]], skC: [halfOver[2]]};
+assert(recycleOf(halfOver).length === 0,
+    'a keeper pool at need + 1 body does not recycle (hysteresis)');
+
 const over = [
-    poolHaulerCreep('o1', 'a', 'skA', 24),
-    poolHaulerCreep('o2', 'b', 'skB', 24),
-    poolHaulerCreep('o3', 'c', 'skC', 24),
-    poolHaulerCreep('o4', 'd', 'skA', 24),
-    poolHaulerCreep('o5', 'e', 'skB', 24),
-    poolHaulerCreep('o6', 'f', 'skC', 24),
+    poolHaulerCreep('o1', 'a', 'skA', 24, 1400),
+    poolHaulerCreep('o2', 'b', 'skB', 24, 1400),
+    poolHaulerCreep('o3', 'c', 'skC', 24, 1400),
+    poolHaulerCreep('o4', 'd', 'skA', 24, 1400),
+    poolHaulerCreep('o5', 'e', 'skB', 24, 1400),
+    poolHaulerCreep('o6', 'f', 'skC', 24, 200),
 ];
 haulersBySource = {skA: [over[0], over[3]], skB: [over[1], over[4]], skC: [over[2], over[5]]};
 const overHits = recycleOf(over);
 assert(overHits.length === 1 && overHits[0] === 'o6',
-    'once the pool is above target by more than one body, exactly the lowest-ranked extra recycles, got ' + overHits.join(','));
+    'need + 2 bodies recycles exactly the oldest extra, got ' + overHits.join(','));
+const overHitsAgain = recycleOf(over);
+assert(overHitsAgain.length === 0,
+    'a second recycle in the same 300-tick window is blocked, got ' + overHitsAgain.join(','));
+Game.time += 300;
+const overHitsNext = recycleOf(over);
+assert(overHitsNext.length === 1 && overHitsNext[0] === 'o6',
+    'the next window recycles one again, got ' + overHitsNext.join(','));
 
+trimAt = 0;
+poolNeed = 3840;
+const stepHits = recycleOf(over);
+assert(stepHits.length === 1,
+    'applied stepping down 20% recycles at most one body in a window, got ' + stepHits.join(','));
+assert(recycleOf(over).length === 0,
+    'a second body does not recycle in the same window after applied drops');
+
+trimAt = 0;
+poolNeed = 4800;
+coveringHarvester = {
+    spawning: true,
+    room: {name: COLONY},
+    memory: {destination: SK_REMOTE, recycling: false, other: {source: 'skA', remoteRoom: SK_REMOTE}},
+};
+haulersBySource = {skA: [halfOver[0], halfOver[3]], skB: [halfOver[1], halfOver[4]], skC: [halfOver[2]]};
+assert(recycleOf(halfOver).length === 0,
+    'a replacement harvester spawning at the colony does not recycle a hauler');
+
+coveringHarvester = null;
+haulersBySource = {skA: [over[0], over[3]], skB: [over[1], over[4]], skC: [over[2], over[5]]};
+const noCoverHits = recycleOf(over);
+assert(noCoverHits.length === 1,
+    'no on-site harvester still trims one per window, not the whole pool, got ' + noCoverHits.join(','));
+
+trimAt = 0;
+const skinny = [
+    poolHaulerCreep('m1', 'a', 'skA', 24, 1400),
+    poolHaulerCreep('m2', 'b', 'skB', 24, 1400),
+    poolHaulerCreep('m3', 'c', 'skC', 24, 1400),
+    poolHaulerCreep('m4', 'd', 'skA', 24, 1400),
+    poolHaulerCreep('m5', 'e', 'skB', 24, 1400),
+    poolHaulerCreep('m6', 'f', 'skC', 8, 1400),
+];
+haulersBySource = {skA: [skinny[0], skinny[3]], skB: [skinny[1], skinny[4]], skC: [skinny[2], skinny[5]]};
+const skinnyHits = recycleOf(skinny);
+assert(skinnyHits.length === 1 && skinnyHits[0] === 'm6',
+    'undersized ranks ahead of fat extras, got ' + skinnyHits.join(','));
+
+coveringHarvester = {
+    spawning: false,
+    room: {name: SK_REMOTE},
+    memory: {destination: SK_REMOTE, recycling: false, other: {source: 'skA', remoteRoom: SK_REMOTE, haulingRequired: 1500}},
+};
 keeperRemote = false;
-coveringHarvester.memory.other.haulingRequired = 1500;
 const normalPeers = [
     poolHaulerCreep('n1', 'a', 'src1', 16),
     poolHaulerCreep('n2', 'b', 'src1', 16),

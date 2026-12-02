@@ -425,7 +425,7 @@ function ingestAdjacentSkRooms(room) {
         if (!remoteMining.isAllowedSkRoom(room.name, neighbor)
             || remoteMining.allyHoldsRemote(neighbor)
             || remoteMining.isRemoteClaimedByOther(room.name, neighbor)) {
-            remoteMining.dropRemoteFromColony(room.name, neighbor);
+            remoteMining.dropRemoteFromColony(room.name, neighbor, 'skIngest');
             continue;
         }
         if (skTowersOrCombatBlock(neighbor)) continue;
@@ -663,26 +663,26 @@ function assignNeighborRemotes(room) {
         if (isSkRoom(rName) && !remoteMining.isAllowedSkRoom(room.name, rName)) continue;
 
         if (remoteMining.allyHoldsRemote(rName)) {
-            remoteMining.dropRemoteFromColony(room.name, rName);
+            remoteMining.dropRemoteFromColony(room.name, rName, 'ally');
             continue;
         }
 
         const intel = INTEL[rName];
         if (intel && intel.owner && intel.owner !== MY_USERNAME) {
-            remoteMining.dropRemoteFromColony(room.name, rName);
+            remoteMining.dropRemoteFromColony(room.name, rName, 'owner');
             continue;
         }
 
         const owner = remoteMining.pickColonyForAdjacentRemote(rName);
         if (owner && owner !== room.name) {
-            remoteMining.dropRemoteFromColony(room.name, rName);
+            remoteMining.dropRemoteFromColony(room.name, rName, 'otherColony');
             continue;
         }
         if (!owner) continue;
 
         const foreignTicks = remoteMining.foreignReservationTicks(rName);
         if (foreignTicks >= 400) {
-            remoteMining.dropRemoteFromColony(room.name, rName);
+            remoteMining.dropRemoteFromColony(room.name, rName, 'foreignRes');
             continue;
         }
 
@@ -695,7 +695,7 @@ function assignNeighborRemotes(room) {
         }
         if (shouldSkipRemote(room, rName)) {
             if (assigned && remoteMining.adjacentPaperShouldDrop(room.name, rName)) {
-                remoteMining.dropRemoteFromColony(room.name, rName);
+                remoteMining.dropRemoteFromColony(room.name, rName, 'adjacentPaper');
             }
             continue;
         }
@@ -1919,7 +1919,7 @@ function remoteCreepQueue(room) {
             const r = held[i] && held[i].room;
             if (r && names.indexOf(r) === -1 && !remoteMining.hasLiveRemoteStaff(room.name, r)) names.push(r);
         }
-        for (let i = 0; i < names.length; i++) remoteMining.dropRemoteFromColony(room.name, names[i]);
+        for (let i = 0; i < names.length; i++) remoteMining.dropRemoteFromColony(room.name, names[i], 'bootstrap');
         if (!(ROOM_REMOTE_TARGETS[room.name] || []).length) {
             forgetBorderPatrol(room, room.memory.borderPatrol);
             return;
