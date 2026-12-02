@@ -3514,8 +3514,10 @@ function testFormOriginFollowsJoiner() {
 
 // CPU work units: a 2x2 held for 30 ticks with no sidestep available. Every
 // formedDirOk on this grid costs exactly one room.find, so the find count is the
-// number of direction evaluations. Uncached this is about 394; the cached miss
-// retries every 3 ticks and lands near 156.
+// number of direction evaluations. Before the shared per-call memo this was 394 (the
+// stall breaker re-ran every direction once the hold passed 8 ticks); with it each
+// direction is evaluated once per tick, 240 for 30 ticks. The search still runs every
+// tick, so a sidestep that opens is taken on the same tick as before.
 function testLockFormedSquareCpu() {
     const prevGame = global.Game;
     const prevFind = global.FIND_CREEPS;
@@ -3549,8 +3551,8 @@ function testLockFormedSquareCpu() {
     global.FIND_CREEPS = prevFind;
     assert(last && bodies.every(function (b) { return last[b.name].dir === 0; }),
         'a fully walled held square still holds, got ' + JSON.stringify(last));
-    assert(finds > 0 && finds < 200,
-        'a held square with no sidestep re-searches only every few ticks, find calls ' + finds);
+    assert(finds > 0 && finds <= 8 * 30,
+        'a held square evaluates each direction once per tick, find calls ' + finds);
     const text = require('fs').readFileSync(path.join(__dirname, '../default/modules/squadEngine.js'), 'utf8');
     const body = /function lockFormedSquare[\s\S]*?\n\}\n/.exec(text);
     assert(body && body[0].indexOf('.sort(') < 0, 'lockFormedSquare builds no sorted key per call');

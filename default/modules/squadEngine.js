@@ -3363,12 +3363,21 @@ function yieldableOn(room, x, y, members) {
     return false;
 }
 
-function otherClearDir(members, shared, costAt, stayInRoom, goal, relaxed) {
+// memo: optional dir -> formedDirOk result shared by the strict and relaxed passes of one
+// lockFormedSquare call. Same members, same tick, so the answer cannot differ.
+function otherClearDir(members, shared, costAt, stayInRoom, goal, relaxed, memo) {
     let best = 0;
     let bestScore = -1e9;
     for (let dir = 1; dir <= 8; dir++) {
         if (dir === shared) continue;
-        if (!formedDirOk(members, dir, costAt, stayInRoom)) continue;
+        let clear;
+        if (memo) {
+            clear = memo[dir];
+            if (clear === undefined) clear = memo[dir] = formedDirOk(members, dir, costAt, stayInRoom);
+        } else {
+            clear = formedDirOk(members, dir, costAt, stayInRoom);
+        }
+        if (!clear) continue;
         let score = 0;
         if (goal && goal.x != null) {
             const min = squareMin(members);
@@ -3405,29 +3414,12 @@ function squadKey(list) {
     return key;
 }
 
-// What a held square's sidestep search depends on: where the bodies stand,
-// whether any is tired or already moved this tick. Same signature, same answer.
-function squareSig(list, now) {
-    let sig = '';
-    for (let i = 0; i < list.length; i++) {
-        const m = list[i];
-        const creep = m && m.creep;
-        sig += (m ? m.x + ',' + m.y : '?')
-            + (((m && (m.fatigue || 0) !== 0) || (creep && (creep.fatigue || 0) !== 0)) ? 't' : '')
-            + (creep && creep._movedThisTick === now ? 'm' : '') + ';';
-    }
-    return sig;
-}
-
 // Open-ground 2×2. Edge squares belong to the exit cross. A rotate/slip
 // uses a different dir per body on purpose. Any other mix, or a shared
 // step one body cannot take, becomes a hold for all four.
 function lockFormedSquare(intents, members, costAt, stayInRoom, goal) {
     const HOLD_BREAK_TICKS = 8;
     const HOLD_BREAK_STEPS = 6;
-    // A sidestep search that found nothing is not repeated for an unchanged square
-    // until this many ticks have passed.
-    const MISS_RETRY_TICKS = 3;
     const list = members || [];
     if (list.length !== 4 || !isSquare(list)) return;
     let shared = null;
@@ -3457,20 +3449,10 @@ function lockFormedSquare(intents, members, costAt, stayInRoom, goal) {
         return;
     }
     let alt = 0;
-    let sig = '';
-    let strictEvaluated = false;
-    const cached = heap.holdRun[key];
+    // One formedDirOk per direction for the strict and the stall-breaker pass.
+    const dirMemo = Object.create(null);
     if (!mixed && shared) {
-        if (now !== null) {
-            sig = squareSig(list, now) + shared + '@' + (goal && goal.x != null ? goal.x + ',' + goal.y : '');
-        }
-        const fresh = !!(cached && (cached.last === now - 1 || cached.last === now));
-        if (sig && fresh && cached.strictSig === sig && now - cached.strictAt < MISS_RETRY_TICKS) {
-            alt = 0;
-        } else {
-            alt = otherClearDir(list, shared, costAt, stayInRoom, goal);
-            strictEvaluated = !!sig;
-        }
+        alt = otherClearDir(list, shared, costAt, stayInRoom, goal, 0, dirMemo);
         if (alt) {
             delete heap.holdRun[key];
             for (let i = 0; i < list.length; i++) {
@@ -3489,23 +3471,9 @@ function lockFormedSquare(intents, members, costAt, stayInRoom, goal) {
         else if (!(run && run.last === now)) run = {n: 1};
         run.last = now;
         heap.holdRun[key] = run;
-        if (strictEvaluated) {
-            run.strictSig = sig;
-            run.strictAt = now;
-        }
         if (run.n > HOLD_BREAK_TICKS && !mixed && shared && (run.steps || 0) < HOLD_BREAK_STEPS) {
             const level = run.n > 2 * HOLD_BREAK_TICKS ? 2 : 1;
-            const relaxedSig = sig + 'L' + level;
-            let relaxedAlt = 0;
-            if (run.relaxedSig === relaxedSig && now - run.relaxedAt < MISS_RETRY_TICKS) {
-                relaxedAlt = 0;
-            } else {
-                relaxedAlt = otherClearDir(list, shared, costAt, stayInRoom, goal, level);
-                if (!relaxedAlt) {
-                    run.relaxedSig = relaxedSig;
-                    run.relaxedAt = now;
-                }
-            }
+            const relaxedAlt = otherClearDir(list, shared, costAt, stayInRoom, goal, level, dirMemo);
             if (relaxedAlt) {
                 for (let i = 0; i < list.length; i++) {
                     if (!list[i]) continue;
