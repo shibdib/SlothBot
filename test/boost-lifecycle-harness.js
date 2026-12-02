@@ -75,6 +75,25 @@ const HARNESS_CONSTS = {
 for (const key in HARNESS_CONSTS) {
     if (global[key] == null) global[key] = HARNESS_CONSTS[key];
 }
+// bodyHelpers.js and other bot modules read structure, look, and find constants
+// at load time. Define the ones not set above before requiring role.labTech.js.
+const HARNESS_STRUCTURES = {
+    STRUCTURE_SPAWN: 'spawn', STRUCTURE_EXTENSION: 'extension', STRUCTURE_STORAGE: 'storage',
+    STRUCTURE_LINK: 'link', STRUCTURE_TERMINAL: 'terminal', STRUCTURE_TOWER: 'tower',
+    STRUCTURE_LAB: 'lab', STRUCTURE_FACTORY: 'factory', STRUCTURE_POWER_SPAWN: 'powerSpawn',
+    STRUCTURE_CONTAINER: 'container', STRUCTURE_ROAD: 'road', STRUCTURE_RAMPART: 'rampart',
+    STRUCTURE_WALL: 'constructedWall', STRUCTURE_NUKER: 'nuker', STRUCTURE_OBSERVER: 'observer',
+    STRUCTURE_EXTRACTOR: 'extractor', STRUCTURE_PORTAL: 'portal', STRUCTURE_KEEPER_LAIR: 'keeperLair',
+    STRUCTURE_CONTROLLER: 'controller', STRUCTURE_INVADER_CORE: 'invaderCore',
+    FIND_STRUCTURES: 1, FIND_CREEPS: 2, FIND_DROPPED_RESOURCES: 3, FIND_TOMBSTONES: 4,
+    LOOK_CREEPS: 'creep', LOOK_STRUCTURES: 'structure', LOOK_CONSTRUCTION_SITES: 'constructionSite',
+    RESOURCE_ENERGY: 'energy',
+    OBSTACLE_OBJECT_TYPES: ['spawn', 'extension', 'link', 'constructedWall', 'storage', 'tower',
+        'observer', 'powerSpawn', 'powerBank', 'lab', 'terminal', 'nuker', 'factory', 'invaderCore'],
+};
+for (const key in HARNESS_STRUCTURES) {
+    if (global[key] == null) global[key] = HARNESS_STRUCTURES[key];
+}
 // tools.profiler reads Screeps globals at load time. Stub the ones not defined here.
 const SCREEPS_STUBS = [
     'RawMemory', 'InterShardMemory', 'ConstructionSite', 'Creep', 'Deposit', 'Flag', 'Mineral', 'Nuke',
