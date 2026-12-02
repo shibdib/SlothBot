@@ -422,7 +422,38 @@ function testHoldBreakerSidestep() {
     delete global.Game;
 }
 
+function testTiredCreepBesideLanding() {
+    // SB-63 qbf s3: a tired own drone (fatigue > 0, cannot step this tick) beside the lane is no threat.
+    // Only one standing ON a landing tile blocks the step. Open ground, goal north.
+    const cost = (x, y) => (y < 4 ? 255 : 1);
+    const base = [[10, 10], [11, 10], [10, 11], [11, 11]];
+    const goal = {x: 10, y: 0, range: 0};
+    const mk = (id, x, y, fat) => ({id: id, name: id, my: true, spawning: false, pos: {x: x, y: y, roomName: 'W0N1'}, fatigue: fat, memory: {role: 'drone'},
+        hasActiveBodyparts: () => true, move: () => 0});
+    const run = (creeps, t) => {
+        global.FIND_CREEPS = global.FIND_CREEPS || 101;
+        global.FIND_CONSTRUCTION_SITES = global.FIND_CONSTRUCTION_SITES || 111;
+        global.Game = {time: t, rooms: {W0N1: {find: (k) => (k === global.FIND_CREEPS ? creeps : [])}}};
+        const quad = base.map((o, i) => ({name: 'm' + i, x: o[0], y: o[1], room: 'W0N1', fatigue: 0}));
+        const intents = {};
+        quad.forEach((m) => { intents[m.name] = {dir: 1, source: 'pack', action: 'square'}; });
+        engine.lockFormedSquare(intents, quad, cost, false, goal);
+        return intents;
+    };
+    engine.resetHeap();
+    // landing north is (10,9),(11,9). Tired drone at (12,9) is beside it, not on it: the step goes.
+    let got = run([mk('droPre', 12, 9, 20)], 300);
+    ['m0', 'm1', 'm2', 'm3'].forEach((k) => assert(got[k].dir === 1, 'tired creep beside the landing does not hold the square, ' + k + ' got ' + got[k].dir));
+    // A tired drone ON the landing still blocks (it cannot be shoved).
+    engine.resetHeap();
+    got = run([mk('droPre', 11, 9, 20)], 310);
+    ['m0', 'm1', 'm2', 'm3'].forEach((k) => assert(got[k].dir !== 1, 'tired creep on the landing still blocks the step, ' + k + ' got ' + got[k].dir));
+    engine.resetHeap();
+    delete global.Game;
+}
+
 testNoSidestepWobble();
+testTiredCreepBesideLanding();
 testHoldBreakerSidestep();
 testHoldBreakerBackStep();
 testAlignIgnoresShoveableScouts();

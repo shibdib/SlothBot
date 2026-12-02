@@ -3162,6 +3162,15 @@ function threatsOn(members, tiles) {
             if ((dx > dy ? dx : dy) <= 1) close = true;
         }
         if (!close || seen[c.id || c.name]) continue;
+        // SB-63 qbf s3: a tired creep cannot step this tick, so beside a landing it is no threat;
+        // only one standing ON a landing blocks it. (A tired drone parked next to the lane held the 2x2 for 25+ ticks.)
+        if ((c.fatigue || 0) > 0) {
+            let onLanding = false;
+            for (let t = 0; t < tiles.length; t++) {
+                if (c.pos.x === tiles[t].x && c.pos.y === tiles[t].y) onLanding = true;
+            }
+            if (!onLanding) continue;
+        }
         seen[c.id || c.name] = 1;
         out.push(c);
     }
