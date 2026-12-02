@@ -78,6 +78,11 @@ function adjOpen(t, x, y) {
 }
 
 function pack(id, kind, room, t, controller, sources, mineral, features, note) {
+    const src = sources || [];
+    for (let i = 0; i < src.length; i++) {
+        if (src[i] && src[i].x != null) ensureHarvestOpen(t, src[i].x, src[i].y);
+    }
+    if (mineral && mineral.x != null) ensureHarvestOpen(t, mineral.x, mineral.y);
     return {
         id,
         kind,
@@ -90,6 +95,27 @@ function pack(id, kind, room, t, controller, sources, mineral, features, note) {
         features: features || [],
         note: note || '',
     };
+}
+
+/** Generated harvestables must have a walkable adj tile (not a wall tomb). */
+function ensureHarvestOpen(t, x, y) {
+    if (adjOpen(t, x, y) > 0) return;
+    const toward = (ax, ay) => {
+        const dx = ax === 25 ? 0 : (25 > ax ? 1 : -1);
+        const dy = ay === 25 ? 0 : (25 > ay ? 1 : -1);
+        if (Math.abs(25 - ax) >= Math.abs(25 - ay)) return {x: ax + dx, y: ay};
+        return {x: ax, y: ay + dy};
+    };
+    let cx = x;
+    let cy = y;
+    for (let step = 0; step < 8 && adjOpen(t, x, y) === 0; step++) {
+        const n = toward(cx, cy);
+        if (n.x === cx && n.y === cy) break;
+        cx = n.x;
+        cy = n.y;
+        if (cx < 2 || cx > 47 || cy < 2 || cy > 47) break;
+        if (get(t, cx, cy) === 1) set(t, cx, cy, 0);
+    }
 }
 
 function genNarrowValley() {
@@ -116,8 +142,8 @@ function genManyExits() {
     const n = [], s = [], w = [], e = [];
     for (let i = 5; i <= 44; i++) { n.push(i); s.push(i); w.push(i); e.push(i); }
     wallUnusedExits(t, {N: n, S: s, W: w, E: e});
-    // A small wall cluster for a mineral.
-    fillRect(t, 10, 10, 12, 12, 1);
+    // A small wall cluster for a mineral (leave a south harvest tile).
+    fillRect(t, 10, 10, 12, 11, 1);
     return pack('gen-many-exits', 'generated', 'W0N1', t,
         {x: 25, y: 25}, [{x: 8, y: 20}, {x: 40, y: 30}], {x: 11, y: 11, mineralType: 'O'},
         ['many-exits'], 'Four wide exits, mostly plains');
@@ -162,10 +188,10 @@ function genControllerAgainstWall() {
 function genSourcesInCorners() {
     const t = emptyGrid(0);
     wallUnusedExits(t, {N: [10, 11, 12], S: [37, 38, 39], W: [10, 11], E: [38, 39]});
-    // Corner wall pockets so sources sit against walls
+    // Corner wall pockets so sources sit against walls (L-shapes, not tombs)
     fillRect(t, 1, 1, 6, 2, 1);
     fillRect(t, 1, 1, 2, 6, 1);
-    fillRect(t, 43, 43, 48, 48, 1);
+    fillRect(t, 43, 47, 48, 48, 1);
     fillRect(t, 47, 43, 48, 48, 1);
     return pack('gen-sources-in-corners', 'generated', 'W0N1', t,
         {x: 25, y: 25}, [{x: 4, y: 4}, {x: 45, y: 45}], {x: 25, y: 10, mineralType: 'L'},

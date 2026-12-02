@@ -621,7 +621,7 @@ class FactoryControl {
         }
 
         // Under attack: stop consuming inputs; do not start new production
-        if (room.memory.dangerousAttack) {
+        if (room.memory.dangerousAttack || room.memory.evacuate) {
             if (factory.memory.producing) this.clearProduction(factory);
             return;
         }
@@ -739,7 +739,7 @@ class FactoryControl {
     }
 
     shouldStopProduction(room, factory) {
-        if (room.memory.dangerousAttack) return true;
+        if (room.memory.dangerousAttack || room.memory.evacuate) return true;
 
         const producing = factory.memory.producing;
         if (empireOpsPaused() && producing && !this.isEmergencyProduction(producing)) {

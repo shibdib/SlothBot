@@ -1,0 +1,65 @@
+gen-sources-in-corners hub=22,22 mode=fastfill scale=16px
+legend:
+L link
+C container
+s filler seat
+e extension
+P spawn
+T tower
+S storage
+M terminal
+B lab
+# rampart
+x wall
+. road
+
+                                                  
+             .                                    
+            .                                     
+     .     .                                      
+    L .   .                                       
+       ...                                        
+      ..x     x x x                               
+     .  ..#########x x x                          
+    .   #.........##################              
+   .   x#. .     .......C..........#              
+  .     #.  .            e        .#              
+ .     x#.   .          .         .#              
+ .      #.   e.         .         .#              
+       x#.   e.......eee.......   .#              
+        #.   e.PeCeT.....PeCeT.   .#              
+        #.   e.esese..  .esese.   .#              
+        #.   e.eeLee.   .eeLee.   .#              
+       x#.   e.esese.   .esese.   .#              
+        #.   e.TeCee.  ..TeCee.   .#              
+       x#.   e.......eee.......   .#              
+        #.   eeeeeeTs.sTeeeeee    .#              
+       x#.         eeSee          .#              
+        #.       BB .L@F          .#              
+       x#.       BBB.M.PN        ..#              
+        #.....   BBB..WLO   ......##              
+       x#####.    BB  .  c  .######               
+        x x #.         ..   .#                    
+           x#.           .  .#                    
+            #..        ......#                    
+           x##..........###.##                    
+            x############   .                     
+               x x   x x     .                    
+                              .                   
+                               .                  
+                                .                 
+                                 .                
+                                  .               
+                                   .           .. 
+                                    .         .   
+                                     .       .    
+                                      .     .     
+                                       .   .      
+                                        . .       
+                                         . L      
+                                        . .       
+                                       .   ..s    
+                                      .           
+                                     .            
+                                    .             
+                                                  
