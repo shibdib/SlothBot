@@ -98,14 +98,163 @@ function seatCoversStructure(structure, seats) {
     return false;
 }
 
-function fastfillSeatsForHaul(room) {
-    if (!room || !room.memory || !room.memory.plan || room.memory.plan.mode !== 'fastfill') return null;
-    try {
-        return require('planTemplates').fastfillSeatsFromRoom(room);
-    } catch (e) {
-        const stored = room.memory.plan.anchors && room.memory.plan.anchors.seats;
-        return stored && stored.length ? stored : null;
+function energyOf(store) {
+    if (!store) return 0;
+    if (typeof RESOURCE_ENERGY !== 'undefined' && store[RESOURCE_ENERGY]) return store[RESOURCE_ENERGY] || 0;
+    return store.energy || store[RESOURCE_ENERGY] || 0;
+}
+
+function energyFree(store) {
+    if (!store) return 0;
+    if (store.getFreeCapacity) {
+        if (typeof RESOURCE_ENERGY !== 'undefined') return store.getFreeCapacity(RESOURCE_ENERGY) || 0;
+        return store.getFreeCapacity('energy') || 0;
     }
+    return 0;
+}
+
+function tickNow() {
+    return (typeof Game !== 'undefined' && typeof Game.time === 'number') ? Game.time : 0;
+}
+
+function collectFastfillBufferStructures(room, positions) {
+    if (!positions || !positions.length) return [];
+    const want = Object.create(null);
+    for (let i = 0; i < positions.length; i++) {
+        const p = positions[i];
+        if (!p || p.x == null || p.y == null) continue;
+        want[p.x + ',' + p.y] = 1;
+    }
+    const found = [];
+    const seen = Object.create(null);
+    const push = (s) => {
+        if (!s || !s.pos || s.pos.x == null) return;
+        const key = s.pos.x + ',' + s.pos.y;
+        if (!want[key] || seen[key]) return;
+        seen[key] = 1;
+        found.push(s);
+    };
+    const lists = [room.containers, room.links, room.structures];
+    for (let l = 0; l < lists.length; l++) {
+        const list = lists[l];
+        if (!list) continue;
+        for (let i = 0; i < list.length; i++) push(list[i]);
+    }
+    return found;
+}
+
+function bufferAdjacentToSeat(seat, buffers) {
+    if (!seat || !buffers) return false;
+    for (let i = 0; i < buffers.length; i++) {
+        const b = buffers[i];
+        if (!b || !b.pos) continue;
+        if (Math.abs(b.pos.x - seat.x) <= 1 && Math.abs(b.pos.y - seat.y) <= 1) return true;
+    }
+    return false;
+}
+
+function seatedFillerAt(room, seat) {
+    const creeps = (room && room.myCreeps) || [];
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        if (!c || c.spawning || !c.pos || !c.memory || c.memory.role !== 'fastFiller') continue;
+        if (c.pos.x === seat.x && c.pos.y === seat.y) return true;
+    }
+    return false;
+}
+
+let readySeatTick = -1;
+const readySeatCache = Object.create(null);
+
+/**
+ * Seats a hauler may skip: a fastFiller is standing there AND an adjacent
+ * buffer still holds energy. Empty seats or dry buffers stay on the haul list.
+ */
+function fastfillReadySeats(room) {
+    if (!room || !room.memory || !room.memory.plan || room.memory.plan.mode !== 'fastfill') return null;
+    const t = tickNow();
+    if (readySeatTick !== t) {
+        readySeatTick = t;
+        for (const key in readySeatCache) delete readySeatCache[key];
+    }
+    if (room.name && readySeatCache[room.name] !== undefined) return readySeatCache[room.name];
+    let seats = null;
+    let positions = null;
+    try {
+        const templates = require('planTemplates');
+        seats = templates.fastfillSeatsFromRoom(room);
+        positions = templates.fastfillBuffersFromRoom(room);
+    } catch (e) {
+        const stored = room.memory.plan.anchors;
+        seats = stored && stored.seats;
+        positions = stored && stored.buffers;
+    }
+    if (!seats || !seats.length) {
+        if (room.name) readySeatCache[room.name] = null;
+        return null;
+    }
+    const buffers = collectFastfillBufferStructures(room, positions);
+    const energized = [];
+    for (let i = 0; i < buffers.length; i++) {
+        if (energyOf(buffers[i].store) > 0) energized.push(buffers[i]);
+    }
+    const ready = [];
+    for (let i = 0; i < seats.length; i++) {
+        const seat = seats[i];
+        if (!seat || seat.x == null) continue;
+        if (!seatedFillerAt(room, seat)) continue;
+        if (!bufferAdjacentToSeat(seat, energized)) continue;
+        ready.push(seat);
+    }
+    const out = ready.length ? ready : null;
+    if (room.name) readySeatCache[room.name] = out;
+    return out;
+}
+
+function fastfillSeatsForHaul(room) {
+    return fastfillReadySeats(room);
+}
+
+let hungryBufferTick = -1;
+const hungryBufferCache = Object.create(null);
+
+/**
+ * Hungry fastfill containers (and the battery link) when the spawn bank is
+ * short. One sink rule: same list haulerDelivery and storage-withdraw share.
+ */
+function hungryFastfillBuffers(room) {
+    if (!room || !room.memory || !room.memory.plan || room.memory.plan.mode !== 'fastfill') return [];
+    const cap = room.energyCapacityAvailable || 0;
+    const avail = room.energyAvailable || 0;
+    if (cap > 0 && avail >= cap) return [];
+    const t = tickNow();
+    if (hungryBufferTick !== t) {
+        hungryBufferTick = t;
+        for (const key in hungryBufferCache) delete hungryBufferCache[key];
+    }
+    if (room.name && hungryBufferCache[room.name]) return hungryBufferCache[room.name];
+    let positions = null;
+    try {
+        positions = require('planTemplates').fastfillBuffersFromRoom(room);
+    } catch (e) {
+        positions = room.memory.plan.anchors && room.memory.plan.anchors.buffers;
+    }
+    const found = collectFastfillBufferStructures(room, positions);
+    const out = [];
+    for (let i = 0; i < found.length; i++) {
+        const s = found[i];
+        if (energyFree(s.store) > 0) out.push(s);
+    }
+    if (room.name) hungryBufferCache[room.name] = out;
+    return out;
+}
+
+function haulerFillTargets(room, spawnEnergyStructures) {
+    const filtered = haulerEnergyStructures(room, spawnEnergyStructures);
+    const buffers = hungryFastfillBuffers(room);
+    if (!buffers.length) return filtered;
+    if (!filtered.length) return buffers;
+    return filtered.concat(buffers);
 }
 
 function filterStructuresCoveredByHub(structures, hub, managerOnHub, seats) {
@@ -448,6 +597,9 @@ module.exports = {
     filterStructuresCoveredByHub,
     hubManagerOnHub,
     haulerEnergyStructures,
+    fastfillReadySeats,
+    hungryFastfillBuffers,
+    haulerFillTargets,
     HAULER_BURST_MIN_LEVEL,
     HAULER_BURST_MIN_CAPACITY,
     HAULER_BURST_DEFICIT,

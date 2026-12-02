@@ -167,6 +167,17 @@ function rcl8Count(type, C) {
     return table[8] || 0;
 }
 
+/**
+ * Hub + controller + two economy slots + one dump per source.
+ * 1-source rooms therefore want 5; 2-source rooms want the RCL8 cap of 6.
+ * Do not pad a dummy 6th link on a 1-source room.
+ */
+function expectedLinkCount(sourceCount, C) {
+    const cap = rcl8Count('link', C) || 6;
+    const n = sourceCount > 0 ? sourceCount : 0;
+    return Math.min(cap, 4 + n);
+}
+
 function hitsFor(type, C) {
     if (C) {
         const map = {
@@ -223,6 +234,7 @@ module.exports = {
     isTerrainWall,
     officialTerrainPlacementOk,
     rcl8Count,
+    expectedLinkCount,
     hitsFor,
     storeCapacity,
 };

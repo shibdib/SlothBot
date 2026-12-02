@@ -653,6 +653,11 @@ function testSingleIntent() {
         {via: 'shibMove', nested: false, rc: 0},
     ];
     assert(shape.engineIntentCount(wrapped) === 1, 'a wrapped move is still one intent');
+    const dropped = [
+        {via: 'move', nested: false, rc: 0},
+        {via: 'move', nested: false, rc: 0, later: 1},
+    ];
+    assert(shape.engineIntentCount(dropped) === 1, 'a dropped later move is not a second intent');
     assert(shape.dojoFault({kind: 'dir-wall', blocks: [{kind: 'wall'}], edgeExit: true}) === '',
         'an edge exit that samples as wall is not dir-wall');
     assert(shape.dojoFault({kind: 'dir-wall', blocks: [{kind: 'wall'}]}) === 'dir-wall',
@@ -1451,6 +1456,259 @@ function testFarBlockReroute() {
     assert(left, 'after 10 blocked ticks the squad picks another exit or files, along ' + (sq.cross && sq.cross.along));
 }
 
+// Form-up jam: two bodies on the north approach swap (23,1)<->(24,1) forever
+// when yield prefers the mover's tile. The blocker must step toward its own
+// slot; assignment must not lock a crossed pair that already holds slots.
+function testYieldTowardOwnSlot() {
+    const DX = [0, 0, 1, 1, 1, 0, -1, -1, -1];
+    const DY = [0, -1, -1, 0, 1, 1, 1, 0, -1];
+    function run(label, cost) {
+        const members = [
+            {name: 'lsq8712', x: 23, y: 1, room: 'W0N1', leader: true, fatigue: 0},
+            {name: 'lsq8715', x: 24, y: 1, room: 'W0N1', fatigue: 0},
+            {name: 'lsqA', x: 27, y: 1, room: 'W0N1', fatigue: 0},
+            {name: 'lsqB', x: 27, y: 2, room: 'W0N1', fatigue: 0},
+        ];
+        let sq = {
+            phase: 'exit-cross', since: 1, shape: 'pack', why: 'align',
+            cross: {dir: 1, along: 26, from: 'W0N1', to: 'W0N2'},
+        };
+        const seen = Object.create(null);
+        let seated = false;
+        for (let t = 1; t <= 8; t++) {
+            const planned = engine.plan({
+                members: members, time: t, sq: sq, committed: true,
+                dest: 'W0N2', goalRoom: 'W0N2', costAt: cost, facing: 0,
+            });
+            sq = planned.sq;
+            const key = members.map(function (m) { return m.name + '@' + m.x + ',' + m.y; }).sort().join('|');
+            assert(!seen[key], label + ' oscillated at t' + t + ' ' + key + ' after t' + seen[key]);
+            seen[key] = t;
+            const intents = planned.intents || {};
+            let moved = false;
+            for (let i = 0; i < members.length; i++) {
+                const m = members[i];
+                const dir = intents[m.name] && intents[m.name].dir || 0;
+                if (!dir) continue;
+                const nx = m.x + DX[dir];
+                const ny = m.y + DY[dir];
+                if (ny < 0 || ny > 49 || nx < 0 || nx > 49) continue;
+                m.x = nx;
+                m.y = ny;
+                moved = true;
+            }
+            const on = Object.create(null);
+            for (let i = 0; i < members.length; i++) on[members[i].x + ',' + members[i].y] = 1;
+            if (on['26,1'] && on['26,2'] && on['27,1'] && on['27,2']) {
+                seated = true;
+                break;
+            }
+            if (!moved) break;
+        }
+        assert(seated, label + ' did not seat the 2x2, '
+            + members.map(function (m) { return m.name + '@' + m.x + ',' + m.y; }).join(' '));
+    }
+    run('open', doorWalls(26, 27));
+    run('wall-column', engine.openCost(function (x, y) {
+        if (x === 25 && y <= 1) return 'wall';
+        if (y === 0) return (x === 26 || x === 27) ? 'plain' : 'wall';
+        return 'plain';
+    }));
+}
+
+// Default-map formup deadlock: swamp on the slot row makes the equal-length
+// shortest path run along y=0. Search used to pick that step, the pass loop
+// rejected it as edge, and nobody re-picked. Seated mates at (26,1)/(26,2),
+// movers at (25,1)/(24,1) toward (27,1)/(27,2).
+function testExitRowSearchMatchesFilter() {
+    const prevGame = global.Game;
+    const prevFind = global.FIND_CREEPS;
+    const prevSites = global.FIND_CONSTRUCTION_SITES;
+    const prevWall = global.TERRAIN_MASK_WALL;
+    const prevSwamp = global.TERRAIN_MASK_SWAMP;
+    const costs = bootW0N1([]);
+    const DX = [0, 0, 1, 1, 1, 0, -1, -1, -1];
+    const DY = [0, -1, -1, 0, 1, 1, 1, 0, -1];
+    const members = [
+        {name: 'lsq8890', x: 25, y: 1, room: 'W0N1', leader: true, fatigue: 0},
+        {name: 'lsq8299', x: 24, y: 1, room: 'W0N1', fatigue: 0},
+        {name: 'lsq8349', x: 26, y: 1, room: 'W0N1', fatigue: 0},
+        {name: 'lsq8134', x: 26, y: 2, room: 'W0N1', fatigue: 0},
+    ];
+    let sq = {
+        phase: 'exit-cross', since: 1, shape: 'pack', why: 'align',
+        cross: {dir: 1, along: 26, from: 'W0N1', to: 'W0N2'},
+    };
+    const hist = [];
+    let seated = false;
+    let edgeHold = 0;
+    let reversed = 0;
+    for (let t = 1; t <= 12; t++) {
+        const planned = engine.plan({
+            members: members, time: 900 + t, sq: sq, committed: true,
+            dest: 'W0N4', goalRoom: 'W0N4', colony: 'W0N1',
+            costAt: costs.hard, doorCost: costs.soft, facing: 0,
+        });
+        sq = planned.sq;
+        const key = members.map(function (m) { return m.name + '@' + m.x + ',' + m.y; }).sort().join('|');
+        if (hist.length >= 2 && hist[hist.length - 2] === key && hist[hist.length - 1] !== key) reversed++;
+        hist.push(key);
+        const intents = planned.intents || {};
+        let offSlotHeld = 0;
+        for (let i = 0; i < members.length; i++) {
+            const m = members[i];
+            const intent = intents[m.name] || {};
+            const dir = intent.dir || 0;
+            if (m.y === 0 || m.x === 0 || m.x === 49) {
+                assert(false, 'align must not sit on an exit tile, ' + m.name + '@' + m.x + ',' + m.y);
+            }
+            if (!dir && intent.reason === 'edge') offSlotHeld++;
+            if (!dir) continue;
+            const nx = m.x + DX[dir];
+            const ny = m.y + DY[dir];
+            if (ny < 0 || ny > 49 || nx < 0 || nx > 49) continue;
+            if (costs.hard(nx, ny) >= 255) continue;
+            m.x = nx;
+            m.y = ny;
+        }
+        if (offSlotHeld) edgeHold++;
+        const on = Object.create(null);
+        for (let i = 0; i < members.length; i++) on[members[i].x + ',' + members[i].y] = 1;
+        if (on['26,1'] && on['26,2'] && on['27,1'] && on['27,2']) {
+            seated = true;
+            break;
+        }
+    }
+    global.Game = prevGame;
+    global.FIND_CREEPS = prevFind;
+    global.FIND_CONSTRUCTION_SITES = prevSites;
+    global.TERRAIN_MASK_WALL = prevWall;
+    global.TERRAIN_MASK_SWAMP = prevSwamp;
+    assert(!edgeHold, 'search must not pick an exit-row step the filter rejects, edge-holds=' + edgeHold);
+    assert(reversed === 0, 'exit-row formup oscillated, reversed=' + reversed);
+    assert(seated, 'W0N1 formup seats the off-door 2x2, '
+        + members.map(function (m) { return m.name + '@' + m.x + ',' + m.y; }).join(' '));
+}
+
+function testNearEdgeFormProgress() {
+    const DX = [0, 0, 1, 1, 1, 0, -1, -1, -1];
+    const DY = [0, -1, -1, 0, 1, 1, 1, 0, -1];
+    function lcg(seed) {
+        let s = seed >>> 0;
+        return function () {
+            s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+            return s / 4294967296;
+        };
+    }
+    function swampDoor(along) {
+        return engine.openCost(function (x, y) {
+            if (y === 0) return (x === along || x === along + 1) ? 'plain' : 'wall';
+            if ((x === along || x === along + 1) && y >= 1 && y <= 2) return 'swamp';
+            return 'plain';
+        });
+    }
+    for (let seed = 1; seed <= 30; seed++) {
+        const rand = lcg(seed * 997);
+        const along = 24 + (seed % 4);
+        const cost = swampDoor(along);
+        const ax = along;
+        const ay = 1;
+        const slots = [
+            {x: ax, y: ay}, {x: ax + 1, y: ay},
+            {x: ax, y: ay + 1}, {x: ax + 1, y: ay + 1},
+        ];
+        const seatA = slots[seed % 4];
+        const seatB = slots[(seed + 1) % 4];
+        const used = Object.create(null);
+        used[seatA.x + ',' + seatA.y] = 1;
+        used[seatB.x + ',' + seatB.y] = 1;
+        function placeLoose() {
+            for (let n = 0; n < 20; n++) {
+                const x = along - 3 + (rand() * 7 | 0);
+                const y = 1 + (rand() * 3 | 0);
+                if (x < 1 || x > 48 || y < 1 || y > 4) continue;
+                if (used[x + ',' + y]) continue;
+                if (cost(x, y) >= 255) continue;
+                used[x + ',' + y] = 1;
+                return {x: x, y: y};
+            }
+            return null;
+        }
+        const looseA = placeLoose();
+        const looseB = placeLoose();
+        if (!looseA || !looseB) continue;
+        const members = [
+            {name: 'A0', x: looseA.x, y: looseA.y, room: 'W0N1', leader: true, fatigue: 0},
+            {name: 'A1', x: looseB.x, y: looseB.y, room: 'W0N1', fatigue: 0},
+            {name: 'A2', x: seatA.x, y: seatA.y, room: 'W0N1', fatigue: 0},
+            {name: 'A3', x: seatB.x, y: seatB.y, room: 'W0N1', fatigue: 0},
+        ];
+        function slotDist() {
+            let sum = 0;
+            for (let i = 0; i < members.length; i++) {
+                const m = members[i];
+                let best = 99;
+                for (let s = 0; s < slots.length; s++) {
+                    const d = Math.max(Math.abs(m.x - slots[s].x), Math.abs(m.y - slots[s].y));
+                    if (d < best) best = d;
+                }
+                sum += best;
+            }
+            return sum;
+        }
+        const start = slotDist();
+        let sq = {
+            phase: 'exit-cross', since: 1, shape: 'pack', why: 'align',
+            cross: {dir: 1, along: along, from: 'W0N1', to: 'W0N2'},
+        };
+        const hist = [];
+        let seated = false;
+        let progressed = start === 0;
+        let reversed = 0;
+        let best = start;
+        for (let t = 1; t <= 12; t++) {
+            const planned = engine.plan({
+                members: members, time: t, sq: sq, committed: true,
+                dest: 'W0N4', goalRoom: 'W0N4', colony: 'W0N1',
+                costAt: cost, doorCost: cost, facing: 0,
+            });
+            sq = planned.sq;
+            const key = members.map(function (m) { return m.name + '@' + m.x + ',' + m.y; }).sort().join('|');
+            if (hist.length >= 2 && hist[hist.length - 2] === key && hist[hist.length - 1] !== key) reversed++;
+            hist.push(key);
+            const intents = planned.intents || {};
+            for (let i = 0; i < members.length; i++) {
+                const m = members[i];
+                const dir = intents[m.name] && intents[m.name].dir || 0;
+                if (!dir) continue;
+                const nx = m.x + DX[dir];
+                const ny = m.y + DY[dir];
+                if (ny < 1 || ny > 48 || nx < 1 || nx > 48) continue;
+                if (cost(nx, ny) >= 255) continue;
+                m.x = nx;
+                m.y = ny;
+            }
+            const now = slotDist();
+            if (now < best) {
+                best = now;
+                progressed = true;
+            }
+            const on = Object.create(null);
+            for (let i = 0; i < members.length; i++) on[members[i].x + ',' + members[i].y] = 1;
+            if (on[slots[0].x + ',' + slots[0].y] && on[slots[1].x + ',' + slots[1].y]
+                && on[slots[2].x + ',' + slots[2].y] && on[slots[3].x + ',' + slots[3].y]) {
+                seated = true;
+                progressed = true;
+                break;
+            }
+        }
+        assert(reversed <= 2, 'seed ' + seed + ' oscillated, reversed=' + reversed
+            + ' end=' + members.map(function (m) { return m.name + '@' + m.x + ',' + m.y; }).join(' '));
+        assert(progressed || seated, 'seed ' + seed + ' near-edge form made no progress, startDist=' + start
+            + ' end=' + members.map(function (m) { return m.name + '@' + m.x + ',' + m.y; }).join(' '));
+    }
+}
+
 function testNarrowExitFiles() {
     const blocks = [];
     for (let x = 0; x < 50; x++) {
@@ -1657,10 +1915,8 @@ function testRollFatigueHold() {
         sq = planned.sq;
         assertRollHold(members, planned.intents, 'W0N2');
         const dirs = dirsOf(planned, names);
-        assert(dirs[0] === 1 && dirs[1] === 1 && dirs[3] === 0,
-            'tick ' + t + ' the edge steps off and the tired body waits, got ' + dirs.join(','));
-        assert(dirs[2] === (t === 2 ? 0 : 1),
-            'tick ' + t + ' the fresh rear follows once the swamp landing has registered, got ' + dirs.join(','));
+        assert(dirs[0] === 1 && dirs[1] === 1 && dirs[2] === 0 && dirs[3] === 0,
+            'tick ' + t + ' the edge steps off the exit and the 2x2 waits for the tired body, got ' + dirs.join(','));
         assert(planned.phase === 'exit-cross' && planned.shape !== 'file' && planned.why !== 'choke',
             'tick ' + t + ' a fatigue hold stays in the roll, got ' + planned.phase + ' ' + planned.why);
         if ((planned.sq.stall || 0) > 0) filed = true;
@@ -2198,8 +2454,10 @@ function testInRoomPullback() {
         {name: 'A2', x: 24, y: 0, room: 'W0N1'},
         {name: 'A3', x: 25, y: 0, room: 'W0N1'},
     ];
-    engine.guardCombatExit(bounced, across, 'W0N2', 'W0N1');
-    assert(bounced.A2.reason === 'latch' && bounced.A2.dir === 5,
+    engine.squadStep(bounced, across, {
+        dest: 'W0N2', safeRoom: 'W0N1', goalRoom: 'W0N1', exitDir: 5, retreating: true,
+    });
+    assert(bounced.A2.reason === 'roll-in' && bounced.A2.dir === 5,
         'bodies already home do not step back into the fight, ' + JSON.stringify(bounced));
 
     assert(engine.chooseIntent({hurt: true, inDest: true, kite: true}) === 'pullback', 'tower focus with a step out is pullback');
@@ -2439,6 +2697,9 @@ testInRoomPullback();
 testBlockedTileReform();
 testRetreatFileExit();
 testFarBlockReroute();
+testYieldTowardOwnSlot();
+testExitRowSearchMatchesFilter();
+testNearEdgeFormProgress();
 testNarrowExitFiles();
 testDiagonalWideDoor();
 testPermutedSquare();
@@ -3227,7 +3488,33 @@ testHalfCrossFollows();
 testRollingCrossSameTick();
 testRollWithoutLatch();
 testCatchUpReforms();
+function testFormOriginFollowsJoiner() {
+    // Seeds 2/10: the pin was the centroid of the first body out of the spawn. A fourth
+    // body joining retakes it where the wave actually stands.
+    const open = wallGrid([]);
+    const bodies = [
+        {name: 'a', x: 35, y: 28, room: 'W0N1', leader: true},
+        {name: 'b', x: 36, y: 28, room: 'W0N1'},
+        {name: 'c', x: 34, y: 29, room: 'W0N1'},
+        {name: 'd', x: 38, y: 30, room: 'W0N1'},
+    ];
+    const joined = engine.plan({
+        members: bodies, time: 20, committed: false, dest: 'W0N4', goalRoom: 'W0N4', costAt: open, facing: 0,
+        sq: {phase: 'forming', since: 1, formOrigin: {x: 30, y: 26}, formN: 3},
+    });
+    const o1 = joined.sq && joined.sq.formOrigin;
+    assert(o1 && Math.abs(o1.x - 36) <= 1 && Math.abs(o1.y - 29) <= 1 && joined.sq.formN === 4, 'a joining body retakes the form origin, got ' + JSON.stringify(o1));
+    const same = engine.plan({
+        members: bodies, time: 21, committed: false, dest: 'W0N4', goalRoom: 'W0N4', costAt: open, facing: 0,
+        sq: {phase: 'forming', since: 1, formOrigin: {x: 30, y: 26}, formN: 4},
+    });
+    const o2 = same.sq && same.sq.formOrigin;
+    assert(o2 && o2.x === 30 && o2.y === 26, 'with no new body the origin is kept, got ' + JSON.stringify(o2));
+}
+
+testFormOriginFollowsJoiner();
 testFormedLandingYield();
+testR18FormingOneIntent();
 
 // A2 is tired on the landing column. A0 waits at y=48 instead of stepping
 // onto the exit. Once A0 is on y=0, both it and the body on y=1 roll inland.
@@ -3455,9 +3742,8 @@ function testFrontWaitsOneRank() {
     assert(members[0].y === 48 && members[2].y === 1, 'the ranks do not separate, ' + JSON.stringify(members));
 }
 
-// Front is parked one rank inland. The fresh rear must step onto the exit
-// behind them. A tired partner does not veto that step, and does not freeze
-// a file step that is not on the ring.
+// Front is parked one rank inland. A tired partner holds the whole 2x2,
+// including the fresh rear. A file step that is not the square is not frozen.
 function testHalfCrossFollows() {
     const members = [
         {name: 'A0', x: 24, y: 48, room: 'W0N2', leader: true},
@@ -3480,8 +3766,8 @@ function testHalfCrossFollows() {
     });
     assert(planned.intents.A0.dir === 0 && planned.intents.A0.reason === 'room',
         'the front holds one rank inland, got ' + JSON.stringify(planned.intents.A0));
-    assert(planned.intents.A2.dir === 1,
-        'the fresh rear steps onto the free exit, got ' + JSON.stringify(planned.intents.A2));
+    assert(planned.intents.A2.dir === 0,
+        'the fresh rear waits with the tired 2x2, got ' + JSON.stringify(planned.intents.A2));
     assert(planned.intents.A3.dir === 0,
         'the tired rear waits for its own fatigue, got ' + JSON.stringify(planned.intents.A3));
     const filing = [
@@ -3715,19 +4001,18 @@ function testCrossingLanes() {
     assert(s1dir && s1dir !== 1, 'the square slides along the edge to a clean lane, dir ' + s1dir + ' ' + JSON.stringify(s1plan.goal));
     assert(s1plan.intents.A3.dir === s1dir, 'the rear slides with the square, got ' + JSON.stringify(s1plan.intents.A3));
 
-    // Same terrain, but the doorway is only the swamp columns. Cross and mark it.
+    // Same terrain, but the doorway is only the swamp columns. Still a 2x2 roll.
     const forced = engine.plan({
         members: squad(boosted, 'W0N1', 1), time: 4,
         sq: {phase: 'travel', since: 1, shape: 'pack', why: 'route', squareTicks: 4},
         committed: true, dest: 'W0N2', goalRoom: 'W0N2',
         costAt: door(0, 24, 25, [[25, 1]]), facing: 0,
     });
-    assert(forced.intents.A0.dir === 1 && forced.intents.A0.reason === 'lane-forced',
-        'no clean lane crosses and says so, got ' + JSON.stringify(forced.intents.A0));
-    assert(forced.intents.A3.dir === 1 && forced.intents.A3.reason === 'lane-forced',
-        'the rear crosses with the front, got ' + JSON.stringify(forced.intents.A3));
-    assert(forced.sq.lane === 'lane-forced' && forced.sq.laneScan && forced.sq.laneScan.indexOf('approach25,1=swamp') !== -1,
-        'the scan names the swamp approach, got ' + forced.sq.laneScan);
+    assert(forced.intents.A0.dir === 1 && forced.intents.A3.dir === 1,
+        'a swamp-only 2-wide still rolls as a 2x2, got ' + JSON.stringify(forced.intents.A0) + ' ' + JSON.stringify(forced.intents.A3));
+    assert(forced.intents.A0.reason !== 'lane-forced' && forced.intents.A3.reason !== 'lane-forced'
+        && forced.sq.lane !== 'lane-forced',
+        'swamp is a 2x2 roll, not a lane-forced file, got ' + JSON.stringify(forced.intents.A0) + ' lane=' + forced.sq.lane);
 
     // s7. Swamp on both approach columns, and a clean pair in a wider door.
     const s7 = squad(boosted, 'W0N1', 1);
@@ -3746,10 +4031,9 @@ function testCrossingLanes() {
         committed: true, dest: 'W0N2', goalRoom: 'W0N2',
         costAt: door(0, 24, 25, [[24, 1], [25, 1]]), facing: 0,
     });
-    assert(s7forced.intents.A0.reason === 'lane-forced'
-        && s7forced.sq.laneScan.indexOf('approach24,1=swamp') !== -1
-        && s7forced.sq.laneScan.indexOf('approach25,1=swamp') !== -1,
-        'a door of only swamp columns is lane-forced, scan ' + s7forced.sq.laneScan);
+    assert(s7forced.intents.A0.dir === 1 && s7forced.intents.A3.dir === 1
+        && s7forced.intents.A0.reason !== 'lane-forced' && s7forced.sq.lane !== 'lane-forced',
+        'a door of only swamp columns still rolls as a 2x2, got ' + JSON.stringify(s7forced.intents.A0) + ' lane=' + s7forced.sq.lane);
 
     // The boosted body, once it is standing on a clean pair, rolls.
     const clean = [
@@ -3962,9 +4246,476 @@ function testFormedLandingYield() {
     const dirs = squad.map(function (c) { return c._dir || 0; });
     const same = dirs.every(function (d) { return d === dirs[0]; });
     assert(same, 'a formed step stays one dir when a drone is on the landing, got ' + dirs.join(','));
-    if (dirs[0] === 1) {
-        assert(drone._dir, 'our drone is shoved off the landing the squad is taking');
+    // The drone stands ON the landing: it is asked to leave and the whole
+    // square holds this tick (no body steps while its mates cannot).
+    assert(drone._dir, 'our drone is shoved off the landing the squad is taking');
+    assert(dirs.every(function (d) { return d === 0; }) || dirs[0] === 1, 'a landing still holding a creep means the square holds, got ' + dirs.join(','));
+}
+
+function testAssembleThroughOwnHaulers() {
+    // Dojo SB-24 r18 seed 10: form-up / reform oscillate / squad-still at
+    // W0N1 31,3 29,3 30,2 25,2. Travel already treated shove-able own creeps
+    // as passable (#264 then stopped yielding finished bodies, so those
+    // haulers stayed on the nearby 2×2). Assemble still used hard cost, so
+    // every nearby square looked walled and the wave reversed for 150 ticks.
+    // run() already passes doorCost=ownPass; forming must use it too.
+    const rows = require('./fixtures/w0n1-home-map.json');
+    const wallCh = 'XeSTMWLkFPNO#';
+    const swampCh = '.';
+    const DX = [0, 0, 1, 1, 1, 0, -1, -1, -1];
+    const DY = [0, -1, -1, 0, 1, 1, 1, 0, -1];
+    function mkHau(id, x, y) {
+        return {
+            id: id, name: id, my: true, pos: {x: x, y: y, roomName: 'W0N1'}, fatigue: 0,
+            memory: {role: 'remoteHauler'},
+            hasActiveBodyparts: function () { return true; },
+            move: function () { return 0; },
+        };
     }
+    const own = [
+        mkHau('h1', 28, 2), mkHau('h2', 29, 2), mkHau('h3', 30, 3),
+        mkHau('h4', 31, 2), mkHau('h5', 28, 3),
+    ];
+    const prevGame = global.Game;
+    const prevFind = global.FIND_CREEPS;
+    const prevSites = global.FIND_CONSTRUCTION_SITES;
+    const prevWall = global.TERRAIN_MASK_WALL;
+    const prevSwamp = global.TERRAIN_MASK_SWAMP;
+    global.FIND_CREEPS = 101;
+    global.FIND_CONSTRUCTION_SITES = 111;
+    global.TERRAIN_MASK_WALL = 1;
+    global.TERRAIN_MASK_SWAMP = 2;
+    global.Game = {
+        time: 900,
+        map: {getRoomTerrain: function () {
+            return {get: function (x, y) {
+                const ch = (rows[y] || '')[x] || 'X';
+                if (wallCh.indexOf(ch) >= 0) return 1;
+                if (swampCh.indexOf(ch) >= 0) return 2;
+                return 0;
+            }};
+        }},
+        rooms: {W0N1: {find: function (t) { return t === 101 ? own : []; }}},
+    };
+    engine.resetHeap();
+    const hard = engine.costFor('W0N1', {});
+    const soft = engine.costFor('W0N1', {}, {ownPass: true});
+    const members = [
+        {name: 'lsq8755', x: 31, y: 3, room: 'W0N1', leader: true},
+        {name: 'lsq8862', x: 29, y: 3, room: 'W0N1'},
+        {name: 'lsq8717', x: 30, y: 2, room: 'W0N1'},
+        {name: 'lsq8527', x: 25, y: 2, room: 'W0N1'},
+    ];
+    let sq = {phase: 'forming', since: 1};
+    let squareAt = -1;
+    let reversed = 0;
+    const hist = [];
+    for (let t = 0; t < 20 && squareAt < 0; t++) {
+        const planned = engine.plan({
+            members: members, time: 900 + t, sq: sq,
+            committed: false, dest: 'W0N4', goalRoom: 'W0N1', colony: 'W0N1',
+            costAt: hard, doorCost: soft, facing: 0,
+        });
+        sq = planned.sq || sq;
+        const snap = members.map(function (m) { return m.x + ',' + m.y; });
+        for (let i = 0; i < members.length; i++) {
+            const step = planned.intents[members[i].name];
+            const dir = step && step.dir || 0;
+            if (!dir) continue;
+            members[i].x += DX[dir];
+            members[i].y += DY[dir];
+        }
+        if (hist.length >= 2) {
+            const back = hist[hist.length - 2];
+            const prev = hist[hist.length - 1];
+            let flip = 0;
+            for (let i = 0; i < snap.length; i++) {
+                if (snap[i] === back[i] && snap[i] !== prev[i]) flip++;
+            }
+            if (flip) reversed++;
+        }
+        hist.push(snap);
+        if (engine.isSquare(members)) squareAt = t;
+    }
+    global.Game = prevGame;
+    global.FIND_CREEPS = prevFind;
+    global.FIND_CONSTRUCTION_SITES = prevSites;
+    global.TERRAIN_MASK_WALL = prevWall;
+    global.TERRAIN_MASK_SWAMP = prevSwamp;
+    assert(squareAt >= 0 && squareAt <= 8,
+        'r18 seed 10 forms a 2x2 through shove-able haulers, squareAt=' + squareAt
+        + ' reversed=' + reversed + ' end=' + members.map(function (m) {
+            return m.name + '@' + m.x + ',' + m.y;
+        }).join(' '));
+    assert(reversed <= 2, 'assemble does not reverse through those haulers, reversed=' + reversed);
+}
+
+testAssembleThroughOwnHaulers();
+testExitAlignThroughOwnHaulers();
+testDoorAlignDoesNotTurnOff();
+testBlockedCatchupReforms();
+
+function bootW0N1(own) {
+    const rows = require('./fixtures/w0n1-home-map.json');
+    const wallCh = 'XeSTMWLkFPNO#';
+    const swampCh = '.';
+    engine.resetHeap();
+    global.FIND_CREEPS = 101;
+    global.FIND_CONSTRUCTION_SITES = 111;
+    global.FIND_STRUCTURES = 1;
+    global.TERRAIN_MASK_WALL = 1;
+    global.TERRAIN_MASK_SWAMP = 2;
+    global.Game = {
+        time: 900,
+        map: {getRoomTerrain: function () {
+            return {get: function (x, y) {
+                const ch = (rows[y] || '')[x] || 'X';
+                if (wallCh.indexOf(ch) >= 0) return 1;
+                if (swampCh.indexOf(ch) >= 0) return 2;
+                return 0;
+            }};
+        }},
+        rooms: {W0N1: {name: 'W0N1', find: function (t) { return t === 101 ? (own || []) : []; }}},
+    };
+    return {
+        hard: engine.costFor('W0N1', {}),
+        soft: engine.costFor('W0N1', {}, {ownPass: true}),
+    };
+}
+
+function mkApproachHauler(id, x, y) {
+    return {
+        id: id, name: id, my: true, pos: {x: x, y: y, roomName: 'W0N1'}, fatigue: 0,
+        memory: {role: 'remoteHauler'},
+        hasActiveBodyparts: function () { return true; },
+        move: function () { return 0; },
+    };
+}
+
+function terrainBlocked(x, y) {
+    if (x < 0 || y < 0 || x > 49 || y > 49) return true;
+    const wall = typeof TERRAIN_MASK_WALL !== 'undefined' ? TERRAIN_MASK_WALL : 1;
+    try {
+        return !!(Game.map.getRoomTerrain('W0N1').get(x, y) & wall);
+    } catch (e) {
+        return false;
+    }
+}
+
+function applyTerrainStep(members, intents) {
+    const DX = [0, 0, 1, 1, 1, 0, -1, -1, -1];
+    const DY = [0, -1, -1, 0, 1, 1, 1, 0, -1];
+    let moved = 0;
+    let blocked = 0;
+    for (let i = 0; i < members.length; i++) {
+        const m = members[i];
+        const step = intents[m.name];
+        const dir = step && step.dir || 0;
+        if (!dir) continue;
+        const nx = m.x + DX[dir];
+        const ny = m.y + DY[dir];
+        if (ny < 0) {
+            m.y = 49;
+            m.x = nx;
+            m.room = 'W0N2';
+            moved++;
+            continue;
+        }
+        if (nx < 0 || nx > 49 || ny > 49 || terrainBlocked(nx, ny)) {
+            blocked++;
+            continue;
+        }
+        m.x = nx;
+        m.y = ny;
+        moved++;
+    }
+    return {moved: moved, blocked: blocked};
+}
+
+function testExitAlignThroughOwnHaulers() {
+    // Dojo SB-24 r19 seed 1: the 2x2 was lining up on W0N1 north while remote
+    // haulers sat on the approach road. Align still used hard cost, so a
+    // healer pack-moved onto a mate (move-stuck / oscillate) even though
+    // assemble already treated those haulers as shove-able (#267).
+    const prevGame = global.Game;
+    const prevFind = global.FIND_CREEPS;
+    const prevSites = global.FIND_CONSTRUCTION_SITES;
+    const prevWall = global.TERRAIN_MASK_WALL;
+    const prevSwamp = global.TERRAIN_MASK_SWAMP;
+    const own = [
+        mkApproachHauler('rHu8179', 28, 2),
+        mkApproachHauler('rHu8606', 29, 2),
+        mkApproachHauler('rHu8183', 30, 3),
+        mkApproachHauler('h4', 31, 2),
+    ];
+    const costs = bootW0N1(own);
+    const members = [
+        {name: 'lsq8412', x: 32, y: 3, room: 'W0N1', leader: true},
+        {name: 'lsq8536', x: 33, y: 3, room: 'W0N1'},
+        {name: 'lsq8845', x: 32, y: 4, room: 'W0N1'},
+        {name: 'lsq8816', x: 33, y: 4, room: 'W0N1'},
+    ];
+    let sq = {phase: 'travel', since: 1, shape: 'pack', why: 'route', squareTicks: 4, fittingTicks: 4};
+    let overlap = 0;
+    let reversed = 0;
+    let aligned = -1;
+    const hist = [];
+    for (let t = 0; t < 24 && aligned < 0; t++) {
+        const planned = engine.plan({
+            members: members, time: 890 + t, sq: sq, committed: true,
+            dest: 'W0N4', goalRoom: 'W0N4', colony: 'W0N1',
+            costAt: costs.hard, doorCost: costs.soft, facing: 0,
+        });
+        sq = planned.sq || sq;
+        const snap = members.map(function (m) { return m.x + ',' + m.y; });
+        applyTerrainStep(members, planned.intents);
+        const seen = Object.create(null);
+        for (let i = 0; i < members.length; i++) {
+            const key = members[i].x + ',' + members[i].y;
+            if (seen[key]) overlap++;
+            seen[key] = 1;
+        }
+        if (hist.length >= 2) {
+            const back = hist[hist.length - 2];
+            let flip = 0;
+            for (let i = 0; i < snap.length; i++) {
+                if (snap[i] === back[i] && snap[i] !== hist[hist.length - 1][i]) flip++;
+            }
+            if (flip) reversed++;
+        }
+        hist.push(snap);
+        let minX = 49;
+        let maxX = 0;
+        let minY = 49;
+        for (let i = 0; i < members.length; i++) {
+            if (members[i].x < minX) minX = members[i].x;
+            if (members[i].x > maxX) maxX = members[i].x;
+            if (members[i].y < minY) minY = members[i].y;
+            assert(members[i].y < 6, 'align through haulers does not walk into the wall pocket, ' +
+                members.map(function (m) { return m.name + '@' + m.x + ',' + m.y; }).join(' '));
+        }
+        if (engine.isSquare(members) && minY === 1 && minX >= 25 && maxX <= 27) aligned = t;
+    }
+    global.Game = prevGame;
+    global.FIND_CREEPS = prevFind;
+    global.FIND_CONSTRUCTION_SITES = prevSites;
+    global.TERRAIN_MASK_WALL = prevWall;
+    global.TERRAIN_MASK_SWAMP = prevSwamp;
+    assert(overlap === 0, 'exit-align through own haulers does not stack two bodies on one tile, overlap=' + overlap);
+    assert(reversed <= 2, 'exit-align through own haulers does not oscillate, reversed=' + reversed);
+    assert(aligned >= 0, 'exit-align through own haulers reaches the off-door 2x2, aligned=' + aligned
+        + ' end=' + members.map(function (m) { return m.name + '@' + m.x + ',' + m.y; }).join(' '));
+}
+
+function testDoorAlignDoesNotTurnOff() {
+    // Dojo SB-24 r19 seed 2: square at W0N1 32-33,3-4 turned west then SW off
+    // the north door line into the wall pocket (next-tile 28,4 / 23,8). Align
+    // may close or side-slide; it must not walk inland.
+    const prevGame = global.Game;
+    const prevFind = global.FIND_CREEPS;
+    const prevSites = global.FIND_CONSTRUCTION_SITES;
+    const prevWall = global.TERRAIN_MASK_WALL;
+    const prevSwamp = global.TERRAIN_MASK_SWAMP;
+    const costs = bootW0N1([]);
+    const members = [
+        {name: 'a', x: 32, y: 3, room: 'W0N1', leader: true},
+        {name: 'b', x: 33, y: 3, room: 'W0N1'},
+        {name: 'c', x: 32, y: 4, room: 'W0N1'},
+        {name: 'd', x: 33, y: 4, room: 'W0N1'},
+    ];
+    let sq = {phase: 'travel', since: 1, shape: 'pack', why: 'route', squareTicks: 4, fittingTicks: 4};
+    let aligned = -1;
+    const inland = [];
+    for (let t = 0; t < 24 && aligned < 0; t++) {
+        const planned = engine.plan({
+            members: members, time: 900 + t, sq: sq, committed: true,
+            dest: 'W0N4', goalRoom: 'W0N4', colony: 'W0N1',
+            costAt: costs.hard, doorCost: costs.soft, facing: 0,
+        });
+        sq = planned.sq || sq;
+        if (engine.isSquare(members)) {
+            const dirs = members.map(function (m) {
+                return planned.intents[m.name] && planned.intents[m.name].dir || 0;
+            });
+            const shared = dirs[0];
+            const same = dirs.every(function (d) { return d === shared; });
+            if (same && (shared === 5 || shared === 6)) {
+                inland.push('t' + t + '=dir' + shared);
+            }
+        }
+        applyTerrainStep(members, planned.intents);
+        let minX = 49;
+        let maxX = 0;
+        let minY = 49;
+        for (let i = 0; i < members.length; i++) {
+            if (members[i].x < minX) minX = members[i].x;
+            if (members[i].x > maxX) maxX = members[i].x;
+            if (members[i].y < minY) minY = members[i].y;
+        }
+        if (engine.isSquare(members) && minY === 1 && minX >= 25 && maxX <= 27) aligned = t;
+    }
+    global.Game = prevGame;
+    global.FIND_CREEPS = prevFind;
+    global.FIND_CONSTRUCTION_SITES = prevSites;
+    global.TERRAIN_MASK_WALL = prevWall;
+    global.TERRAIN_MASK_SWAMP = prevSwamp;
+    assert(!inland.length, 'a lined-up pack does not turn inland off the door, ' + inland.join(' '));
+    assert(aligned >= 0, 'the square reaches the off-door 2x2, aligned=' + aligned
+        + ' end=' + members.map(function (m) { return m.name + '@' + m.x + ',' + m.y; }).join(' '));
+}
+
+function testBlockedCatchupReforms() {
+    // Dojo SB-24 r19 seed 2: after the pack left the door line, catchup kept
+    // issuing dir 6 into walls (lsq8146 29,3→28,4, lsq8421 24,7→23,8) for
+    // 25 ticks of squad-still. A terrain-blocked catchup drops that dir
+    // the same way a foreign body on the landing already did.
+    const prevGame = global.Game;
+    const prevFind = global.FIND_CREEPS;
+    const prevSites = global.FIND_CONSTRUCTION_SITES;
+    const prevWall = global.TERRAIN_MASK_WALL;
+    const prevSwamp = global.TERRAIN_MASK_SWAMP;
+    const costs = bootW0N1([]);
+    const members = [
+        {name: 'lsq8928', x: 23, y: 7, room: 'W0N1', leader: true},
+        {name: 'lsq8421', x: 24, y: 7, room: 'W0N1'},
+        {name: 'lsq8136', x: 25, y: 6, room: 'W0N1'},
+        {name: 'lsq8146', x: 29, y: 3, room: 'W0N1'},
+    ];
+    const planned = engine.plan({
+        members: members, time: 935, committed: true, dest: 'W0N4', goalRoom: 'W0N4', colony: 'W0N1',
+        costAt: costs.hard, doorCost: costs.soft, facing: 0,
+        sq: {phase: 'travel', since: 1, shape: 'pack', why: 'route', stepDir: 6},
+    });
+    const names = ['lsq8928', 'lsq8421', 'lsq8136', 'lsq8146'];
+    const dirs = names.map(function (n) { return planned.intents[n] && planned.intents[n].dir || 0; });
+    assert(dirs.every(function (d) { return !d; }),
+        'a catchup into a terrain wall holds, got ' + dirs.join(','));
+    assert(!planned.sq.stepDir, 'the blocked catchup does not stay latched, stepDir ' + planned.sq.stepDir);
+    assert(planned.intents.lsq8421 && planned.intents.lsq8421.reason === 'reform',
+        'blocked catchup asks for a re-form, got ' + JSON.stringify(planned.intents.lsq8421));
+
+    let sq = planned.sq;
+    let recovered = false;
+    let wallSteps = 0;
+    for (let t = 1; t <= 20; t++) {
+        const next = engine.plan({
+            members: members, time: 935 + t, sq: sq, committed: true,
+            dest: 'W0N4', goalRoom: 'W0N4', colony: 'W0N1',
+            costAt: costs.hard, doorCost: costs.soft, facing: 0,
+        });
+        sq = next.sq || sq;
+        const applied = applyTerrainStep(members, next.intents);
+        wallSteps += applied.blocked;
+        if (engine.isSquare(members)) {
+            recovered = true;
+            break;
+        }
+        let minY = 49;
+        for (let i = 0; i < members.length; i++) {
+            if (members[i].y < minY) minY = members[i].y;
+        }
+        if (minY <= 2) {
+            recovered = true;
+            break;
+        }
+    }
+    global.Game = prevGame;
+    global.FIND_CREEPS = prevFind;
+    global.FIND_CONSTRUCTION_SITES = prevSites;
+    global.TERRAIN_MASK_WALL = prevWall;
+    global.TERRAIN_MASK_SWAMP = prevSwamp;
+    assert(!wallSteps, 'recovery does not keep stepping into walls, wallSteps=' + wallSteps);
+    assert(recovered, 'after a blocked catchup the squad reforms toward the door, end='
+        + members.map(function (m) { return m.name + '@' + m.x + ',' + m.y; }).join(' '));
+}
+
+// Dojo SB-24 r18: while waitFor is still filling, vacate/boost already moved
+// the body. Assemble file:move was a second intent; hold cancelOrder stuck
+// it for 90-200 ticks (default/s1/s2/s7/s9).
+function testR18FormingOneIntent() {
+    function boot() {
+        engine.resetHeap();
+        global.OK = 0;
+        global.FIND_CREEPS = 2;
+        global.FIND_STRUCTURES = 1;
+        global.TERRAIN_MASK_WALL = 1;
+        global.TERRAIN_MASK_SWAMP = 2;
+        global.Memory = {};
+        global.Game = {
+            time: 538,
+            rooms: {
+                W0N1: {name: 'W0N1', find: function () { return []; }},
+            },
+            map: {getRoomTerrain: function () { return {get: function () { return 0; }}; }},
+            getObjectById: function () { return null; },
+        };
+    }
+    function body(spec) {
+        const c = {
+            id: spec.name,
+            name: spec.name,
+            hits: 1000,
+            hitsMax: 1000,
+            fatigue: 0,
+            spawning: false,
+            body: [{type: 'move', hits: 100}, {type: 'work', hits: 100}],
+            memory: {
+                leader: !!spec.leader,
+                destination: 'W0N4',
+                colony: 'W0N1',
+                sq: {},
+                misc: {waitFor: spec.waitFor || 4, formColony: 'W0N1'},
+            },
+            pos: {x: spec.x, y: spec.y, roomName: 'W0N1'},
+            _dir: 0,
+            _cancels: 0,
+            move: function (dir) { this._dir = dir; return 0; },
+            cancelOrder: function () { this._cancels++; return 0; },
+        };
+        return c;
+    }
+
+    boot();
+    const incoming = [
+        body({name: 'lsq8460', x: 34, y: 29, leader: true}),
+        body({name: 'lsq8412', x: 34, y: 30}),
+        body({name: 'lsq8536', x: 35, y: 29}),
+    ];
+    engine.run({
+        creep: incoming[0],
+        squadForWave: function () { return incoming; },
+        isSquadCommitted: function () { return false; },
+    });
+    for (let i = 0; i < incoming.length; i++) {
+        assert(!incoming[i]._dir, incoming[i].name + ' must not take assemble file:move while waitFor is filling, got ' + incoming[i]._dir);
+        assert(incoming[i]._cancels === 0, incoming[i].name + ' hold must not cancelOrder a forming walk, got ' + incoming[i]._cancels);
+    }
+
+    boot();
+    const full = [
+        body({name: 'L', x: 34, y: 29, leader: true}),
+        body({name: 'a', x: 34, y: 30}),
+        body({name: 'b', x: 35, y: 29}),
+        body({name: 'c', x: 32, y: 29}),
+    ];
+    full[3]._movedThisTick = Game.time;
+    engine.run({
+        creep: full[0],
+        squadForWave: function () { return full; },
+        isSquadCommitted: function () { return false; },
+    });
+    assert(full[3]._dir === 0, 'a body that already shibMoved this tick must not also take file:move, got ' + full[3]._dir);
+    assert(full[3]._cancels === 0, 'that body must not be cancelOrdered either');
+    for (let i = 0; i < full.length; i++) {
+        assert(full[i]._cancels === 0, full[i].name + ' hold must not cancelOrder, got ' + full[i]._cancels);
+    }
+
+    assert(shape.engineIssueBlocked({
+        waveOpen: false, committed: false, waitFor: 4, live: 3,
+    }) === true, 'engineIssueBlocked matches the incoming waitFor skip');
+    assert(shape.engineIssueBlocked({
+        waveOpen: false, committed: false, waitFor: 4, live: 4, movedTick: 538, now: 538,
+    }) === true, 'engineIssueBlocked matches the already-moved skip');
 }
 
 if (failed) {

@@ -16,6 +16,21 @@ const CONTROLLER_FEED_TICKS = 40;
 const CONTROLLER_DRIP_MIN = 100;
 // 3% tax + 1-tick cooldown makes a 10-energy send worse than waiting to batch.
 const LINK_SEND_MIN = 200;
+// Working stock for the fastfill battery. Leave headroom for a 200 send.
+const BATTERY_LINK_TARGET = 600;
+
+function hungriestSquareLink(links) {
+    if (!links || !links.length) return null;
+    let best = null;
+    for (let i = 0; i < links.length; i++) {
+        const link = links[i];
+        if (!link || !link.store) continue;
+        const energy = link.store.getUsedCapacity(RESOURCE_ENERGY);
+        const free = link.store.getFreeCapacity(RESOURCE_ENERGY);
+        if (!best || energy < best.energy) best = {link, energy, free};
+    }
+    return best;
+}
 
 function linkSendWorth(amount, urgent) {
     if (!(amount > 0)) return false;
@@ -127,7 +142,7 @@ class LinkControl {
             return;
         }
 
-        const {hubLink, controllerLink} = this.resolveSpecialLinks(room, allLinks);
+        const {hubLink, controllerLink, batteryLink, squareLinks} = this.resolveSpecialLinks(room, allLinks);
 
         if (!allLinks.some(l => l.store[RESOURCE_ENERGY] > 0)) {
             room.memory.linkCooldown = undefined;
@@ -177,9 +192,49 @@ class LinkControl {
             }
         }
 
+        const receivers = (squareLinks && squareLinks.length) ? squareLinks
+            : (batteryLink ? [batteryLink] : []);
+        let hungriest = hungriestSquareLink(receivers);
+        let batteryLinkLive = hungriest ? hungriest.link : batteryLink;
+        let batteryEnergy = hungriest ? hungriest.energy : 0;
+        let batteryFree = hungriest ? hungriest.free : 0;
+        const controllerFed = !controllerLink || (!policy.needsControllerDrip
+            && policy.controllerEnergy >= policy.controllerMin);
+        // Hub tops square-center links only after the controller drip is safe.
+        // Fillers still withdraw from containers while a link is catching up.
+        if (!hubBusy && hungriest && hubLink && !hubLink.cooldown && controllerFed
+            && hungriest.free > 0 && hungriest.energy < BATTERY_LINK_TARGET) {
+            const heldNow = hubLink.store.getUsedCapacity(RESOURCE_ENERGY);
+            const keep = hubMin;
+            const send = Math.min(
+                Math.max(0, heldNow - keep),
+                hungriest.free,
+                BATTERY_LINK_TARGET - hungriest.energy
+            );
+            if (linkSendWorth(send, false) && hubLink.transferEnergy(hungriest.link, send) === OK) {
+                hubFreeRemaining = hubLink.store.getFreeCapacity(RESOURCE_ENERGY);
+                hungriest.free = Math.max(0, hungriest.free - send);
+                hungriest.energy += send;
+                batteryEnergy = hungriest.energy;
+                batteryFree = hungriest.free;
+                batteryLinkLive = hungriest.link;
+                hubBusy = true;
+            }
+        }
+
+        const squareIds = Object.create(null);
+        if (room.memory.batteryLink) squareIds[room.memory.batteryLink] = 1;
+        const memSquares = room.memory.squareLinks;
+        if (memSquares) {
+            for (let i = 0; i < memSquares.length; i++) squareIds[memSquares[i]] = 1;
+        }
+        for (let i = 0; i < receivers.length; i++) {
+            if (receivers[i] && receivers[i].id) squareIds[receivers[i].id] = 1;
+        }
         const sourceLinks = allLinks.filter(l =>
             l.id !== room.memory.hubLink &&
             l.id !== room.memory.controllerLink &&
+            !squareIds[l.id] &&
             !l.cooldown &&
             l.store[RESOURCE_ENERGY] > 0
         ).sort((a, b) => b.store[RESOURCE_ENERGY] - a.store[RESOURCE_ENERGY]);
@@ -187,10 +242,17 @@ class LinkControl {
         let controllerFreeRemaining = controllerLink ? controllerLink.store.getFreeCapacity(RESOURCE_ENERGY) : 0;
         const cap = linkCapacity();
         for (const link of sourceLinks) {
+            hungriest = hungriestSquareLink(receivers);
+            batteryLinkLive = hungriest ? hungriest.link : batteryLink;
+            batteryEnergy = hungriest ? hungriest.energy : batteryEnergy;
+            batteryFree = hungriest ? hungriest.free : batteryFree;
             let target = this.pickSourceDestination(link, controllerLink, hubLink, room, policy, {
                 hubFreeRemaining,
                 controllerFreeRemaining,
                 allowHubInbound: !hubInboundThisTick && !hubBusy,
+                batteryLink: batteryLinkLive,
+                batteryFreeRemaining: batteryFree,
+                allowBattery: controllerFed && batteryEnergy < BATTERY_LINK_TARGET,
             });
             if (!target) continue;
             const amount = link.store[RESOURCE_ENERGY];
@@ -200,6 +262,9 @@ class LinkControl {
                 const cUsed = cap - controllerFreeRemaining;
                 sendAmount = Math.min(amount, controllerFreeRemaining,
                     Math.max(0, policy.controllerTarget - cUsed));
+            } else if (target === batteryLinkLive) {
+                sendAmount = Math.min(amount, batteryFree,
+                    Math.max(0, BATTERY_LINK_TARGET - batteryEnergy));
             }
             const urgent = target === controllerLink && policy.needsControllerDrip;
             if (!linkSendWorth(sendAmount, urgent)) {
@@ -215,6 +280,11 @@ class LinkControl {
                 hubFreeRemaining = Math.max(0, hubFreeRemaining - sendAmount);
             } else if (target === controllerLink) {
                 controllerFreeRemaining = Math.max(0, controllerFreeRemaining - sendAmount);
+            } else if (hungriest && target === hungriest.link) {
+                hungriest.free = Math.max(0, hungriest.free - sendAmount);
+                hungriest.energy += sendAmount;
+                batteryFree = hungriest.free;
+                batteryEnergy = hungriest.energy;
             }
         }
     }
@@ -233,6 +303,12 @@ class LinkControl {
         const hubSaturated = hubFill >= HUB_OVERFLOW_RATIO;
         const canSendToHub = allowHubInbound && hubLink && hubLink.id !== link.id && hFree > 0;
         const canSendToController = controllerLink && cFree > 0 && cUsed < policy.controllerTarget;
+        const batteryLink = options.batteryLink;
+        const bFree = options.batteryFreeRemaining != null
+            ? options.batteryFreeRemaining
+            : (batteryLink ? batteryLink.store.getFreeCapacity(RESOURCE_ENERGY) : 0);
+        const canSendToBattery = options.allowBattery !== false
+            && batteryLink && batteryLink.id !== link.id && bFree > 0;
 
         const rcl = (room.controller && room.controller.level) || room.level || 0;
         const energyState = policy.energyState != null ? policy.energyState : (room.energyState || 0);
@@ -251,13 +327,15 @@ class LinkControl {
             // RCL7 below target still drips then stores so the RCL8 pile can form.
             if (energyState >= 2 || rcl < 7) {
                 if (canSendToController) return controllerLink;
-                return canSendToHub ? hubLink : null;
+                if (canSendToHub) return hubLink;
+                return canSendToBattery ? batteryLink : null;
             }
             // RCL7 below target: keep a drip so praising does not stall, then storage.
             if (canSendToController && policy.needsControllerDrip) return controllerLink;
             if (canSendToHub && !hubSaturated) return hubLink;
             if (canSendToController) return controllerLink;
-            return canSendToHub ? hubLink : null;
+            if (canSendToHub) return hubLink;
+            return canSendToBattery ? batteryLink : null;
         }
 
         if (energyState < 2) {
@@ -271,6 +349,7 @@ class LinkControl {
         if (policy.upgraderStarved && canSendToController) return controllerLink;
 
         if (canSendToHub) return hubLink;
+        if (canSendToBattery) return batteryLink;
         if (policy.isStockpiling) return null;
         return canSendToController ? controllerLink : null;
     }
@@ -281,6 +360,9 @@ class LinkControl {
         }
         if (room.memory.controllerLink && !Game.getObjectById(room.memory.controllerLink)) {
             delete room.memory.controllerLink;
+        }
+        if (room.memory.batteryLink && !Game.getObjectById(room.memory.batteryLink)) {
+            delete room.memory.batteryLink;
         }
         // Bind hub before controller discovery so a near-hub receiver is not
         // claimed as controllerLink (isControllerAreaLink keys off this id).
@@ -313,9 +395,39 @@ class LinkControl {
             }
         }
 
-        return {hubLink, controllerLink};
+        let squareLinks = [];
+        try {
+            squareLinks = require('planEconomy').bindSquareLinkMemory(room) || [];
+        } catch (e) { /* ignore */
+        }
+        if (!squareLinks.length) {
+            const mem = room.memory.squareLinks;
+            if (mem && mem.length) {
+                for (let i = 0; i < mem.length; i++) {
+                    const found = Game.getObjectById(mem[i]);
+                    if (found && found.structureType === STRUCTURE_LINK && found.store) {
+                        squareLinks.push(found);
+                    }
+                }
+            }
+        }
+        if (!squareLinks.length && room.memory.batteryLink) {
+            const one = Game.getObjectById(room.memory.batteryLink);
+            if (one && one.structureType === STRUCTURE_LINK && one.store) squareLinks.push(one);
+        }
+        const hubId = hubLink && hubLink.id;
+        const controllerId = controllerLink && controllerLink.id;
+        squareLinks = squareLinks.filter(l => l && l.id !== hubId && l.id !== controllerId);
+        const batteryLink = squareLinks.length ? squareLinks[0] : undefined;
+        if (batteryLink) room.memory.batteryLink = batteryLink.id;
+        else if (room.memory.batteryLink && !Game.getObjectById(room.memory.batteryLink)) {
+            delete room.memory.batteryLink;
+        }
+
+        return {hubLink, controllerLink, batteryLink, squareLinks};
     }
 }
 
 profiler.registerClass(LinkControl, 'LinkControl');
 module.exports = LinkControl;
+module.exports.BATTERY_LINK_TARGET = BATTERY_LINK_TARGET;
