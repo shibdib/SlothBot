@@ -270,6 +270,7 @@ function shelterTiles(room) {
             blocked: !!blocked[key],
             edge: x <= 2 || y <= 2 || x >= 47 || y >= 47,
             wallLine: wallLine,
+            sealLine: wallLine,
             road: !!roads[key],
             apron: nearSpawnApron(room, x, y),
             hubBlock: hubBlock,
