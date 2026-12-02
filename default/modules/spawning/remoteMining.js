@@ -485,9 +485,9 @@ function controllerReserveSlots(roomName) {
         reserverCapCache[roomName] = {tick: Game.time, cap};
         return cap;
     }
-    const cap = (intel && intel.reserverCap > 0) ? intel.reserverCap : 1;
-    reserverCapCache[roomName] = {tick: Game.time, cap};
-    return cap;
+    // No vision: intel is a plain read and can change between calls, so it is
+    // not cached. A stale cache let a 1-tile controller look like a 2-tile one.
+    return (intel && intel.reserverCap > 0) ? intel.reserverCap : 1;
 }
 
 function colonyNeedsRemoteIncome(room) {
