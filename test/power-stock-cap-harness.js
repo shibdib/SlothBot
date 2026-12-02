@@ -1,6 +1,8 @@
 /*
  * Power stock cap: new banks pause at 100k stock and resume below 50k;
- * at most 2 rooms run processPower. No Screeps VM.
+ * at most 2 rooms run processPower. processPower is also paused while
+ * energyGov is on or stock is at or above the 100k target, and the harvest
+ * hysteresis flag survives a global reset. No Screeps VM.
  * Run: node test/power-stock-cap-harness.js
  */
 
