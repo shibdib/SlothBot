@@ -382,6 +382,67 @@ assert(i3.veto === true && i3.hold && i3.hold.floor === 1 && i3.hold.probe === 5
     }
 })();
 
+// (swap) selectRows swaps come from the greedy decision, not a list pairing.
+(function swapFromDecision() {
+    const withColony = {hysteresis: 0.15, holdSlack: 1.15, defaultCpu: 1.2, colony: 'E1S1'};
+    const heldRow = function (room, epc) {
+        return {room: room, cpu: 2, energyPerCpu: epc, measured: true, held: true, veto: false};
+    };
+    const newRow = function (room, epc) {
+        return {room: room, cpu: 2, energyPerCpu: epc, measured: false, held: false, veto: false};
+    };
+
+    // (a) two held rooms displaced by two better candidates: each pairs with the one it lost to.
+    const a = rb.selectRows([
+        heldRow('H1', 2.0), heldRow('H2', 1.8), newRow('C1', 6), newRow('C2', 5),
+    ], 4, withColony);
+    assert(a.rooms.indexOf('C1') !== -1 && a.rooms.indexOf('C2') !== -1
+        && a.rooms.indexOf('H1') === -1 && a.rooms.indexOf('H2') === -1,
+        '(swap a) the two candidates take the slots and both held rooms are dropped');
+    assert(a.swaps.length === 2, '(swap a) two displaced held rooms give two swaps, got ' + a.swaps.length);
+    const pairA = {};
+    for (let i = 0; i < a.swaps.length; i++) pairA[a.swaps[i].drop] = a.swaps[i].add;
+    assert(pairA.H1 === 'C1' && pairA.H2 === 'C2', '(swap a) each held room pairs with the candidate that displaced it');
+    assert(a.swaps[0].add !== a.swaps[1].add, '(swap a) each candidate appears in at most one swap');
+    const s0 = a.swaps[0];
+    assert(s0 && s0.colony === 'E1S1' && typeof s0.drop === 'string' && typeof s0.add === 'string'
+        && s0.dropEpc != null && s0.addEpc != null,
+        '(swap a) a swap keeps the {colony, drop, add, dropEpc, addEpc} shape');
+
+    // (b) a held room displaced only by another held room has no candidate to pair with.
+    const b = rb.selectRows([heldRow('H0', 3), heldRow('H1', 2)], 2, withColony);
+    assert(b.rooms.indexOf('H0') !== -1 && b.rooms.indexOf('H1') === -1,
+        '(swap b) the stronger held room keeps the slot');
+    assert(b.swaps.length === 0, '(swap b) a displaced held room with no outranking candidate emits no swap');
+
+    // (c) an add-on never appears in a swap and does not consume a drop.
+    const c = rb.selectRows([
+        newRow('C1', 6),
+        heldRow('H1', 2),
+        {room: 'A1', cpu: 0.5, energyPerCpu: 9, measured: false, held: false, veto: false, addon: true, parent: 'C1'},
+    ], 2.5, withColony);
+    assert(c.rooms.indexOf('A1') !== -1, '(swap c) the add-on still rides with its parent');
+    assert(c.swaps.length === 1 && c.swaps[0].drop === 'H1' && c.swaps[0].add === 'C1',
+        '(swap c) only the real candidate pairs with the displaced held room, got ' + JSON.stringify(c.swaps));
+    const addonInSwap = c.swaps.some(function (s) { return s.add === 'A1' || s.drop === 'A1'; });
+    assert(!addonInSwap, '(swap c) an add-on never appears in a swap');
+
+    // (d) a vetoed row is never a swap candidate.
+    const d = rb.selectRows([
+        heldRow('H0', 3),
+        heldRow('H1', 2),
+        {room: 'V', cpu: 0.5, energyPerCpu: 8, measured: true, held: false, veto: true},
+    ], 2, withColony);
+    assert(d.rooms.indexOf('V') === -1, '(swap d) a vetoed row is not admitted');
+    assert(d.swaps.length === 0, '(swap d) a vetoed row is never a swap add');
+
+    // (e) without a colony there are no swaps.
+    const e = rb.selectRows([
+        heldRow('H1', 2.0), heldRow('H2', 1.8), newRow('C1', 6), newRow('C2', 5),
+    ], 4, {hysteresis: 0.15, holdSlack: 1.15, defaultCpu: 1.2});
+    assert(Array.isArray(e.swaps) && e.swaps.length === 0, '(swap e) no colony means no swaps');
+})();
+
 if (failed) {
     console.error(failed + ' failed');
     process.exit(1);
