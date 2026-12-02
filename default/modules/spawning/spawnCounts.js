@@ -684,7 +684,12 @@ function replacementLeadTime(role, bodyLen, origin, destination) {
     const spawnTime = 3 * (bodyLen || 1);
     // CLAIM TTL is 600. spawn+travel+80 was 250–320 live overlap (two walkers
     // for half a life). Cap overlap at spawn+80; travelers are ignored via minTTLAtDest.
-    if (role === 'reserver') return spawnTime + RESERVER_OVERLAP;
+    // Travel is part of the window: the replacement must be on its way before
+    // the incumbent's TTL at the destination runs out, plus spawn and overlap.
+    if (role === 'reserver') {
+        const travel = replacementHops(origin, destination) * TICKS_PER_ROOM;
+        return spawnTime + travel + RESERVER_OVERLAP;
+    }
     // Same-room 0-MOVE: spawn + tow to the pad while the incumbent still
     // harvests. 50 ticks missed the truck when it was across the bunker.
     if (role === 'stationaryHarvester') return spawnTime + 120;

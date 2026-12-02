@@ -428,6 +428,45 @@ function reserverClaimFloor(colonyName, remoteName) {
     return controllerReserveSlots(remoteName) >= 2 ? 1 : 2;
 }
 
+const RESERVE_DECAY_PER_TICK = 1;
+const RESERVE_HOLD_TICKS = 1000;
+
+/** Enemy or foreign drain per tick on our reservation, from intel. */
+function reserverDrainPerTick(remoteName) {
+    const intel = typeof INTEL !== 'undefined' && INTEL[remoteName];
+    if (!intel) return 0;
+    if (intel.reserveDrainPerTick > 0) return intel.reserveDrainPerTick;
+    return intel.attackReservationParts > 0 ? intel.attackReservationParts * 2 : 0;
+}
+
+/**
+ * True when one reserver body cannot keep this reservation up, so a second
+ * concurrent CLAIM body is justified. Requires cap >= 2: never stack two CLAIM
+ * creeps on a 1-tile controller. Net gain = CLAIM parts minus the controller's
+ * 1/tick decay minus drain. Without drain a single body keeps climbing, so it
+ * is not given a second body.
+ */
+function reserverNeedsSecondBody(remoteName, claimPerBody) {
+    if (controllerReserveSlots(remoteName) < 2) return false;
+    const claim = claimPerBody > 1 ? claimPerBody : 2;
+    const life = typeof CREEP_CLAIM_LIFE_TIME === 'number' ? CREEP_CLAIM_LIFE_TIME : 600;
+    const drain = reserverDrainPerTick(remoteName);
+    const net = claim - RESERVE_DECAY_PER_TICK - drain;
+    if (net <= 0) return true;
+    if (drain <= 0) return false;
+    const ticks = reservationTicksLeft(remoteName);
+    if (ticks >= RESERVE_HOLD_TICKS) return false;
+    // Time to reach the hold floor is longer than one CLAIM life of one body.
+    return ticks + net * life < RESERVE_HOLD_TICKS;
+}
+
+/** Reserver bodies this destination should hold: one by default, two only when one cannot keep up. */
+function reserverBodiesWanted(remoteName, claimPerBody) {
+    const cap = controllerReserveSlots(remoteName);
+    if (cap < 1) return 0;
+    return reserverNeedsSecondBody(remoteName, claimPerBody) ? Math.min(2, cap) : 1;
+}
+
 const RESERVER_CAP_TTL = 200;
 const reserverCapCache = Object.create(null);
 
@@ -3901,6 +3940,8 @@ module.exports = {
     colonyNeedsRemoteIncome,
     reservationTicksLeft,
     reserverClaimFloor,
+    reserverNeedsSecondBody,
+    reserverBodiesWanted,
     controllerReserveSlots,
     estimateHaulingRequired,
     haulWalkTicks,
