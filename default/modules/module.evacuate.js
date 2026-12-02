@@ -48,25 +48,13 @@ const NUKE_ETA = 1500;
 const LOAD_ROLES = {hauler: 1, remoteHauler: 1, miscHauler: 1, drone: 1, fuelTruck: 1};
 const LOG_TAG = 'EVAC';
 
-// Energy left in storage + terminal, by reason. Fees are paid out of the
-// terminal first and are not held back by this.
-// A rebuild keeps its energy: the new core is built from it. Only what a
-// Energy left in storage + terminal, by reason. Fees are paid out of the
-// terminal first and are not held back by this.
+// Energy left in storage + terminal, by reason. A send payload (when it is
+// energy) plus its fee cannot drop this below the keep; a non-energy send fee
+// is paid only from energy above the keep.
 // A rebuild keeps its energy: the new core is built from it. Only what a
 // terminal cannot hold (and the room does not need) ships out.
 const REBUILD_KEEP = 200000;
 const DEFAULT_KEEP = {manual: 20000, rebuild: REBUILD_KEEP, siege: 30000, nuke: 20000};
->>>>>>> origin/dev
-const REASONS = {manual: 1, rebuild: 1, siege: 1, nuke: 1};
-=======
-// Energy left in storage + terminal, by reason. Fees are paid out of the
-// terminal first and are not held back by this.
-// A rebuild keeps its energy: the new core is built from it. Only what a
-// terminal cannot hold (and the room does not need) ships out.
-const REBUILD_KEEP = 200000;
-const DEFAULT_KEEP = {manual: 20000, rebuild: REBUILD_KEEP, siege: 30000, nuke: 20000};
->>>>>>> origin/dev
 const REASONS = {manual: 1, rebuild: 1, siege: 1, nuke: 1};
 
 const T3_BOOSTS = new Set(['XUH2O', 'XUHO2', 'XKH2O', 'XKHO2', 'XLH2O', 'XLHO2', 'XZH2O', 'XZHO2', 'XGH2O', 'XGHO2']);
