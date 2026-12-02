@@ -3601,8 +3601,13 @@ function applyBoost(creep, entryKey) {
             if (isWaitForWave(creep)) return false;
             if (!creep.memory.boostWaitTick) creep.memory.boostWaitTick = Game.time;
             if (Game.time - creep.memory.boostWaitTick >= SOLO_BOOST_WAIT_TICKS) {
+                // Timed out with no reachable lab: release the whole plan and
+                // let the creep go work unboosted instead of waiting forever.
                 delete creep.memory.boosts.requestedBoosts[entryKey];
                 if (creep.memory.boosts.labs) delete creep.memory.boosts.labs[entryKey];
+                noteDojoBoost(creep, 'give-up', {reason: 'no lab claim', res: boostNeeded});
+                finishBoosting(creep);
+                return false;
             }
             return true;
         }
