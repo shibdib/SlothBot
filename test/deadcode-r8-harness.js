@@ -21,7 +21,16 @@ function testSendCargoRemoved() {
     const src = read(BREACH_SRC);
     assert.strictEqual(src.indexOf('sendCargo'), -1, 'sendCargo is gone from module.breachEvac.js');
     assert.strictEqual(src.indexOf('destCandidates'), -1, 'destCandidates (only used by sendCargo) is gone');
-    assert.strictEqual(src.indexOf('clampToFee'), -1, 'clampToFee (only used by sendCargo) is gone');
+    const breach = require(BREACH_SRC);
+    assert.strictEqual(typeof breach.clampToFee, 'function', 'clampToFee stays: overmind-gaps-harness still uses it');
+}
+
+function testOtherHarnessesStillPass() {
+    const files = ['room-evacuate-harness.js', 'home-defense-harness.js'];
+    for (let i = 0; i < files.length; i++) {
+        const run = require('child_process').spawnSync(process.execPath, [path.join(__dirname, files[i])], {encoding: 'utf8'});
+        assert.strictEqual(run.status, 0, files[i] + ' still passes: ' + (run.stderr || run.stdout));
+    }
 }
 
 function testStandableRampartRemoved() {
@@ -51,6 +60,7 @@ function main() {
     testStandableRampartRemoved();
     testLiveBreachExports();
     testLiveHomeDefenseExports();
+    testOtherHarnessesStillPass();
     console.log('deadcode-r8-harness: ok');
 }
 

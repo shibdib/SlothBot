@@ -847,7 +847,8 @@ function stationContext(room) {
 
 /**
  * Live station for a defender. Returns null when there is nothing to station
- * against, so idle creeps keep the old nearest-rampart fallback.
+ * against, so idle creeps keep the old nearest-rampart fallback. Rampart
+ * obstacle and occupant looks are done once per room in stationContext.
  */
 function stationForCreep(creep) {
     if (!creep || !creep.room || !creep.pos) return null;

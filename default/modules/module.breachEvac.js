@@ -132,6 +132,28 @@ function pickStorageCargo(storageStore, terminalStore, terminalFree, keep, feeRe
 
 
 
+function minSend(resource) {
+    return resource === energyKey() ? ENERGY_MIN : RESOURCE_MIN;
+}
+
+// Shrink the shipment until the terminal can pay the fee (and the energy
+// payload, when the payload is energy). feeFor(amount) is the energy cost.
+function clampToFee(amount, resource, energy, feeFor) {
+    const floor = minSend(resource);
+    let n = Math.floor(amount || 0);
+    const have = energy || 0;
+    if (n < floor || have <= 0 || typeof feeFor !== 'function') return 0;
+    while (n >= floor) {
+        const fee = feeFor(n) || 0;
+        const need = (resource === energyKey() ? n : 0) + fee;
+        if (need <= have) return n;
+        const next = Math.floor(n * 0.75);
+        if (next === n) return 0;
+        n = next;
+    }
+    return 0;
+}
+
 function pickDest(candidates) {
     let best = null;
     if (!candidates) return null;
@@ -533,6 +555,7 @@ module.exports = {
     terminalEnergySendable,
     pickCargo,
     pickStorageCargo,
+    clampToFee,
     pickDest,
     wanted,
     shouldClear,
