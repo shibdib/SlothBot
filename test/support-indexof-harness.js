@@ -7,7 +7,7 @@
 const assert = require('assert');
 const path = require('path');
 
-const {supportHas, supportSome, supportEach} = require(
+const {isSupportIterable, supportHas, supportSome, supportEach} = require(
     path.join(__dirname, '..', 'default', 'modules', 'supportList.js')
 );
 
@@ -104,6 +104,16 @@ test('observer throttle bypass shape: true support yields no bypass and no throw
     assert.doesNotThrow(() => supportSome(s.trueValue, () => true));
     assert.strictEqual(supportSome(s.trueValue, () => true), false);
     assert.strictEqual(supportSome(s.set, (r) => r === 'E1N1'), true);
+});
+
+test('isSupportIterable: only Set and Array shapes are walkable', () => {
+    const s = shapes();
+    assert.strictEqual(isSupportIterable(s.set), true);
+    assert.strictEqual(isSupportIterable(s.array), true);
+    for (const key of ['trueValue', 'undef', 'nul', 'zero', 'str']) {
+        assert.doesNotThrow(() => isSupportIterable(s[key]), key);
+        assert.strictEqual(isSupportIterable(s[key]), false, key);
+    }
 });
 
 if (failed) {

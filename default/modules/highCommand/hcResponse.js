@@ -10,7 +10,7 @@
 
 
 const {getMilitaryCreeps} = require('hcUtils');
-const {supportEach} = require('supportList');
+const {isSupportIterable} = require('supportList');
 
 const MAX_RESPONSE_DISTANCE = 5;
 
@@ -58,15 +58,16 @@ function manageResponseForces() {
         const idx = global.getIntelIndexes ? global.getIntelIndexes(Game.time) : {};
         const ct = Game.time;
         const responseStaleCheck = (r) => !r.responseDispatched || r.responseDispatched + RESPONSE_DISPATCH_TTL < ct;
-        // requestingSupport may be a Set, Array, or a stray non-list value; supportEach never throws.
-        supportEach(idx.requestingSupport, (rName) => {
+        // requestingSupport may be a Set, Array, or a stray non-list value; a
+        // non-iterable shape (true, undefined, null) walks as an empty list.
+        for (const rName of (idx.requestingSupport && isSupportIterable(idx.requestingSupport) ? idx.requestingSupport : [])) {
             const r = INTEL[rName];
-            if (!r) return;
-            if (!responseStaleCheck(r)) return;
+            if (!r) continue;
+            if (!responseStaleCheck(r)) continue;
             let prio = 10;
             if (r.owner === MY_USERNAME) prio += 5;
             potential.push({type: 'ownedRoomAttack', room: rName, priority: prio});
-        });
+        }
         for (const rName of (idx.threats || [])) {
             const r = INTEL[rName];
             if (!r) continue;

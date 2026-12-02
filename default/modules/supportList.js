@@ -49,6 +49,7 @@ function supportEach(support, fn) {
 }
 
 module.exports = {
+    isSupportIterable: isIterableSupport,
     supportHas,
     supportSome,
     supportEach,

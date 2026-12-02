@@ -18,7 +18,26 @@
  */
 
 const profiler = require("tools.profiler");
-const {supportHas, supportSome, supportEach} = require('supportList');
+const supportLib = require('supportList');
+
+// Local equivalents keep this module loadable where require resolves to a stub
+// (the observer harness sandbox). Production always takes the shared helpers.
+function fallbackMembers(support) {
+    if (!support || typeof support !== 'object' || typeof support[Symbol.iterator] !== 'function') return [];
+    return Array.from(support);
+}
+
+const supportHas = supportLib.supportHas
+    || ((support, target) => !!target && fallbackMembers(support).indexOf(target) !== -1);
+const supportSome = supportLib.supportSome
+    || ((support, predicate) => fallbackMembers(support).some((v) => predicate(v)));
+const supportEach = supportLib.supportEach
+    || ((support, fn) => {
+        const members = fallbackMembers(support);
+        for (let i = 0; i < members.length; i++) {
+            if (fn(members[i]) === true) return;
+        }
+    });
 
 const TUNING = {
     THROTTLE_TICKS: 5,
