@@ -370,6 +370,21 @@ results.push(test('a truck freed in the tick is considered for a later trailer',
     assert.deepStrictEqual(truck.pulls, [later.id], 'freed truck pulls the later trailer once');
 }));
 
+results.push(test('settled-on-work-tile trailer releases its truck for another trailer', () => {
+    poolNextTick();
+    const room = poolRoom('W4N4');
+    const settled = poolTrailer(room, 2, 2, {inPosition: true});
+    const truck = poolTruck(room, 3, 3);
+    settled.memory.towCreep = truck.id;
+    truck.memory.trailer = settled.id;
+    const other = poolTrailer(room, 4, 4);
+
+    assignTowsForRoom(room);
+    assert.ok(!settled.memory.towCreep, 'settled trailer lets go of the truck');
+    assert.strictEqual(other.memory.towCreep, truck.id, 'the freed truck serves the other trailer');
+    assert.strictEqual(truck.memory.trailer, other.id);
+}));
+
 const failures = results.filter(ok => !ok).length;
 if (failures) {
     console.log(failures + ' test(s) failed');
