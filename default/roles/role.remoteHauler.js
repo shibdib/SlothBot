@@ -28,6 +28,7 @@ const {findYieldDirection, markMoveBlocked} = require('pathTraffic');
 const {stepInlandOffExit} = require('pathFormation');
 const lootValue = require('lootValue');
 const remoteCpu = require('remoteCpu');
+const skThreat = require('skThreat');
 
 class RoleRemoteHauler {
     constructor(creep) {
@@ -66,6 +67,10 @@ class RoleRemoteHauler {
             const spent = Game.cpu.getUsed() - t0;
             if (typeof noteSubStep === 'function') noteSubStep(tag, this.room.name, spent);
             if (spent >= 6 && typeof noteHot === 'function') noteHot(tag, this.room.name, spent);
+            if ((this.room.memory && this.room.memory.sk)
+                || (INTEL[this.room.name] && INTEL[this.room.name].sk)) {
+                skThreat.noteSkRoleCpu('remoteHauler', spent);
+            }
         }
     }
 
@@ -1176,6 +1181,12 @@ function waitAtPickup(creep) {
             markMoveBlocked(creep);
             return true;
         }
+    }
+    if (creep.room && ((creep.room.memory && creep.room.memory.sk)
+        || (INTEL[creep.room.name] && INTEL[creep.room.name].sk))) {
+        const sourceId = creep.memory.other && creep.memory.other.source;
+        const source = sourceId && Game.getObjectById(sourceId);
+        if (skThreat.trySkIdle(creep, source, 8)) return true;
     }
     return creep.idleFor(5);
 }
