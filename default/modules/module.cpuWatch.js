@@ -1431,12 +1431,18 @@ function censusBegin() {
     c.total = 0;
     c.dupTotal = 0;
     c.sampleT = Game.time;
-    for (let i = 0; i < INTENT_CENSUS_METHODS.length; i++) {
-        const name = INTENT_CENSUS_METHODS[i];
-        const fn = proto[name];
-        if (typeof fn !== 'function') continue;
-        c.originals[name] = {fn: fn, own: Object.prototype.hasOwnProperty.call(proto, name)};
-        proto[name] = censusWrap(c, name, fn);
+    try {
+        for (let i = 0; i < INTENT_CENSUS_METHODS.length; i++) {
+            const name = INTENT_CENSUS_METHODS[i];
+            const fn = proto[name];
+            if (typeof fn !== 'function') continue;
+            c.originals[name] = {fn: fn, own: Object.prototype.hasOwnProperty.call(proto, name)};
+            proto[name] = censusWrap(c, name, fn);
+        }
+    } catch (e) {
+        // A partial install must not stay wrapped: put every original back.
+        censusRestore(c);
+        return;
     }
     c.installed = true;
 }

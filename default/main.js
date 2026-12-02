@@ -295,10 +295,15 @@ module.exports.loop = function () {
             // Tools phase is billed here, after the tools try/catch (also on throw).
             cpuWatch.mark('tools');
 
+            // Intent census install (telemetry only). Own try so a throw cannot skip world.
+            try {
+                cpuWatch.censusBegin();
+            } catch (e) { /* census is telemetry only */
+            }
+
             // World
             try {
                 cpuWatch.mark('world');
-                cpuWatch.censusBegin();
                 new world();
             } catch (e) {
                 log.e(`World: ${e && e.message || e}`);
