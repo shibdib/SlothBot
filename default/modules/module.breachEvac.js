@@ -577,9 +577,17 @@ function run(room, creeps) {
             log.w(`${roomText(room.name)} breach evacuation started (${why})`, 'EVAC');
         }
     }
-    if (!room.memory.breachEvac) return;
-    sendCargo(room);
-    assignLoader(room, creeps || []);
+    // module.evacuate is the engine: it ships by priority, carries storage and
+    // empties the labs. This module only decides when a room is lost.
+    const evac = require('module.evacuate');
+    if (!room.memory.breachEvac) {
+        const open = room.memory.evacuate;
+        if (open && open.auto) evac.cancel(room, 'threat cleared');
+        return;
+    }
+    if (!room.memory.evacuate) {
+        evac.begin(room, {reason: nukeThreat ? 'nuke' : 'siege', auto: true});
+    }
 }
 
 module.exports = {
@@ -605,6 +613,7 @@ module.exports = {
     isPlayerBreacher,
     structureUnderFire,
     nextLoadAction,
+    hubIsAlive,
     pickLoader,
     run,
     driveLoad,

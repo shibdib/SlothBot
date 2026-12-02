@@ -23,10 +23,11 @@ const OPS_ROOM_RESERVE = 2000;
 
 /**
  * Calendar ticks (padded by the margin) for n attackers to finish the bank.
- * Replacement waves do NOT overlap: a new attacker + healers only spawn after
- * the previous wave dies, then walk out, so every relay life pays spawn and
- * travel again. Infinity when inputs are invalid or a body would arrive with
- * under minOnSite ticks of life.
+ * Relay waves overlap: the spawner times each replacement to arrive as its
+ * incumbent dies (lead = spawn + travel plus a small on-site overlap), so
+ * after the first wave lands the bank is hit continuously. The calendar is
+ * the first wave's spawn + travel plus the mining time. Infinity when inputs
+ * are invalid or a body would arrive with under minOnSite ticks of life.
  */
 function powerCalendarTicks(opts, n) {
     const hits = opts.hits != null ? opts.hits : opts.maxHits;
@@ -36,8 +37,7 @@ function powerCalendarTicks(opts, n) {
     const onSite = opts.creepLife - opts.spawnTicks - travel;
     if (!(onSite > 0) || onSite < (opts.minOnSite || 0)) return Infinity;
     const mineTicks = Math.ceil(hits / (n * dpsEach));
-    const lives = Math.ceil(mineTicks / onSite);
-    const calendar = lives * (opts.spawnTicks + travel) + mineTicks;
+    const calendar = opts.spawnTicks + travel + mineTicks;
     const margin = opts.margin != null ? opts.margin : POWER_PLAN_MARGIN;
     return Math.ceil(calendar * margin);
 }
@@ -54,8 +54,8 @@ function planPowerAttackers(opts) {
     // A body that arrives with almost no life left cannot hold the seat.
     if (onSite < opts.minOnSite) return null;
     for (let n = 1; n <= cap; n++) {
-        // Replacements do not overlap: each relay wave pays spawn + travel
-        // again (see powerCalendarTicks).
+        // Replacements overlap, so only the first wave pays spawn + travel
+        // (see powerCalendarTicks).
         if (powerCalendarTicks(opts, n) <= ticksLeft) return n;
     }
     return null;

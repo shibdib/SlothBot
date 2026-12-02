@@ -112,6 +112,79 @@ function clearSmallerWaitForWaves(role, destination, operation, waitFor, loadout
     }
 }
 
+// Power-bank relay crew. powerPlan hires n attackers and 2n healers and times
+// replacements to arrive as the incumbents die (lead = spawn + travel plus a
+// small overlap). A destination may hold one replacement set on top of the
+// plan, never more than 2x, and a queued body counts toward that cap.
+const POWER_RELAY_ROLES = {powerAttacker: true, powerHealer: true};
+
+function queuedRelayBodies(role, destination) {
+    let n = 0;
+    const scan = (cache) => {
+        if (!cache) return;
+        for (const key in cache) {
+            const e = cache[key];
+            if (e && e.role === role && e.destination === destination && e.operation === 'power') n++;
+        }
+    };
+    scan(CREEP_QUEUES.global);
+    for (const roomName in CREEP_QUEUES) {
+        if (roomName === 'global') continue;
+        scan(CREEP_QUEUES[roomName]);
+    }
+    return n;
+}
+
+// Live bodies (spawning and pending included) and how many are inside their
+// replacement lead time.
+function relayCrew(role, destination) {
+    const counts = require('spawnCounts');
+    const live = counts.getCreepCount(undefined, role, destination, 'power');
+    let expiring = 0;
+    if (live > 0) {
+        counts.eachGameCreep((name, creep) => {
+            if (!creep || !creep.my) return;
+            const mem = creep.memory;
+            if (!mem || mem.recycling) return;
+            if ((mem.oldRole || mem.role) !== role) return;
+            if (mem.destination !== destination || mem.operation !== 'power') return;
+            if (creep.spawning || !(creep.ticksToLive > 0)) return;
+            const bodyLen = creep.body ? creep.body.length : 1;
+            const lead = counts.replacementLeadTime(role, bodyLen, mem.colony, destination);
+            if (creep.ticksToLive <= lead) expiring++;
+        });
+    }
+    return {live, expiring};
+}
+
+function queuePowerRelay(spawnInfo) {
+    const role = spawnInfo.role;
+    const destination = spawnInfo.destination;
+    const planned = spawnInfo.numberNeeded;
+    const crew = relayCrew(role, destination);
+    const queued = queuedRelayBodies(role, destination);
+    // Bodies that are not about to die cover the plan; replacements are 1-for-1.
+    const fresh = crew.live - crew.expiring;
+    const wanted = fresh < planned && crew.live + Math.max(queued, 1) <= planned * 2;
+    if (!wanted) {
+        // A queued body that would overshoot the plan is dropped.
+        if (queued > 0) clearOpQueueRole(role, destination, 'power');
+        return false;
+    }
+    spawnInfo.other.reboot = spawnInfo.rebootCondition;
+    const isGlobal = (!spawnInfo.room && spawnInfo.destination) || spawnInfo.global;
+    return queueCreep(spawnInfo.room || spawnInfo.colony, spawnInfo.priority + crew.live, {
+        role: spawnInfo.role,
+        destination: spawnInfo.destination,
+        other: spawnInfo.other,
+        misc: spawnInfo.misc,
+        operation: spawnInfo.operation,
+        military: !!spawnInfo.operation,
+        assignment: spawnInfo.assignment,
+        numberNeeded: spawnInfo.numberNeeded
+    }, isGlobal, spawnInfo.closestRoom);
+}
+
 function queueCreepIfNeeded(spawnInfo) {
     _.defaults(spawnInfo, {
         priority: PRIORITIES.secondary,
@@ -122,6 +195,11 @@ function queueCreepIfNeeded(spawnInfo) {
     if (spawnInfo.numberNeeded <= 0) return false;
 
     if (spawnInfo.other.target) spawnInfo.destination = spawnInfo.other.target;
+
+    if (POWER_RELAY_ROLES[spawnInfo.role] && spawnInfo.operation === 'power'
+        && spawnInfo.destination && !spawnInfo.assignment) {
+        return queuePowerRelay(spawnInfo);
+    }
 
     const assignment = spawnInfo.assignment || spawnInfo.other.assignment;
     const waveWait = spawnInfo.misc && spawnInfo.misc.waitFor > 1 ? spawnInfo.misc.waitFor : undefined;

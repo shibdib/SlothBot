@@ -964,6 +964,7 @@ function rawEnergyNow(room) {
  */
 function roomCanFillNuker(room) {
     if (!room || !room.nuker) return false;
+    if (room.memory && room.memory.evacuate) return false;
     try {
         if (require('module.energyGovernor').roomInEnergyRecovery(room)) return false;
     } catch (e) { /* governor optional */
@@ -1211,6 +1212,7 @@ function powerSinkKeepAmount(room) {
 
 function roomCanProcessPower(room) {
     if (!room || !room.name) return false;
+    if (room.memory && room.memory.evacuate) return false;
     refreshPowerSinks();
     return powerProcessNames.has(room.name);
 }
@@ -1236,10 +1238,39 @@ function notePowerStats(stock, harvestOpen) {
     s.harvestOpen = harvestOpen ? 1 : 0;
 }
 
+let powerHarvestRestored = false;
+
+/**
+ * The pause/resume flag lives on the heap and is lost on a global reset. Take
+ * it back from Memory once. Memory._ed is rebuilt every tick by other modules,
+ * so Memory._powerHarvestOpen is the durable copy. With no saved flag, stock
+ * inside the hysteresis band defaults to paused (never to open).
+ */
+function restorePowerHarvest(stock) {
+    if (powerHarvestRestored) return;
+    powerHarvestRestored = true;
+    const mem = typeof Memory !== 'undefined' ? Memory : null;
+    const ed = mem && mem._ed;
+    if (ed && (ed.harvestOpen === 0 || ed.harvestOpen === 1)) {
+        powerHarvestOpen = ed.harvestOpen === 1;
+        return;
+    }
+    if (mem && (mem._powerHarvestOpen === 0 || mem._powerHarvestOpen === 1)) {
+        powerHarvestOpen = mem._powerHarvestOpen === 1;
+        return;
+    }
+    powerHarvestOpen = stock < POWER_STOCK_RESUME;
+}
+
 function empireNeedsPower() {
     const stock = empirePowerStock();
+    restorePowerHarvest(stock);
     if (stock >= POWER_STOCK_TARGET) powerHarvestOpen = false;
     else if (stock < POWER_STOCK_RESUME) powerHarvestOpen = true;
+    const flag = powerHarvestOpen ? 1 : 0;
+    if (typeof Memory !== 'undefined' && Memory && Memory._powerHarvestOpen !== flag) {
+        Memory._powerHarvestOpen = flag;
+    }
     notePowerStats(stock, powerHarvestOpen);
     return powerHarvestOpen;
 }
