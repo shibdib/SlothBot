@@ -179,14 +179,22 @@ function ownedIntelDue(roomName, intel, now, life) {
 }
 
 /**
- * Remote / military vision. Live hostiles bypass the budget so a new invader
- * is not waiting on a peaceful room's intel slot.
+ * Remote / military vision. Live hostiles and an invader core bypass both
+ * the 150-tick freshness window and the budget, so a new invader is not
+ * waiting on a peaceful room's intel slot after civilians flee. Leftover
+ * threat / invaderTTL / invaderCore also bypass so an empty look can clear
+ * a stamp that would otherwise keep the remote dead until TTL expires.
  */
 function remoteIntelDue(room, intel, now) {
+    if (room && (roomHasHostiles(room) || roomHasInvaderCore(room))) return true;
+    if (intel && (
+        (intel.threatLevel || 0) > 0
+        || ((intel.invaderTTL || 0) > now)
+        || ((intel.invaderCore || 0) > now)
+    )) return true;
     const need = intelNeedsRefresh(intel, now, 0, 150);
     if (!need.due) return false;
     if (need.firstVision || need.threat) return true;
-    if (room && roomHasHostiles(room)) return true;
     return allowNonThreatIntel();
 }
 
@@ -204,6 +212,42 @@ function roomHasHostiles(room) {
     room._schedThreatTick = Game.time;
     room._schedThreat = threat;
     return threat;
+}
+
+function onSpawnEight(room, x, y) {
+    const spawns = room && room.spawns;
+    if (!spawns) return false;
+    for (let i = 0; i < spawns.length; i++) {
+        const s = spawns[i];
+        if (!s || !s.my || !s.pos) continue;
+        if (Math.max(Math.abs(s.pos.x - x), Math.abs(s.pos.y - y)) === 1) return true;
+    }
+    return false;
+}
+
+function spawnJobExempt(mem, pos) {
+    if (!mem) return false;
+    if (mem.military || mem.grouped || mem.holdPortal) return true;
+    if (mem.role === 'hubManager') return true;
+    if (mem.onContainer || mem.inPosition || mem.inPlace) return true;
+    if (mem.role === 'fastFiller') {
+        const seat = mem.seat || (mem.other && mem.other.seatX != null
+            ? {x: mem.other.seatX, y: mem.other.seatY} : null);
+        if (seat && pos && pos.x === seat.x && pos.y === seat.y) return true;
+    }
+    return false;
+}
+
+function roomHasInvaderCore(room) {
+    if (!room) return false;
+    if (room.invaderCore) return true;
+    const structures = room.structures;
+    if (!structures || !structures.length) return false;
+    const coreType = typeof STRUCTURE_INVADER_CORE !== 'undefined' ? STRUCTURE_INVADER_CORE : 'invaderCore';
+    for (let i = 0; i < structures.length; i++) {
+        if (structures[i] && structures[i].structureType === coreType) return true;
+    }
+    return false;
 }
 
 function roleMustRun(role) {
@@ -227,6 +271,9 @@ function idleSkipAllowed(f) {
     if (!(f.hitsMax > 0) || f.hits < f.hitsMax) return false;
     if (!f.idleSet || !(f.idleUntil > f.time)) return false;
     if (f.onExit || f.fleeNuke || f.threat) return false;
+    // Sitting on a spawn's 8 tiles jams the egg. Keep running the idle
+    // getter until the creep steps off. Hub / fastfill seats stay.
+    if (f.onSpawnExit && !f.spawnJob) return false;
     const recheck = f.recheck || IDLE_RECHECK;
     if (((f.nameCode || 0) + f.time) % recheck === 0) return false;
     return true;
@@ -243,6 +290,7 @@ function economyIdleSkip(creep) {
         if (!heap || !heap.idleSet || !(heap.idle > Game.time)) return false;
         const pos = creep.pos;
         if (pos && (pos.x === 0 || pos.y === 0 || pos.x === 49 || pos.y === 49)) return false;
+        if (pos && onSpawnEight(creep.room, pos.x, pos.y) && !spawnJobExempt(mem, pos)) return false;
         if (mem.fleeNukeTime) return false;
         if (((nameCode(creep.name) + Game.time) % IDLE_RECHECK) === 0) return false;
         const room = creep.room;
@@ -287,5 +335,7 @@ module.exports = {
     remoteIntelDue,
     idleSkipAllowed,
     economyIdleSkip,
+    onSpawnEight,
+    spawnJobExempt,
     rotatedNames,
 };

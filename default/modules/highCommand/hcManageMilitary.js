@@ -70,6 +70,17 @@ function keepFormingTarget(key, why) {
 
 function hasCommittedSquad(key) {
     if (!key || typeof Game === 'undefined' || !Game.creeps) return false;
+    const list = typeof global !== 'undefined' && global.world && global.world.allCreeps;
+    if (list) {
+        for (let i = 0; i < list.length; i++) {
+            const c = list[i];
+            if (!c || !c.my || !c.memory || c.memory.destination !== key) continue;
+            const op = c.memory.operation;
+            if (op !== 'roomDenial' && op !== 'stronghold') continue;
+            if (c.memory.initialFormUp || (c.memory.misc && c.memory.misc.sealed)) return true;
+        }
+        return false;
+    }
     for (const name in Game.creeps) {
         const c = Game.creeps[name];
         if (!c || !c.my || !c.memory || c.memory.destination !== key) continue;

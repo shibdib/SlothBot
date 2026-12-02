@@ -716,22 +716,35 @@ function posChanged(prev, now) {
 }
 
 // Boosts are still owed. The squad must not claim this body's move yet.
+// A finished required set (or an optional that was given up) does not
+// keep waveOpen — leftover requested XZH2O on a body that already
+// boosted it, or on a healer with no WORK, froze r11 at the labs.
 function boostsPending(mem) {
     if (!mem || mem.boostAttempt) return false;
-    const req = mem.boosts && mem.boosts.requestedBoosts;
-    if (req) {
-        const has = mem.hasBoosted || [];
-        for (const key in req) {
-            const row = req[key];
-            const boost = (row && (row.boost || key)) || key;
-            if (has.indexOf(boost) < 0) return true;
-        }
-    }
+    if (require('module.boostClaim').boostStillOpen(mem)) return true;
     if (mem.neededBoosts && !(mem.hasBoosted && mem.hasBoosted.length)) return true;
     return false;
 }
 
 // Sealed into the wave. The post-boost pad step stops here, not at grouping.
+// Dojo SB-24 (dirty labs): four boosting bodies filled every tile beside
+// the labs while the labTech carrying the fill stood one step away, and
+// nobody moved for 385+ ticks. A loaded labTech within 2 tiles of this body
+// that is not yet beside the lab (but is close to it) needs the stand.
+// me, lab: {x, y}; techs: [{x, y, loaded}]. Pure so a harness can test it.
+function labTechNeedsStand(me, lab, techs) {
+    if (!me || !lab || !techs) return false;
+    const cheb = (a, b) => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
+    for (let i = 0; i < techs.length; i++) {
+        const t = techs[i];
+        if (!t || !t.loaded) continue;
+        const dLab = cheb(t, lab);
+        if (dLab <= 1 || dLab > 4) continue;
+        if (cheb(t, me) <= 2) return true;
+    }
+    return false;
+}
+
 function squadCommitted(mem) {
     if (!mem) return false;
     return !!(mem.initialFormUp || (mem.misc && mem.misc.sealed));
@@ -744,8 +757,56 @@ function waveBoostOpen(mems) {
     return false;
 }
 
+// The engine does not write a move (or cancel one) while a body already has
+// this tick's intent, a mate is still boosting, or waitFor is still filling.
+// r18: vacate/boost shibMove plus assemble file:move was
+// "creep:move (inside) | creep:shibMove | file:move"; a hold cancelOrder
+// then stuck those bodies 90-200 ticks (s1/s2/s7/s9/default). A committed
+// remnant below waitFor still needs the engine.
+function engineIssueBlocked(view) {
+    const v = view || {};
+    if (v.waveOpen) return true;
+    if (!v.committed && (v.waitFor || 0) > 1 && (v.live || 0) < v.waitFor) return true;
+    if (v.movedTick && v.now && v.movedTick === v.now) return true;
+    return false;
+}
+
 // A creep that has not left the tile yet blocks a lab stand. One that
 // already issued a move this tick is stepping off and does not.
+// Engine rule (movement.checkObstacleAtXY): a creep cannot step onto its own
+// player's construction site for an obstacle structure (extension, lab, ...).
+// A lab stand on such a site is unreachable; the body re-picks it forever.
+// A big squad body spawns onto an apron crowded by economy creeps. When its
+// position has not changed for SPAWN_JAM_TICKS ticks next to its own spawn it
+// asks the neighbours to step off (pathTraffic.vacatePos). Pure counter so the
+// rule is testable: returns the number of consecutive ticks on one tile.
+const SPAWN_JAM_TICKS = 3;
+function trackJam(mem, x, y, roomName, tick) {
+    if (!mem) return 0;
+    const j = mem._jam;
+    if (j && j.x === x && j.y === y && j.r === roomName && j.t === tick - 1) {
+        j.n += 1;
+        j.t = tick;
+    } else if (j && j.x === x && j.y === y && j.r === roomName && j.t === tick) {
+        // same tick twice (role run twice): keep the count
+    } else {
+        mem._jam = {x: x, y: y, r: roomName, t: tick, n: 0};
+    }
+    return mem._jam.n;
+}
+function jamDue(count) {
+    return count >= SPAWN_JAM_TICKS;
+}
+
+const STAND_OBSTACLE_SITES = ['spawn', 'extension', 'link', 'storage', 'tower', 'observer',
+    'powerSpawn', 'extractor', 'lab', 'terminal', 'nuker', 'factory', 'constructedWall'];
+function siteBlocksStand(site) {
+    if (!site || !site.my) return false;
+    const types = typeof OBSTACLE_OBJECT_TYPES !== 'undefined' && OBSTACLE_OBJECT_TYPES
+        ? OBSTACLE_OBJECT_TYPES : STAND_OBSTACLE_SITES;
+    return types.indexOf(site.structureType) >= 0;
+}
+
 function creepBlocksStand(body, selfId) {
     if (!body || body.id === selfId) return false;
     if ((body.fatigue || 0) > 0) return true;
@@ -820,15 +881,70 @@ function labStand(lab, from, blocked, range) {
             const x = lab.x + dx;
             const y = lab.y + dy;
             if (x < 1 || y < 1 || x > 48 || y > 48) continue;
-            if (blocked && blocked(x, y)) continue;
             const d = Math.max(Math.abs(x - origin.x), Math.abs(y - origin.y));
-            if (d < bestD) {
-                bestD = d;
-                best = {x: x, y: y};
-            }
+            // A tile no closer than the best so far cannot win, so skip its
+            // (look-heavy) blocked test. Same pick, far fewer room looks.
+            if (d >= bestD) continue;
+            if (blocked && blocked(x, y)) continue;
+            bestD = d;
+            best = {x: x, y: y};
         }
     }
     return best;
+}
+
+// Stand is range 1. Wait at range 2 (off the stand and its approach) until
+// the lab is ready, then step on. Pure so a harness can check the park.
+function boostParkRange(ready) {
+    return ready ? 1 : 2;
+}
+
+// Finished bodies wait this far from every lab. The wait pad is
+// boostParkRange(false); one step beyond that is off the ring.
+function boostClearRange() {
+    return boostParkRange(false) + 1;
+}
+
+// On a lab stand (range 1) or the Chebyshev-2 wait ring. Finished
+// bodies camping here pin later boosts (dojo SB-24 r15/r16).
+function onBoostPad(range) {
+    return range > 0 && range <= boostParkRange(false);
+}
+
+// Nearest walkable tile at least boostClearRange from every lab.
+function labClearTile(from, labs, blocked) {
+    if (!from || !labs || !labs.length) return null;
+    const min = boostClearRange();
+    for (let r = 1; r <= 6; r++) {
+        let best = null;
+        let bestD = 99;
+        for (let dx = -r; dx <= r; dx++) {
+            for (let dy = -r; dy <= r; dy++) {
+                const dist = Math.max(Math.abs(dx), Math.abs(dy));
+                if (dist !== r) continue;
+                const x = from.x + dx;
+                const y = from.y + dy;
+                if (x < 1 || y < 1 || x > 48 || y > 48) continue;
+                let close = false;
+                for (let i = 0; i < labs.length; i++) {
+                    const p = labs[i];
+                    if (!p) continue;
+                    if (Math.max(Math.abs(p.x - x), Math.abs(p.y - y)) < min) {
+                        close = true;
+                        break;
+                    }
+                }
+                if (close) continue;
+                if (blocked && blocked(x, y)) continue;
+                if (dist < bestD) {
+                    bestD = dist;
+                    best = {x: x, y: y};
+                }
+            }
+        }
+        if (best) return best;
+    }
+    return null;
 }
 
 // Chebyshev-2 pad around a lab, nearest to the creep so one step clears the pad.
@@ -924,7 +1040,10 @@ function squadMoveDecision(currentRank, nextRank) {
     return {apply: false, later: true, rank: cur};
 }
 
-function engineIntent(via, nested, rc) {
+function engineIntent(via, nested, rc, later) {
+    // A dropped later=1 call never reached the engine. Counting it was
+    // r17's multi-move on a yield or follower step the wrapper already threw away.
+    if (later) return false;
     if (rc != null && rc !== 0) return false;
     const direct = via === 'move' || via === 'moveTo' || via === 'moveByPath';
     if (direct) return !nested;
@@ -936,7 +1055,7 @@ function engineIntentCount(calls) {
     const list = calls || [];
     for (let i = 0; i < list.length; i++) {
         const call = list[i];
-        if (call && engineIntent(call.via, call.nested, call.rc)) n++;
+        if (call && engineIntent(call.via, call.nested, call.rc, call.later)) n++;
     }
     return n;
 }
@@ -948,6 +1067,11 @@ function dojoFault(view) {
     if (v.kind === 'blocked-pad') return 'blocked-pad';
     if (v.kind === 'move-stuck') {
         if (v.rc !== 0 || v.fatigue || v.swap || !v.issued || v.moved) return '';
+        // Parked for a lab fill is a chosen hold. The body is off the stand
+        // until the dose is in; sitting still there is not a stall. A
+        // finished body camping the ring is not still boosting: boostOpen
+        // false (dojo SB-24 r15/r16) must not hide the stall.
+        if ((v.labWait || v.hold) && v.boostOpen !== false) return '';
         if (v.blocked && !v.creepBlock) return 'move-stuck';
         if ((v.streak || 0) >= 3) return 'move-stuck';
         return '';
@@ -1232,11 +1356,21 @@ module.exports = {
     squadCommitted: squadCommitted,
     squadOwnsBody: squadOwnsBody,
     waveBoostOpen: waveBoostOpen,
+    engineIssueBlocked: engineIssueBlocked,
     creepBlocksStand: creepBlocksStand,
+    siteBlocksStand: siteBlocksStand,
+    trackJam: trackJam,
+    jamDue: jamDue,
+    SPAWN_JAM_TICKS: SPAWN_JAM_TICKS,
     pickWaveLeader: pickWaveLeader,
     oscillateFault: oscillateFault,
     labStand: labStand,
+    labTechNeedsStand: labTechNeedsStand,
     labPad: labPad,
+    boostParkRange: boostParkRange,
+    boostClearRange: boostClearRange,
+    onBoostPad: onBoostPad,
+    labClearTile: labClearTile,
     winningMove: winningMove,
     retreatLatch: retreatLatch,
     survivorRecycle: survivorRecycle,

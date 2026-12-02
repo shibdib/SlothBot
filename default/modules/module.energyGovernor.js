@@ -286,9 +286,60 @@ const STORAGE_ENERGY_RESERVE = 25000;
 const RECOVERY_ENTER_ENERGY = 10000;
 const RECOVERY_EXIT_ENERGY = 50000;
 const RECOVERY_HEALTHY_ENERGY = 60000;
+/** Terminal energy a non-emergency fee gate must leave behind. */
+const LOW_LIQUID_TERMINAL_FLOOR = 15000;
+/** Storage energy a non-emergency fee gate must leave behind. */
+const LOW_LIQUID_STORAGE_FLOOR = 25000;
+/** Combined storage + terminal energy a non-emergency fee gate must leave behind. */
+const LOW_LIQUID_COMBINED_FLOOR = 50000;
 /** One spawn regenerates this much. Extensions above it are a real bank. */
 const SPAWN_REGEN_ENERGY = 300;
 const EXTENSION_BANK_ENERGY = 550;
+
+/**
+ * Storage at or under this is depleted for the enter rule, even when the
+ * terminal can still pay fees. Combined liquid must also stay under
+ * RECOVERY_HEALTHY_ENERGY for the latch to enter.
+ */
+const STORAGE_DEPLETED_ENERGY = STORAGE_ENERGY_RESERVE;
+
+function storageDepleted(view) {
+    const v = view || {};
+    if (!v.hasStorage) return false;
+    if (typeof v.storageEnergy !== 'number' || isNaN(v.storageEnergy)) return false;
+    if (v.storageEnergy > STORAGE_DEPLETED_ENERGY) return false;
+    // Storage is only depleted when the terminal can still fund a send.
+    // An empty terminal with a low storage is a working spawn bank, not a collapse.
+    if (typeof v.terminalEnergy !== 'number' || isNaN(v.terminalEnergy)) return false;
+    return v.terminalEnergy >= LOW_LIQUID_TERMINAL_FLOOR;
+}
+
+/**
+ * Shared low-liquid gate for non-emergency fee-paying sends and deals.
+ * Returns true only when the room would still hold all three floors after
+ * paying `fee`: terminal energy, storage energy, and combined storage +
+ * terminal liquid. Missing storage numbers fail closed for that floor only
+ * when storage is known to exist.
+ */
+function lowLiquidAllows(opts) {
+    const o = opts || {};
+    // A room already in named recovery pays no discretionary fee.
+    if (o.recovery) return false;
+    const fee = o.fee > 0 ? o.fee : 0;
+    const terminalEnergy = typeof o.terminalEnergy === 'number' ? o.terminalEnergy : 0;
+    const termFloor = o.terminalFloor > 0 ? o.terminalFloor : LOW_LIQUID_TERMINAL_FLOOR;
+    if (terminalEnergy - fee < termFloor) return false;
+    if (typeof o.storageEnergy === 'number') {
+        if (o.storageEnergy - fee < 0) return false;
+        const storageFloor = o.storageFloor > 0 ? o.storageFloor : LOW_LIQUID_STORAGE_FLOOR;
+        if (o.storageEnergy < storageFloor) return false;
+    }
+    if (typeof o.liquid === 'number') {
+        const combinedFloor = o.combinedFloor > 0 ? o.combinedFloor : LOW_LIQUID_COMBINED_FLOOR;
+        if (o.liquid - fee < combinedFloor) return false;
+    }
+    return true;
+}
 
 function recoveryLiquid(view) {
     const v = view || {};
@@ -313,6 +364,7 @@ function stepRecovery(wasOn, view) {
     if (!wasOn) {
         if (liquid <= RECOVERY_ENTER_ENERGY) return true;
         if (v.spawnCrisis && liquid < STORAGE_ENERGY_RESERVE) return true;
+        if (storageDepleted(v)) return true;
         return false;
     }
     return liquid < RECOVERY_EXIT_ENERGY;
@@ -367,6 +419,25 @@ function recoverySignals(room) {
         spawnCrisis: cap >= EXTENSION_BANK_ENERGY && avail < SPAWN_REGEN_ENERGY,
         armed: !!(storage || terminal),
     };
+}
+
+/**
+ * Shared view for fee gates. Terminal energy always; storage and combined
+ * liquid only when the room has storage. Reads the recovery latch without
+ * stepping it. Feed this to lowLiquidAllows.
+ */
+function roomLiquidView(room) {
+    const sig = recoverySignals(room);
+    const map = recoveryMap(false);
+    const view = {
+        terminalEnergy: sig.terminalEnergy,
+        recovery: !!(map && room && map[room.name]),
+    };
+    if (sig.hasStorage) {
+        view.storageEnergy = sig.storageEnergy;
+        view.liquid = sig.liquid;
+    }
+    return view;
 }
 
 function logRecovery(name, on) {
@@ -705,9 +776,16 @@ module.exports = {
     packAllowed: packAllowed,
     stepUnpack: stepUnpack,
     STORAGE_ENERGY_RESERVE: STORAGE_ENERGY_RESERVE,
+    STORAGE_DEPLETED_ENERGY: STORAGE_DEPLETED_ENERGY,
     RECOVERY_ENTER_ENERGY: RECOVERY_ENTER_ENERGY,
     RECOVERY_EXIT_ENERGY: RECOVERY_EXIT_ENERGY,
     RECOVERY_HEALTHY_ENERGY: RECOVERY_HEALTHY_ENERGY,
+    LOW_LIQUID_TERMINAL_FLOOR: LOW_LIQUID_TERMINAL_FLOOR,
+    LOW_LIQUID_STORAGE_FLOOR: LOW_LIQUID_STORAGE_FLOOR,
+    LOW_LIQUID_COMBINED_FLOOR: LOW_LIQUID_COMBINED_FLOOR,
+    lowLiquidAllows: lowLiquidAllows,
+    roomLiquidView: roomLiquidView,
+    storageDepleted: storageDepleted,
     stepRecovery: stepRecovery,
     roomInEnergyRecovery: roomInEnergyRecovery,
     recoveryCount: recoveryCount,

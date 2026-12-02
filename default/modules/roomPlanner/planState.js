@@ -18,9 +18,7 @@ const walkwayCache = {};
 // on those ticks from the plan already stored. Skipping on Game.cpu.getUsed
 // changed which phase observed which structures.
 
-let plannerStartCpu = 0;
 let plannerMinCuts = 0;
-let plannerCpuTick = -1;
 let extensionWork = false;
 let heavySolve = false;
 
@@ -28,18 +26,6 @@ function beginPlannerCpu() {
     plannerMinCuts = 0;
     extensionWork = false;
     heavySolve = false;
-    plannerCpuTick = (typeof Game !== 'undefined') ? Game.time : -1;
-    if (typeof Game === 'undefined' || !Game.cpu || !Game.cpu.getUsed) {
-        plannerStartCpu = 0;
-        return;
-    }
-    plannerStartCpu = Game.cpu.getUsed();
-}
-
-function plannerCpuSpent() {
-    if (typeof Game === 'undefined' || !Game.cpu || !Game.cpu.getUsed) return 0;
-    if (plannerCpuTick !== Game.time) return 0;
-    return Game.cpu.getUsed() - plannerStartCpu;
 }
 
 function noteExtensionWork() {
@@ -56,7 +42,10 @@ function plannerShouldStop(phase) {
     // A road solve or a cut already filled this tick. Don't also run the
     // big extension pass. Ramparts still place queued sites; they just
     // don't start another cut (canAffordMinCut).
-    if (heavySolve && phase === 'extensions') return true;
+    if (heavySolve && (phase === 'extensions'
+        || phase === 'global_roads'
+        || phase === 'global_perimeter')) return true;
+    if (extensionWork && (phase === 'global_roads' || phase === 'global_perimeter')) return true;
     return false;
 }
 
@@ -89,8 +78,19 @@ function cpuTickRemaining() {
     return cpuTickLimit() - Game.cpu.getUsed();
 }
 
+/**
+ * Construction-direct sets Memory.constructionCheck. Layout must not branch
+ * on Game.cpu.getUsed(): host load sliced hub search and lab/seal work at
+ * different Game.time, so the same room produced 59 vs 60 extras and
+ * different lab packs across suite runs.
+ */
+function constructionLayoutRun() {
+    return typeof Memory !== 'undefined' && !!Memory.constructionCheck;
+}
+
 /** True when fewer than `reserve` CPU remain before the hard tickLimit abort. */
 function cpuBudgetExhausted(reserve) {
+    if (constructionLayoutRun()) return false;
     return cpuTickRemaining() <= (reserve != null ? reserve : CPU_RESERVE_BFS);
 }
 
@@ -101,7 +101,6 @@ module.exports = {
     quadTraps,
     walkwayCache,
     beginPlannerCpu,
-    plannerCpuSpent,
     plannerShouldStop,
     canAffordMinCut,
     noteMinCut,
@@ -110,6 +109,7 @@ module.exports = {
     cpuTickLimit,
     cpuTickRemaining,
     cpuBudgetExhausted,
+    constructionLayoutRun,
     CPU_RESERVE_BFS,
     CPU_RESERVE_MINCUT,
 };

@@ -8,7 +8,6 @@
 
  */
 
-
 const profiler = require('tools.profiler');
 const {MATRIX_CACHE, ROOM_BASE_MATRIX_CACHE, notePath} = require('pathState');
 
@@ -337,8 +336,27 @@ function getBaseMatrix(roomName, creep, options) {
     return matrix;
 }
 
+// Creep-aware live matrices are built at most once per key per room per tick
+// and shared across every mover that hits that key. Tick rollover drops the
+// bag. invalidateLiveMatrix marks it dirty sooner (whole bag, or one room).
 let liveMatrixTick = -1;
 let LIVE_MATRIX = Object.create(null);
+
+function invalidateLiveMatrix(roomName) {
+    if (liveMatrixTick !== Game.time) {
+        liveMatrixTick = Game.time;
+        LIVE_MATRIX = Object.create(null);
+        return;
+    }
+    if (!roomName) {
+        LIVE_MATRIX = Object.create(null);
+        return;
+    }
+    const prefix = roomName + '_';
+    for (const k in LIVE_MATRIX) {
+        if (k.indexOf(prefix) === 0) delete LIVE_MATRIX[k];
+    }
+}
 
 // Painted matrices survive across ticks while nothing painted on them changed.
 // Never reset per tick. Entries are only ever handed out behind cowMatrix.
@@ -408,11 +426,17 @@ function paintedMatrix(key, base, stamp, build) {
 function liveMatrixKey(roomName, creep, options) {
     const flags = creepMoveFlags(creep);
     const type = options.offRoad || options.tunnel ? 3 : options.ignoreRoads ? 2 : options.squad ? 4 : 1;
-    const ignore = options.ignoreCreeps !== false ? 1 : 0;
+    // Only a truthy ignoreCreeps skips creep paint. Falsy (including undefined)
+    // paints creeps, so it must not share a key with true.
+    const ignore = options.ignoreCreeps ? 1 : 0;
     const flee = options.flee ? 1 : 0;
     const skSelf = (creep && creep.memory && creep.memory.role === 'SKAttacker') ? 1 : 0;
     const keeper = options.ignoreKeeper || '';
-    const who = ignore ? '' : (creep && creep.id || '');
+    // who is omitted when the paint does not depend on the requester
+    // (sharesCreepPaint). The requester's own tile is opened by
+    // clearSharedSelfTile, not by keying on its id, so one LIVE matrix per
+    // room/tick serves every ordinary hauler.
+    const who = (ignore || sharesCreepPaint(roomName, creep, options)) ? '' : (creep && creep.id || '');
     let cap = 0;
     if (type === 1 && creep && creep.store && typeof creep.store.getCapacity === 'function') {
         cap = creep.store.getCapacity() || 0;
@@ -442,7 +466,8 @@ function paintLiveMatrix(roomName, creep, options, base) {
         matrix = cowMatrix(base);
     }
     if (room) {
-        matrix = addCreepsToMatrix(room, matrix, creep, options);
+        // Ordinary creep paint is shared per room/tick (see sharesCreepPaint).
+        matrix = addCreepsToMatrix(room, matrix, creep, options, sharesCreepPaint(roomName, creep, options));
         matrix = paintFastfillSeats(room, matrix, creep);
         const flags = creepMoveFlags(creep);
         const armedEnemies = armedHostileCreeps(room);
@@ -465,26 +490,63 @@ function getMatrix(roomName, creep, options) {
     }
     const key = liveMatrixKey(roomName, creep, options);
     let matrix = LIVE_MATRIX[key];
-    if (!matrix) {
+    if (matrix) {
+        notePath('matrixReuses');
+    } else {
         const room = Game.rooms[roomName];
         const base = getBaseMatrix(roomName, creep, options);
         const build = () => paintLiveMatrix(roomName, creep, options, base);
         // Reusable across ticks only when the paint depends on nothing live:
         // creeps ignored (truthy, because addCreepsToMatrix paints all creeps
         // on a falsy value), not a fast filler, not a keeper room, no armed
-        // hostiles.
+        // hostiles. ignoreCreeps:false stays on the per-tick LIVE bag.
         let stamp = null;
         if (room && options.ignoreCreeps
             && !(creep && creep.memory && creep.memory.role === 'fastFiller')
             && !roomIsSkName(roomName, typeof INTEL !== 'undefined' ? INTEL[roomName] : undefined)) {
             stamp = paintStamp(room);
         }
-        matrix = stamp !== null ? paintedMatrix(key, base, stamp, build) : build();
+        if (stamp !== null) {
+            const prev = PAINTED[key];
+            const hit = !!(prev && prev.base === base && prev.stamp === stamp);
+            matrix = paintedMatrix(key, base, stamp, build);
+            notePath(hit ? 'matrixReuses' : 'matrixBuilds');
+        } else {
+            matrix = build();
+            notePath('matrixBuilds');
+        }
         LIVE_MATRIX[key] = matrix;
     }
+    // Runs for cache hits and misses. The shared matrix is never written.
+    matrix = clearSharedSelfTile(roomName, matrix, creep, options);
     const room = Game.rooms[roomName];
     if (room) matrix = applyTowPairRelief(room, matrix, creep);
     return matrix;
+}
+
+// Ordinary creep paint does not depend on who asks, so every requester in the
+// room/tick can share it. Fast fillers (own seat), SK rooms (per-creep lead and
+// hole) and truthy ignoreCreeps keys keep the per-requester path.
+function sharesCreepPaint(roomName, creep, options) {
+    if (options.ignoreCreeps) return false;
+    if (creep && creep.memory && creep.memory.role === 'fastFiller') return false;
+    return !roomIsSkName(roomName, typeof INTEL !== 'undefined' ? INTEL[roomName] : undefined);
+}
+
+// The shared paint includes the requester's own tile so other requesters still
+// see it as a creep. PathFinder needs the start tile walkable, so this requester
+// gets a private copy with only its own tile opened, the same idea as
+// applyTowPairRelief. The cached shared matrix is never written.
+function clearSharedSelfTile(roomName, matrix, creep, options) {
+    if (!creep || !creep.pos || creep.pos.roomName !== roomName) return matrix;
+    if (!sharesCreepPaint(roomName, creep, options)) return matrix;
+    const x = creep.pos.x;
+    const y = creep.pos.y;
+    if (matrix.get(x, y) <= 1) return matrix;
+    const personal = matrix.clone();
+    personal.set(x, y, 1);
+    notePath('matrixClones');
+    return personal;
 }
 
 function fastfillSeatCost(seat, creep) {
@@ -523,10 +585,13 @@ function isImmobileCreep(sCreep) {
         || (typeof sCreep.hasActiveBodyparts === 'function' ? !sCreep.hasActiveBodyparts(MOVE) : false));
 }
 
-function addCreepsToMatrix(room, matrix, creep, options) {
+// sharedPaint: the matrix is reused by other requesters, so it paints the
+// requester's own tile too. clearSharedSelfTile opens that tile per requester.
+// Every other caller keeps skipping `me`, the old per-creep behavior.
+function addCreepsToMatrix(room, matrix, creep, options, sharedPaint) {
     const paint = getOccupancyPaint(room);
     const skSelf = !!(creep instanceof Creep && creep.memory && creep.memory.role === 'SKAttacker');
-    const me = creep && creep.id;
+    const me = sharedPaint ? null : (creep && creep.id);
 
     const walls = paint.walls;
     for (let i = 0; i < walls.length; i++) {
@@ -655,6 +720,12 @@ const SK_DIRS = [
     [BOTTOM, 0, 1], [BOTTOM_LEFT, -1, 1], [LEFT, -1, 0], [TOP_LEFT, -1, -1],
 ];
 
+// Room exits never change. Read them through the lifetime roomExits cache
+// (globals.Helpers) so describeExits runs once per room, not every search.
+function cachedExits(roomName) {
+    return typeof global.roomExits === 'function' ? global.roomExits(roomName) : Game.map.describeExits(roomName);
+}
+
 function cheb(x1, y1, x2, y2) {
     return Math.max(Math.abs(x1 - x2), Math.abs(y1 - y2));
 }
@@ -719,7 +790,7 @@ function leadTicks(creep, roomName) {
     const x = creep.pos.x;
     const y = creep.pos.y;
     let tiles;
-    const exits = Game.map.describeExits(roomName);
+    const exits = cachedExits(roomName);
     if (dest && dest !== roomName && exits) {
         if (exits[TOP] === dest) tiles = y;
         else if (exits[BOTTOM] === dest) tiles = 49 - y;
@@ -735,7 +806,7 @@ function leadTicks(creep, roomName) {
 
 function exitDirToward(roomName, dest) {
     if (!dest || dest === roomName) return 0;
-    const exits = Game.map.describeExits(roomName);
+    const exits = cachedExits(roomName);
     if (!exits) return 0;
     if (exits[TOP] === dest) return TOP;
     if (exits[RIGHT] === dest) return RIGHT;
@@ -1043,7 +1114,6 @@ function skStepOut(creep) {
     return true;
 }
 
-
 let routeHashTick = -1;
 const routeHashByRoom = Object.create(null);
 
@@ -1078,20 +1148,6 @@ function routeStructureHash(room) {
     return stamp;
 }
 
-function getOutsideHubMatrix(roomName, matrix, options) {
-    const room = Game.rooms[roomName];
-    if (!room || !MY_ROOMS.includes(room.name)) return matrix;
-    for (let x = 0; x < 50; x++) {
-        for (let y = 0; y < 50; y++) {
-            const pos = new RoomPosition(x, y, room.name);
-            if (!pos.isInBunker()) {
-                matrix.set(x, y, 250);
-            }
-        }
-    }
-    return matrix;
-}
-
 getMatrix = profiler.registerFN(getMatrix, 'shibMove.getMatrix');
 getBaseMatrix = profiler.registerFN(getBaseMatrix, 'shibMove.getBaseMatrix');
 
@@ -1104,7 +1160,6 @@ module.exports = {
     addCreepsToMatrix,
     addHostilesToMatrix,
     addSksToMatrix,
-    getOutsideHubMatrix,
     skAvoidCenters,
     skRoutePoints,
     skAdviseStep,
@@ -1120,4 +1175,5 @@ module.exports = {
     paintStamp,
     paintedMatrix,
     prunePainted,
+    invalidateLiveMatrix,
 };

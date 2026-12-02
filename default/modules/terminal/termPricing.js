@@ -46,6 +46,62 @@ function parseHistPrice(value) {
     return n > 0 ? n : 0;
 }
 
+function orderGroupKey(order) {
+    return order.roomName + '|' + order.type + '|' + order.resourceType;
+}
+
+function bucketLiveOrders(myOrders) {
+    const roomTypeRes = Object.create(null);
+    const empireSells = Object.create(null);
+    if (!myOrders) return {roomTypeRes, empireSells};
+    const mine = typeof MY_ROOMS !== 'undefined' && MY_ROOMS ? MY_ROOMS : [];
+    for (const id in myOrders) {
+        const order = myOrders[id];
+        if (!order || isPendingOrder(order)) continue;
+        const key = orderGroupKey(order);
+        const list = roomTypeRes[key] || (roomTypeRes[key] = []);
+        list.push(order);
+        if (order.type === ORDER_SELL && order.roomName && mine.includes(order.roomName)) {
+            const sells = empireSells[order.resourceType] || (empireSells[order.resourceType] = []);
+            sells.push(order);
+        }
+    }
+    return {roomTypeRes, empireSells};
+}
+
+function liveInBucket(list, cancelled, extra) {
+    const out = [];
+    if (!list) return out;
+    for (let i = 0; i < list.length; i++) {
+        const order = list[i];
+        if (!order || cancelled.has(order.id) || !order.active) continue;
+        if (extra && !extra(order)) continue;
+        out.push(order);
+    }
+    return out;
+}
+
+function conflictingBuy(order, roomTypeRes, cancelled) {
+    const buys = roomTypeRes[order.roomName + '|' + ORDER_BUY + '|' + order.resourceType];
+    if (!buys) return false;
+    for (let i = 0; i < buys.length; i++) {
+        const other = buys[i];
+        if (other && other.active && !isPendingOrder(other) && !cancelled.has(other.id) && other.id !== order.id) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function empireEnergyShort() {
+    const names = typeof MY_ROOMS !== 'undefined' && MY_ROOMS ? MY_ROOMS : [];
+    for (let i = 0; i < names.length; i++) {
+        const room = Game.rooms[names[i]];
+        if (room && room.terminal && room.energyState < 2) return true;
+    }
+    return false;
+}
+
 function pickDuplicateKeeper(group, orderType) {
     let keeper = group[0];
     for (let i = 1; i < group.length; i++) {
@@ -143,11 +199,8 @@ Object.assign(TerminalControl.prototype, {
             if (!(minPrice > 0)) minPrice = 1000;
 
             // Find best buyer globally (pixels don't have transaction costs)
-            let orders = this.getGlobalOrders().filter(order =>
-                order.resourceType === PIXEL &&
-                order.type === ORDER_BUY &&
-                order.price >= minPrice
-            );
+            // Indexed foreign bids only; no scan over the whole book.
+            let orders = ordersFor(PIXEL, ORDER_BUY, true).filter(order => order.price >= minPrice);
 
             if (orders.length > 0) {
                 let bestOrder = orders.sort((a, b) => b.price - a.price)[0];
@@ -189,6 +242,8 @@ Object.assign(TerminalControl.prototype, {
         const currentCredits = Game.market.credits;
         const cancelled = new Set();
         const seenGroups = new Set();
+        const {roomTypeRes, empireSells} = bucketLiveOrders(myOrders);
+        let energyShort;
         for (let orderId in myOrders) {
             let order = myOrders[orderId];
 
@@ -209,11 +264,7 @@ Object.assign(TerminalControl.prototype, {
             }
 
             // Sell vs buy on the same room/resource — lab procurement conflict
-            if (order.type === ORDER_SELL && _.some(myOrders, o =>
-                o && !isPendingOrder(o) && !cancelled.has(o.id) && o.active
-                && o.id !== order.id && o.roomName === order.roomName
-                && o.type === ORDER_BUY && o.resourceType === order.resourceType
-            )) {
+            if (order.type === ORDER_SELL && conflictingBuy(order, roomTypeRes, cancelled)) {
                 this.cancelOrder(order, 'Conflicting buy order active');
                 cancelled.add(order.id);
                 continue;
@@ -274,14 +325,7 @@ Object.assign(TerminalControl.prototype, {
             const dupKey = `${order.roomName}|${order.type}|${order.resourceType}`;
             if (!seenGroups.has(dupKey)) {
                 seenGroups.add(dupKey);
-                const group = [];
-                for (const id in myOrders) {
-                    const other = myOrders[id];
-                    if (!other || isPendingOrder(other) || cancelled.has(other.id) || !other.active || !other.remainingAmount) continue;
-                    if (other.roomName === order.roomName && other.resourceType === order.resourceType && other.type === order.type) {
-                        group.push(other);
-                    }
-                }
+                const group = liveInBucket(roomTypeRes[dupKey], cancelled, (other) => !!other.remainingAmount);
                 if (group.length > 1) {
                     const keeper = pickDuplicateKeeper(group, order.type);
                     for (const dup of group) {
@@ -299,15 +343,7 @@ Object.assign(TerminalControl.prototype, {
                 const empireSellKey = `empire|${ORDER_SELL}|${order.resourceType}`;
                 if (!seenGroups.has(empireSellKey)) {
                     seenGroups.add(empireSellKey);
-                    const group = [];
-                    for (const id in myOrders) {
-                        const other = myOrders[id];
-                        if (!other || isPendingOrder(other) || cancelled.has(other.id) || !other.active) continue;
-                        if (other.type === ORDER_SELL && other.resourceType === order.resourceType
-                            && other.roomName && MY_ROOMS.includes(other.roomName)) {
-                            group.push(other);
-                        }
-                    }
+                    const group = liveInBucket(empireSells[order.resourceType], cancelled);
                     if (group.length > 1) {
                         const keeper = pickDuplicateKeeper(group, ORDER_SELL);
                         for (const dup of group) {
@@ -368,10 +404,8 @@ Object.assign(TerminalControl.prototype, {
                         this.cancelOrder(order, 'Pre-RCL8 rooms do not sell energy');
                         continue;
                     }
-                    if (_.find(MY_ROOMS, r => {
-                        const room = Game.rooms[r];
-                        return room && room.terminal && room.energyState < 2;
-                    })) {
+                    if (energyShort === undefined) energyShort = empireEnergyShort();
+                    if (energyShort) {
                         this.cancelOrder(order, 'Energy shortage detected');
                         continue;
                     }

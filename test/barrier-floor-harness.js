@@ -76,14 +76,14 @@ function withStock(r, stock) {
     return r;
 }
 
-assert(flow.RCL8_BARRIER_FLOOR === 2000000, 'the RCL8 floor is 2M');
+assert(flow.RCL8_BARRIER_FLOOR === 10000000, 'the RCL8 floor is 10M');
 
-assert(flow.barrierHitsTarget(room(8, 0), false) === 2000000,
-    'RCL8 energyState 0 targets the 2M floor');
-assert(flow.barrierHitsTarget(room(8, 1), false) === 2000000,
-    'RCL8 energyState 1 targets the 2M floor');
-assert(flow.barrierHitsTarget(room(8, 2), false) === 2000000,
-    'RCL8 energyState 2 still targets 2M');
+assert(flow.barrierHitsTarget(room(8, 0), false) === 10000000,
+    'RCL8 energyState 0 targets the 10M floor');
+assert(flow.barrierHitsTarget(room(8, 1), false) === 10000000,
+    'RCL8 energyState 1 targets the 10M floor');
+assert(flow.barrierHitsTarget(room(8, 2), false) === 10000000,
+    'RCL8 energyState 2 targets the 10M floor');
 assert(flow.barrierHitsTarget(withStock(room(8, 3), 500000), false) === 10000000,
     'RCL8 energyState 3 under 1M stock is not lowered (10M)');
 assert(flow.barrierHitsTarget(withStock(room(8, 3), 1000000), false) === 20000000,
@@ -95,8 +95,10 @@ assert(flow.barrierHitsTarget(room(7, 0), false) === 200000,
 
 assert(bodyEconomic.wallerShouldDrip(room(8, 0, {ramparts: [{hits: 200000}]}), 0) === false,
     'no drip while RCL8 min hits are 200k');
-assert(bodyEconomic.wallerShouldDrip(room(8, 0, {ramparts: [{hits: 2000000}]}), 0) === true,
-    'drip is allowed once RCL8 min hits reach 2M');
+assert(bodyEconomic.wallerShouldDrip(room(8, 0, {ramparts: [{hits: 2000000}]}), 0) === false,
+    'no drip while RCL8 min hits are under 10M');
+assert(bodyEconomic.wallerShouldDrip(room(8, 0, {ramparts: [{hits: 10000000}]}), 0) === true,
+    'drip is allowed once RCL8 min hits reach 10M');
 
 if (failed) {
     console.error(failed + ' failed');

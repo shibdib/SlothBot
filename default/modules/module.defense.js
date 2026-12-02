@@ -463,6 +463,7 @@ function setRampartsPublic(room, ramparts, wantPublic) {
 
 profiler.registerClass(DefenseManager, 'DefenseManager');
 module.exports = DefenseManager;
+module.exports.ramboAlreadySent = ramboAlreadySent;
 
 const RAMBO_STAMP = 50;
 const PICKET_ORDER_TTL = 12;
@@ -473,8 +474,9 @@ const RANGED_BOOSTS = ['KO', 'KHO2', 'XKHO2'];
 function borderNeedsALook(room, hostiles) {
     if (hostiles.length) return true;
     if (room.memory._rambo || room.memory._picketOrder) return true;
-    if (!Game.map || !Game.map.describeExits) return false;
-    const exits = Game.map.describeExits(room.name) || {};
+    if (!Game.map || !Game.map['describeExits']) return false;
+    // Exits are stable; use the shared roomExits cache when available.
+    const exits = (typeof global.roomExits === 'function' ? global.roomExits(room.name) : Game.map.describeExits(room.name)) || {};
     for (const dir in exits) {
         const neighbor = Game.rooms[exits[dir]];
         if (neighbor && neighbor.hostileCreeps && neighbor.hostileCreeps.length) return true;
@@ -667,14 +669,29 @@ function neighborViews(room) {
     return out;
 }
 
-function ramboAlreadySent(room) {
-    if (typeof Game === 'undefined' || !Game.creeps) return false;
-    for (const name in Game.creeps) {
-        const creep = Game.creeps[name];
-        if (!creep || !creep.memory || creep.memory.operation !== 'rambo') continue;
-        if (creep.memory.destination === room.name) return true;
+let ramboDestTick = -1;
+let ramboDestinations = null;
+
+function ramboDestinationSet() {
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (ramboDestTick === now && ramboDestinations) return ramboDestinations;
+    const dest = Object.create(null);
+    const creeps = typeof Game !== 'undefined' && Game.creeps;
+    if (creeps) {
+        for (const name in creeps) {
+            const creep = creeps[name];
+            if (!creep || !creep.memory || creep.memory.operation !== 'rambo') continue;
+            if (creep.memory.destination) dest[creep.memory.destination] = 1;
+        }
     }
-    return false;
+    ramboDestTick = now;
+    ramboDestinations = dest;
+    return dest;
+}
+
+function ramboAlreadySent(room) {
+    if (!room || !room.name) return false;
+    return !!ramboDestinationSet()[room.name];
 }
 
 function spawnQueue() {
@@ -815,7 +832,11 @@ function gatherCampers(room, hostiles) {
         if (x !== 0 && x !== 49 && y !== 0 && y !== 49) continue;
         contacts.push(camperContact(hostile, false, x, y));
     }
-    const exits = Game.map && Game.map.describeExits ? Game.map.describeExits(room.name) : null;
+    const describeExits = Game.map && Game.map['describeExits'];
+    // Exits are stable; use the shared roomExits cache when available.
+    const exits = describeExits
+        ? (typeof global.roomExits === 'function' ? global.roomExits(room.name) : Game.map.describeExits(room.name))
+        : null;
     if (!exits) return contacts;
     for (const dir in exits) {
         const neighbor = Game.rooms[exits[dir]];

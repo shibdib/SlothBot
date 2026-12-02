@@ -679,6 +679,20 @@ function classifyHostileBody(body, owner) {
 }
 
 /**
+ * Combat-part totals for remote sizing. `ranged_attack` and `ranged` both
+ * count. Used by invaderCheck (stamp) and remoteThreatView (live or INTEL).
+ */
+function tallyCombatParts(body, into) {
+    const out = into || {attack: 0, ranged: 0, heal: 0, work: 0};
+    const c = bodyPartCounts(body);
+    out.attack += c.attack || 0;
+    out.ranged += (c.rangedattack || c.ranged || 0);
+    out.heal += c.heal || 0;
+    out.work += c.work || 0;
+    return out;
+}
+
+/**
  * Remote patrol size. Players and threat 3+ keep a squad. An invader wave
  * is one longbow when the parts fit, a squad or quad when they do not.
  * A creep that dies before the walk plus the spawn lead is not a spawn.
@@ -706,15 +720,48 @@ function remoteResponsePlan(view) {
     }
     const parts = v.parts || {};
     const heal = parts.heal || 0;
+    const attackParts = (parts.attack || 0) + (parts.ranged || 0);
+    // A healer backing melee/ranged is never a solo job. One longbow
+    // dies to the pair and flees, which is how remotes stay dead.
+    const healedWave = heal > 0 && attackParts > 0;
     const solo = v.soloPower > 0 ? v.soloPower : SOLO_POWER_FALLBACK;
     const quad = !!(level >= 4 || hostile > solo * 2.5 || heal > 12);
     if (v.escalate || v.player || level >= 3) {
         return {queue: quad ? 'quad' : 'squad', reason: v.player || level >= 3 ? 'player' : 'escalate'};
     }
-    const heavy = !!(v.boosted || (parts.attack || 0) + (parts.ranged || 0) > 10
-        || heal > 4 || (parts.work || 0) > 4 || (hostile > solo));
+    const heavy = !!(v.boosted || attackParts > 10
+        || heal > 4 || healedWave || (parts.work || 0) > 4 || (hostile > solo));
     if (!heavy) return {queue: 'solo', reason: 'sized'};
     return {queue: quad ? 'quad' : 'squad', reason: 'sized'};
+}
+
+/**
+ * Whether invaderCheck should classify hostiles in this room.
+ * Invader reservations are still our fight. Player-owned or player-reserved
+ * rooms are not. Assigned remotes stamp even past linear 2.
+ */
+function remoteInvaderCheckApplies(view) {
+    const v = view || {};
+    const me = v.myUser;
+    const owner = v.owner;
+    const res = v.reservation;
+    if (owner && owner !== me && owner !== 'Invader') return {ok: false, reason: 'foreign'};
+    if (res && res !== me && res !== 'Invader') return {ok: false, reason: 'foreign'};
+    if (v.owned || v.assigned || v.nearby) {
+        return {ok: true, reason: v.assigned ? 'assigned' : (v.owned ? 'owned' : 'nearby')};
+    }
+    return {ok: false, reason: 'far'};
+}
+
+/**
+ * invaderCheck cadence. Live hostiles skip the empty-room wait so a
+ * harvester that flees this tick still leaves threat intel behind.
+ */
+function invaderCheckCooldownTicks(view) {
+    const v = view || {};
+    if ((v.hostiles || 0) > 0) return 0;
+    if (v.numberOfHostiles || v.threatLevel) return 3;
+    return 15;
 }
 
 function partCounts(creep) {
@@ -756,6 +803,55 @@ function coreSpots(room) {
     return out;
 }
 
+function rampartOccupantId(rampart) {
+    if (!rampart.pos || !rampart.pos.checkForCreep) return null;
+    const occ = rampart.pos.checkForCreep();
+    return occ && occ.id ? occ.id : null;
+}
+
+/**
+ * Cores, hostile combatThreat, and rampart obstacle/occupant looks are the
+ * same for every defender in the room this tick. Assignment (`taken`) is not:
+ * a caller writes assignedRampart before the next defender runs.
+ */
+function stationContext(room) {
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (room._stationTick === now && room._stationCtx) return room._stationCtx;
+    const hostiles = room.hostileCreeps || [];
+    const raw = [];
+    for (let i = 0; i < hostiles.length; i++) {
+        const hostile = hostiles[i];
+        if (!hostile || !hostile.pos) continue;
+        const row = combatThreat({
+            id: hostile.id,
+            x: hostile.pos.x,
+            y: hostile.pos.y,
+            parts: hostile.body,
+        });
+        row._scored = true;
+        raw.push(row);
+    }
+    const src = room.ramparts && room.ramparts.length ? room.ramparts : [];
+    const ramparts = [];
+    for (let i = 0; i < src.length; i++) {
+        const rampart = src[i];
+        if (!rampart || !(rampart.hits > 0) || !rampart.pos) continue;
+        ramparts.push({
+            id: rampart.id,
+            x: rampart.pos.x,
+            y: rampart.pos.y,
+            hits: rampart.hits,
+            obstacle: !!(rampart.pos.checkForObstacleStructure && rampart.pos.checkForObstacleStructure()),
+            occId: rampartOccupantId(rampart),
+            _obj: rampart,
+        });
+    }
+    const ctx = {hostiles: raw, cores: coreSpots(room), ramparts};
+    room._stationTick = now;
+    room._stationCtx = ctx;
+    return ctx;
+}
+
 /**
  * Live station for a defender. Returns null when there is nothing to station
  * against, so idle creeps keep the old nearest-rampart fallback.
@@ -765,21 +861,9 @@ function stationForCreep(creep) {
     const room = creep.room;
     const hostiles = room.hostileCreeps || [];
     if (!hostiles.length) return null;
-    const raw = [];
-    for (let i = 0; i < hostiles.length; i++) {
-        const hostile = hostiles[i];
-        if (!hostile || !hostile.pos) continue;
-        raw.push({
-            id: hostile.id,
-            x: hostile.pos.x,
-            y: hostile.pos.y,
-            parts: hostile.body,
-        });
-    }
-    if (!raw.length) return null;
+    const ctx = stationContext(room);
+    if (!ctx.hostiles.length) return null;
 
-    const src = room.ramparts && room.ramparts.length ? room.ramparts : [];
-    const ramparts = [];
     const taken = Object.create(null);
     const mine = room.myCreeps || [];
     for (let i = 0; i < mine.length; i++) {
@@ -787,16 +871,19 @@ function stationForCreep(creep) {
         if (!other || other.id === creep.id || !other.memory || !other.memory.assignedRampart) continue;
         taken[other.memory.assignedRampart] = other.id;
     }
+    const ramparts = [];
+    const src = ctx.ramparts;
     for (let i = 0; i < src.length; i++) {
         const rampart = src[i];
-        if (!standableRampart(rampart, creep)) continue;
+        if (rampart.obstacle) continue;
+        if (rampart.occId && rampart.occId !== creep.id) continue;
         ramparts.push({
             id: rampart.id,
-            x: rampart.pos.x,
-            y: rampart.pos.y,
+            x: rampart.x,
+            y: rampart.y,
             hits: rampart.hits,
             assignedTo: taken[rampart.id],
-            _obj: rampart,
+            _obj: rampart._obj,
         });
     }
     const counts = partCounts(creep);
@@ -807,7 +894,7 @@ function stationForCreep(creep) {
         attack: counts.attack,
         ranged: counts.ranged,
         rampartId: creep.memory && creep.memory.assignedRampart,
-    }, ramparts, raw, {cores: coreSpots(room)});
+    }, ramparts, ctx.hostiles, {cores: ctx.cores});
     if (!decision || decision.reason === 'quiet') return null;
     if (decision.stepOut || !decision.rampartId) return {rampart: null, stepOut: !!decision.stepOut};
     for (let i = 0; i < ramparts.length; i++) {
@@ -825,10 +912,13 @@ module.exports = {
     BOOST_STOCK,
     combatThreat,
     classifyHostileBody,
+    tallyCombatParts,
     scoreHostile,
     waveIsLowRisk,
     homeSpawnPlan,
     remoteResponsePlan,
+    remoteInvaderCheckApplies,
+    invaderCheckCooldownTicks,
     selectRampartStation,
     neighborRamboPlan,
     exitCampPlan,

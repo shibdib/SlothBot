@@ -46,9 +46,16 @@ function isHomeRoomYieldingSquad(creep) {
     const home = (creep.memory.misc && creep.memory.misc.formColony) || creep.memory.colony;
     if (!home || creep.room.name !== home) return false;
     if (creep.memory.needsRenewal) return false;
-    if (creep.memory.boosts && !creep.memory.boostAttempt) return false;
-    // Forming waves yield. Committed ones are leaving the bunker — haulers
-    // path around them instead of shoving them back onto the pad.
+    // Only an OPEN claim pins the body to the labs. A finished body leaves
+    // the ring via vacateBoostPad; yielding it too is a second move the same
+    // tick as vacate or the assemble engine (dojo SB-24 r17 multi-move /
+    // move-stuck on seeds 1/2/7/9/10).
+    if (creep.memory.boosts && !creep.memory.boostAttempt
+        && require('module.boostClaim').boostStillOpen(creep.memory)) return false;
+    if (creep.memory.boostAttempt) return false;
+    if (creep.memory.hasBoosted && creep.memory.hasBoosted.length) return false;
+    // Unboosted forming waves yield. Committed ones are leaving the bunker —
+    // haulers path around them instead of shoving them back onto the pad.
     if (creep.memory.initialFormUp || (creep.memory.misc && creep.memory.misc.sealed)) return false;
     const role = creep.memory.role || '';
     const old = creep.memory.oldRole || '';
@@ -81,12 +88,19 @@ function movementSortPriority(creep) {
     return creepTrafficPriority(creep);
 }
 
+// Decorate once: movementSortPriority walks memory and heap, so it runs one
+// time per creep instead of once per comparator call. Same order as before:
+// priority first, then name.
 function sortCreepsForMovement(creeps) {
-    return creeps.slice().sort((a, b) => {
-        const diff = movementSortPriority(a) - movementSortPriority(b);
-        if (diff) return diff;
-        return a.name.localeCompare(b.name);
-    });
+    const rows = new Array(creeps.length);
+    for (let i = 0; i < creeps.length; i++) {
+        const creep = creeps[i];
+        rows[i] = {creep, pri: movementSortPriority(creep), name: creep.name};
+    }
+    rows.sort((a, b) => (a.pri - b.pri) || a.name.localeCompare(b.name));
+    const out = new Array(rows.length);
+    for (let i = 0; i < rows.length; i++) out[i] = rows[i].creep;
+    return out;
 }
 
 /**
@@ -494,7 +508,7 @@ function isHubManagerSeated(creep) {
     return !!(mem.inPlace || (mem.other && mem.other.stationary));
 }
 
-/** Packed squad member. A forming wave parked at home still yields. */
+/** Packed squad member. Unboosted forming waves at home still yield. */
 function isPackedSquad(creep) {
     const mem = creep && creep.memory;
     if (!mem || !mem.grouped) return false;

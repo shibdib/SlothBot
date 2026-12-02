@@ -417,6 +417,7 @@ function recalculateRampartsForRoom(room, layout, options = {}) {
     const canDestroyOffPlan = destroyOffPlan
         && !restoredFromOld
         && computedOk
+        && !(room.memory && room.memory.keepLiveLayout)
         && (newSpotSet.size > 0 || interiorSize >= 3)
         && shouldComputeBunkerRampartSpots(room);
 
@@ -730,6 +731,19 @@ function rampartBuilder(room, layout = undefined, count = false, options = {}) {
         return counter > 0;
     }
 
+    function trapTouchesLab(room, pos) {
+        const lists = [room.labs || [], room.constructionSites || []];
+        for (let L = 0; L < lists.length; L++) {
+            const list = lists[L];
+            for (let i = 0; i < list.length; i++) {
+                const s = list[i];
+                if (!s || !s.pos || (s.structureType || s.type) !== STRUCTURE_LAB) continue;
+                if (Math.max(Math.abs(s.pos.x - pos.x), Math.abs(s.pos.y - pos.y)) <= 1) return true;
+            }
+        }
+        return false;
+    }
+
     function buildQuadTraps(room) {
         if (perimeterHasMissingBuilt(room)) return false;
         if (!quadTraps[room.name]) setQuadTraps(room);
@@ -739,11 +753,13 @@ function rampartBuilder(room, layout = undefined, count = false, options = {}) {
         let counter = 0;
         const newWallPositions = room.memory.quadTrapWalls ? new Set(room.memory.quadTrapWalls.map(p => `${p.x},${p.y}`)) : new Set();
         const sealSet = new Set(getPerimeterSpots(room.name).map(p => p.x + ',' + p.y));
+        const corridors = getRampartWalkCorridors(room);
 
         for (const trap of quadTraps[room.name]) {
             if (counter >= 3) return true;
             const pos = new RoomPosition(trap.x, trap.y, room.name);
             if (sealSet.has(trap.x + ',' + trap.y)) continue;
+            if (corridors.has(trap.x + ',' + trap.y)) continue;
             if (isWalkwayTile(pos, room)) continue;
             if (pos.isInBunker && pos.isInBunker()) continue;
             if (pos.checkForWall()) continue;
@@ -753,6 +769,9 @@ function rampartBuilder(room, layout = undefined, count = false, options = {}) {
             if (resolveTowerHubList(room).some(h => Math.max(Math.abs(pos.x - h.x), Math.abs(pos.y - h.y)) <= 2)) continue;
             if (room.extensions.some(e => pos.getRangeTo(e) <= 1 && room.sources.some(s => e.pos.getRangeTo(s) <= 2))) continue;
             if (isOnSourcePad(pos, room)) continue;
+            // A trap wall next to a lab can take that lab's last open tile and
+            // box it in (gen-controller-against-wall 36,20 sealed lab 35,21).
+            if (trapTouchesLab(room, pos)) continue;
 
             const isWallTile = (pos.x + pos.y) % 2 === 0;
             if (isWallTile) {
@@ -788,6 +807,7 @@ function rampartBuilder(room, layout = undefined, count = false, options = {}) {
         const terrain = Game.map.getRoomTerrain(room.name);
         const sealSet = new Set();
         for (let i = 0; i < spots.length; i++) sealSet.add(spots[i].x + ',' + spots[i].y);
+        const corridors = getRampartWalkCorridors(room);
         const dirs = [[0, -1], [0, 1], [-1, 0], [1, 0], [-1, -1], [-1, 1], [1, -1], [1, 1]];
         const trapLocations = [];
         const used = new Set();
@@ -803,7 +823,7 @@ function rampartBuilder(room, layout = undefined, count = false, options = {}) {
                 const ny = y + dirs[d][1];
                 if (nx < 1 || nx > 48 || ny < 1 || ny > 48) continue;
                 const key = nx + ',' + ny;
-                if (used.has(key) || sealSet.has(key)) continue;
+                if (used.has(key) || sealSet.has(key) || corridors.has(key)) continue;
                 if (terrain.get(nx, ny) & TERRAIN_MASK_WALL) continue;
                 const pos = new RoomPosition(nx, ny, room.name);
                 if (isWalkwayTile(pos, room)) continue;
@@ -838,12 +858,6 @@ function rampartBuilder(room, layout = undefined, count = false, options = {}) {
         } catch (e) {
             room.memory.quadTrapCombatFaces = [];
         }
-    }
-
-
-
-    function isNearProtectedStructure(pos, room) {
-        return pos.isNearTo(room.controller) || pos.isNearTo(room.mineral) || pos.isNearTo(pos.findClosestByRange(FIND_SOURCES));
     }
 
     function buildRampartAround(position) {
@@ -1625,6 +1639,13 @@ function placeRamparts(room, options) {
             shadow: true,
             reason: 'shadow',
         };
+    }
+
+    // Staged rebuild: the new seal goes up after terminal and storage stand
+    // (hostiles lift the hold). Nothing here is lost: the ring is re-cut then.
+    const phaseHold = require('planDoc').rebuildPhaseHold(room, 'ramparts');
+    if (phaseHold) {
+        return {ok: true, placed: 0, layoutPending, reason: 'rebuild-' + phaseHold};
     }
 
     consumePerimeterDirty(room);

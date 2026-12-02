@@ -230,15 +230,10 @@ function remoteThreatView(room, dest, intel) {
                 continue;
             }
             if (!cls.armed) continue;
+            homeDefense.tallyCombatParts(c.body, parts);
             const body = c.body || [];
             for (let p = 0; p < body.length; p++) {
-                const part = body[p];
-                if (!part || part.hits === 0) continue;
-                if (part.boost) boosted = true;
-                if (part.type === ATTACK) parts.attack++;
-                else if (part.type === RANGED_ATTACK) parts.ranged++;
-                else if (part.type === HEAL) parts.heal++;
-                else if (part.type === WORK) parts.work++;
+                if (body[p] && body[p].boost) boosted = true;
             }
             armed = true;
             if (c.combatPower) livePower += c.combatPower;
@@ -259,6 +254,17 @@ function remoteThreatView(room, dest, intel) {
     } else if ((intel.threatLevel || 0) > 1 && ttl > 0) {
         armed = true;
         if (intel.threatLevel >= 3) player = true;
+        // Civilians already fled. Size from the last invaderCheck stamp, not
+        // a default solo — a healer group under 300 power used to get one
+        // longbow that fled and never resumed.
+        const stamped = intel.hostileParts;
+        if (stamped) {
+            parts.attack = stamped.attack || 0;
+            parts.ranged = stamped.ranged || 0;
+            parts.heal = stamped.heal || 0;
+            parts.work = stamped.work || 0;
+        }
+        if (intel.hostileBoosted) boosted = true;
     }
     const have = patrolAlreadyThere(dest);
     const distance = Game.map && Game.map.getRoomLinearDistance
@@ -294,8 +300,7 @@ function queueBorderPatrol(room, dest, escalate) {
     // Threat 2 used to queue up to four solos. They never pair, and each one
     // flees the fight the group was spawned to win. One body that cannot cover
     // the room, or a creep that already asked, is a duo. A duo that is short
-    // is a quad. The military gate keeps that at a duo, or a solo if no wave
-    // is already forming.
+    // is a quad. The military gate still sends that duo; a solo flees a healer.
     const needSquad = plan.queue !== 'solo';
     const wantQuad = plan.queue === 'quad';
     const counts = militaryBudget.opCounts(dest, 'borderPatrol');
@@ -402,7 +407,12 @@ function roomHasBoostWork(room) {
     if (!room) return false;
     if (room.memory && room.memory.producingBoost) return true;
     if (boostClaimNeedsHaul(room)) return true;
-    return hasLiveBoostClaim(room);
+    if (hasLiveBoostClaim(room)) return true;
+    try {
+        return require('module.labRole').standingFillNeeded(room);
+    } catch (e) {
+        return false;
+    }
 }
 
 // Capacity only. The probe creep is never spawned or moved.
@@ -543,4 +553,4 @@ function miscCreepQueue(room) {
     noteMisc();
 }
 
-module.exports = {miscCreepQueue, labTechWanted, roomHasBoostWork};
+module.exports = {miscCreepQueue, labTechWanted, roomHasBoostWork, queueBorderPatrol, remoteThreatView};

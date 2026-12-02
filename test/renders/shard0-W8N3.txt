@@ -1,0 +1,65 @@
+shard0-W8N3 hub=19,43 mode=dynamic scale=16px
+legend:
+L link
+C container
+s filler seat
+e extension
+P spawn
+T tower
+S storage
+M terminal
+B lab
+# rampart
+x wall
+. road
+
+                                                  
+                        .                         
+                       .      ~                   
+                        .    ~~~              ~~  
+                       .     ~                 ~  
+                        .                     .   
+                       .                     . .  
+                        .                 . .   . 
+                       .                 . .      
+                        .               .         
+                       .               .          
+                        .         . . .           
+                         .   Ce  . . .            
+                          .~..  .                 
+               ~         ~~.~. .                  
+               ~         ~~~  .                   
+                          ~    .                  
+                                .                 
+                               .                  
+                                .  ~~~            
+                                 .~~~~            
+       ~                          .~~~~           
+      ~~                          ~.~~~           
+     ~~                          ~.~~~            
+     ~~~                         .                
+                                .                 
+                               .                  
+                      .       .    ~              
+                       .    ..     ~~             
+                        .  ..e                    
+                         ...e                     
+                         ..e.e       ~            
+                        ..e e         ~           
+                       ..e.e          ~           
+                     ...e e                       
+     e e           T ..e.e                        
+     .e.e            .                            
+     e.e.           .                             
+     .e.e            .                            
+    .e e.e e      c .     .e                      
+    e e.e.e.     s ...FT T~.                      
+     e.e e. .     .L  .N. .e                      
+        e.e. s   .PPPLW.T.            BBBB        
+       e e. ... ..M@SLTO  .e           BBB        
+       .e.   .L.~~ LL   T e.e.e        B ~        
+       e.e     ~.~~     ~~ e.e.e.e     BB~~       
+       .e.    ..........~~e.e.e.e.e~  ~~~~~       
+       e e    ####.####e~~ e    .e.e  ~~~~        
+                   .  # ~              ~~         
+                                                  

@@ -121,11 +121,6 @@ function isSpawnRampartReady(pos) {
     return !!spawnTileRampart(pos);
 }
 
-function spawnAnchorRampartReady(room) {
-    const pos = getSpawnAnchor(room);
-    return !!(pos && isSpawnRampartReady(pos));
-}
-
 function removeSpawnSites(room) {
     let removed = 0;
     const sites = room.constructionSites.filter(s => s.structureType === STRUCTURE_SPAWN);
@@ -476,7 +471,6 @@ module.exports = {
     getSpawnPlanTiles,
     hasSpawnOrSpawnSite,
     needsSpawnSite,
-    spawnAnchorRampartReady,
     spawnTileRampart,
     spawnTileRampartSite,
     spawnRampartHitsTarget,

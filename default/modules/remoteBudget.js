@@ -1,26 +1,55 @@
 /*
  * Empire remote pick under a fixed CPU budget.
  *
- * About every 1000 ticks, assigned remotes are ranked by measured
- * energy per CPU (remoteCpu window). The best fill REMOTE_BUDGET_SHARE of
- * the account limit (a smaller share while the bucket is under 7000). A room
- * already held stays ahead of a slightly better new one so the set does not
- * swap every pass. The best room that did not fit becomes yieldPerCPU
- * for harvester and hauler size.
+ * About every 1000 ticks, assigned remotes are ranked by blended
+ * energy per CPU (pre-harvest estimate, mixed with the remoteCpu window
+ * as it fills). refresh() is invoked every tick from main, but collectRows
+ * and the autoprune applyNetDecision only run on that interval (or when
+ * the bucket first goes low). The estimator itself is heap-TTL'd at 250
+ * ticks. The best fill REMOTE_BUDGET_SHARE of the account limit
+ * (a smaller share while the bucket is under 7000). A room already held
+ * stays ahead of a slightly better new one so the set does not swap every
+ * pass. The best room that did not fit becomes yieldPerCPU for harvester
+ * and hauler size.
  *
- * Exit-neighbor mines (not source keepers) are kept and still spend budget.
- * Memory._cpuDrop and room cpuOverage stay in place as the reactive backstop.
+ * Every remote uses the same math: exit neighbors and source-keeper rooms
+ * included. A candidate is admitted only when expected net energy per CPU
+ * is at least ENERGY_PER_CPU_FLOOR (1.5). It is dropped below that floor
+ * and re-admitted at ENERGY_PER_CPU_RESTORE (2.0). Memory._cpuDrop and
+ * room cpuOverage stay in place as the reactive backstop.
  *
  * A second veto uses the same 1500-tick sample. Net energy is energy
  * delivered home minus spawn, haul, and defense. With no delivery sample
  * it is harvest minus ground decay minus those costs. A full sample under
  * 0 drops the remote.
  * It comes back only when a later full sample is at or above NET_RESTORE.
- * Exit-neighbor mines stay. Source-keeper rooms are not protected,
- * but a parked keeper room still queues its SKAttacker until the probe.
- * Memory._netPark[room] = {probe, reset} while the veto holds.
+ * A parked keeper room still queues its SKAttacker until the probe.
+ * Memory._netPark[room] = {probe, reset, floor} while the veto holds.
+ *
+ * A keeper remote with no staffed harvester and a full empty negative
+ * window is judged like a measured one (dead, not merely unmeasured).
+ * One blocked for IDLE_BLOCKED_PASSES consecutive budget passes with no
+ * harvester is parked with the floor flag so dropUnchosen removes it.
+ *
+ * An energy-per-CPU floor (remoteCpu.ENERGY_PER_CPU_FLOOR, 1.5) parks any
+ * remote whose blended figure is under it, estimate or measured. It
+ * returns only at ENERGY_PER_CPU_RESTORE (2.0). A floor hold is marked
+ * floor:1, so dropUnchosen drops that remote through dropRemoteFromColony
+ * and the remoteMining prune does not re-keep it.
  */
 
+// One energy-per-CPU floor, owned by remoteCpu. remoteCpu has no requires,
+// so this does not create a load cycle. Under Node the harness loads files by
+// path, so the name lookup can fail. The fallback matches remoteCpu's values
+// (the harness asserts they agree).
+let ENERGY_PER_CPU_FLOOR = 1.5;
+let ENERGY_PER_CPU_RESTORE = 2.0;
+try {
+    const cpuFloor = require('remoteCpu');
+    ENERGY_PER_CPU_FLOOR = cpuFloor.ENERGY_PER_CPU_FLOOR;
+    ENERGY_PER_CPU_RESTORE = cpuFloor.ENERGY_PER_CPU_RESTORE;
+} catch (e) { /* node test harness: remoteCpu is not resolvable by name */
+}
 const INTERVAL = 1000;
 const BUDGET_SHARE = 0.35;
 // Same bucket line as the military gate. A low bucket shrinks the share
@@ -36,6 +65,151 @@ const SIZING_YIELD_SEED = 12;
 // many energy per tick. Zero would flap on a single quiet bucket.
 const NET_RESTORE = 2;
 
+// Re-admission of a parked remote never reads its residual live window (a
+// parked room keeps a tiny-CPU, negative-net window that can never reach
+// restore, so the hold would renew forever). It reads the current unblended
+// pre-harvest estimate corrected by the last ACTIVE staffed window's
+// actual/estimate ratio, faded toward 1.0 as the sample ages:
+//   decay = 0.5 ^ (age / CORRECTION_HALF_LIFE)
+//   usedRatio = 1 + (rawRatio - 1) * decay
+// The snapshot lives with the hold state, at Memory._netPark._act[room]
+// = {an, ac, en, ec, t}: actual net / CPU, the estimate net / CPU used as the
+// ratio denominators, and the sample tick. Keeper and normal remotes use the
+// same line.
+const CORRECTION_HALF_LIFE = 20000;
+const SNAP_KEY = '_act';
+const RATIO_DEN = 0.5;
+const NET_RATIO_MIN = -4;
+const NET_RATIO_MAX = 4;
+const CPU_RATIO_MIN = 0.25;
+const CPU_RATIO_MAX = 4;
+
+function ratioOf(actual, est, lo, hi) {
+    const a = +actual || 0;
+    const e = +est || 0;
+    const den = e > RATIO_DEN ? e : RATIO_DEN;
+    const r = a / den;
+    if (r < lo) return lo;
+    if (r > hi) return hi;
+    return r;
+}
+
+/**
+ * Pure. `est` is the unblended pre-harvest {net, cpu, epc}. `snap` is the
+ * active snapshot or null (no snapshot: ratios are 1, the raw estimate).
+ */
+function correctedEstimate(est, snap, now) {
+    const e = est || {};
+    const net = +e.net || 0;
+    const cpu = +e.cpu || 0;
+    const base = e.epc != null ? (+e.epc || 0) : (cpu > 0 ? net / cpu : 0);
+    if (!snap || typeof snap.t !== 'number') {
+        return {net: net, cpu: cpu, epc: base, ratioNet: 1, ratioCpu: 1, decay: 0};
+    }
+    const age = Math.max(0, (+now || 0) - snap.t);
+    const decay = Math.pow(0.5, age / CORRECTION_HALF_LIFE);
+    const rawNet = ratioOf(snap.an, snap.en, NET_RATIO_MIN, NET_RATIO_MAX);
+    const rawCpu = ratioOf(snap.ac, snap.ec, CPU_RATIO_MIN, CPU_RATIO_MAX);
+    const usedNet = 1 + (rawNet - 1) * decay;
+    const usedCpu = 1 + (rawCpu - 1) * decay;
+    const cNet = net * usedNet;
+    const cCpu = cpu * usedCpu;
+    return {
+        net: cNet,
+        cpu: cCpu,
+        epc: cCpu > 0 ? cNet / cCpu : base,
+        ratioNet: usedNet,
+        ratioCpu: usedCpu,
+        decay: decay,
+    };
+}
+
+function snapOf(roomName) {
+    if (!roomName || typeof Memory === 'undefined' || !Memory._netPark) return null;
+    const bag = Memory._netPark[SNAP_KEY];
+    return (bag && bag[roomName]) || null;
+}
+
+function round3(v) {
+    return Math.round((+v || 0) * 1000) / 1000;
+}
+
+function writeSnap(roomName, snap) {
+    if (!roomName || !snap || typeof Memory === 'undefined') return;
+    if (!Memory._netPark) Memory._netPark = {};
+    if (!Memory._netPark[SNAP_KEY]) Memory._netPark[SNAP_KEY] = {};
+    Memory._netPark[SNAP_KEY][roomName] = {
+        an: round3(snap.an),
+        ac: round3(snap.ac),
+        en: round3(snap.en),
+        ec: round3(snap.ec),
+        t: snap.t,
+    };
+}
+
+/**
+ * Record an ACTIVE sample: a full window taken while the room was staffed,
+ * not parked and not under a CPU drop. Never called for a parked residual.
+ */
+function noteActive(roomName, stat, mix, now) {
+    if (!roomName || !stat || !mix) return;
+    if (mix.estNet == null || mix.estCpu == null) return;
+    if (!(stat.cpu > 0.01)) return;
+    writeSnap(roomName, {an: stat.net, ac: stat.cpu, en: mix.estNet, ec: mix.estCpu, t: now});
+}
+
+/** A hold that is not an armed probe. An armed probe (reset 1, due) is staffed on trial. */
+function holdParked(hold, now) {
+    if (!hold) return false;
+    return !(hold.reset && hold.probe <= now);
+}
+
+// The estimator module is resolved once it loads. A failed lookup is retried.
+let estimatorMod = null;
+
+function estimator() {
+    if (!estimatorMod) estimatorMod = require('remoteEstimate');
+    return estimatorMod;
+}
+
+function cachedEstimate(roomName) {
+    try {
+        return estimator().cached(roomName);
+    } catch (e) {
+        return null;
+    }
+}
+
+// Per-tick memo of the corrected re-admit verdict. admit() runs for every
+// source of a parked room on each remote pass. The memo is keyed on the hold,
+// snapshot and estimate it was computed from, so any write is a miss.
+const readmitMemo = {tick: -1, rooms: Object.create(null)};
+
+/**
+ * False while a parked room's corrected estimate is still under restore.
+ * Rooms that are not parked, or have no estimate to judge, pass.
+ */
+function readmitOk(roomName, row) {
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    const hold = holdOf(roomName);
+    if (!holdParked(hold, now)) return true;
+    const est = row || cachedEstimate(roomName);
+    if (!est) return true;
+    const snap = snapOf(roomName);
+    if (readmitMemo.tick !== now) {
+        readmitMemo.tick = now;
+        readmitMemo.rooms = Object.create(null);
+    }
+    const hit = readmitMemo.rooms[roomName];
+    if (hit && hit.hold === hold && hit.snap === snap && hit.est === est
+        && hit.net === est.net && hit.cpu === est.cpu && hit.epc === est.epc) {
+        return hit.ok;
+    }
+    const ok = correctedEstimate(est, snap, now).epc >= ENERGY_PER_CPU_RESTORE;
+    readmitMemo.rooms[roomName] = {hold: hold, snap: snap, est: est, net: est.net, cpu: est.cpu, epc: est.epc, ok: ok};
+    return ok;
+}
+
 function netEnergy(parts) {
     const p = parts || {};
     const cost = (+p.spawn || 0) + (+p.haul || 0) + (+p.defense || 0);
@@ -45,20 +219,41 @@ function netEnergy(parts) {
 
 /**
  * wasOut stays out until net reaches the restore line. A fresh remote
- * drops only on a full sample that is strictly negative. An exit-neighbor
- * mine that is not a source keeper is never vetoed.
+ * drops only on a full sample that is strictly negative. Exit neighbors
+ * and keeper rooms use the same line as every other remote.
  */
 function netVeto(wasOut, net, opts) {
     const o = opts || {};
-    if (o.sticky && !o.keeper) return false;
     if (!o.measured) return !!wasOut;
     const line = wasOut ? (o.restore != null ? o.restore : NET_RESTORE) : 0;
     return (+net || 0) < line;
 }
 
+/**
+ * Energy-per-CPU floor for any remote. Blended epc (estimate, or estimate
+ * mixed with a live window) under ENERGY_PER_CPU_FLOOR parks it. A parked
+ * remote needs ENERGY_PER_CPU_RESTORE to come back. A probe that has not
+ * yet produced a sample is not judged on the estimate, so the room can
+ * actually run. epc null means there is no number to judge.
+ */
+function floorBelow(wasOut, opts) {
+    const o = opts || {};
+    if (o.probing && !o.measured) return false;
+    if (o.epc == null) return false;
+    const line = wasOut ? ENERGY_PER_CPU_RESTORE : ENERGY_PER_CPU_FLOOR;
+    return (+o.epc || 0) < line;
+}
+
+// A keeper remote with no staffed harvester is dead, not merely unmeasured,
+// when a full window delivered less than this many energy per tick and the
+// net is negative. Such a window is judged like a measured one.
+const DEAD_DELIVERED = 0.5;
+// Budget passes (about INTERVAL ticks each) a keeper remote may stay blocked
+// by a CPU drop with no staffed harvester before it is parked and dropped.
+const IDLE_BLOCKED_PASSES = 3;
+
 function netStaff(wasOut, net, opts) {
     const o = opts || {};
-    if (o.sticky && !o.keeper) return true;
     if (o.probing) return true;
     if (!o.measured) return !wasOut;
     return !netVeto(wasOut, net, o);
@@ -68,12 +263,47 @@ function netStaff(wasOut, net, opts) {
  * One remote, one budget pass. held is null or {probe, reset}. A probe
  * that has come due resets the sample so the old negative window cannot
  * veto the remote again before it has run.
+ *
+ * Source-keeper remotes are not left out when they die. row.dead (a keeper
+ * remote with no staffed harvester and a full, empty, negative window) is
+ * judged like a measured window and parked with the floor flag. While a CPU
+ * drop blocks the room, row.keeper && row.unstaffed counts consecutive passes
+ * (row.heldPasses in, result.passes out); after IDLE_BLOCKED_PASSES the room
+ * is parked with the floor flag so dropUnchosen removes it.
  */
 function applyNetDecision(held, row, now) {
     const o = row || {};
-    if (o.sticky && !o.keeper) return {veto: false, hold: null, resetWindow: false};
     const probe = held && held.probe;
     let reset = held && held.reset ? 1 : 0;
+    if (o.blocked) {
+        // Drop active: the sample is not evidence. Defer the probe, keep any
+        // hold, and clear the window so the next clean sample starts after the
+        // drop. A dropped-period sample never renews the veto.
+        // A keeper remote with no staffed harvester that stays blocked for
+        // IDLE_BLOCKED_PASSES consecutive passes is dead, not paused. It is
+        // parked with the floor flag so dropUnchosen removes it, and its probe
+        // is a full MIN_SAMPLE away. The caller persists the returned passes.
+        const idle = !!(o.keeper && o.unstaffed);
+        const passes = idle ? (o.heldPasses > 0 ? o.heldPasses : 0) + 1 : 0;
+        const dead = passes >= IDLE_BLOCKED_PASSES;
+        if (!held && !dead) return {veto: false, hold: null, resetWindow: true, passes: passes};
+        const deferred = {probe: dead ? now + MIN_SAMPLE : now + 1, reset: 0};
+        if ((held && held.floor) || dead) deferred.floor = 1;
+        return {veto: true, hold: deferred, resetWindow: true, passes: dead ? 0 : passes};
+    }
+    // A parked room's residual window is ignored entirely (o.net / o.epc /
+    // o.measured are not read). Its decision comes from the corrected
+    // pre-harvest estimate: good at the probe arms a staffed trial, bad keeps
+    // the hold for another full window so the correction can fade.
+    if (held && o.parked && o.corrected) {
+        const pending = {probe: probe, reset: held.reset ? 1 : 0};
+        if (held.floor) pending.floor = 1;
+        if (!(probe <= now)) return {veto: true, hold: pending, resetWindow: false};
+        if ((+o.corrected.epc || 0) >= ENERGY_PER_CPU_RESTORE) {
+            return {veto: false, hold: {probe: probe, reset: 1}, resetWindow: true};
+        }
+        return {veto: true, hold: {probe: now + MIN_SAMPLE, reset: 0, floor: 1}, resetWindow: false};
+    }
     const probing = !!(held && probe <= now);
     let resetWindow = false;
     if (probing && !reset) {
@@ -84,15 +314,26 @@ function applyNetDecision(held, row, now) {
     const net = +o.net || 0;
     const staff = netStaff(!!held, net, {
         measured: measured,
-        sticky: false,
         keeper: !!o.keeper,
         probing: probing && !measured,
         restore: o.restore,
     });
-    if (!staff) {
+    // Energy-per-CPU floor. Blended epc (estimate or live window) for any
+    // remote, neighbors and keepers included. A probe is not judged until
+    // it has a sample (floorBelow).
+    const low = floorBelow(!!held, {
+        measured: measured,
+        epc: o.epc,
+        probing: probing && !measured,
+        keeper: o.keeper,
+    });
+    if (!staff || low) {
         const renew = !held || (probing && measured);
-        if (renew) return {veto: true, hold: {probe: now + MIN_SAMPLE, reset: 0}, resetWindow: false};
-        return {veto: true, hold: {probe: probe, reset: reset}, resetWindow: false};
+        const next = renew ? {probe: now + MIN_SAMPLE, reset: 0} : {probe: probe, reset: reset};
+        // A dead keeper window (measured here only after a probe reset has
+        // been ruled out above) is parked with the floor flag too.
+        if (low || (o.dead && measured) || (!renew && held && held.floor)) next.floor = 1;
+        return {veto: true, hold: next, resetWindow: false};
     }
     if (held && measured && !netVeto(true, net, {measured: true, restore: o.restore})) {
         return {veto: false, hold: null, resetWindow: false};
@@ -111,10 +352,11 @@ function empireBudget(limit, bucket) {
 }
 
 /**
- * Greedy fill. `rows` are {room, cpu, energyPerCpu, measured, held, sticky}.
+ * Greedy fill. `rows` are {room, cpu, energyPerCpu, measured, held}.
  * Held rooms outrank a new room inside the hysteresis band. Unmeasured held
- * rooms stay while the set is inside holdSlack. yieldPerCPU is the best
- * measured room that did not fit, or 0 when every measured room fit.
+ * rooms stay while the set is inside holdSlack. Estimated (not yet measured)
+ * rooms compete on their estimate. yieldPerCPU is the best room that did
+ * not fit, or 0 when every scored room fit.
  */
 function selectRows(rows, budget, opts) {
     const o = opts || {};
@@ -122,37 +364,27 @@ function selectRows(rows, budget, opts) {
     const boost = 1 + hyst;
     const slack = (o.holdSlack > 0 ? o.holdSlack : HOLD_SLACK) * budget;
     const defaultCpu = o.defaultCpu > 0 ? o.defaultCpu : DEFAULT_CPU;
-    const sticky = [];
     const rest = [];
     const list = rows || [];
     for (let i = 0; i < list.length; i++) {
         const row = list[i];
-        if (!row || !row.room) continue;
+        if (!row || !row.room || row.veto) continue;
         const measured = !!row.measured && row.cpu > 0;
-        const epc = measured ? (+row.energyPerCpu || 0) : 0;
-        const cpu = measured ? row.cpu : defaultCpu;
-        const item = {
+        const epc = +row.energyPerCpu || 0;
+        const cpu = row.cpu > 0 ? row.cpu : defaultCpu;
+        rest.push({
             room: row.room,
             cpu: cpu,
             epc: epc,
             measured: measured,
             held: !!row.held,
             rank: epc * (row.held && epc > 0 ? boost : 1),
-        };
-        if (row.veto && !row.sticky) continue;
-        if (row.sticky) sticky.push(item);
-        else if (measured || row.held) rest.push(item);
+        });
     }
     rest.sort(function (a, b) { return b.rank - a.rank; });
     const chosen = [];
     const have = Object.create(null);
     let used = 0;
-    for (let i = 0; i < sticky.length; i++) {
-        if (have[sticky[i].room]) continue;
-        have[sticky[i].room] = 1;
-        chosen.push(sticky[i].room);
-        used += sticky[i].cpu;
-    }
     let marginal = 0;
     let closed = false;
     for (let i = 0; i < rest.length; i++) {
@@ -210,6 +442,68 @@ function yieldPerCpu() {
     return 0;
 }
 
+/**
+ * A keeper remote nobody is mining: no live remoteHarvester, a full window,
+ * almost nothing delivered home and a negative net (the SKAttacker upkeep).
+ * Without this it is never "measured", so no veto ever runs on it.
+ */
+function deadWindow(stat, full, staffed, keeper) {
+    if (!keeper || staffed || !full || !stat) return false;
+    return (+stat.delivered || 0) < DEAD_DELIVERED && (+stat.net || 0) < 0;
+}
+
+/**
+ * Consecutive budget passes in which a keeper remote was CPU-drop-blocked
+ * with no staffed harvester. Memory._netIdle[room] = {n, tick}. A gap longer
+ * than two budget intervals breaks the run.
+ */
+function idlePassesOf(roomName, now) {
+    if (!roomName || typeof Memory === 'undefined' || !Memory._netIdle) return 0;
+    const row = Memory._netIdle[roomName];
+    if (!row || !(row.n > 0)) return 0;
+    if (now - row.tick > INTERVAL * 2) return 0;
+    return row.n;
+}
+
+function writeIdlePasses(roomName, n, now) {
+    if (!roomName || typeof Memory === 'undefined') return;
+    if (!(n > 0)) {
+        if (Memory._netIdle) {
+            delete Memory._netIdle[roomName];
+            if (!Object.keys(Memory._netIdle).length) delete Memory._netIdle;
+        }
+        return;
+    }
+    if (!Memory._netIdle) Memory._netIdle = {};
+    Memory._netIdle[roomName] = {n: n, tick: now};
+}
+
+function blendedRow(colonyRoom, name, stat) {
+    let est = null;
+    try {
+        est = require('remoteEstimate').forRemote(colonyRoom, name, {stat: stat || null});
+    } catch (e) {
+        est = null;
+    }
+    if (est) {
+        return {
+            epc: est.bEpc != null ? est.bEpc : est.epc,
+            cpu: est.bCpu > 0 ? est.bCpu : est.cpu,
+            net: est.bNet != null ? est.bNet : est.net,
+            // Unblended pre-harvest figures: the base of the corrected re-admit rule.
+            estEpc: est.epc,
+            estCpu: est.cpu,
+            estNet: est.net,
+        };
+    }
+    // Without the estimator, only a full window is evidence. A short window
+    // after a reset or probe must not park the remote on its raw numbers.
+    if (stat && stat.cpu > 0.01 && stat.ticks >= MIN_SAMPLE && stat.energyTicks >= MIN_SAMPLE) {
+        return {epc: stat.energyPerCpu, cpu: stat.cpu, net: stat.net, estEpc: null, estCpu: null, estNet: null};
+    }
+    return null;
+}
+
 function collectRows(prev) {
     const held = Object.create(null);
     if (prev && prev.rooms) {
@@ -220,6 +514,13 @@ function collectRows(prev) {
     const homes = (typeof MY_ROOMS !== 'undefined' && MY_ROOMS) || [];
     const targets = typeof ROOM_REMOTE_TARGETS !== 'undefined' ? ROOM_REMOTE_TARGETS : null;
     if (!targets) return rows;
+    const staffed = Object.create(null);
+    if (typeof Game !== 'undefined' && Game.creeps) {
+        for (const cname in Game.creeps) {
+            const mem = Game.creeps[cname] && Game.creeps[cname].memory;
+            if (mem && mem.role === 'remoteHarvester' && mem.destination) staffed[mem.destination] = 1;
+        }
+    }
     let cpuMod = null;
     let mining = null;
     try { cpuMod = require('remoteCpu'); } catch (e) { cpuMod = null; }
@@ -234,6 +535,7 @@ function collectRows(prev) {
         } catch (e) {
             homeRecovery = false;
         }
+        const homeRoom = typeof Game !== 'undefined' && Game.rooms ? Game.rooms[homes[i]] : null;
         for (let j = 0; j < list.length; j++) {
             const name = list[j] && list[j].room;
             if (!name || seen[name]) continue;
@@ -241,27 +543,60 @@ function collectRows(prev) {
             // A recovering colony does not take a new remote into the set.
             // One it already holds stays, so the next pass does not forget it.
             if (homeRecovery && !held[name]) continue;
-            const stat = cpuMod ? cpuMod.windowStats(name) : null;
-            const measured = !!(stat && stat.ticks >= MIN_SAMPLE && stat.energyTicks >= MIN_SAMPLE);
-            const neighbor = mining && mining.isExitNeighbor(homes[i], name);
-            const keeper = !!(mining && mining.isKeeperYieldRoom(name));
-            const sticky = !!(neighbor && !keeper);
             const now = (typeof Game !== 'undefined' && Game.time) || 0;
-            const decision = applyNetDecision(holdOf(name), {
-                net: stat ? stat.net : 0,
-                measured: measured,
-                sticky: sticky,
+            const hold = holdOf(name);
+            const parked = holdParked(hold, now);
+            const rawStat = cpuMod ? cpuMod.windowStats(name) : null;
+            // A parked room keeps accumulating a residual window (tiny CPU,
+            // leftover decay, huge negative epc). It is not evidence for or
+            // against re-admission, so it is not read at all.
+            const stat = parked ? null : rawStat;
+            const measured = !!(stat && stat.ticks >= MIN_SAMPLE && stat.energyTicks >= MIN_SAMPLE);
+            const keeper = !!(mining && mining.isKeeperYieldRoom(name));
+            const isStaffed = !!staffed[name];
+            const blocked = cpuDropHeld(name);
+            // A dead keeper remote is never staffed, so it was never measured
+            // and never judged. A full empty negative window counts as measured.
+            const dead = deadWindow(stat, measured, isStaffed, keeper);
+            const mix = blendedRow(homeRoom, name, stat);
+            // Only a full staffed window outside a park or a CPU drop is an
+            // actual. It feeds the decayed actual/estimate correction.
+            if (measured && isStaffed && !blocked) noteActive(name, stat, mix, now);
+            const basis = (mix && mix.estEpc != null)
+                ? {net: mix.estNet, cpu: mix.estCpu, epc: mix.estEpc}
+                : null;
+            const corr = (basis && hold) ? correctedEstimate(basis, snapOf(name), now) : null;
+            const estimateOnly = !!(hold && corr && !(measured && isStaffed));
+            const decision = applyNetDecision(hold, {
+                net: mix ? mix.net : (stat ? stat.net : 0),
+                measured: (measured && isStaffed) || dead,
+                // A full measured window is judged on the blended figure. A
+                // short window (for example right after a probe reset) is not
+                // evidence: the room is judged on the unblended pre-harvest
+                // estimate, or not at all when no estimate exists.
+                epc: mix
+                    ? (measured ? mix.epc : (mix.estEpc != null ? mix.estEpc : null))
+                    : (measured && stat.cpu > 0.01 ? stat.energyPerCpu : null),
+                blocked: blocked,
                 keeper: keeper,
+                unstaffed: !isStaffed,
+                dead: dead,
+                heldPasses: idlePassesOf(name, now),
+                parked: parked,
+                corrected: parked ? corr : null,
             }, now);
             if (decision.resetWindow && cpuMod && cpuMod.resetWindow) cpuMod.resetWindow(name);
             writeHold(name, decision.hold);
+            writeIdlePasses(name, decision.passes, now);
+            // A held room with no full staffed window ranks on the corrected
+            // estimate, never on the residual.
+            const pick = estimateOnly ? corr : mix;
             rows.push({
                 room: name,
-                cpu: measured && stat.cpu > 0 ? stat.cpu : 0,
-                energyPerCpu: measured ? stat.energyPerCpu : 0,
+                cpu: pick && pick.cpu > 0 ? pick.cpu : (measured && stat.cpu > 0 ? stat.cpu : 0),
+                energyPerCpu: pick ? pick.epc : (measured ? stat.energyPerCpu : 0),
                 measured: measured,
                 held: !!held[name],
-                sticky: sticky,
                 veto: decision.veto,
                 keeper: keeper,
             });
@@ -316,13 +651,22 @@ function writeHold(roomName, hold) {
         return;
     }
     if (!Memory._netPark) Memory._netPark = {};
-    Memory._netPark[roomName] = {probe: hold.probe, reset: hold.reset ? 1 : 0};
+    Memory._netPark[roomName] = {probe: hold.probe, reset: hold.reset ? 1 : 0, floor: hold.floor ? 1 : 0};
+}
+
+/** True while the room is under a CPU drop (Memory._cpuDrop) and the drop has not expired. */
+function cpuDropHeld(roomName) {
+    if (!roomName || typeof Memory === 'undefined' || !Memory._cpuDrop) return false;
+    const until = Memory._cpuDrop[roomName];
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    return !!(until && until > now);
 }
 
 /** True while the remote is dropped and its probe window has not opened. */
 function netHeld(roomName) {
     const hold = holdOf(roomName);
     if (!hold) return false;
+    if (cpuDropHeld(roomName)) return true;
     const now = (typeof Game !== 'undefined' && Game.time) || 0;
     return hold.probe > now;
 }
@@ -340,6 +684,9 @@ function netHeldBlocksRole(role, roomName) {
 
 function admit(roomName) {
     if (netHeld(roomName)) return false;
+    // A parked room whose probe is due but whose corrected estimate is still
+    // under restore stays out until the budget pass decides (or it fades).
+    if (!readmitOk(roomName)) return false;
     const saved = read();
     if (!saved || !saved.closed || !saved.rooms || !roomName) return true;
     for (let i = 0; i < saved.rooms.length; i++) {
@@ -350,7 +697,7 @@ function admit(roomName) {
 
 function dropUnchosen(colonyName) {
     const saved = read();
-    if (!colonyName || !saved || !saved.closed || !saved.rooms) return;
+    if (!colonyName || !saved || !saved.rooms) return;
     const keep = Object.create(null);
     for (let i = 0; i < saved.rooms.length; i++) keep[saved.rooms[i]] = 1;
     let mining = null;
@@ -362,8 +709,17 @@ function dropUnchosen(colonyName) {
         const name = targets[i] && targets[i].room;
         if (!name || seen[name] || keep[name]) continue;
         seen[name] = 1;
-        if (typeof Memory !== 'undefined' && Memory._netPark && Memory._netPark[name]) continue;
-        if (mining.isExitNeighbor(colonyName, name) && !mining.isKeeperYieldRoom(name)) continue;
+        const park = typeof Memory !== 'undefined' && Memory._netPark ? Memory._netPark[name] : null;
+        const floorLow = !!(park && park.floor);
+        // A net-parked room keeps its paper so the probe can run. An unchosen
+        // room drops only when the set closed. A floor-parked remote always
+        // drops, exit neighbors and keeper rooms included.
+        if (!floorLow && (park || !saved.closed)) continue;
+        if (floorLow) {
+            // Hold the drop until the probe window opens, so it is not re-added at once.
+            const now = (typeof Game !== 'undefined' && Game.time) || 0;
+            writeHold(name, {probe: now + MIN_SAMPLE, reset: 0, floor: true});
+        }
         drop.push(name);
     }
     for (let i = 0; i < drop.length; i++) mining.dropRemoteFromColony(colonyName, drop[i]);
@@ -388,6 +744,9 @@ function stats() {
 
 module.exports = {
     INTERVAL: INTERVAL,
+    DEAD_DELIVERED: DEAD_DELIVERED,
+    IDLE_BLOCKED_PASSES: IDLE_BLOCKED_PASSES,
+    deadWindow: deadWindow,
     BUDGET_SHARE: BUDGET_SHARE,
     LOW_BUCKET: LOW_BUCKET,
     LOW_BUCKET_SHARE: LOW_BUCKET_SHARE,
@@ -397,11 +756,21 @@ module.exports = {
     MIN_SAMPLE: MIN_SAMPLE,
     SIZING_YIELD_SEED: SIZING_YIELD_SEED,
     NET_RESTORE: NET_RESTORE,
+    ENERGY_PER_CPU_FLOOR: ENERGY_PER_CPU_FLOOR,
+    ENERGY_PER_CPU_RESTORE: ENERGY_PER_CPU_RESTORE,
+    floorBelow: floorBelow,
+    CORRECTION_HALF_LIFE: CORRECTION_HALF_LIFE,
+    correctedEstimate: correctedEstimate,
+    snapOf: snapOf,
+    writeSnap: writeSnap,
+    holdParked: holdParked,
+    readmitOk: readmitOk,
     netEnergy: netEnergy,
     netVeto: netVeto,
     netStaff: netStaff,
     applyNetDecision: applyNetDecision,
     netHeld: netHeld,
+    cpuDropHeld: cpuDropHeld,
     netHeldBlocksRole: netHeldBlocksRole,
     empireBudget: empireBudget,
     refresh: refresh,

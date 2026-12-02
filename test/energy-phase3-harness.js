@@ -32,8 +32,12 @@ assert(budget.netVeto(true, 1, Object.assign({restore: 2}, sample)) === true,
     'a dropped remote stays down under the restore line');
 assert(budget.netVeto(true, 2, Object.assign({restore: 2}, sample)) === false,
     'a dropped remote comes back at the restore line');
-assert(budget.netVeto(false, -5, {measured: true, sticky: true}) === false,
-    'an exit-neighbor mine is not vetoed');
+assert(budget.netVeto(false, -5, {measured: true, sticky: true}) === true,
+    'an exit-neighbor mine is vetoed when measured net is clearly negative');
+assert(budget.netVeto(false, 5, {measured: true, sticky: true}) === false,
+    'an exit-neighbor mine is kept when measured net is not clearly negative');
+assert(budget.netVeto(false, -5, {measured: false, sticky: true}) === false,
+    'an exit-neighbor mine is not vetoed without a full sample');
 assert(budget.netVeto(false, -5, {measured: true, sticky: true, keeper: true}) === true,
     'a source-keeper room is not protected by the exit-neighbor rule');
 assert(budget.netVeto(false, -5, {measured: false}) === false,
@@ -78,7 +82,10 @@ const back = budget.applyNetDecision(
 assert(back.veto === false && back.hold === null, 'a probe at the restore line clears the veto');
 
 const neighbor = budget.applyNetDecision(null, {net: -8, measured: true, sticky: true}, 10000);
-assert(neighbor.veto === false && neighbor.hold === null, 'an exit-neighbor mine is never parked');
+assert(neighbor.veto === true, 'an exit-neighbor mine is parked when measured net is clearly negative');
+const neighborOk = budget.applyNetDecision(null, {net: 8, measured: true, sticky: true}, 10000);
+assert(neighborOk.veto === false && neighborOk.hold === null,
+    'an exit-neighbor mine is kept when measured net is not clearly negative');
 
 const prevMemory = typeof Memory === 'undefined' ? undefined : Memory;
 const prevGame = typeof Game === 'undefined' ? undefined : Game;
@@ -113,7 +120,11 @@ assert(open.rooms.indexOf('W1N3') === 0, 'a positive remote still takes a budget
 const sticky = budget.selectRows([
     {room: 'W9N9', cpu: 3, energyPerCpu: 1, measured: true, sticky: true, veto: false},
 ], 1, {hysteresis: 0.15, holdSlack: 1.15, defaultCpu: 1.2});
-assert(sticky.rooms.indexOf('W9N9') !== -1, 'an exit neighbor still spends budget');
+assert(sticky.rooms.indexOf('W9N9') === -1, 'an exit neighbor that does not fit the budget is not force-kept');
+const stickyVetoed = budget.selectRows([
+    {room: 'W9N8', cpu: 3, energyPerCpu: 1, measured: true, sticky: true, veto: true},
+], 10, {hysteresis: 0.15, holdSlack: 1.15, defaultCpu: 1.2});
+assert(stickyVetoed.rooms.indexOf('W9N8') === -1, 'a vetoed exit neighbor is left out of the CPU set');
 
 assert(econ.commodityPause(false, {measured: true, net: -1, losses: 0, prevLosses: 0}) === true,
     'a negative commodity net pauses the team');
@@ -177,8 +188,11 @@ assert(termBudget.mineralFeeAllowed(1000, 5000, {buffer: buffer, emergency: true
     'an emergency mineral send is not fee-gated');
 
 assert(lowPower.parkDecision({
-    lowPower: false, netPark: true, role: 'remoteHauler', energy: 400, outside: true,
-}).park === true, 'a net-vetoed hauler parks even when the colony is not low power');
+    lowPower: false, netPark: true, role: 'remoteHauler', energy: 0, outside: true,
+}).park === true, 'an empty net-vetoed hauler parks even when the colony is not low power');
+assert(lowPower.parkDecision({
+    lowPower: false, netPark: true, role: 'remoteHauler', energy: 400, cargo: 400, outside: true,
+}).park === false, 'a loaded net-vetoed hauler walks its cargo home instead of parking or dropping it');
 assert(lowPower.parkDecision({
     lowPower: false, netPark: true, role: 'remoteHarvester', sk: true,
 }).park === false, 'a keeper-room creep is not idled in the keeper room');

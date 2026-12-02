@@ -209,13 +209,33 @@ function rampartHitsMax(rcl) {
 }
 
 /**
- * Minimum rampart pump target for an RCL8 room that is not spending from a
- * surplus. Below this, wallers drip at 2 WORK and the seal never climbs.
+ * RCL8 baseline rampart pump target (10M) for a room that is not spending
+ * from a surplus. Below this, wallers drip at 2 WORK and the seal never
+ * climbs. A peaceful room at or above it keeps one pumping waller.
  */
-const RCL8_BARRIER_FLOOR = 2000000;
+const RCL8_BARRIER_FLOOR = 10000000;
+
+/** Rampart hits for each threat band (module.rampartThreat). Band 0 is the peaceful baseline. */
+const RAMPART_THREAT_TARGET = [0, 30000000, 100000000];
+
+/**
+ * Threat floor for an RCL8 room. Reads the cached band only; the INTEL walk
+ * runs on the waller cadence, not here.
+ */
+function threatBarrierFloor(room, exclude) {
+    try {
+        const rt = require('module.rampartThreat');
+        const level = exclude
+            ? rt.rampartThreatLevelExcluding(room, exclude)
+            : rt.rampartThreatLevel(room);
+        return RAMPART_THREAT_TARGET[level] || 0;
+    } catch (e) {
+        return 0;
+    }
+}
 
 /** Pump cap for wallers/drones. Maintenance goes to hitsMax separately. */
-function barrierHitsTarget(room, maintenance) {
+function barrierHitsTarget(room, maintenance, options) {
     const rcl = (room && room.controller && room.controller.level != null)
         ? room.controller.level
         : ((room && room.level) || 0);
@@ -228,8 +248,12 @@ function barrierHitsTarget(room, maintenance) {
             if (stock >= 2000000) target = 50000000;
             else if (stock >= 1000000) target = 20000000;
             else target = 10000000;
-        } else if (energyState >= 2) target = 2000000;
+        } else if (energyState >= 2) target = RCL8_BARRIER_FLOOR;
         else target = RCL8_BARRIER_FLOOR;
+        // Threat band lifts the peaceful 10M baseline to 30M or 100M. Stock caps stay if higher.
+        // The offensive gate may exclude the attack dest; wallers still use the cached band.
+        const threatFloor = threatBarrierFloor(room, options && options.excludeThreatDests);
+        if (threatFloor > target) target = threatFloor;
     } else {
         target = 100000;
         if (rcl >= 6) target = 5000000;
@@ -776,6 +800,8 @@ function rcl8UpgradeWorkFromSignals(signals) {
     const s = signals || {};
     if ((s.rcl || 0) < 8) return 1;
     if (s.recovery) return 1;
+    // Low-income rooms keep the downgrade drip until spare income is real.
+    if (s.lowIncome && !((s.spareIncome || 0) >= ENERGY_ACCRUAL_FLOOR)) return 1;
     if (!s.govOn || s.funnelActive || s.flowStressed || (s.trend || 0) < 0) return 1;
     const atTarget = s.atRawTarget != null ? !!s.atRawTarget : (s.energyState || 0) >= 2;
     if (!atTarget) return 1;
@@ -840,6 +866,7 @@ function rcl8UpgradeSignals(room) {
         energyState: usableEnergyState(room),
         govOn: govOn,
         recovery: recovery,
+        lowIncome: roomLowIncomeEconomy(room),
         atRawTarget: measured.target > 0 && measured.raw >= measured.target,
         trend: flow.trend,
         flowStressed: flow.flowStressed,
@@ -877,6 +904,53 @@ function rcl8HubShouldStage(room, controllerEnergy) {
     return (controllerEnergy || 0) < target * 0.5;
 }
 
+/**
+ * Pure low-income / no-remote economy test. A storage-era room with no
+ * assigned remotes cannot reach a remote-fed stockpile, and a room that is
+ * short on liquid energy while spare income is under the accrual floor
+ * cannot afford discretionary sinks either.
+ * signals: {rcl, hasStorage, noRemotes, usable, spareIncome}
+ */
+function lowIncomeFromSignals(signals) {
+    const s = signals || {};
+    const rcl = s.rcl || 0;
+    const storageEra = rcl >= 8 || (!!s.hasStorage && rcl >= 6);
+    if (storageEra && s.noRemotes) return true;
+    if (!s.hasStorage) return false;
+    return (s.usable || 0) <= 1 && (s.spareIncome || 0) < ENERGY_ACCRUAL_FLOOR;
+}
+
+/**
+ * Live low-income test, cached per room per tick. Not Memory.noRemote: that
+ * is a CPU latch. Remotes come from the assigned-remote table.
+ */
+function roomLowIncomeEconomy(room) {
+    if (!room || !room.controller || !room.controller.my) return false;
+    const now = typeof Game !== 'undefined' && Game ? Game.time : null;
+    if (now != null && room._lowIncomeTick === now) return room._lowIncome === 1;
+    let noRemotes = false;
+    try {
+        const profile = require('module.colonyProfile');
+        noRemotes = typeof profile.roomHasNoRemotes === 'function' && !!profile.roomHasNoRemotes(room);
+    } catch (e) { /* profile optional: assume remotes */
+    }
+    const hasStorage = !!room.storage;
+    const usable = hasStorage ? usableEnergyState(room) : 0;
+    const spareIncome = getFlowContext(room).spareIncome;
+    const on = lowIncomeFromSignals({
+        rcl: room.controller.level || room.level || 0,
+        hasStorage: hasStorage,
+        noRemotes: noRemotes,
+        usable: usable,
+        spareIncome: spareIncome,
+    });
+    if (now != null) {
+        room._lowIncomeTick = now;
+        room._lowIncome = on ? 1 : 0;
+    }
+    return on;
+}
+
 /** Discretionary sinks that spend income every tick (factory recipes, optional tower repair). */
 function roomCanBurnSurplus(room) {
     // Commodity burns are an empire drain. Defense, spawns, and the 1-WORK
@@ -886,6 +960,8 @@ function roomCanBurnSurplus(room) {
         if (!require('module.energyGovernor').discretionarySpendAllowed()) return false;
     } catch (e) { /* local flow still decides */
     }
+    // A low-income / no-remote room does not feed factory or tower burns.
+    if (roomLowIncomeEconomy(room)) return false;
     if (usableEnergyState(room) < 3) return false;
     const {spareIncome, flowStressed, trend} = getFlowContext(room);
     return !flowStressed && spareIncome >= ENERGY_ACCRUAL_FLOOR && trend >= 0;
@@ -940,6 +1016,9 @@ function rawEnergyNow(room) {
  */
 function roomCanFillNuker(room) {
     if (!room || !room.nuker) return false;
+    // A low-income room does not drain its warehouse into a nuker.
+    if (roomLowIncomeEconomy(room)) return false;
+    if (room.memory && room.memory.evacuate) return false;
     try {
         if (require('module.energyGovernor').roomInEnergyRecovery(room)) return false;
     } catch (e) { /* governor optional */
@@ -1117,7 +1196,7 @@ function refreshPowerSinks() {
     for (let i = 0; i < names.length; i++) {
         const room = Game.rooms[names[i]];
         if (!room || !room.terminal || !roomHasActivePowerSpawn(room)) continue;
-        const surplus = roomLooksEnergyRich(room);
+        const surplus = roomLooksEnergyRich(room) && !roomLowIncomeEconomy(room);
         if (isCore(room)) {
             holders.push(room.name);
             if (surplus) ready.push(room.name);
@@ -1187,6 +1266,8 @@ function powerSinkKeepAmount(room) {
 
 function roomCanProcessPower(room) {
     if (!room || !room.name) return false;
+    if (room.memory && room.memory.evacuate) return false;
+    if (roomLowIncomeEconomy(room)) return false;
     refreshPowerSinks();
     return powerProcessNames.has(room.name);
 }
@@ -1212,10 +1293,39 @@ function notePowerStats(stock, harvestOpen) {
     s.harvestOpen = harvestOpen ? 1 : 0;
 }
 
+let powerHarvestRestored = false;
+
+/**
+ * The pause/resume flag lives on the heap and is lost on a global reset. Take
+ * it back from Memory once. Memory._ed is rebuilt every tick by other modules,
+ * so Memory._powerHarvestOpen is the durable copy. With no saved flag, stock
+ * inside the hysteresis band defaults to paused (never to open).
+ */
+function restorePowerHarvest(stock) {
+    if (powerHarvestRestored) return;
+    powerHarvestRestored = true;
+    const mem = typeof Memory !== 'undefined' ? Memory : null;
+    const ed = mem && mem._ed;
+    if (ed && (ed.harvestOpen === 0 || ed.harvestOpen === 1)) {
+        powerHarvestOpen = ed.harvestOpen === 1;
+        return;
+    }
+    if (mem && (mem._powerHarvestOpen === 0 || mem._powerHarvestOpen === 1)) {
+        powerHarvestOpen = mem._powerHarvestOpen === 1;
+        return;
+    }
+    powerHarvestOpen = stock < POWER_STOCK_RESUME;
+}
+
 function empireNeedsPower() {
     const stock = empirePowerStock();
+    restorePowerHarvest(stock);
     if (stock >= POWER_STOCK_TARGET) powerHarvestOpen = false;
     else if (stock < POWER_STOCK_RESUME) powerHarvestOpen = true;
+    const flag = powerHarvestOpen ? 1 : 0;
+    if (typeof Memory !== 'undefined' && Memory && Memory._powerHarvestOpen !== flag) {
+        Memory._powerHarvestOpen = flag;
+    }
     notePowerStats(stock, powerHarvestOpen);
     return powerHarvestOpen;
 }
@@ -1459,6 +1569,7 @@ module.exports = {
     barrierHitsTarget,
     barrierHitsFor,
     RCL8_BARRIER_FLOOR,
+    RAMPART_THREAT_TARGET,
     nukeHitsAt,
     nukeGap,
     nukeDefenseStatus,
@@ -1480,6 +1591,8 @@ module.exports = {
     roomAnchorXY,
     innerRampartTile,
     getFlowContext,
+    lowIncomeFromSignals,
+    roomLowIncomeEconomy,
     roomCanBurnSurplus,
     roomCanFillNuker,
     roomCanAffordNukerEnergy,

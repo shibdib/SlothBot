@@ -11,8 +11,9 @@
  *
  * A far remote is dropped only while the account is under CPU pressure, only
  * after its energy per CPU has stayed under REMOTE_CPU_DROP_RATIO of the
- * empire median for a long window, and never when it shares an exit with an
- * owned room. One drop per cooldown. Holds stay until pressure has been gone.
+ * empire median for a long window. Exit neighbors and keeper rooms use the
+ * same floor and median math. One drop per cooldown. Holds stay until
+ * pressure has been gone.
  */
 
 const WINDOW_TICKS = 100;
@@ -29,6 +30,12 @@ const DROP_COOLDOWN = 1500;
 const HOLD_TICKS = 3000;
 const CALM_TICKS = 500;
 const SAMPLE_CAP = 30;
+// Absolute energy-per-CPU floor (net energy/tick per CPU/tick, the same unit as
+// windowStats().energyPerCpu). A full window under FLOOR is parked. It is
+// admitted again only at RESTORE. Exit neighbors and keeper rooms use the
+// same floor (see belowFloorWorst).
+const ENERGY_PER_CPU_FLOOR = 1.5;
+const ENERGY_PER_CPU_RESTORE = 2.0;
 
 const REMOTE_ROLES = {
     remoteHarvester: 1,
@@ -57,6 +64,8 @@ function bag() {
             calmSince: 0,
             dropTick: -1,
             decision: null,
+            rebuilt: false,
+            deliveredSeen: new Set(),
         };
     }
     return global._remoteCpu;
@@ -120,11 +129,12 @@ function amortizedPerTick(memory, cost) {
 }
 
 function noteRemoteSpawn(memory, cost) {
+    const b = bag();
     const room = remoteRoomOf(memory);
     if (!room || isOwnedRoom(room) || !(cost > 0)) return;
     const life = spawnLifeTicks(memory);
     const now = (typeof Game !== 'undefined' && Game.time) || 0;
-    bag().spawns.push({r: room, per: cost / life, until: now + life, k: costKind(memory)});
+    b.spawns.push({r: room, per: cost / life, until: now + life, k: costKind(memory)});
 }
 
 function activeSpawnPerTick(room) {
@@ -139,11 +149,45 @@ function activeSpawnPerTick(room) {
     return n;
 }
 
-function noteRemoteDelivery(room, amount) {
-    if (!room || isOwnedRoom(room) || !(amount > 0)) return;
+/**
+ * Delivered energy for one room. A creep name makes the call idempotent for
+ * the tick: a second call for the same room from the same creep is ignored.
+ */
+function noteRemoteDelivery(room, amount, creepName) {
     const b = bag();
+    if (!room || isOwnedRoom(room) || !(amount > 0)) return;
+    if (creepName) {
+        const key = room + '|' + creepName;
+        if (b.deliveredSeen.has(key)) return;
+        b.deliveredSeen.add(key);
+    }
     if (!b.delivered) b.delivered = Object.create(null);
     b.delivered[room] = (b.delivered[room] || 0) + amount;
+}
+
+/**
+ * Delivered energy for one remoteHauler, measured from its store between ticks.
+ * Only a tick pair that stays inside the owned colony counts, so the total can
+ * never exceed what the creep carried. Every drop-off target (storage, terminal,
+ * link, tower, pad, spawn/extensions) is covered. Road repair at home (at most
+ * 1 energy/tick, on roads we own) is not subtracted.
+ */
+function measureHaulerDelivery(creep) {
+    if (!creep || !creep.memory || !creep.room || !creep.store) return 0;
+    const mem = creep.memory;
+    const key = typeof RESOURCE_ENERGY !== 'undefined' ? RESOURCE_ENERGY : 'energy';
+    const energy = creep.store[key] || 0;
+    const colony = mem.colony;
+    const remote = mem.other && mem.other.remoteRoom;
+    const here = creep.room.name;
+    let delivered = 0;
+    if (colony && remote && here === colony && mem._dR === colony && mem._dE != null) {
+        delivered = Math.max(0, mem._dE - energy);
+        if (delivered > 0) noteRemoteDelivery(remote, delivered, creep.name);
+    }
+    mem._dE = energy;
+    mem._dR = here;
+    return delivered;
 }
 
 /**
@@ -238,11 +282,49 @@ function closeBucket(room, rec) {
     rec.cur = emptyCur();
 }
 
+function bodyCostOf(creep) {
+    const body = creep.body || [];
+    let cost = 0;
+    for (let i = 0; i < body.length; i++) {
+        const part = body[i];
+        if (!part) continue;
+        cost += (typeof BODYPART_COST !== 'undefined' && BODYPART_COST[part.type]) || 0;
+    }
+    return cost;
+}
+
+/**
+ * The spawn ledger lives on the heap. After a global reset, rebuild it once
+ * from the live remote creeps so remote costs do not read low until respawn.
+ */
+function rebuildSpawnLedger(b) {
+    if (typeof Game === 'undefined' || !Game.creeps) return;
+    const now = Game.time || 0;
+    for (const name in Game.creeps) {
+        const creep = Game.creeps[name];
+        if (!creep || !creep.memory) continue;
+        const room = remoteRoomOf(creep.memory);
+        if (!room || isOwnedRoom(room)) continue;
+        const cost = bodyCostOf(creep);
+        if (!(cost > 0)) continue;
+        const life = spawnLifeTicks(creep.memory);
+        const ttl = creep.ticksToLive > 0 ? creep.ticksToLive : life;
+        b.spawns.push({r: room, per: cost / life, until: now + ttl, k: costKind(creep.memory)});
+    }
+}
+
 function foldTick() {
     if (typeof Game === 'undefined') return;
     const b = bag();
     if (b.tick === Game.time) return;
     b.tick = Game.time;
+    if (!b.rebuilt) {
+        // Always rebuild once per global. Pending spawn starts (noteRemoteSpawn
+        // runs during world(), before this fold) are kept; they are not in
+        // Game.creeps yet, so the live walk does not double them.
+        b.rebuilt = true;
+        rebuildSpawnLedger(b);
+    }
 
     const watch = typeof Memory !== 'undefined' && Memory.cpuWatch;
     const used = watch && watch.lastCpu;
@@ -289,6 +371,7 @@ function foldTick() {
     }
     b.tickCpu = Object.create(null);
     b.delivered = Object.create(null);
+    b.deliveredSeen = new Set();
     refreshHolds(b);
 }
 
@@ -426,6 +509,24 @@ function exitNeighborOfOwned(remoteName) {
  * exitNeighbor, badSince, badSeen. Returns the room to drop, or null, and the
  * badSince/badSeen updates to persist (one evaluation, not one per colony).
  */
+/**
+ * Absolute floor pick: the lowest-energy-per-CPU remote whose full window
+ * sits under ENERGY_PER_CPU_FLOOR. Exit neighbors and keeper rooms are
+ * judged the same way as every other remote.
+ */
+function belowFloorWorst(rows, minTicks, minCpu) {
+    let worst = null;
+    for (let i = 0; i < rows.length; i++) {
+        const row = rows[i];
+        if (!row || !row.room) continue;
+        if (!(row.ticks >= minTicks) || !(row.energyTicks >= minTicks)) continue;
+        if (!(row.cpu >= minCpu)) continue;
+        if (!(row.energyPerCpu < ENERGY_PER_CPU_FLOOR)) continue;
+        if (!worst || row.energyPerCpu < worst.energyPerCpu) worst = row;
+    }
+    return worst;
+}
+
 function pickRemoteToDrop(rows, opts) {
     const o = opts || {};
     const now = o.now || 0;
@@ -434,10 +535,14 @@ function pickRemoteToDrop(rows, opts) {
     const hysteresis = o.hysteresis || HYSTERESIS_TICKS;
     const minCpu = o.minCpu != null ? o.minCpu : MIN_CPU;
     const updates = Object.create(null);
-    if (!o.pressure) return {room: null, updates: updates, median: 0, cut: 0};
     if (o.lastDrop && now - o.lastDrop < (o.cooldown || DROP_COOLDOWN)) {
         return {room: null, updates: updates, median: 0, cut: 0};
     }
+    // The absolute floor needs no CPU pressure. It runs before the pressure
+    // gate, after the same cooldown that limits every drop.
+    const low = belowFloorWorst(rows, minTicks, minCpu);
+    if (low) return {room: low.room, updates: updates, median: 0, cut: ENERGY_PER_CPU_FLOOR};
+    if (!o.pressure) return {room: null, updates: updates, median: 0, cut: 0};
     const scored = [];
     for (let i = 0; i < rows.length; i++) {
         const row = rows[i];
@@ -463,7 +568,6 @@ function pickRemoteToDrop(rows, opts) {
         const since = under ? (row.badSince || now) : 0;
         const seen = under ? now : 0;
         updates[row.room] = {badSince: since, badSeen: seen};
-        if (row.exitNeighbor) continue;
         if (!under || !(since > 0) || now - since < hysteresis) continue;
         if (row.badSeen && now - row.badSeen > hysteresis) continue;
         if (!worst || row.energyPerCpu < worst.energyPerCpu) worst = row;
@@ -519,7 +623,6 @@ function ownerOf(remoteName) {
 }
 
 function applyDrop(roomName) {
-    if (exitNeighborOfOwned(roomName)) return false;
     if (typeof Memory !== 'undefined') {
         if (!Memory._cpuDrop) Memory._cpuDrop = {};
         Memory._cpuDrop[roomName] = Game.time + HOLD_TICKS;
@@ -579,6 +682,8 @@ module.exports = {
     noteRemoteCreepCpu,
     noteRemoteSpawn,
     noteRemoteDelivery,
+    measureHaulerDelivery,
+    rebuildSpawnLedger,
     spawnLifeTicks,
     amortizedPerTick,
     remoteNet,
@@ -602,4 +707,7 @@ module.exports = {
     MIN_WINDOW,
     HYSTERESIS_TICKS,
     DROP_COOLDOWN,
+    ENERGY_PER_CPU_FLOOR,
+    ENERGY_PER_CPU_RESTORE,
+    belowFloorWorst,
 };

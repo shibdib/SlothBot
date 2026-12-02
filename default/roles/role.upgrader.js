@@ -24,6 +24,17 @@ function standRecheckDue(creep) {
     return (Game.time + (h >>> 0)) % 100 === 0;
 }
 
+/**
+ * Rebuild funding floor. While a dynamic rebuild runs, storage at or below
+ * this (or no storage at all) drops upgrade spend to the 1-WORK keeper.
+ */
+function rebuildStockStarved(room) {
+    if (!room || !room.memory || !room.memory.rebuild || !room.memory.rebuild.on) return false;
+    const floor = 20000;
+    const stock = (room.storage && room.storage.store && room.storage.store[RESOURCE_ENERGY]) || 0;
+    return stock <= floor;
+}
+
 function getUpgraderRetireState(room) {
     const prev = retireCache[room.name];
     const builtAt = retireBuiltAt[room.name] || 0;
@@ -44,6 +55,22 @@ function getUpgraderRetireState(room) {
         pack.push(c);
         const w = c.getActiveBodyparts(WORK);
         if (w > bestLiveWork) bestLiveWork = w;
+    }
+    const rebuildStarved = rebuildStockStarved(room);
+    let rebuildKeep = null;
+    if (rebuildStarved) {
+        for (let i = 0; i < pack.length; i++) {
+            const c = pack[i];
+            if (!rebuildKeep) {
+                rebuildKeep = c;
+                continue;
+            }
+            const w = c.getActiveBodyparts(WORK);
+            const kw = rebuildKeep.getActiveBodyparts(WORK);
+            if (w < kw || (w === kw && (c.ticksToLive || 0) > (rebuildKeep.ticksToLive || 0))) {
+                rebuildKeep = c;
+            }
+        }
     }
     const over = pack.length > plan.count;
     let hasLeftover = false;
@@ -72,6 +99,8 @@ function getUpgraderRetireState(room) {
     const cap = room.energyCapacityAvailable || 0;
     const avail = room.energyAvailable || 0;
     const state = {
+        rebuildStarved,
+        rebuildKeep: rebuildKeep ? rebuildKeep.id : null,
         cull,
         bestLiveWork,
         surplusSince,
@@ -121,23 +150,35 @@ class RoleUpgrader {
     }
 
     performRoleActions() {
-        if (this.housekeeping()) return;
+        // Armed for a few ticks after a spike/timeout only. Null (no getUsed) otherwise.
+        const fs = typeof fineSampler === 'function' ? fineSampler(this.room.name) : null;
+        if (this.housekeeping()) {
+            if (fs) fs.mark('up.hk');
+            return;
+        }
+        if (fs) fs.mark('up.hk');
         if (!this.creep.memory.other) this.creep.memory.other = {};
         const canStation = !!(this.link || this.container);
         const expectsPad = this.room._upgraderPadExpects;
         const noMove = this.creep.memory.other.noMove || !this.creep.hasActiveBodyparts(MOVE);
         // Pad rooms park on a stand even with 1 MOVE (walk-in extras).
+        let step;
         if (canStation) {
             this.stationaryUpgrading();
+            step = 'up.stat';
         } else if (!canStation && expectsPad) {
             // Pad is down. Do not haul as a moving upgrader — drones rebuild
             // the container/link and cover downgrade. Recycle this slot.
             this.retireForPadRebuild();
+            step = 'up.ret';
         } else if (!canStation && noMove) {
             this.creep.recycleCreep();
+            step = 'up.rec';
         } else {
             this.mobileUpgrading();
+            step = 'up.mob';
         }
+        if (fs) fs.mark(step);
     }
 
     housekeeping() {
@@ -156,11 +197,20 @@ class RoleUpgrader {
         if ((this.creep.ticksToLive || 1500) < 200) return false;
         const state = getUpgraderRetireState(this.room);
         if (state.cull[this.creep.id]) return true;
+        // Rebuild is short on funding: only the keeper stays on the controller.
+        if (state.rebuildStarved && this.creep.id !== state.rebuildKeep) return true;
         // Reboot leftovers (2–3W) only, and only once a full body is live.
         // Suiciding the only parked upgrader the tick spawn fill hits 85%
         // is the RCL7 "upgrade a few ticks then die" loop.
         const work = this.creep.getActiveBodyparts(WORK);
         return !!(state.cullReboot && work <= 4 && state.bestLiveWork > work);
+    }
+
+    /** Keeper under a short rebuild spends at most 1 e/t: a WORK>1 body idles. */
+    rebuildSpendHeld() {
+        const state = getUpgraderRetireState(this.room);
+        return !!(state.rebuildStarved && state.rebuildKeep === this.creep.id
+            && this.creep.getActiveBodyparts(WORK) > 1);
     }
 
     retireForPadRebuild() {
@@ -180,7 +230,7 @@ class RoleUpgrader {
     }
 
     stationaryUpgrading() {
-        if (funnelSpendHeld(this.room)) {
+        if (funnelSpendHeld(this.room) || this.rebuildSpendHeld()) {
             this.creep.idleFor(5);
             return;
         }
@@ -234,7 +284,7 @@ class RoleUpgrader {
     }
 
     mobileUpgrading() {
-        if (funnelSpendHeld(this.room)) {
+        if (funnelSpendHeld(this.room) || this.rebuildSpendHeld()) {
             this.creep.idleFor(5);
             return;
         }

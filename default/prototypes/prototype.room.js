@@ -409,6 +409,45 @@ function warehouseResource(room, resource) {
     }
 }
 
+// FIND_MY_SPAWNS (or the already-filled spawn bucket). Do not call
+// roomMySpawns here: that walks every structure to filter spawns, and
+// energyState used to pay that on the first read of every owned room.
+function firstMySpawn(room) {
+    if (!room) return null;
+    const byType = room._structuresByType;
+    if (byType && room._structuresByType_ts === Game.time && byType[STRUCTURE_SPAWN]) {
+        return byType[STRUCTURE_SPAWN][0] || null;
+    }
+    if (typeof room.find === 'function' && typeof FIND_MY_SPAWNS !== 'undefined') {
+        try {
+            const found = room.find(FIND_MY_SPAWNS);
+            if (Array.isArray(found)) return found[0] || null;
+        } catch (e) { /* corrupt find */
+        }
+    }
+    if (typeof global !== 'undefined' && global.roomMySpawns) {
+        const mine = global.roomMySpawns(room);
+        return (mine && mine[0]) || null;
+    }
+    if (room.spawns) return _.find(room.spawns, s => safeStructureMy(s));
+    return null;
+}
+
+function warehouseEnergyAndBatteries(room) {
+    try {
+        const bag = require('termKeep').warehouseBag(room);
+        return {
+            energy: (bag && bag[RESOURCE_ENERGY]) || 0,
+            battery: (bag && bag[RESOURCE_BATTERY]) || 0,
+        };
+    } catch (e) {
+        return {
+            energy: warehouseResource(room, RESOURCE_ENERGY),
+            battery: warehouseResource(room, RESOURCE_BATTERY),
+        };
+    }
+}
+
 // Wealth grade for the HUD and barrier targets. Counts batteries against the
 // stockpile. Sends, burns, packing, and upgrade sizing use the liquid spend
 // grade instead, so this value must not authorize one.
@@ -421,9 +460,7 @@ Object.defineProperty(Room.prototype, 'energyState', {
         }
         if (this._energyStateTick === Game.time) return this._energyStateCached;
 
-        const spawn = global.roomMySpawns
-            ? global.roomMySpawns(this)[0]
-            : _.find(this.spawns, s => safeStructureMy(s));
+        const spawn = firstMySpawn(this);
         if (!this.controller || !spawn) {
             this._energyStateTick = Game.time;
             this._energyStateCached = 2;
@@ -451,8 +488,9 @@ Object.defineProperty(Room.prototype, 'energyState', {
                 yieldPer = require('module.energyGovernor').batteryUnpackYield();
             } catch (e) { /* unpack yield is 10 energy */
             }
-            const batteryEquiv = Math.floor((warehouseResource(this, RESOURCE_BATTERY) || 0) * yieldPer);
-            let energy = warehouseResource(this, RESOURCE_ENERGY) + batteryEquiv;
+            const wealth = warehouseEnergyAndBatteries(this);
+            const batteryEquiv = Math.floor((wealth.battery || 0) * yieldPer);
+            let energy = wealth.energy + batteryEquiv;
         let target;
         try {
             target = require('module.colonyProfile').stockpileTarget(this);
@@ -498,7 +536,14 @@ Object.defineProperty(Room.prototype, 'hostileStructures', {
 
 Object.defineProperty(Room.prototype, 'droppedResources', {
     get: function () {
-        if (!this._droppedResources) this._droppedResources = this.find(FIND_DROPPED_RESOURCES, {filter: r => r.resourceType !== RESOURCE_ENERGY});
+        if (!this._droppedResources) {
+            const raw = this.find(FIND_DROPPED_RESOURCES);
+            const out = [];
+            for (let i = 0; i < raw.length; i++) {
+                if (raw[i].resourceType !== RESOURCE_ENERGY) out.push(raw[i]);
+            }
+            this._droppedResources = out;
+        }
         return this._droppedResources;
     },
     enumerable: false,
@@ -509,27 +554,18 @@ Object.defineProperty(Room.prototype, 'droppedEnergy', {
     get: function () {
         if (!this._droppedEnergy) {
             const hostiles = this.hostileCreeps;
-            if (this._skCreepsTick !== Game.time) {
-                this._skCreeps = this.creeps.filter(c => c.owner && c.owner.username === 'Source Keeper');
-                this._skCreepsTick = Game.time;
-            }
+            if (this._skCreepsTick !== Game.time) classifyRoomCreeps(this);
             const keepers = this._skCreeps || [];
-            if (hostiles.length || keepers.length) {
-                this._droppedEnergy = this.find(FIND_DROPPED_RESOURCES, {
-                    filter: r => {
-                        if (r.resourceType !== RESOURCE_ENERGY) return false;
-                        for (let i = 0; i < hostiles.length; i++) {
-                            if (r.pos.getRangeTo(hostiles[i]) <= 3) return false;
-                        }
-                        for (let i = 0; i < keepers.length; i++) {
-                            if (r.pos.getRangeTo(keepers[i]) <= 3) return false;
-                        }
-                        return true;
-                    },
-                });
-            } else {
-                this._droppedEnergy = this.find(FIND_DROPPED_RESOURCES, {filter: r => r.resourceType === RESOURCE_ENERGY});
+            const raw = this.find(FIND_DROPPED_RESOURCES);
+            const out = [];
+            const avoid = hostiles.length || keepers.length;
+            for (let i = 0; i < raw.length; i++) {
+                const r = raw[i];
+                if (r.resourceType !== RESOURCE_ENERGY) continue;
+                if (avoid && (rangeToAny(r.pos, hostiles, 3) || rangeToAny(r.pos, keepers, 3))) continue;
+                out.push(r);
             }
+            this._droppedEnergy = out;
         }
         return this._droppedEnergy;
     },
@@ -578,38 +614,62 @@ function nameInList(name, set, list) {
     return !!(list && list.includes(name));
 }
 
+function rangeToAny(pos, list, maxRange) {
+    for (let i = 0; i < list.length; i++) {
+        if (pos.getRangeTo(list[i]) <= maxRange) return true;
+    }
+    return false;
+}
+
+// One walk of room.creeps fills hostile / friendly / allied / SK. Power creeps
+// still join hostiles only, matching the previous getters.
+function classifyRoomCreeps(room) {
+    if (room._creepClassified) return;
+    room._creepClassified = true;
+    const hostiles = [];
+    const friendly = [];
+    const allied = [];
+    const sk = [];
+    const friendSet = typeof FRIENDLIES_SET !== 'undefined' ? FRIENDLIES_SET : null;
+    const hostileSet = typeof HOSTILES_SET !== 'undefined' ? HOSTILES_SET : null;
+    const friendList = typeof FRIENDLIES !== 'undefined' ? FRIENDLIES : null;
+    const hostileList = typeof HOSTILES !== 'undefined' ? HOSTILES : null;
+    const threatList = typeof THREATS !== 'undefined' ? THREATS : null;
+    const creeps = room.creeps;
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        const owner = safeOwnerName(c);
+        if (owner === 'Source Keeper') sk.push(c);
+        const mine = safeIsMy(c);
+        const isFriend = nameInList(owner, friendSet, friendList);
+        const isThreat = nameInList(owner, null, threatList);
+        const isHostileName = nameInList(owner, hostileSet, hostileList);
+        if (owner && !mine && owner !== 'Source Keeper'
+            && !(isFriend && !isHostileName)) {
+            hostiles.push(c);
+        }
+        if ((isFriend || mine) && (!owner || !isThreat)) friendly.push(c);
+        if (owner && !mine && isFriend && !isThreat) allied.push(c);
+    }
+    const power = room.powerCreeps;
+    for (let i = 0; i < power.length; i++) {
+        const c = power[i];
+        const owner = safeOwnerName(c);
+        if (!owner || safeIsMy(c)) continue;
+        if (nameInList(owner, friendSet, friendList)
+            && !nameInList(owner, hostileSet, hostileList)) continue;
+        hostiles.push(c);
+    }
+    room._Hostilecreeps = hostiles;
+    room._friendlyCreeps = friendly;
+    room._alliedCreeps = allied;
+    room._skCreeps = sk;
+    room._skCreepsTick = Game.time;
+}
+
 Object.defineProperty(Room.prototype, 'hostileCreeps', {
     get: function () {
-        if (!this._Hostilecreeps) {
-            const out = [];
-            const friendSet = typeof FRIENDLIES_SET !== 'undefined' ? FRIENDLIES_SET : null;
-            const hostileSet = typeof HOSTILES_SET !== 'undefined' ? HOSTILES_SET : null;
-            const isEnemy = (owner) => {
-                if (!owner || owner === 'Source Keeper') return false;
-                if (nameInList(owner, friendSet, typeof FRIENDLIES !== 'undefined' ? FRIENDLIES : null)
-                    && !nameInList(owner, hostileSet, typeof HOSTILES !== 'undefined' ? HOSTILES : null)) {
-                    return false;
-                }
-                return true;
-            };
-            const creeps = this.creeps;
-            for (let i = 0; i < creeps.length; i++) {
-                const c = creeps[i];
-                const owner = safeOwnerName(c);
-                if (!owner || safeIsMy(c) || !isEnemy(owner)) continue;
-                out.push(c);
-            }
-            const power = this.powerCreeps;
-            for (let i = 0; i < power.length; i++) {
-                const c = power[i];
-                const owner = safeOwnerName(c);
-                if (!owner || safeIsMy(c)) continue;
-                if (nameInList(owner, friendSet, typeof FRIENDLIES !== 'undefined' ? FRIENDLIES : null)
-                    && !nameInList(owner, hostileSet, typeof HOSTILES !== 'undefined' ? HOSTILES : null)) continue;
-                out.push(c);
-            }
-            this._Hostilecreeps = out;
-        }
+        if (!this._Hostilecreeps) classifyRoomCreeps(this);
         return this._Hostilecreeps;
     },
     enumerable: false,
@@ -618,12 +678,7 @@ Object.defineProperty(Room.prototype, 'hostileCreeps', {
 
 Object.defineProperty(Room.prototype, 'friendlyCreeps', {
     get: function () {
-        if (!this._friendlyCreeps) {
-            this._friendlyCreeps = _.filter(this.creeps, c => {
-                const owner = safeOwnerName(c);
-                return (owner && _.includes(FRIENDLIES, owner) || safeIsMy(c)) && (!owner || !_.includes(THREATS, owner));
-            });
-        }
+        if (!this._friendlyCreeps) classifyRoomCreeps(this);
         return this._friendlyCreeps;
     },
     enumerable: false,
@@ -632,12 +687,7 @@ Object.defineProperty(Room.prototype, 'friendlyCreeps', {
 
 Object.defineProperty(Room.prototype, 'alliedCreeps', {
     get: function () {
-        if (!this._alliedCreeps) {
-            this._alliedCreeps = _.filter(this.creeps, c => {
-                const owner = safeOwnerName(c);
-                return owner && !safeIsMy(c) && _.includes(FRIENDLIES, owner) && !_.includes(THREATS, owner);
-            });
-        }
+        if (!this._alliedCreeps) classifyRoomCreeps(this);
         return this._alliedCreeps;
     },
     enumerable: false,
@@ -662,9 +712,16 @@ Object.defineProperty(Room.prototype, 'tombstones', {
     get: function () {
         if (!this._tombstones) {
             const hostiles = this.hostileCreeps;
-            this._tombstones = hostiles.length
-                ? this.find(FIND_TOMBSTONES, {filter: r => hostiles.every(h => r.pos.getRangeTo(h) > 3)})
-                : this.find(FIND_TOMBSTONES);
+            const raw = this.find(FIND_TOMBSTONES);
+            if (!hostiles.length) {
+                this._tombstones = raw;
+            } else {
+                const out = [];
+                for (let i = 0; i < raw.length; i++) {
+                    if (!rangeToAny(raw[i].pos, hostiles, 3)) out.push(raw[i]);
+                }
+                this._tombstones = out;
+            }
         }
         return this._tombstones;
     },
@@ -676,9 +733,16 @@ Object.defineProperty(Room.prototype, 'ruins', {
     get: function () {
         if (!this._ruins) {
             const hostiles = this.hostileCreeps;
-            this._ruins = hostiles.length
-                ? this.find(FIND_RUINS, {filter: r => hostiles.every(h => r.pos.getRangeTo(h) > 3)})
-                : this.find(FIND_RUINS);
+            const raw = this.find(FIND_RUINS);
+            if (!hostiles.length) {
+                this._ruins = raw;
+            } else {
+                const out = [];
+                for (let i = 0; i < raw.length; i++) {
+                    if (!rangeToAny(raw[i].pos, hostiles, 3)) out.push(raw[i]);
+                }
+                this._ruins = out;
+            }
         }
         return this._ruins;
     },
@@ -906,6 +970,66 @@ function findStructuresOfType(room, type) {
     return native.call(room, FIND_STRUCTURES, {filter: {structureType: type}}) || [];
 }
 
+function collectInvaderCoreIntel(room, roomIntel) {
+    if (room._coreIntelTick === Game.time) return false;
+    room._coreIntelTick = Game.time;
+    const owned = !!(room.controller && room.controller.my);
+    const prevCore = roomIntel.invaderCore;
+    const prevLevel = roomIntel.invaderCoreLevel;
+    const prevInvuln = roomIntel.invaderCoreInvuln;
+    if (owned) {
+        roomIntel.invaderCore = undefined;
+        roomIntel.invaderCoreInvuln = undefined;
+        roomIntel.invaderCoreLevel = undefined;
+        return prevCore != null || prevLevel != null || prevInvuln != null;
+    }
+    const coreType = typeof STRUCTURE_INVADER_CORE !== 'undefined' ? STRUCTURE_INVADER_CORE : 'invaderCore';
+    const invaderCore = (room.invaderCore && room.invaderCore.structureType === coreType)
+        ? room.invaderCore
+        : findStructuresOfType(room, coreType)[0];
+    if (invaderCore) {
+        const effects = invaderCore.effects || [];
+        const collapse = effects.find(e => e.effect === EFFECT_COLLAPSE_TIMER);
+        const invuln = effects.find(e => e.effect === EFFECT_INVULNERABILITY);
+        roomIntel.invaderCoreLevel = invaderCore.level || 0;
+        if (collapse) {
+            roomIntel.invaderCore = Game.time + collapse.ticksRemaining;
+            roomIntel.invaderCoreInvuln = undefined;
+        } else if (invuln) {
+            roomIntel.invaderCore = Game.time + 50000 + invuln.ticksRemaining;
+            roomIntel.invaderCoreInvuln = Game.time + invuln.ticksRemaining;
+        } else {
+            roomIntel.invaderCore = Game.time + CREEP_LIFE_TIME;
+            roomIntel.invaderCoreInvuln = undefined;
+        }
+    } else {
+        roomIntel.invaderCore = undefined;
+        roomIntel.invaderCoreInvuln = undefined;
+        roomIntel.invaderCoreLevel = undefined;
+    }
+    return prevCore !== roomIntel.invaderCore
+        || prevLevel !== roomIntel.invaderCoreLevel
+        || prevInvuln !== roomIntel.invaderCoreInvuln;
+}
+
+function isWorkedRemote(roomName) {
+    if (!roomName) return false;
+    const intel = typeof INTEL !== 'undefined' && INTEL[roomName];
+    if (intel) {
+        if (intel.remoteRoom && intel.remoteRoom.length) return true;
+        if (intel.activeRemote && intel.activeRemote + 500 > Game.time) return true;
+    }
+    if (typeof ROOM_REMOTE_TARGETS === 'undefined' || !ROOM_REMOTE_TARGETS) return false;
+    for (const home in ROOM_REMOTE_TARGETS) {
+        const list = ROOM_REMOTE_TARGETS[home];
+        if (!list) continue;
+        for (let i = 0; i < list.length; i++) {
+            if (list[i] && list[i].room === roomName) return true;
+        }
+    }
+    return false;
+}
+
 function collectPowerBankIntel(room, roomIntel) {
     if (room._powerIntelTick === Game.time) return false;
     room._powerIntelTick = Game.time;
@@ -1048,6 +1172,9 @@ Room.prototype.cacheRoomIntel = function (force = false) {
     // Power banks decay in 5k ticks and can be claimed by another player in
     // tens of ticks. Record them on every vision, not only the 150-tick light cadence.
     const powerIntelChanged = collectPowerBankIntel(this, roomIntel);
+    // Invader cores appear and die on the same clock as a remote wave. A
+    // 150-tick light wait left E36S14 blocked after the core was already gone.
+    const coreIntelChanged = collectInvaderCoreIntel(this, roomIntel);
 
     const owned = !!(this.controller && this.controller.my);
     if (!force) {
@@ -1056,7 +1183,7 @@ Room.prototype.cacheRoomIntel = function (force = false) {
         const heavyDue = !roomIntel.cached || roomIntel.cached + heavyTTL < currentTime;
         if (!lightDue && !heavyDue) {
             INTEL[this.name] = roomIntel;
-            if (powerIntelChanged && global.updateIntelIndex) {
+            if ((powerIntelChanged || coreIntelChanged) && global.updateIntelIndex) {
                 global.updateIntelIndex(this.name, roomIntel, roomIntel);
             }
             return;
@@ -1115,29 +1242,7 @@ Room.prototype.cacheRoomIntel = function (force = false) {
         }
         const deposits = roomIntel.sources === 0 ? this.find(FIND_DEPOSITS) : [];
 
-        // Invader Core — collapse tick is attackable life; invuln is stored separately
-        // so planners can refuse to launch while the core takes no damage.
-        const invaderCore = owned ? null : structuresOf(STRUCTURE_INVADER_CORE)[0];
-        if (invaderCore) {
-            const effects = invaderCore.effects || [];
-            const collapse = effects.find(e => e.effect === EFFECT_COLLAPSE_TIMER);
-            const invuln = effects.find(e => e.effect === EFFECT_INVULNERABILITY);
-            roomIntel.invaderCoreLevel = invaderCore.level || 0;
-            if (collapse) {
-                roomIntel.invaderCore = Game.time + collapse.ticksRemaining;
-                roomIntel.invaderCoreInvuln = undefined;
-            } else if (invuln) {
-                roomIntel.invaderCore = Game.time + 50000 + invuln.ticksRemaining;
-                roomIntel.invaderCoreInvuln = Game.time + invuln.ticksRemaining;
-            } else {
-                roomIntel.invaderCore = Game.time + CREEP_LIFE_TIME;
-                roomIntel.invaderCoreInvuln = undefined;
-            }
-        } else {
-            roomIntel.invaderCore = undefined;
-            roomIntel.invaderCoreInvuln = undefined;
-            roomIntel.invaderCoreLevel = undefined;
-        }
+        // Invader cores stamp on every vision (collectInvaderCoreIntel above).
 
         // User / Controller
         roomIntel.user = this.user;
@@ -1719,6 +1824,9 @@ function consumeHeavyIntelSlot() {
 }
 
 function areExitsReachable(room) {
+    // Observer skip-heavy path never PathFinds. Report unreachable (conservative:
+    // obstacles=true keeps the room out of claim candidates) rather than guessing.
+    if (global._intelSkipHeavy) return false;
     if (!room.controller) return true;
     const exits = Object.values((typeof roomExits === 'function' ? roomExits(room.name) : Game.map.describeExits(room.name)) || {});
     if (!exits.length) return true;
@@ -2116,16 +2224,24 @@ Room.prototype.invaderCheck = function () {
     const reservation = controller
         ? (controller.reservation && controller.reservation.username)
         : roomData.reservation;
-    const foreignOwner = owner && owner !== MY_USERNAME;
-    const foreignRes = reservation && reservation !== MY_USERNAME;
-    if (foreignOwner || foreignRes || !ownedWithinLinear(this.name, 2)) {
+    const homeDefense = require('module.homeDefense');
+    const applies = homeDefense.remoteInvaderCheckApplies({
+        owner: owner,
+        reservation: reservation,
+        myUser: typeof MY_USERNAME !== 'undefined' ? MY_USERNAME : undefined,
+        owned: !!(controller && controller.my),
+        assigned: isWorkedRemote(this.name),
+        nearby: ownedWithinLinear(this.name, 2),
+    });
+    if (!applies.ok) {
         const oldSkip = INTEL[this.name];
         const prevThreat = roomData.threatLevel;
         const prevSupport = roomData.requestingSupport;
         Object.assign(roomData, {
             numberOfHostiles: undefined, friendlyPower: undefined,
             hostilePower: undefined, requestingSupport: undefined, invaderTTL: undefined,
-            roomHeat: undefined, threatLevel: undefined, hostileOwners: undefined
+            roomHeat: undefined, threatLevel: undefined, hostileOwners: undefined,
+            hostileParts: undefined, hostileBoosted: undefined
         });
         delete roomData._tp;
         delete roomData._tt;
@@ -2135,11 +2251,14 @@ Room.prototype.invaderCheck = function () {
         return false;
     }
 
-    const cooldown = (roomData.numberOfHostiles || roomData.threatLevel) ? 3 : 15;
-    if (roomData.lastInvaderCheck && roomData.lastInvaderCheck + cooldown > Game.time) return false;
-    roomData.lastInvaderCheck = Game.time;
-
     const {hostileCreeps, friendlyCreeps} = this;
+    const cooldown = homeDefense.invaderCheckCooldownTicks({
+        hostiles: (hostileCreeps && hostileCreeps.length) || 0,
+        numberOfHostiles: roomData.numberOfHostiles,
+        threatLevel: roomData.threatLevel,
+    });
+    if (cooldown > 0 && roomData.lastInvaderCheck && roomData.lastInvaderCheck + cooldown > Game.time) return false;
+    roomData.lastInvaderCheck = Game.time;
 
     if (!hostileCreeps.length) {
         if (roomData.lastInvaderSighting) roomData.lastInvaderSighting = undefined;
@@ -2163,7 +2282,8 @@ Room.prototype.invaderCheck = function () {
             roomData.roomHeat = Math.max((roomData.roomHeat || 0) - reduction, 0) || undefined;
             Object.assign(roomData, {
                 numberOfHostiles: undefined, friendlyPower: undefined,
-                hostilePower: undefined, requestingSupport: undefined, invaderTTL: undefined, hostileOwners: undefined
+                hostilePower: undefined, requestingSupport: undefined, invaderTTL: undefined, hostileOwners: undefined,
+                hostileParts: undefined, hostileBoosted: undefined
             });
         }
         const old2 = INTEL[this.name];
@@ -2206,16 +2326,29 @@ Room.prototype.invaderCheck = function () {
 
     if (armedInvaders.length) {
         let maxTtl = 0;
+        const parts = {attack: 0, ranged: 0, heal: 0, work: 0};
+        let boosted = false;
         for (let i = 0; i < armedInvaders.length; i++) {
-            const ttl = armedInvaders[i].ticksToLive || 0;
+            const c = armedInvaders[i];
+            const ttl = c.ticksToLive || 0;
             if (ttl > maxTtl) maxTtl = ttl;
+            homeDefense.tallyCombatParts(c.body, parts);
+            const body = c.body || [];
+            for (let p = 0; p < body.length; p++) {
+                if (body[p] && body[p].boost) boosted = true;
+            }
         }
         roomData.invaderTTL = maxTtl + Game.time;
+        roomData.hostileParts = parts;
+        roomData.hostileBoosted = boosted || undefined;
         roomData.lastInvaderSighting = Game.time;
         if (invaderAlert[this.name] + 25 < Game.time) {
             invaderAlert[this.name] = Game.time;
             log.a(`Invaders detected in ${roomLink(this.name)}. ${hostileCreeps.length} creeps. (Hostile/Friendly: ${hostileCombatPower}/${alliedCombatPower})`, 'RESPONSE COMMAND');
         }
+    } else {
+        roomData.hostileParts = undefined;
+        roomData.hostileBoosted = undefined;
     }
 
     const updateThreatLevel = () => {

@@ -15,9 +15,15 @@ function AlreadyWrappedError() {
     this.stack = ((new Error())).stack;
 }
 
-function setupProfiler() {
+let prototypesHooked = false;
+
+function resetTickState() {
     depth = 0; // reset depth, this needs to be done each tick.
     parentFn = '(tick)';
+}
+
+function installGameProfiler() {
+    if (Game.profiler) return;
     Game.profiler = {
         stream(duration, filter) {
             setupMemory('stream', duration || 10, filter);
@@ -75,6 +81,17 @@ function setupProfiler() {
     };
 
     overloadCPUCalc();
+}
+
+function setupProfiler() {
+    resetTickState();
+    installGameProfiler();
+}
+
+function ensurePrototypesHooked() {
+    if (prototypesHooked) return;
+    hookUpPrototypes();
+    prototypesHooked = true;
 }
 
 function profilerRuntime() {
@@ -470,6 +487,11 @@ module.exports = {
     wrap(callback) {
         if (enabled) {
             setupProfiler();
+            // Native prototype wraps stay off until a profile actually starts.
+            // isProfiling() is a Memory.profiler read on every wrapped native
+            // (Room.find, getRangeTo, ...), which dominated Creep.move while
+            // profiling and still costs apply()+lookup on idle ticks.
+            if (Profiler.isProfiling()) ensurePrototypesHooked();
         }
 
         if (Profiler.isProfiling()) {
@@ -497,7 +519,6 @@ module.exports = {
 
     enable() {
         enabled = true;
-        hookUpPrototypes();
     },
 
     disable() {

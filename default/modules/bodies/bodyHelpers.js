@@ -30,6 +30,16 @@ function ensureTickCaches() {
     _ownedExitRoadCache = {};
 }
 
+function eachLiveCreep(fn) {
+    const list = typeof global !== 'undefined' && global.world && global.world.allCreeps;
+    if (list) {
+        for (let i = 0; i < list.length; i++) fn(list[i]);
+        return;
+    }
+    if (typeof Game === 'undefined' || !Game.creeps) return;
+    for (const name in Game.creeps) fn(Game.creeps[name]);
+}
+
 function colonyRoadsBuilt(roomName) {
     ensureTickCaches();
     if (!Object.prototype.hasOwnProperty.call(_roadsBuiltCache, roomName)) {
@@ -170,7 +180,104 @@ function roomHasUpgradePad(room) {
 }
 
 function roomMissingUpgradePad(room) {
+    // A bootstrapping room has nobody to park on a pad. The missing pad used
+    // to make the 5k controller container "critical" at RCL2 (E43S9).
+    if (roomBootstrapping(room)) return false;
     return roomExpectsUpgradePad(room) && !roomHasUpgradePad(room);
+}
+
+/*
+ * Bootstrap: one rule for a fresh claim, or a pre-storage room that lost its
+ * workforce. Until the room has its own spawn and enough local WORK to drain
+ * its sources, it only spends on what makes more workforce: spawn,
+ * extensions, towers and the spawn seal. Containers, roads, links, labs and
+ * remotes wait. Gated in four places: site placement (planSiteBudget
+ * tryPlace), builder site pick (prototype.creep collectConstructionBuckets),
+ * drone builder flags (role.drone droneRoomFlags) and remote claims
+ * (spawnRemote remoteCreepQueue / remoteMining colonyRemoteHardBlocked).
+ * E43S9 (shardX, Nov 2026) sat at RCL2 with two 1-WORK drones, three
+ * container sites (one 529/5000 at the controller), three paper remotes and
+ * a spawn at 92 energy that could not form a replacement.
+ */
+// Full drain of one 3000/300 source at HARVEST_POWER 2.
+const BOOTSTRAP_WORK_PER_SOURCE = 5;
+// RCL4+ has storage. Recovery there is roomNeedsSpawnReboot's job.
+const BOOTSTRAP_MAX_LEVEL = 3;
+const BOOTSTRAP_BUILD_TYPES = new Set(['spawn', 'extension', 'tower', 'rampart', 'constructedWall']);
+let _bootstrapTick = -1;
+let _bootstrapCache = {};
+
+function roomLocalWorkParts(room) {
+    let work = 0;
+    const creeps = room.myCreeps || [];
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        if (!c || c.spawning || !c.memory || c.memory.military) continue;
+        work += c.getActiveBodyparts ? c.getActiveBodyparts(WORK) : 0;
+    }
+    return work;
+}
+
+/**
+ * True while an owned RCL1-3 room has no spawn, or too little local WORK to
+ * drain its sources. Enters at half the drain line and leaves at the full
+ * line (room.memory.bootstrap) so drones aging out do not flip the gate.
+ */
+function roomBootstrapping(room) {
+    if (!room || !room.controller || !room.controller.my) return false;
+    if (_bootstrapTick !== Game.time) {
+        _bootstrapTick = Game.time;
+        _bootstrapCache = {};
+    }
+    const hit = _bootstrapCache[room.name];
+    if (hit !== undefined) return hit;
+    let active = false;
+    const level = room.controller.level || 0;
+    const ownStorage = room.storage && room.storage.my;
+    if (level <= BOOTSTRAP_MAX_LEVEL && !ownStorage) {
+        const spawns = (room.spawns || []).length;
+        const sources = Math.max(1, (room.sources || []).length);
+        const needWork = sources * BOOTSTRAP_WORK_PER_SOURCE;
+        const work = roomLocalWorkParts(room);
+        const mem = room.memory || {};
+        if (!spawns) active = true;
+        else if (mem.bootstrap) active = work < needWork;
+        else active = work < needWork / 2;
+    }
+    if (room.memory) {
+        if (active && !room.memory.bootstrap) room.memory.bootstrap = Game.time;
+        else if (!active && room.memory.bootstrap) delete room.memory.bootstrap;
+    }
+    _bootstrapCache[room.name] = active;
+    return active;
+}
+
+/** Site types a bootstrapping room neither places nor builds. */
+// Support drones walk to another room (claim pioneers, rebuild, builders).
+// They must arrive as a real body with most of a life left: E43S9 got
+// 350-energy drones from economy-trimmed bodies. Origins need RCL 4 capacity
+// and SUPPORT_MIN_USEFUL_LIFE after ~1 tile/tick across each route room.
+const SUPPORT_DRONE_MIN_ENERGY = 1300;
+const SUPPORT_MIN_USEFUL_LIFE = 600;
+const SUPPORT_TICKS_PER_ROOM = 50;
+
+function isSupportDrone(creepInfo, room) {
+    return !!(creepInfo && creepInfo.role === 'drone' && creepInfo.destination
+        && room && creepInfo.destination !== room.name);
+}
+
+function supportArrivalLife(routeRooms) {
+    return CREEP_LIFE_TIME - routeRooms * SUPPORT_TICKS_PER_ROOM;
+}
+
+function supportOriginOk(room, routeRooms) {
+    if (!room || (room.energyCapacityAvailable || 0) < SUPPORT_DRONE_MIN_ENERGY) return false;
+    return Number.isFinite(routeRooms) && supportArrivalLife(routeRooms) >= SUPPORT_MIN_USEFUL_LIFE;
+}
+
+function bootstrapDefersStructure(room, structureType) {
+    if (!structureType || BOOTSTRAP_BUILD_TYPES.has(structureType)) return false;
+    return roomBootstrapping(room);
 }
 
 function isSourcePadConstructionSite(room, site) {
@@ -668,7 +775,8 @@ function routeRoomNames(route) {
 
 /** First owned-room neighbor on the haul to dest. Adjacent remotes omit the colony on the mining route. */
 function firstHaulNeighbor(colonyName, destName, routeRooms) {
-    const exits = Game.map.describeExits(colonyName);
+    // Exits are stable; use the shared roomExits cache when available.
+    const exits = typeof global.roomExits === 'function' ? global.roomExits(colonyName) : Game.map.describeExits(colonyName);
     if (!exits) return null;
     const neighborSet = new Set(Object.values(exits));
     if (neighborSet.has(destName)) return destName;
@@ -777,15 +885,14 @@ function getHaulersBySource() {
     if (_haulersScanned) return _haulersBySource;
     _haulersScanned = true;
 
-    for (const name in Game.creeps) {
-        const c = Game.creeps[name];
+    eachLiveCreep((c) => {
         if (c.my && !c.memory.recycling && c.memory.role === 'remoteHauler'
             && c.memory.other && c.memory.other.source) {
             const sid = c.memory.other.source;
             if (!_haulersBySource[sid]) _haulersBySource[sid] = [];
             _haulersBySource[sid].push(c);
         }
-    }
+    });
     return _haulersBySource;
 }
 
@@ -812,17 +919,6 @@ function remoteHaulerMinCarry(roomLevel, onRoads, padBuilt) {
     if (padBuilt) return normal;
     const pad = onRoads ? PAD_HAULER_CARRY_ROADS : PAD_HAULER_CARRY_OFFROAD;
     return Math.min(normal, pad);
-}
-
-function countQueuedHaulersForSource(roomName, sourceId) {
-    const queue = CREEP_QUEUES[roomName];
-    if (!queue) return 0;
-    let n = 0;
-    for (const key in queue) {
-        const entry = queue[key];
-        if (entry.role === 'remoteHauler' && entry.other && entry.other.source === sourceId) n++;
-    }
-    return n;
 }
 
 function haulerExpiringSoon(creep, remoteRoom) {
@@ -869,58 +965,38 @@ function getSiegeDuoUnpaired(dest) {
 
     let unpairedHealers = 0;
     let unpairedAttackers = 0;
-    for (const name in Game.creeps) {
-        const c = Game.creeps[name];
-        if (!c.my || c.memory.destination !== dest) continue;
-        if (!isMeleeSquadCreep(c)) continue;
+    eachLiveCreep((c) => {
+        if (!c.my || c.memory.destination !== dest) return;
+        if (!isMeleeSquadCreep(c)) return;
         // A committed wave already has its attackers. Counting it made every
         // later spawn a healer, and longbow melee never sets memory.partner.
-        if (c.memory.role === 'siegeDuo' && c.memory.partner && Game.getObjectById(c.memory.partner)) continue;
-        if (!meleeStillForming(c)) continue;
+        if (c.memory.role === 'siegeDuo' && c.memory.partner && Game.getObjectById(c.memory.partner)) return;
+        if (!meleeStillForming(c)) return;
         // Spawned this tick. pendingAdds already counts that body. Counting
         // it here as well turned the next slot into a second healer.
-        if (c.memory._eb === Game.time) continue;
+        if (c.memory._eb === Game.time) return;
         const slot = c.memory.misc && c.memory.misc.squadSlot;
         if (slot === 'weapon') {
             unpairedAttackers++;
-            continue;
+            return;
         }
         if (slot === 'heal') {
             unpairedHealers++;
-            continue;
+            return;
         }
         const weapon = creepBodyHas(c, ATTACK) || (creepBodyHas(c, WORK) && !creepBodyHas(c, HEAL));
         if (weapon) unpairedAttackers++;
         else if (creepBodyHas(c, HEAL)) unpairedHealers++;
-    }
+    });
 
     _siegeDuoCache[dest] = {unpairedHealers, unpairedAttackers};
     return _siegeDuoCache[dest];
 }
 
-function countRoleForDestination(dest, role, operation) {
-    ensureTickCaches();
-    const key = `${role || ''}|${dest || ''}|${operation || ''}`;
-    if (_roleDestCache[key] !== undefined) return _roleDestCache[key];
-    let n = 0;
-    for (const name in Game.creeps) {
-        const c = Game.creeps[name];
-        if (!c.my) continue;
-        const r = c.memory.oldRole || c.memory.role;
-        if (role && r !== role) continue;
-        if (dest && c.memory.destination !== dest) continue;
-        if (operation && c.memory.operation !== operation) continue;
-        if (c.memory.misc && c.memory.misc.sealed) continue;
-        if (c.memory.initialFormUp) continue;
-        n++;
-    }
-    _roleDestCache[key] = n;
-    return n;
-}
-
 module.exports = {
     CRITICAL_BUILD_STRUCTURE_TYPES,
     colonyRoadsBuilt,
+    eachLiveCreep,
     isSkRoom,
     stableCreepInfoKey,
     maxBodyNonMoveParts,
@@ -932,6 +1008,11 @@ module.exports = {
     roomExpectsUpgradePad,
     roomHasUpgradePad,
     roomMissingUpgradePad,
+    roomBootstrapping,
+    bootstrapDefersStructure,
+    isSupportDrone,
+    supportOriginOk,
+    supportArrivalLife,
     isSourcePadConstructionSite,
     droneDefersSourcePadSites,
     getOwnedExtensionDeficit,
@@ -968,10 +1049,8 @@ module.exports = {
     remoteSourcePadBuilt,
     remoteHaulerMinCarry,
     getHaulersBySource,
-    countQueuedHaulersForSource,
     haulerExpiringSoon,
     creepBodyHas,
     getSiegeDuoUnpaired,
-    countRoleForDestination,
     ownedSpawnCount,
 };

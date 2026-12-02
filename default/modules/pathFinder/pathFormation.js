@@ -18,13 +18,19 @@ const {skAvoidCenters, SK_BLOCK_RANGE, SK_BLOCK_COST, SK_EXIT_COST} = require('p
 let neighborHashTick = -1;
 const neighborHashCache = Object.create(null);
 
+// Room exits never change. Read them through the lifetime roomExits cache
+// (globals.Helpers) so describeExits runs once per room, not every search.
+function cachedExits(roomName) {
+    return typeof global.roomExits === 'function' ? global.roomExits(roomName) : Game.map.describeExits(roomName);
+}
+
 function neighborPortalHash(roomName) {
     if (neighborHashTick !== Game.time) {
         neighborHashTick = Game.time;
         for (const key in neighborHashCache) delete neighborHashCache[key];
     }
     if (neighborHashCache[roomName] !== undefined) return neighborHashCache[roomName];
-    const exits = Game.map.describeExits(roomName);
+    const exits = cachedExits(roomName);
     if (!exits) {
         neighborHashCache[roomName] = '';
         return '';
@@ -288,7 +294,7 @@ function buildSquadMatrix(roomName, orientation, squadSize = 4) {
 // whose next footprint wraps will not path onto a 1-wide hole or swamp/wall
 // landing. Writes 0..49 (the virtual x=50 tile is outside the cost matrix).
 function inflateNeighborEdges(roomName, inflate, blockCost, swampCost, roadCost) {
-    const exits = Game.map.describeExits(roomName);
+    const exits = cachedExits(roomName);
     if (!exits) return;
     const edges = [
         {room: exits[RIGHT], x: 49, y: null, lx: 0, ly: null},
@@ -392,7 +398,7 @@ function exitOnThroughPortal(fromRoom, nextRoom, dir, along) {
 }
 
 function blockNonThroughExits(matrix, roomName, blockCost) {
-    const exits = Game.map.describeExits(roomName);
+    const exits = cachedExits(roomName);
     if (!exits) return;
     const dirs = [TOP, RIGHT, BOTTOM, LEFT];
     for (let i = 0; i < dirs.length; i++) {
@@ -461,7 +467,7 @@ const MOVE_DY = [0, -1, -1, 0, 1, 1, 1, 0, -1];
 // Cardinal step into an adjacent room, or 0 if they do not share an edge.
 function exitDirectionTo(fromRoom, toRoom) {
     if (!fromRoom || !toRoom || fromRoom === toRoom) return 0;
-    const exits = Game.map.describeExits(fromRoom);
+    const exits = cachedExits(fromRoom);
     if (!exits) return 0;
     if (exits[TOP] === toRoom) return TOP;
     if (exits[RIGHT] === toRoom) return RIGHT;
@@ -474,7 +480,7 @@ function exitDirectionTo(fromRoom, toRoom) {
 // 2×2 wrap into two different rooms — so refuse the step.
 function wrapRoomPos(roomName, x, y) {
     if (x >= 0 && x <= 49 && y >= 0 && y <= 49) return {x, y, roomName};
-    const exits = Game.map.describeExits(roomName);
+    const exits = cachedExits(roomName);
     if (!exits) return undefined;
     const xOob = x < 0 || x > 49;
     const yOob = y < 0 || y > 49;
@@ -598,7 +604,7 @@ function formationRange(a, b) {
     if (a.roomName === b.roomName) {
         return Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
     }
-    const exits = Game.map.describeExits(a.roomName);
+    const exits = cachedExits(a.roomName);
     if (!exits) return Infinity;
     if (exits[RIGHT] === b.roomName && a.x >= 48 && b.x <= 1) {
         return Math.max(Math.abs((b.x + 50) - a.x), Math.abs(a.y - b.y));

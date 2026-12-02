@@ -7,6 +7,7 @@ const ExpansionControl = require('module.expansion');
 const {
     isCriticalBuildStructureType, roomHasCriticalBuildSites, roomMissingUpgradePad,
     isSourcePadConstructionSite, droneDefersSourcePadSites,
+    roomBootstrapping, bootstrapDefersStructure,
 } = require('bodyHelpers');
 const {towerFillFloor, closestTowerUnder, lowestTowerUnder, TOWER_FILL_URGENT} = require('spawnFlow');
 const {rebuildIsSafe} = require('hcAuxiliaryOps');
@@ -329,6 +330,7 @@ class RoleDrone {
             const assigned = droneSourceCounts(this.room, this.creep.id);
 
             if (sitterSourceId) {
+                noteDroneAssigned(this.room, this.creep, sitterSourceId);
                 this.creep.memory.source = sitterSourceId;
                 source = Game.getObjectById(sitterSourceId) || source;
             } else {
@@ -341,6 +343,7 @@ class RoleDrone {
 
                 if (needsReeval) {
                     source = selectBestDroneSource(this.creep, sources, assigned);
+                    noteDroneAssigned(this.room, this.creep, source ? source.id : undefined);
                     this.creep.memory.source = source ? source.id : undefined;
                 }
             }
@@ -621,10 +624,13 @@ function droneRoomFlags(room) {
     let spawnTowerSites = false;
     const sites = room.constructionSites || [];
     const deferSourcePads = droneDefersSourcePadSites(room);
+    const bootstrap = roomBootstrapping(room);
     for (let i = 0; i < sites.length; i++) {
         const t = sites[i].structureType;
         if (t === STRUCTURE_SPAWN || t === STRUCTURE_TOWER) spawnTowerSites = true;
         if (t === STRUCTURE_WALL || t === STRUCTURE_RAMPART) continue;
+        // Bootstrap: a container/road site is not builder work yet.
+        if (bootstrap && bootstrapDefersStructure(room, t)) continue;
         if (deferSourcePads && isSourcePadConstructionSite(room, sites[i])) continue;
         hasBuilderWork = true;
     }
@@ -1033,30 +1039,82 @@ function assignHarvestSitters(room) {
     return assigned;
 }
 
-function droneSourceCounts(room, exceptId) {
-    const counts = {};
+function droneHarvestIndex(room) {
+    if (room._droneHarvestTick === Game.time) return room._droneHarvestIndex;
+    const counts = Object.create(null);
+    const droneSource = Object.create(null);
+    const stationary = Object.create(null);
+    const sources = room.sources || [];
+    const sourceById = Object.create(null);
+    for (let i = 0; i < sources.length; i++) {
+        const s = sources[i];
+        if (s && s.id) sourceById[s.id] = s;
+    }
     const creeps = room.myCreeps || [];
     for (let i = 0; i < creeps.length; i++) {
         const c = creeps[i];
-        if (!c || c.id === exceptId || c.spawning || !c.memory) continue;
-        if (c.memory.role !== 'drone' || !c.memory.source) continue;
-        counts[c.memory.source] = (counts[c.memory.source] || 0) + 1;
+        if (!c || !c.memory) continue;
+        if (c.memory.role === 'drone' && !c.spawning && c.memory.source) {
+            const sid = c.memory.source;
+            counts[sid] = (counts[sid] || 0) + 1;
+            droneSource[c.id] = sid;
+        }
+        if (c.memory.role !== 'stationaryHarvester') continue;
+        const assigned = (c.memory.other && c.memory.other.source) || c.memory.source;
+        if (!assigned) continue;
+        if (c.memory.onContainer) {
+            stationary[assigned] = true;
+            continue;
+        }
+        const src = sourceById[assigned];
+        if (src && c.pos && c.pos.isNearTo(src)) {
+            stationary[assigned] = true;
+            continue;
+        }
+        // 0-MOVE inbound: leave the drone free to tow instead of sitting.
+        if (!c.hasActiveBodyparts(MOVE)) stationary[assigned] = true;
     }
+    const idx = {counts, droneSource, stationary};
+    room._droneHarvestTick = Game.time;
+    room._droneHarvestIndex = idx;
+    return idx;
+}
+
+// A drone that picks a source this tick must be visible to the drones that run
+// after it, as the old per-call recount allowed. Keep this tick's index in step
+// with the assignment (counts and the per-creep source) instead of rebuilding it.
+function noteDroneAssigned(room, creep, newSourceId) {
+    if (!room || !creep || room._droneHarvestTick !== Game.time) return;
+    const idx = room._droneHarvestIndex;
+    if (!idx) return;
+    const old = idx.droneSource[creep.id];
+    if (old === newSourceId) return;
+    if (old) {
+        if (idx.counts[old] > 1) idx.counts[old]--;
+        else delete idx.counts[old];
+        delete idx.droneSource[creep.id];
+    }
+    if (newSourceId) {
+        idx.counts[newSourceId] = (idx.counts[newSourceId] || 0) + 1;
+        idx.droneSource[creep.id] = newSourceId;
+    }
+}
+
+function droneSourceCounts(room, exceptId) {
+    const idx = droneHarvestIndex(room);
+    if (!exceptId) return idx.counts;
+    const src = idx.droneSource[exceptId];
+    if (!src || !idx.counts[src]) return idx.counts;
+    const counts = {};
+    for (const id in idx.counts) counts[id] = idx.counts[id];
+    counts[src]--;
+    if (!counts[src]) delete counts[src];
     return counts;
 }
 
 function sourceHasStationaryHarvester(room, source) {
-    const creeps = room.myCreeps || [];
-    for (let i = 0; i < creeps.length; i++) {
-        const c = creeps[i];
-        if (!c || !c.memory || c.memory.role !== 'stationaryHarvester') continue;
-        const assigned = (c.memory.other && c.memory.other.source) || c.memory.source;
-        if (assigned !== source.id) continue;
-        if (c.memory.onContainer || c.pos.isNearTo(source)) return true;
-        // 0-MOVE inbound: leave the drone free to tow instead of sitting.
-        if (!c.hasActiveBodyparts(MOVE)) return true;
-    }
-    return false;
+    if (!source) return false;
+    return !!droneHarvestIndex(room).stationary[source.id];
 }
 
 // Prefers sources with energy and a free harvest tile. Counts drones already
@@ -1097,7 +1155,10 @@ function selectBestDroneSource(creep, sources, assignedCounts) {
 }
 
 function findRemoteSource(creep) {
-    let adjacent = _.filter(Game.map.describeExits(creep.pos.roomName), (r) => INTEL[r] &&
+    // roomExits is the cached map lookup (stable map data, already cached);
+    // raw Game.map.describeExits is only the fallback when it is unavailable.
+    const exits = typeof roomExits === 'function' ? roomExits(creep.pos.roomName) : Game.map.describeExits(creep.pos.roomName);
+    let adjacent = _.filter(exits, (r) => INTEL[r] &&
         ((!INTEL[r].owner || INTEL[r].owner === MY_USERNAME)
             && (!INTEL[r].reservation || INTEL[r].reservation === MY_USERNAME)
             && !INTEL[r].sk && INTEL[r].sources));
@@ -1106,3 +1167,8 @@ function findRemoteSource(creep) {
         return true;
     }
 }
+
+RoleDrone.droneSourceCounts = droneSourceCounts;
+RoleDrone.noteDroneAssigned = noteDroneAssigned;
+RoleDrone.sourceHasStationaryHarvester = sourceHasStationaryHarvester;
+RoleDrone.selectBestDroneSource = selectBestDroneSource;

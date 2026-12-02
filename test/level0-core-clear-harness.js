@@ -21,49 +21,64 @@ function assert(cond, msg) {
 const remoteSrc = fs.readFileSync(path.join(ROOT, 'default/modules/spawning/remoteMining.js'), 'utf8');
 const spawnSrc = fs.readFileSync(path.join(ROOT, 'default/modules/spawning/spawnRemote.js'), 'utf8');
 
-const fnMatch = remoteSrc.match(/function clearableInvaderCore\([\s\S]*?\n}\n/);
-assert(fnMatch !== null, 'clearableInvaderCore is defined in remoteMining.js');
+const fnMatch = remoteSrc.match(/function visHasHostileTower\([\s\S]*?\nfunction clearableInvaderCore\([\s\S]*?\n}\n/);
+assert(fnMatch !== null, 'coreBlocksRoom + clearableInvaderCore are defined in remoteMining.js');
+assert(remoteSrc.indexOf('function coreBlocksRoom(roomName)') !== -1, 'coreBlocksRoom is defined');
+assert(fnMatch && fnMatch[0].indexOf('isSkRoomName') === -1
+    && fnMatch[0].indexOf('isSectorCenterRoomName') === -1,
+    'clearableInvaderCore has no SK / sector-centre special case');
 
-const isSk = (name) => name === 'SK1';
-const isCenter = () => false;
-const visHasHostileTower = (room) => (room.towers || []).some((t) => !t.my);
-
-function makeClearable(Game, INTEL) {
-    return new Function('INTEL', 'Game', 'isSkRoomName', 'isSectorCenterRoomName', 'visHasHostileTower',
-        fnMatch[0] + '\nreturn clearableInvaderCore;')(INTEL, Game, isSk, isCenter, visHasHostileTower);
+function makeGates(Game, INTEL) {
+    return new Function('INTEL', 'Game',
+        fnMatch[0] + '\nreturn {coreBlocksRoom, clearableInvaderCore};')(INTEL, Game);
 }
 
 if (fnMatch) {
     const Game = {time: 100, rooms: {}};
 
     let INTEL = {R1: {invaderCore: 200, invaderCoreLevel: 0}};
-    let clearable = makeClearable(Game, INTEL);
-    assert(clearable('R1') === true, 'level 0, no towers, unseen -> true');
+    let gates = makeGates(Game, INTEL);
+    assert(gates.clearableInvaderCore('R1') === true, 'level 0, no towers, unseen -> true');
+    assert(gates.coreBlocksRoom('R1').block === false, 'intel L0 does not block');
 
     INTEL = {R1: {invaderCore: 200, invaderCoreLevel: 1}};
-    clearable = makeClearable(Game, INTEL);
-    assert(clearable('R1') === false, 'invaderCoreLevel 1 -> false');
+    gates = makeGates(Game, INTEL);
+    assert(gates.clearableInvaderCore('R1') === true, 'invaderCoreLevel 1 with no towers is still clearable');
 
     INTEL = {R1: {invaderCore: 200, invaderCoreLevel: 0, towers: 2}};
-    clearable = makeClearable(Game, INTEL);
-    assert(clearable('R1') === false, 'towers 2 -> false');
+    gates = makeGates(Game, INTEL);
+    assert(gates.clearableInvaderCore('R1') === false, 'towers 2 -> false');
+    assert(gates.coreBlocksRoom('R1').reason === 'tower', 'intel towers block');
 
     INTEL = {R1: {invaderCore: 50, invaderCoreLevel: 0}};
-    clearable = makeClearable(Game, INTEL);
-    assert(clearable('R1') === false, 'expired core (invaderCore 50) -> false');
+    gates = makeGates(Game, INTEL);
+    assert(gates.clearableInvaderCore('R1') === false, 'expired core (invaderCore 50) -> false');
 
-    INTEL = {SK1: {invaderCore: 200, invaderCoreLevel: 0}};
-    clearable = makeClearable(Game, INTEL);
-    assert(clearable('SK1') === false, 'SK room -> false');
+    INTEL = {SK1: {invaderCore: 200, invaderCoreLevel: 0, sk: true}};
+    gates = makeGates(Game, INTEL);
+    assert(gates.clearableInvaderCore('SK1') === true, 'SK room L0 with no towers is clearable (same as a normal remote)');
+    assert(gates.coreBlocksRoom('SK1').block === false, 'SK intel L0 does not block');
 
     INTEL = {R2: {invaderCore: 200}};
     Game.rooms.R2 = {towers: [], invaderCore: {level: 0}};
-    clearable = makeClearable(Game, INTEL);
-    assert(clearable('R2') === true, 'visible level 0 core, no towers -> true');
+    gates = makeGates(Game, INTEL);
+    assert(gates.clearableInvaderCore('R2') === true, 'visible level 0 core, no towers -> true');
+    assert(gates.coreBlocksRoom('R2').block === false, 'visible L0 does not block');
+
+    Game.rooms.R2 = {towers: [], invaderCore: {level: 1}};
+    gates = makeGates(Game, INTEL);
+    assert(gates.clearableInvaderCore('R2') === true, 'visible level 1 core, no towers -> true');
+    assert(gates.coreBlocksRoom('R2').block === true, 'visible L1 blocks mining');
 
     Game.rooms.R2 = {towers: [], invaderCore: {level: 2}};
-    clearable = makeClearable(Game, INTEL);
-    assert(clearable('R2') === false, 'visible level 2 core -> false');
+    gates = makeGates(Game, INTEL);
+    assert(gates.clearableInvaderCore('R2') === false, 'visible level 2 core -> false');
+
+    INTEL = {R3: {invaderCore: 200}};
+    Game.rooms.R3 = undefined;
+    gates = makeGates(Game, INTEL);
+    assert(gates.clearableInvaderCore('R3') === false, 'unknown level is not clearable (safe)');
+    assert(gates.coreBlocksRoom('R3').reason === 'unknown', 'unknown level blocks (safe)');
 }
 
 const guardMatch = remoteSrc.match(/function remotePersistentBlock\(remoteName\) \{\n\s*if \(clearableInvaderCore\(remoteName\)\) return false;/);

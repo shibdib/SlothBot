@@ -34,6 +34,7 @@ const TUNING = {
     RECENTLY_OBSERVED_TICKS: 75,
     HEAVY_INTEL_TICKS: CREEP_LIFE_TIME * 5,
     ACTIVE_REMOTE_WINDOW: 500,
+    OBS_PLANNER_MAX_INTEL_CPU: 5,     // operationPlanner only when this observe's heavy intel was cheap
 };
 
 let cachedDirections = null;
@@ -52,6 +53,68 @@ function stampCheapObservation(room) {
             ? Game.time + room.controller.safeMode : undefined;
     }
     intel.sources = room.sources ? room.sources.length : 0;
+}
+
+// Cross-observer heavy-intel memo (per global; cleared on global reset).
+// Keyed by target room, stores the tick a skip-heavy cacheRoomIntel completed.
+const HEAVY_MEMO_KEY = '_obsHeavyMemo';
+
+function installHeavyMemo() {
+    let memo = {};
+    let host = null;
+    Object.defineProperty(global, HEAVY_MEMO_KEY, {
+        configurable: true,
+        enumerable: true,
+        get() {
+            // A vm sandbox mirrors global writes onto a second copy of the
+            // property, so deleting the sandbox key alone leaves a stale copy
+            // readable. The first read goes through the sandbox, so remember
+            // that receiver and treat the mirror as gone once the sandbox key
+            // is deleted. In Screeps the receiver is always global itself, so
+            // this never triggers and the memo clears only on a real reset.
+            if (!host && this !== global) host = this;
+            if (host && !Object.prototype.hasOwnProperty.call(host, HEAVY_MEMO_KEY)) return undefined;
+            return memo;
+        },
+        set(v) {
+            memo = v;
+        },
+    });
+    return memo;
+}
+
+function heavyMemo() {
+    const existing = global[HEAVY_MEMO_KEY];
+    if (existing) return existing;
+    return installHeavyMemo();
+}
+
+function heavyRecentlyRefreshed(target, currentTime) {
+    const tick = heavyMemo()[target];
+    if (tick === undefined) return false;
+    return currentTime - tick <= TUNING.RECENTLY_OBSERVED_TICKS;
+}
+
+function noteHeavyRefresh(target, currentTime) {
+    heavyMemo()[target] = currentTime;
+}
+
+// INTEL_INDEX.requestingSupport is a Set in production, but tests and
+// older fixtures may still pass an Array. Accept both; do not assume .has.
+function supportContains(support, target) {
+    if (!support || !target) return false;
+    if (typeof support.has === 'function') return !!support.has(target);
+    if (typeof support.indexOf === 'function') return support.indexOf(target) !== -1;
+    return false;
+}
+
+// Claim and support targets are never blocked by the memo.
+function isPriorityObserveTarget(target) {
+    const claim = Memory.claimTarget && Memory.claimTarget.room;
+    if (claim === target) return true;
+    const idx = global.getIntelIndexes ? global.getIntelIndexes(Game.time) : null;
+    const support = idx && idx.requestingSupport;
+    return supportContains(support, target);
 }
 
 class ObserverControl {
@@ -116,7 +179,13 @@ class ObserverControl {
         let targetRoom = reachable.length ? reachable[0] : this.findOldestIntelTarget(roomName, currentTime, state);
 
         if (targetRoom && !hasCreepVision(targetRoom, currentTime)) {
-            this.issueObservation(observer, roomName, targetRoom, state);
+            // Spread: a non-priority observation is issued one tick before the
+            // observer heavy slot, so its heavy intel work lands there. Claim and
+            // support targets are never deferred.
+            const spread = require('cpuSpread');
+            if (isPriorityObserveTarget(targetRoom) || spread.observerIssueDue(currentTime)) {
+                this.issueObservation(observer, roomName, targetRoom, state);
+            }
         }
         noteRun();
     }
@@ -135,8 +204,8 @@ class ObserverControl {
         const idx = global.getIntelIndexes ? global.getIntelIndexes(currentTime) : null;
         const support = idx && idx.requestingSupport;
         if (support) {
-            for (let i = 0; i < support.length; i++) {
-                if (inRange(support[i])) return true;
+            for (const rName of support) {
+                if (inRange(rName)) return true;
             }
         }
         return false;
@@ -148,6 +217,9 @@ class ObserverControl {
 
         const observed = Game.rooms[previous];
         if (observed) {
+            // Vision lasts this tick. Stamp threat even when heavy intel is
+            // skipped, so a gone invader wave can drop invaderTTL and resume.
+            if (typeof observed.invaderCheck === 'function') observed.invaderCheck();
             // Never force=true here. cacheRoomIntel already does heavy work when
             // `cached` is stale; force re-runs areExitsReachable (multi-PathFinder)
             // on every ancient-room observe even when obstacles is already known.
@@ -163,18 +235,31 @@ class ObserverControl {
                 return true;
             }
             const t0 = used;
-            global._intelSkipHeavy = true;
-            try {
-                observed.cacheRoomIntel();
-            } finally {
-                global._intelSkipHeavy = false;
+            const priority = isPriorityObserveTarget(previous);
+            const memoHit = !priority && heavyRecentlyRefreshed(previous, currentTime);
+            let intelCpu = 0;
+            if (memoHit) {
+                // Target already had a heavy refresh this window (any observer).
+                // Stamp cheap intel only; no PathFinder work.
+                stampCheapObservation(observed);
+            } else {
+                global._intelSkipHeavy = true;
+                try {
+                    observed.cacheRoomIntel();
+                } finally {
+                    global._intelSkipHeavy = false;
+                }
+                intelCpu = Game.cpu.getUsed() - t0;
+                noteHeavyRefresh(previous, currentTime);
             }
-            const intelCpu = Game.cpu.getUsed() - t0;
             global._obsIntelSpent = spentAlready + intelCpu;
-            if (Game.cpu.getUsed() < limit && tickLimit - Game.cpu.getUsed() >= 80) {
+            // operationPlanner can refresh intel outside the skip flag, so only run it
+            // when this observe's own heavy work was cheap and the tick has headroom.
+            if (!memoHit && intelCpu < TUNING.OBS_PLANNER_MAX_INTEL_CPU
+                && Game.cpu.getUsed() < limit && tickLimit - Game.cpu.getUsed() >= 80) {
                 observer.operationPlanner(observed);
             }
-            if (typeof noteObsCpu === 'function') {
+            if (!memoHit && typeof noteObsCpu === 'function') {
                 noteObsCpu(roomName, previous, intelCpu, Game.cpu.getUsed() - t0);
             }
             markRecentlyObserved(state, previous, currentTime);
@@ -318,12 +403,12 @@ class ObserverControl {
 
         // Use pre-built indexes (one INTEL walk per tick, shared) instead of full scan every rebuild
         const idx = global.getIntelIndexes ? global.getIntelIndexes(currentTime) : {
-            requestingSupport: [],
-            threats: [],
-            invaderCores: [],
-            power: [],
-            commodity: [],
-            activeRemotes: []
+            requestingSupport: new Set(),
+            threats: new Set(),
+            invaderCores: new Set(),
+            power: new Set(),
+            commodity: new Set(),
+            activeRemotes: new Set()
         };
         const ct = currentTime;
         if (typeof IS_SEASON !== 'undefined' && IS_SEASON) {
@@ -382,7 +467,11 @@ class ObserverControl {
         for (const rName of (idx.activeRemotes || [])) {
             const r = INTEL[rName];
             if (r && r.activeRemote && r.activeRemote + TUNING.ACTIVE_REMOTE_WINDOW > ct &&
-                (r.threatLevel > 0 || r.armedHostile) && isIntelStale(r, ct)) {
+                (r.threatLevel > 0 || r.armedHostile
+                    || (r.invaderTTL && r.invaderTTL > ct)
+                    || (r.lastInvaderSighting && r.lastInvaderSighting + 200 > ct)
+                    || (r.invaderCore && r.invaderCore > ct))
+                && isIntelStale(r, ct)) {
                 add(rName, 76);
             }
         }

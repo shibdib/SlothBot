@@ -16,7 +16,7 @@ const remoteMining = require('remoteMining');
 const {
     getQueue, generateCreepName, queueCacheKey,
     isWaitForLongbowWave, pickActiveWave, waveSpawnDemand, maxMilitaryReserve,
-    clearQueueEntry, siegeOutranksEconomy,
+    clearQueueEntry,
 } = require('spawnQueue');
 
 
@@ -177,53 +177,12 @@ function preReserveBoostLab(room, creepName, neededBoosts, body, role, misc, ope
         }
     }
 
-    // Every part on this body, not only the pins that were already in the
-    // room. A dose another room holds is still claimed (ship). A dose
-    // nobody has is recorded as optional so this creep does not wait on it,
-    // and the hold's produce list starts the cook.
-    const counts = {};
-    for (let i = 0; i < body.length; i++) counts[body[i]] = (counts[body[i]] || 0) + 1;
-    const supply = require('module.boostClaim').planWaveSupply([{name: creepName, parts: counts}], (res) => ({
-        room: roomBoostStock(room, res),
-        empire: empireBoostStock(room, res),
-    }));
-    const member = supply.members[0];
-    const demoted = [];
-    const ship = [];
-    if (member) {
-        for (let i = 0; i < member.boosts.length; i++) {
-            const row = member.boosts[i];
-            if (!row.required) {
-                demoted.push(row.part);
-                continue;
-            }
-            if (row.supply === 'produce' || reservedParts.has(row.part)) continue;
-            if (row.supply === 'ship') ship.push(row.resource);
-            reservations.push({boost: row.resource, amount: row.amount});
-            reservedParts.add(row.part);
-        }
-    }
-    const creepMem = Memory.creeps && Memory.creeps[creepName];
-    if (creepMem) {
-        if (!creepMem.misc) creepMem.misc = {};
-        if (demoted.length) creepMem.misc.demotedBoosts = demoted;
-        if (ship.length) creepMem.misc.shipBoosts = ship;
-    }
-    if (supply.produce && supply.produce.length && Memory._boostHold) {
-        const have = Memory._boostHold.produce || [];
-        for (let i = 0; i < supply.produce.length; i++) {
-            if (have.indexOf(supply.produce[i]) < 0) have.push(supply.produce[i]);
-        }
-        Memory._boostHold.produce = have;
-    }
-
     if (!reservations.length) return;
 
     const wave = (misc && misc.waitFor > 1) ? misc.waitFor : 1;
     const plan = require('module.reactionPlan');
     const combat = plan.isCombatClaim(role, operation);
     const usedLabs = new Set();
-    let claimed = false;
     for (const reservation of reservations) {
         const need = wave > 1 ? reservation.amount * wave : reservation.amount;
         const lab = (typeof pickBoostLab === 'function')
@@ -268,25 +227,9 @@ function preReserveBoostLab(room, creepName, neededBoosts, body, role, misc, ope
         if (!next) continue;
         usedLabs.add(lab.id);
         const cap = (lab.store.getCapacity && lab.store.getCapacity(reservation.boost)) || 3000;
+        // Owner write: same record shape and hub pause as writeBoostClaim.
         require('module.boostClaim').writeClaim(mem, next, cap);
-        claimed = true;
     }
-    if (claimed && creepMem) creepMem.boostClaim = 1;
-}
-
-function roomBoostStock(room, resource) {
-    // warehouseAmount already includes lab stores once structures are grouped.
-    return warehouseAmount(room, resource) || 0;
-}
-
-function empireBoostStock(room, resource) {
-    let total = 0;
-    try {
-        total = require('termKeep').warehouseEmpireAmount(resource) || 0;
-    } catch (e) {
-        return 0;
-    }
-    return Math.max(0, total - (warehouseAmount(room, resource) || 0));
 }
 
 function isMySpawn(s) {
@@ -353,18 +296,64 @@ function idleReserveCount(room, availableCount, owned, demand, busyWave, waitFor
     return idleCap;
 }
 
-function spawnHeldByRenewer(spawn, room) {
-    const creeps = room.myCreeps || [];
-    for (let i = 0; i < creeps.length; i++) {
-        const c = creeps[i];
-        if (!c || !c.memory || !c.memory.needsRenewal || !c.pos.isNearTo(spawn)) continue;
-        const misc = c.memory.misc;
-        // Incomplete waitFor waves used to camp both spawns for a top-off and
-        // block the remaining bodies. Finishing the wave is the TTL win.
-        if (misc && misc.waitFor > 1 && !misc.sealed && !c.memory.initialFormUp) continue;
-        return true;
+// Every successful renewCreep is stamped on the one spawn it used, with the
+// creep it renewed. ids is this tick, prev is last tick.
+const renewIntents = {tick: -1, ids: Object.create(null), prev: Object.create(null)};
+
+function renewBook() {
+    const now = Game.time;
+    if (renewIntents.tick !== now) {
+        renewIntents.prev = renewIntents.tick === now - 1 ? renewIntents.ids : Object.create(null);
+        renewIntents.tick = now;
+        renewIntents.ids = Object.create(null);
     }
-    return false;
+    return renewIntents;
+}
+
+function noteRenewIntent(spawn, target) {
+    if (!spawn || !spawn.id || typeof Game === 'undefined') return;
+    renewBook().ids[spawn.id] = (target && target.id) || true;
+}
+
+/** Stamp every successful renewCreep, whoever issued it (hub, squad, spawn fallback). */
+function installRenewIntentHook() {
+    if (typeof StructureSpawn === 'undefined' || !StructureSpawn.prototype) return false;
+    const proto = StructureSpawn.prototype;
+    if (proto._renewIntentHook) return true;
+    const orig = proto.renewCreep;
+    if (typeof orig !== 'function') return false;
+    proto.renewCreep = function (target) {
+        const rc = orig.call(this, target);
+        if (rc === OK) noteRenewIntent(this, target);
+        return rc;
+    };
+    proto._renewIntentHook = true;
+    return true;
+}
+
+installRenewIntentHook();
+
+/**
+ * A spawn is held for a renew that is actually happening on it:
+ * - a renewCreep already landed on it this tick (colony creeps run before
+ *   spawning; spawnCreep would overwrite that intent), or
+ * - it renewed a creep last tick and that creep is still next to it and still
+ *   asking (military creeps run after spawning, so their renew is one tick
+ *   behind).
+ * The old test held every spawn next to any creep flagged needsRenewal. That
+ * flag is sticky: a hub manager busy feeding the controller, or a boosted
+ * squad body that skips its renew, kept it with no renew issued. The hub seat
+ * touches all three spawns in every room, so one stale flag idled the whole
+ * room with a full bank. Now a hold needs a real renew and covers one spawn.
+ */
+function spawnHeldByRenewer(spawn) {
+    if (!spawn || !spawn.id || typeof Game === 'undefined') return false;
+    const book = renewBook();
+    if (book.ids[spawn.id]) return true;
+    const who = book.prev[spawn.id];
+    if (typeof who !== 'string') return false;
+    const creep = Game.getObjectById(who);
+    return !!(creep && creep.memory && creep.memory.needsRenewal && creep.pos && creep.pos.isNearTo(spawn));
 }
 
 function queueBodyCost(body) {
@@ -453,21 +442,14 @@ function shrinkStalledBody(room, queue, energyLeft, energyCapacity, spawned) {
 }
 
 function pickQueueItem(queue, energyLeft, energyCapacity, opts) {
-    const {only, excludeKey, spawned, fallbackRoles} = opts;
+    const {only, excludeKey, spawned, fallbackRoles, failed} = opts;
     let waitingOnEnergy = false;
     let holdForEnergy = false;
-    let queueSiegeNeed = 0;
-    if (typeof global.UNIT_COST === 'function') {
-        for (let i = 0; i < queue.length; i++) {
-            const item = queue[i];
-            if (!siegeOutranksEconomy(item) || !item.body) continue;
-            const cost = global.UNIT_COST(item.body);
-            if (cost > queueSiegeNeed && cost <= energyCapacity) queueSiegeNeed = cost;
-        }
-    }
     for (let i = 0; i < queue.length; i++) {
         const item = queue[i];
         if (!item || !item.role || !item.body || !item.body.length) continue;
+        // Failed spawnCreep this tick: the next item gets the spawn.
+        if (failed && failed.has(item)) continue;
         if (fallbackRoles && !WAVE_FALLBACK_ROLES.has(item.role)) continue;
         if (only && item.cacheKey !== only.cacheKey) continue;
         if (excludeKey && item.wave && item.cacheKey === excludeKey) continue;
@@ -487,18 +469,7 @@ function pickQueueItem(queue, energyLeft, energyCapacity, opts) {
         const cost = global.UNIT_COST(item.body);
         if (cost > energyCapacity) continue;
         if (opts.skip && opts.skip(item)) continue;
-        if (queueSiegeNeed && !siegeOutranksEconomy(item)
-            && item.role !== 'stationaryHarvester' && item.role !== 'hauler'
-            && energyLeft - cost < queueSiegeNeed) {
-            continue;
-        }
         if (cost > energyLeft) {
-            if (siegeOutranksEconomy(item)) {
-                noteBuild(item, 'energy short ' + cost + '/' + energyLeft);
-                holdForEnergy = true;
-                waitingOnEnergy = true;
-                continue;
-            }
             if (only && !fallbackRoles) {
                 waitingOnEnergy = true;
                 break;
@@ -540,11 +511,11 @@ function spawnQueuedCreep(room, availableSpawn, queuedBuild, body) {
         if (!idleMilitary) idleMilitary = require('spawnIdleMilitary');
         const reused = idleMilitary.claim(availableSpawn.room, queuedBuild, body);
         if (reused) {
-            spawnState.lastBuilt[availableSpawn.room.name] = Game.time;
             if (typeof log !== 'undefined' && log.d) {
                 log.d(availableSpawn.room.name + ' reused ' + reused.name + ' as ' + role);
             }
-            return OK;
+            // No egg and no energy spent. The spawn stays free for the next item.
+            return REASSIGNED;
         }
     } else {
         // An idle economy body that already matches is cheaper than a 3-tick-per-part egg.
@@ -588,15 +559,7 @@ function spawnQueuedCreep(room, availableSpawn, queuedBuild, body) {
 
     let miscMem = misc;
     if (misc && misc.waitFor > 1) {
-        const mixed = misc.loadout === 'dismantle' || misc.loadout === 'melee';
-        let workParts = 0;
-        if (mixed) {
-            for (let i = 0; i < body.length; i++) if (body[i] === WORK) workParts++;
-        }
-        const squadSlot = !mixed ? undefined
-            : ((workParts || attackParts) && !healParts) ? 'weapon'
-            : (healParts ? 'heal' : 'weapon');
-        miscMem = Object.assign({}, misc, {formColony: availableSpawn.room.name, squadSlot: squadSlot});
+        miscMem = Object.assign({}, misc, {formColony: availableSpawn.room.name});
     }
 
     const bodyCost = global.UNIT_COST ? global.UNIT_COST(body) : 0;
@@ -622,6 +585,9 @@ function spawnQueuedCreep(room, availableSpawn, queuedBuild, body) {
                 : undefined,
         }
     };
+    if (neededBoosts) {
+        require('module.boostLifecycle').open({name: name, memory: spawnOpts.memory}, {neededBoosts: neededBoosts});
+    }
     if (energyStructures) spawnOpts.energyStructures = energyStructures;
     const dirs = spawnDirectionsForRole(availableSpawn, availableSpawn.room, role);
     if (role === 'hubManager') {
@@ -666,88 +632,33 @@ function spawnQueuedCreep(room, availableSpawn, queuedBuild, body) {
     return spawnResult;
 }
 
-function slotKind(body) {
-    let heal = 0;
-    let weapon = 0;
-    const list = body || [];
-    for (let i = 0; i < list.length; i++) {
-        const part = list[i];
-        if (part === HEAL) heal++;
-        else if (part === WORK || part === ATTACK) weapon++;
+const STARTED = 'started';
+const REUSED = 'reused';
+/** Failure notes older than this are dropped when the next one is written. */
+const SPAWN_FAIL_KEEP = 5000;
+
+/**
+ * spawnCreep failed for a reason other than energy. log.d never reaches the
+ * error feed, so the last failure per room is kept where a memory read finds
+ * it: Memory._spawnFail[room] = {t, role, op, code, n}.
+ */
+function noteSpawnFailure(room, item, code) {
+    if (typeof Memory === 'undefined' || !Memory || !room || !room.name || !item) return;
+    const book = Memory._spawnFail || (Memory._spawnFail = {});
+    const prev = book[room.name];
+    const same = prev && prev.role === item.role && prev.code === code && Game.time - prev.t <= 10;
+    book[room.name] = {
+        t: Game.time, role: item.role, op: item.operation || undefined, code,
+        n: same ? (prev.n || 1) + 1 : 1,
+    };
+    for (const name in book) {
+        if (!book[name] || Game.time - book[name].t > SPAWN_FAIL_KEEP) delete book[name];
     }
-    if (weapon && !heal) return 'weapon';
-    if (heal) return 'heal';
-    return 'weapon';
-}
-
-function regenerateMixedBody(room, item) {
-    if (!room || typeof generator !== 'function') return null;
-    const generated = new generator(room.level, item.role, room, item).generateBody();
-    if (!generated || !generated.body || !generated.body.length) return null;
-    if (generated.info && generated.info.neededBoosts) item.neededBoosts = generated.info.neededBoosts;
-    return generated.body;
-}
-
-function noteBuild(item, reason) {
-    if (!item || typeof Memory === 'undefined') return;
-    const op = item.operation;
-    if (op !== 'roomDenial' && op !== 'stronghold') return;
-    if (item.role !== 'longbow' && item.role !== 'longbowSquad') return;
-    if (!item.destination) return;
-    if (!Memory._spawnWhy) Memory._spawnWhy = {};
-    Memory._spawnWhy[item.destination] = reason;
-}
-
-function noteBuildQueue(queue, reason) {
-    const list = queue || [];
-    for (let i = 0; i < list.length; i++) noteBuild(list[i], reason);
-}
-
-function noteDojoSpawn(room, queue, chosen, why) {
-    if (!room || typeof Memory === 'undefined' || Memory.dojoDebug !== true) return;
-    const list = queue || [];
-    const top = [];
-    for (let i = 0; i < list.length && top.length < 5; i++) {
-        const item = list[i];
-        if (!item) continue;
-        top.push({
-            role: item.role,
-            priority: item.sortPriority != null ? item.sortPriority : item.priority,
-            dest: item.destination,
-            op: item.operation,
-        });
-    }
-    let reserved = 0;
-    const whyBits = [];
-    for (let i = 0; i < list.length; i++) {
-        const item = list[i];
-        if (!item || !item.body) continue;
-        if (item.operation !== 'roomDenial' && item.operation !== 'stronghold') continue;
-        if (typeof global.UNIT_COST === 'function') {
-            const cost = global.UNIT_COST(item.body) || 0;
-            if (cost > reserved) reserved = cost;
-        }
-        const note = item.destination && Memory._spawnWhy && Memory._spawnWhy[item.destination];
-        if (note) whyBits.push(item.destination + ' ' + note);
-    }
-    require('dojoDebug').dbg('spawn', {
-        room: room.name,
-        chosen: chosen || null,
-        top: top,
-        energy: room.energyAvailable,
-        capacity: room.energyCapacityAvailable,
-        reserved: reserved,
-        why: why || (whyBits.length ? whyBits.join('; ') : ''),
-    });
 }
 
 function processBuildQueue(room) {
     const queue = getQueue(room);
-    if (!room.level) {
-        noteBuildQueue(queue, 'no room level');
-        noteDojoSpawn(room, queue, null, 'no room level');
-        return;
-    }
+    if (!room.level) return;
 
     const wave = pickActiveWave(queue);
     const formingWave = !!(wave && wave.remaining > 0);
@@ -759,12 +670,9 @@ function processBuildQueue(room) {
     const earlyRush = isColonyEarlyRush(room);
     const recovery = roomInSpawnRecovery(room);
     // Remote defense is never throttled: a queued borderPatrol skips the 5-tick gap.
+    // 10a has no noteBuildQueue/noteDojoSpawn (those live on the #89 line only).
     const defenseQueued = queue.some(i => !!i && i.operation === 'borderPatrol');
-    if (!formingWave && !earlyRush && !recovery && !defenseQueued && !spawnState.throttleReady(spawnState.buildTick, room.name, 5)) {
-        noteBuildQueue(queue, 'throttle');
-        noteDojoSpawn(room, queue, null, 'throttle');
-        return;
-    }
+    if (!formingWave && !earlyRush && !recovery && !defenseQueued && !spawnState.throttleReady(spawnState.buildTick, room.name, 5)) return;
     spawnState.buildTick[room.name] = currentTick;
 
     const totalSpawns = room.spawns || [];
@@ -774,8 +682,7 @@ function processBuildQueue(room) {
     // renewCreep this tick. Skip that spawn so spawnCreep does not overwrite it.
     // Do not reserve a spawn for a renewer still walking — finishing the wave
     // is the TTL win; they top off after the last body pops.
-    let availableSpawns = totalSpawns.filter(s => isMySpawn(s) && !s.spawning && !spawnHeldByRenewer(s, room));
-    if (!availableSpawns.length) noteBuildQueue(queue, 'spawn busy');
+    let availableSpawns = totalSpawns.filter(s => isMySpawn(s) && !s.spawning && !spawnHeldByRenewer(s));
 
     const waitFor = (wave && wave.misc && wave.misc.waitFor) || 0;
     const needed = (wave && (wave.numberNeeded || waitFor)) || 0;
@@ -806,21 +713,10 @@ function processBuildQueue(room) {
     const skipOffensive = (item) => {
         if (!offGate || !item) return false;
         if (!offGate.isOffensiveRequest(item)) return false;
-        if (offBusy >= offGate.SPAWN_CAP) {
-            noteBuild(item, 'spawn-busy');
-            return true;
-        }
+        if (offBusy >= offGate.SPAWN_CAP) return true;
         // Each body uses its own floor. A harass request does not borrow
         // the siege wave's mid-buffer pass.
-        if (offGate.roomBlocked(room, item)) {
-            let why = 'spawn-blocked';
-            try {
-                const bucket = Game.cpu && Game.cpu.bucket;
-                if (bucket != null && bucket < 2000) why = 'bucket ' + bucket;
-            } catch (e) { /* bucket optional */ }
-            noteBuild(item, why);
-            return true;
-        }
+        if (offGate.roomBlocked(room, item)) return true;
         return false;
     };
     if (offGate && wave && offGate.isOffensiveRequest(wave)) {
@@ -834,96 +730,81 @@ function processBuildQueue(room) {
     let energyLeft = room.energyAvailable;
     const energyCapacity = room.energyCapacityAvailable;
     const spawned = {};
-    const chosen = [];
     let waveEnergyWait = false;
 
+    // consume: STARTED (egg on this spawn), REUSED (an idle body took the queue
+    // slot; the spawn is still free), or false (spawnCreep failed this tick).
     const consume = (spawn, item, cost) => {
         determineEnergyOrder(room);
-        let body = item.body;
-        const mixed = item.misc && (item.misc.loadout === 'dismantle' || item.misc.loadout === 'melee')
-            && item.misc.waitFor > 1;
-        // The queue preview is one body. A second spawn this tick must ask
-        // again, or it copies the first healer.
-        if (mixed && (spawned[item.cacheKey] || 0) > 0) {
-            const fresh = regenerateMixedBody(room, item);
-            if (fresh && fresh.length) body = fresh;
-        }
-        const result = spawnQueuedCreep(room, spawn, item, body);
+        const result = spawnQueuedCreep(room, spawn, item, item.body);
         if (result !== OK && result !== REASSIGNED) {
             if (result === ERR_NOT_ENOUGH_ENERGY) energyLeft = Math.min(energyLeft, room.energyAvailable);
+            else noteSpawnFailure(room, item, result);
             return false;
         }
         // Reassignment spends no spawn energy. The queue slot is still filled.
         if (result === OK) energyLeft = Math.max(0, energyLeft - cost);
-        if (result === OK || result === REASSIGNED) chosen.push(item.role);
-        if (result === OK && mixed) {
-            require('siegeSquad').noteSpawnedSlot(item.destination, slotKind(body));
-        }
-        if (result === OK && offGate && offGate.isOffensiveRequest(item)) offBusy++;
+        if (offGate && offGate.isOffensiveRequest(item)) offBusy++;
         spawned[item.cacheKey] = (spawned[item.cacheKey] || 0) + 1;
         const left = (item.remaining || 1) - spawned[item.cacheKey];
         if (left <= 0) {
             if (item.cacheKey) clearQueueEntry(item.cacheKey);
             else updateRoomAndGlobalQueue(room, item);
         }
-        return true;
+        return result === OK ? STARTED : REUSED;
+    };
+
+    // Queue invariant: a free spawn walks the queue in priority order until one
+    // item actually starts. An item that fails is skipped for the rest of the
+    // tick, so one bad head cannot hold every spawn while the bank is full and
+    // harvesters, haulers, and defenders wait behind it. Each pass either
+    // starts an egg, retires an item (failed or its slot is filled), or stops,
+    // so the walk is bounded by the queue length.
+    const failed = new Set();
+    const fillSpawn = (spawn, opts) => {
+        let attempted = false;
+        let waitingOnEnergy = false;
+        for (let pass = 0; pass <= queue.length; pass++) {
+            const pick = pickQueueItem(queue, energyLeft, energyCapacity, Object.assign({
+                spawned, spawn, room, skip: skipOffensive, failed,
+            }, opts));
+            if (!pick.item) {
+                waitingOnEnergy = !!pick.waitingOnEnergy;
+                break;
+            }
+            if (opts.clearStall) room._spawnStall = undefined;
+            const result = consume(spawn, pick.item, pick.cost);
+            if (result === STARTED) return {started: true, attempted: true, waitingOnEnergy: false};
+            if (result !== REUSED) {
+                attempted = true;
+                failed.add(pick.item);
+            }
+        }
+        return {started: false, attempted, waitingOnEnergy};
     };
 
     const spawnWaveFallback = (spawn) => {
-        const fallback = pickQueueItem(queue, energyLeft, energyCapacity, {
-            excludeKey: wave.cacheKey, spawned, fallbackRoles: true, spawn, room, skip: skipOffensive,
-        });
-        if (!fallback.item) {
-            renewNearbyCreepIfNeeded(room, spawn);
-            return;
-        }
-        if (!consume(spawn, fallback.item, fallback.cost)) {
-            renewNearbyCreepIfNeeded(room, spawn);
-        }
+        const res = fillSpawn(spawn, {excludeKey: wave.cacheKey, fallbackRoles: true});
+        if (!res.started) renewNearbyCreepIfNeeded(room, spawn);
     };
 
     for (let i = 0; i < reservedSpawns.length; i++) {
-        const pick = pickQueueItem(queue, energyLeft, energyCapacity, {
-            only: wave,
-            spawned,
-            spawn: reservedSpawns[i],
-            room,
-            skip: skipOffensive,
-        });
-        if (pick.item) {
-            if (!consume(reservedSpawns[i], pick.item, pick.cost)) {
-                waveEnergyWait = true;
-                spawnWaveFallback(reservedSpawns[i]);
-            }
-            continue;
-        }
-        if (pick.waitingOnEnergy) {
+        const res = fillSpawn(reservedSpawns[i], {only: wave});
+        if (res.started) continue;
+        if (res.attempted || res.waitingOnEnergy) {
             waveEnergyWait = true;
             spawnWaveFallback(reservedSpawns[i]);
             continue;
         }
         freeSpawns.push(reservedSpawns[i]);
-        continue;
     }
 
     for (let i = 0; i < freeSpawns.length; i++) {
         const excludeKey = reserveCount > 0 && wave ? wave.cacheKey : undefined;
-        const pick = pickQueueItem(queue, energyLeft, energyCapacity, {
-            excludeKey,
-            spawned,
-            spawn: freeSpawns[i],
-            room,
-            skip: skipOffensive,
-        });
-        if (!pick.item) {
-            const shrunk = shrinkStalledBody(room, queue, energyLeft, energyCapacity, spawned);
-            if (!shrunk || !consume(freeSpawns[i], shrunk.item, shrunk.cost)) {
-                renewNearbyCreepIfNeeded(room, freeSpawns[i]);
-            }
-            continue;
-        }
-        room._spawnStall = undefined;
-        if (!consume(freeSpawns[i], pick.item, pick.cost)) {
+        const res = fillSpawn(freeSpawns[i], {excludeKey, clearStall: true});
+        if (res.started) continue;
+        const shrunk = shrinkStalledBody(room, queue, energyLeft, energyCapacity, spawned);
+        if (!shrunk || consume(freeSpawns[i], shrunk.item, shrunk.cost) !== STARTED) {
             renewNearbyCreepIfNeeded(room, freeSpawns[i]);
         }
     }
@@ -941,10 +822,12 @@ function processBuildQueue(room) {
     } else if (spawnState.waveHud[room.name]) {
         spawnState.waveHud[room.name] = undefined;
     }
-    if (!availableSpawns.length) noteDojoSpawn(room, queue, chosen, 'spawn busy');
-    else noteDojoSpawn(room, queue, chosen, chosen.length ? 'spawned' : '');
 }
 
 module.exports = {
     processBuildQueue,
+    // Harness hooks.
+    spawnHeldByRenewer,
+    noteRenewIntent,
+    installRenewIntentHook,
 };

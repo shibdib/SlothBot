@@ -574,12 +574,12 @@ function barrierRoom(overrides) {
 const peaceCap = flow.barrierHitsTarget(barrierRoom({
     time: 9100, safeMode: 0
 }), false);
-assert(peaceCap === 2000000, 'peace rampart cap stays on the energy-state table');
+assert(peaceCap === 10000000, 'peace rampart cap is the 10M RCL8 baseline');
 
 const safeCap = flow.barrierHitsTarget(barrierRoom({
     time: 9101, safeMode: 5000
 }), false);
-assert(safeCap === 3000000, 'safe mode adds the hits half the surplus can buy');
+assert(safeCap === 11000000, 'safe mode adds the hits half the surplus can buy on the 10M base');
 
 const hungry = flow.barrierHitsTarget(barrierRoom({
     time: 9102, safeMode: 5000, energyState: 1, stock: 100000
@@ -589,7 +589,7 @@ assert(hungry === flow.RCL8_BARRIER_FLOOR, 'safe mode does not raise ramparts wh
 const noSurplus = flow.barrierHitsTarget(barrierRoom({
     time: 9103, safeMode: 5000, raw: 180000
 }), false);
-assert(noSurplus === 2000000, 'safe mode does not spend the operating reserve');
+assert(noSurplus === 10000000, 'safe mode does not spend the operating reserve');
 
 const rich = flow.barrierHitsTarget(barrierRoom({
     time: 9104, safeMode: 20000, energyState: 3, stock: 2000000,
@@ -601,6 +601,78 @@ const maintain = flow.barrierHitsTarget(barrierRoom({
     time: 9105, safeMode: 20000
 }), true);
 assert(maintain === 300000000, 'maintenance still stops at hits max');
+
+global.Game.time = 9600;
+global.TOWER_TEST_POWER = 50;
+const coverHeals = [];
+for (let i = 0; i < 10; i++) coverHeals.push('heal');
+const coverHostile = focusHostile('kite', 40, 40, 4000, coverHeals, 'Invader');
+const meleeFriend = focusHostile('meleeF', 39, 40, 1000, ['attack'], 'me');
+const haulers = [];
+for (let i = 0; i < 30; i++) {
+    haulers.push({
+        id: 'haul' + i,
+        hits: 100,
+        hitsMax: 100,
+        pos: gridPos(39, 40),
+        body: [{type: 'carry', hits: 100}, {type: 'move', hits: 100}]
+    });
+}
+const coverRoom = makeRoom('E9N1', {
+    towers: [makeTower()],
+    energyState: 2,
+    memory: {}
+});
+const noCover = tower.findBestTarget(coverRoom, coverRoom.towers, [coverHostile], {}, haulers);
+assert(!noCover, 'civilian friendlies do not create cover on an out-healed kite');
+const withMelee = tower.findBestTarget(coverRoom, coverRoom.towers, [coverHostile], {}, [meleeFriend]);
+assert(withMelee && withMelee.target.id === 'kite', 'a melee in range 3 still draws fire');
+const withCrowd = tower.findBestTarget(coverRoom, coverRoom.towers, [coverHostile], {}, haulers.concat([meleeFriend]));
+assert(withCrowd && withCrowd.target && withCrowd.target.id === withMelee.target.id,
+    'extra haulers do not change the cover target');
+
+global.PWR_OPERATE_TOWER = 'operate_tower';
+global.POWER_INFO = {operate_tower: {effect: [10, 20, 30, 40, 50]}};
+let effectFinds = 0;
+const boostedTower = makeTower();
+const effects = [{effect: 'operate_tower', level: 2}];
+effects.find = function (fn) {
+    effectFinds++;
+    for (let i = 0; i < this.length; i++) {
+        if (fn(this[i], i, this)) return this[i];
+    }
+    return undefined;
+};
+boostedTower.effects = effects;
+global.Game.time = 9700;
+const boostA = tower.getTowerBoost(boostedTower);
+const findsAfterFirst = effectFinds;
+const boostB = tower.getTowerBoost(boostedTower);
+assert(boostA === 1.2 && boostB === 1.2, 'operate tower level 2 is +20%');
+assert(effectFinds === findsAfterFirst, 'tower boost is reused for the rest of the tick');
+global.Game.time = 9701;
+tower.getTowerBoost(boostedTower);
+assert(effectFinds === findsAfterFirst + 1, 'the next tick reads effects again');
+
+global.Game.time = 9800;
+const farPos = gridPos(40, 40);
+let rangeCalls = 0;
+const origRange = farPos.getRangeTo.bind(farPos);
+farPos.getRangeTo = function (other) {
+    rangeCalls++;
+    return origRange(other);
+};
+const farHostile = {id: 'far', pos: farPos};
+const geoRoom = makeRoom('E9N2', {
+    storage: {pos: gridPos(25, 25)},
+    terminal: {pos: gridPos(26, 25)},
+    labs: []
+});
+for (let i = 0; i < 10; i++) geoRoom.labs.push({pos: gridPos(20 + (i % 5), 22)});
+assert(tower.nearAnchors(farHostile, geoRoom, 5) === false, 'a border kite is not on the anchors');
+const afterFive = rangeCalls;
+assert(tower.nearAnchors(farHostile, geoRoom, 1) === false, 'range 1 is also a miss');
+assert(rangeCalls === afterFive, 'a miss at range 5 does not walk labs again for range 1');
 
 if (failed) {
     console.error(failed + ' failed');

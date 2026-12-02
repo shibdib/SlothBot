@@ -209,7 +209,12 @@ invader that one tower volley out-damages is left to the towers. An Invader in a
 intel, or a sized remote patrol when that room is an active remote, not a defender queued at home.
 A player on the exit is still a picket. The remote patrol is skipped when the hostile dies before the
 walk plus a 50-tick spawn lead, and an existing patrol that already outguns the wave is reused. Players
-and threat 3+ keep a squad. The local defender is not boosted; the neighbor rambo is. A player warning
+and threat 3+ keep a squad. One small NPC invader is a solo longbow. A 2–3 invader group with a
+healer is a duo even when the military gate is up; a solo flees that fight. Invader reservations still
+stamp threat. Assigned remotes stamp even past linear 2. Live hostiles skip the empty-room
+`invaderCheck` wait, leftover `invaderTTL` / cores still refresh intel so an empty look can resume,
+and observers run `invaderCheck` on the observe tick. L0–1 Invader cores with no towers get an
+attacker; L2+ or towers skip and the remote suspends. The patrol queues on the 5-tick remote pass. The local defender is not boosted; the neighbor rambo is. A player warning
 next door keeps a home defender for 25 ticks, not the 200-tick tower line. Towers keep a 25-tick edge-dancer history and skip a border creep that keeps
 stepping out, unless the volley kills them before they leave or they are on a structure. When several
 hostiles are in the room, non-kill scores get ±10% noise and a target whose hits are falling stays
@@ -412,6 +417,8 @@ expensive operations in frequently called code.
   progress/assigned/losses, expansion, labs/factory/power, terminal queues,
   remotes reserved/haulerUtil, `remotes.<room>.cpu` / `.energy` /
   `.energyPerCpu` (creep CPU, net of amortized spawn, over a long window),
+  `remotes.<room>.estNet` / `.estCpu` / `.estEpc` (pre-harvest estimate,
+  blended with the live window as it fills),
   `trade.*`, `allies.*`, `requests.*`, `market.book` /
   `dealsToday` / `prices` (cached history). Player and resource keys sanitized to `[A-Za-z0-9_]`.
   Lifetime trade totals live in `Memory._grafana` (last transactionId + counters).
@@ -470,14 +477,16 @@ expensive operations in frequently called code.
 - `Memory._remoteBudget` — empire remote CPU pick, refreshed about every 1000
   ticks: `{tick, budget, used, yieldPerCPU, rooms[], closed, low}`. `rooms` is the
   set that fit. `yieldPerCPU` sizes harvesters and the extra price on a second
-  hauler. `closed` blocks new far remotes until the next pass. `low` is 1 when
+  hauler. `closed` blocks new remotes until the next pass. `low` is 1 when
   the bucket was under 7000, and the share drops from 0.35 to 0.2. Exit-neighbor
-  mines stay. `Memory._cpuDrop` and `room.memory.cpuOverage` are still the
+  and keeper rooms use the same estimate and floor as every other remote.
+  `Memory._cpuDrop` and `room.memory.cpuOverage` are still the
   reactive backstop.
-- `Memory._netPark` — remote rooms parked for a negative net over the 1500-tick
-  sample (`{probe, reset}`). Net is harvest in minus spawn, haul, and defense.
-  A room comes back only when a later full sample is at or above 2 energy per
-  tick. Exit-neighbor mines are not parked. Source-keeper rooms are.
+- `Memory._netPark` — remote rooms parked for a negative net or energy-per-CPU
+  floor over the 1500-tick sample (`{probe, reset, floor}`). Net is harvest in
+  minus spawn, haul, and defense. A room comes back only when a later full
+  sample is at or above 2 energy per tick, or blended energy per CPU at 2.0.
+  Exit-neighbor and keeper rooms use the same park as every other remote.
 - `Memory._commodityPause` — commodity rooms paused for a rising loss count or
   a negative net return. They stay paused until losses are quiet and, when a
   net is known, that net is at or above the same restore line.
@@ -834,6 +843,81 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
 
 ## Changelog
 
+- **2026-12-01** — After a new layout is produced, `planValidate` runs the
+  hop-12, seal, lab range-2, traffic unique-cut, and key-path checks once
+  per plan (cached). A fail tags `room.memory.planFallback` / `plan.meta.fallback`,
+  logs, and writes a report-segment line. The room keeps that family; a
+  live rebuild (`forceFastfill`) does not destroy existing built structures
+  unless the new plan passes. Construction-direct scores a room whose only
+  failures are those redesign self-checks as `PASS-fallback`.
+- **2026-12-01** — Dual-square fastfill only. Rooms that cannot fit both
+  squares fall back to the existing dynamic extension layout (no compact
+  / ring pack, no trim-to-17). `planTemplates.fastfillFit(room)` is the
+  layout-quality score; `calculateRoomScore` subtracts 1500 when
+  `INTEL.fastfillFit === false` or the sample fit misses. Hub extras stay
+  on seat-adjacent cluster tiles or through-roads — nothing packed
+  against storage/terminal. Checker `no-enclosed-roads`: every road 8-
+  connects along roads to the storage net. Dynamic gets the same key-
+  path / enclosed-road / 60-extension bar plus unfilled road spurs.
+  Relocate extras off key corridors; extra spur roads are not
+  `requiredFit`. Unfilled extras/spawns get storage-net roads. 60/60 is
+  hard: extras fill any storage-net road-adjacent tile (not the stamp
+  pool / Chebyshev-14 / 24-candidate cap), extending spur roads as
+  needed; key-path trim relocates instead of dropping. Dynamic specials
+  (factory / observer / nuker / powerSpawn) take hub extension slots at
+  RCL 8; displaced extras land elsewhere.   Harvest roads behind the wall
+  ring are pruned. Nuke replan keeps `plan.anchors.hub`. 1-source rooms
+  expect 5 links (not a padded 6th). Skinny dynamic rooms still place
+  6 links / 10 labs / 6 towers. Exit corridors stay 2-wide (gen-tiny N).
+  Storage-net roads follow each exit-side key path (not only remote/owned
+  neighbors). Checker `exit-roads`: a key-path exit side must touch a
+  storage-net road; that road also satisfies `key-paths-open` for the
+  side.   Stamp extras skip any tile whose geom-road neighbor is past hop 12.
+  The south hub apron stays a through-road (powerSpawn sits at (1,2)) so
+  the core haul lane is 2-wide. Filler seats are not through-tiles: haul
+  bypasses them. Hub pick treats stamp extras as obstacles on key paths
+  and hard-rejects a stamp that boxes a source, mineral, or controller.
+  Hub search slices on a tile cap, not wall-clock CPU; construction-direct
+  (`Memory.constructionCheck`) does not skip lab/seal work on getUsed.
+  Fastfill still fills a missing economy link off the road net. Generated
+  harvestables keep a walkable adj tile. Every extra stays inside the seal
+  and within 12 storage-net road hops. Rooms that cannot pack 60 keep at
+  least 40; 40–59 is legal only when no hop-12 in-seal storage-net tile
+  remains. Checker `extension-fit` reports the count. Hop 12 and the seal
+  stay hard — extras do not overflow past the walk cap.
+- **2026-11-30** — Fastfill unfilled extras are road-lined stamps (plus /
+  diagonal fields, ≤6 extras per road, plus-road spurs if short). Seat-
+  adjacent cluster tiles skip the hauler hop filter. After extras land,
+  `keepFastfillKeyPaths` drops any that cut or lengthen core walks to a
+  source, mineral, controller, or exit past slack 12
+  (`planAccess.keyPathsStayOpen`; 8-connected, no walking through
+  structures). Seal-safe backfill is road-adjacent only. Checkers:
+  `unfilled-hauler-access` (unfilled spawn/extension must touch a
+  storage-net road within 12 hops), `key-paths-open`. `hauler-access`
+  skips filled tiles. Offline design compare:
+  `test/fastfill-design-compare.js`.
+- **2026-11-30** — Fastfill square redesign. The stamp is two link-centered
+  squares flanking a 10-lab pack plus a storage hub fill (RCL8: 60
+  extensions, 3 spawns, 6 towers, 10 filler seats). Square-center links
+  and their containers generalize the battery-link feed: haulers fill
+  every hungry buffer, `linkController` never drains square receivers
+  and tops the hungriest after the controller drip, hub/square links
+  stay bound in `room.memory.squareLinks`. Convert/`forceFastfill`
+  keep-alive is unchanged. Core standoff 4 / outer 3; no outside-seal
+  extension backfill; hauler walk from storage ≤12. Checkers:
+  `inside-seal`, `rampart-standoff`, `hauler-access`. Render:
+  `test/layout-render.js`. Includes the energy-feed work from PR #311.
+- **2026-11-30** — Fastfill energy feed. Hungry fastfill containers and the
+  battery link are hauler sinks (storage withdraw when the spawn bank is
+  short). Seat-covered spawn/extension skip is gated per seat: a seated
+  filler *and* an adjacent buffer with energy. `linkController` binds
+  `room.memory.batteryLink`, never treats it as a source, and tops it from
+  the hub after the controller link is fed. `room.memory.forceFastfill` plus
+  `planner.convertToFastfill(roomName)` converts an existing owned room; the
+  planner keeps at least one spawn, storage, terminal, and the controller
+  container until on-plan replacements exist. `test/fastfill-feed-harness.js`,
+  `test/fastfill-layout-harness.js`.
+- **2026-11-28** — Remote NPC invader defense. Detection no longer waits on a fresh 150-tick intel window or the 15-tick empty `invaderCheck` cooldown; Invader reservations still stamp; assigned remotes stamp past linear 2. A healer-backed invader wave is a duo (including gated), not a solo that flees. Part counts stamp on INTEL so sizing survives after civilians leave. Observers run `invaderCheck` so a gone wave or a dead L0 core can resume. L1 cores with no towers are clearable; L2+ still skip. Patrol queues on the remote pass. `test/remote-invader-defense-harness.js`.
 - **2026-11-17** — Room planner keeps a walk to every source, mineral, controller upgrade tile, and exit that open terrain could reach. The hub stamp is rejected when it sits on a harvest tile or walls those paths off. A fastfill stamp within two tiles of 60 does not scan for backfill. A shorter stamp collects candidates once and checks that batch once, after roads exist, replacing tiles a tower, link, or the map edge will never build. Owned roads are a single lane again so the global road placer is not walking a doubled net. `plan.meta.extensionBackfillShort` is updated only when the extension count changes. Walkways do not replace a planned extension, and widening a road no longer deletes one. Rampart seeds are the fastfill footprint plus template extensions. `report.profile` accumulates PathFinder searches, ops, floods, and min-cuts per room across every `buildRoom` return, including throttle skips. `test/construction-direct/` is the official-engine checker. `test/planner-access-harness.js`.
 - **2026-11-15** — Defense spawns. An Invader in a neighbor that is not an active remote no longer queues a home defender or a picket. Home defenders spawn for hostiles in the room; towers keep a lone unboosted invader they out-damage. Remote patrols are sized to parts, boosts, and time-to-arrival, and a stale `threatLevel` without a live body or `invaderTTL` does not keep one queued. Towers shoot a player the volley is actually damaging. `test/home-defense-harness.js`, `test/defense-harness.js`.
 - **2026-11-14** — Intel audit (`docs/intel-audit.md`). Enemy light scans now record tower energy, RCL, spawn count, defender boost tier, defense sightings, and a cost-versus-value pair (`easeC` / `easeV`). Exit barrier hits are sampled only when the existing face search finishes inside its CPU budget. Dead keys (`shardName`, `extensions`, `roadCount`, `pathingPenalty`, `alertEmail`, `claimClear`) are no longer written. Portal decay is an absolute tick. Target selection is unchanged.
@@ -1064,6 +1148,12 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   and `rooms.<R>.lowPower`. A full room still leaves the empire remote budget,
   burst miner sizing, and `cpu.remoteBudget` / `cpu.remoteCpu` / `cpu.yieldPerCPU`
   in place for rooms that are not full.
+- **2026-12-02** â€” A net-parked remote (`Memory._netPark`, budget park) does not strand its fleet.
+  A remote hauler that already holds cargo is not parked: it walks the load home and
+  delivers (`shouldDeliver` is true for any cargo while the remote is held), and a net park
+  never drops cargo (only low power drops a haul outside). Once empty, a parked remote hauler
+  or miner is recycled instead of idling out the probe window (E35S17 held 10 E35S16
+  haulers, 3200 energy in cargo, for a floor-parked keeper room).
 - **2026-11-12** — CPU-sized harvesters and an empire remote budget. Home and
   remote miners trade body energy against harvest-intent CPU (`harvestCpu.js`),
   so a buffered source runs about 15 WORK, empties in a burst, and sleeps until
@@ -1285,8 +1375,9 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   under `TERMINAL_ENERGY_BUFFER`. `test/energy-phase3-harness.js`.
 - **2026-11-13** — Fastfill layout for new claims only. A fresh room with no plan hub,
   no `bunkerHub` / `dynamicLayout`, and no storage, terminal, or spawns may
-  stamp `plan.mode = 'fastfill'`: four non-road sitter seats, a container/link
-  battery in range 1, and up to 60 extensions. `remigratePlan` keeps an
+  stamp `plan.mode = 'fastfill'`: two link-centered squares plus a storage
+  hub fill (ten non-road sitter seats, square-center links and containers,
+  60 extensions). `remigratePlan` keeps an
   existing bunker or dynamic mode and does not invent fastfill. Stationary
   `fastFiller` creeps (1 MOVE) stand on `plan.anchors.seats`. Haulers skip
   extensions those seats already cover. If the footprint hits a wall, the
@@ -1516,7 +1607,6 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   A claim that is still short after 100 ticks, while stock exists, is
   logged and moved onto a lab that already holds the boost.
   `test/labs-phase3-harness.js`.
-<<<<<<< HEAD
 - **2026-11-13** — One owner for boost claims. `module.boostClaim` writes
   the lab record, decides the haul, and ends the claim. An energy-only
   satellite (mineral capacity null) is still filled from storage. A wrong
@@ -1658,7 +1748,6 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   timeout instead of waiting on range 3.
   A siege with a boost hold sorts ahead of shuttles, wallers, and
   remotes, and other spawns do not spend the energy it needs.
-=======
 - **2026-11-13** — Funnel drain and idle remotes. `Memory._funnelRoom` clears when the controller is RCL 8 or the room is no longer a valid sink. Spawn energy level does not keep the job. That room's factory stops unpacking batteries for the funnel. While empire free liquid is negative, funnel upgrade spend stays at 1 WORK and funnel battery unpack stays off. Empire batteries stay at least the energy reserve divided by unpack yield, and never under 5000. A finished RCL 8 sink keeps that unpack hold until free liquid recovers; the room refills from its own harvest. A remote with 0 income, a lost reservation, or 500 ticks hostile or denied stops spawning haulers and builders. An active claim keeps one. Reservers stay when a reservation would restore income. Defenders stay while the room is hostile.   `test/funnel-drain-harness.js`, `test/remote-economics-harness.js`.
 - **2026-11-14** — Spawn stall. A 3C hauler no longer ends spawn recovery.
   Named recovery with the bank under a quarter of capacity is spawn
@@ -1670,8 +1759,25 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   is latched, or the bank is short. Recovery rescue prefers the lowest
   liquid room and skips rooms at or above 20k while a poorer room is
   asking. `test/spawn-starve-harness.js`.
->>>>>>> d41fc77b
+- **2026-11-28** — Pre-harvest remote estimator. Candidates are ranked by
+  expected net energy per CPU (source regen × uptime, amortized spawn,
+  roads/containers, invader/keeper loss, role CPU + pathing) before any
+  harvest. Floor 1.5 / restore 2.0, blended with the live window as it
+  fills. Exit neighbors and keeper rooms use the same math; drops go
+  through `dropRemoteFromColony`. Storage-less colonies keep one remote.
+  Heap-cached on the budget/prune cadence. Segment 30 `estNet` / `estCpu`
+  / `estEpc`. `test/remote-estimate-harness.js`.
+- **2026-11-29** — Spawn queue cannot starve. Each free spawn walks the
+  queue until it starts an egg: an item that is skipped, refused, or fails
+  `spawnCreep` this tick is passed over for the rest of the tick, so it
+  never blocks the items behind it (E36S13 sat on a full 12.9k bank with
+  two harvesters missing). A non-energy `spawnCreep` error is kept in
+  `Memory._spawnFail[room]` for 5000 ticks. A renew hold needs a
+  `renewCreep` on that spawn this tick, or last tick while the same creep
+  is still adjacent and asking; a stale `needsRenewal` flag holds nothing.
+  An idle military body that takes a wave slot spends no spawn and no
+  energy. `test/spawn-gate-starvation-harness.js`.
 
 ---
 
-**Last updated:** 2026-11-14
+**Last updated:** 2026-11-29

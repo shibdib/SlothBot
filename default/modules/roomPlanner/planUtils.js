@@ -8,7 +8,6 @@
 
  */
 
-
 function isAttackRecoveryMode(room) {
     const intel = INTEL[room.name];
     const inSafeMode = (room.controller.safeMode > 0) || !!(intel && intel.safemode);
@@ -547,9 +546,10 @@ function roomHasHostileNeighbor(room) {
     return false;
 }
 
-
 function getUndefendedExits(roomName) {
-    const neighbouring = Game.map.describeExits(roomName);
+    // roomExits (global) is the cached map-exit lookup, same as roomHasHostileNeighbor.
+    // Raw describeExits only when the cache is not loaded.
+    const neighbouring = (typeof global.roomExits === 'function' ? global.roomExits(roomName) : Game.map.describeExits(roomName));
     const dirToFind = {'1': FIND_EXIT_TOP, '3': FIND_EXIT_RIGHT, '5': FIND_EXIT_BOTTOM, '7': FIND_EXIT_LEFT};
     const undefended = [];
     for (const dir in dirToFind) {
@@ -557,13 +557,13 @@ function getUndefendedExits(roomName) {
         if (!neighbour) continue;
         const intel = INTEL[neighbour];
         if (intel && intel.owner && !FRIENDLIES.includes(intel.owner)) continue;
-        if (Object.keys(Game.map.describeExits(neighbour) || {}).length <= 1) {
+        const neighbourExits = (typeof global.roomExits === 'function' ? global.roomExits(neighbour) : Game.map.describeExits(neighbour));
+        if (Object.keys(neighbourExits || {}).length <= 1) {
             undefended.push(dirToFind[dir]);
         }
     }
     return undefended;
 }
-
 
 // Helper function to check if the position is valid for a rampart
 function isValidRampartPosition(position) {
@@ -668,6 +668,14 @@ const KEEP_SITE_TYPES = {
 function isPlannedConstructionSite(room, site) {
     if (!site || !site.pos) return true;
     const t = site.structureType;
+    // Staged rebuild: a site for something the new plan does not hold is not
+    // part of the plan, whatever its type.
+    if (room && room.memory && room.memory.rebuild && room.memory.rebuild.on) {
+        try {
+            if (require('planDoc').rebuildOffPlanSite(room, site)) return false;
+        } catch (e) { /* keep */
+        }
+    }
     if (KEEP_SITE_TYPES[t]) return true;
     if (t === STRUCTURE_ROAD) return isOnOwnedRoadPlan(room, site.pos.x, site.pos.y);
     if (t === STRUCTURE_WALL || t === STRUCTURE_RAMPART) {
@@ -709,15 +717,41 @@ function markFreedSiteSlots(room) {
 }
 
 /**
+ * Official barrier rule (terrain only): x/y 1..48, not a terrain wall, and no
+ * exit tile within range 1. Shared by the seal solver, the leak plug and the
+ * plan filter so all three agree on where a rampart can go. The old filter
+ * used checkIfOutOfBounds (x/y <= 1 out, 48 in) and the solver used a 2-tile
+ * margin, so cuts on the 1/48 line were dropped and left holes beside exits.
+ * @param {RoomTerrain} terrain
+ * @param {number} x
+ * @param {number} y
+ * @returns {boolean}
+ */
+function isBarrierLegalXY(terrain, x, y) {
+    if (x < 1 || x > 48 || y < 1 || y > 48) return false;
+    if (terrain.get(x, y) === TERRAIN_MASK_WALL) return false;
+    if (x > 1 && x < 48 && y > 1 && y < 48) return true;
+    for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) {
+            const nx = x + dx;
+            const ny = y + dy;
+            if (nx < 0 || nx > 49 || ny < 0 || ny > 49) continue;
+            if (nx !== 0 && nx !== 49 && ny !== 0 && ny !== 49) continue;
+            if (terrain.get(nx, ny) !== TERRAIN_MASK_WALL) return false;
+        }
+    }
+    return true;
+}
+
+/**
  * Terrain-only: can this tile be part of the perimeter *plan*?
  * Structure-occupied tiles stay in the plan — placement uses a rampart on top
  * (old filter dropped them and left permanent seal gaps through extensions).
  * Natural objects (source/mineral/controller) cannot take any site.
  */
 function isPerimeterPlanTile(pos) {
-    if (!pos || pos.checkIfOutOfBounds()) return false;
-    if (pos.isExit()) return false;
-    if (pos.checkForWall()) return false; // terrain wall
+    if (!pos) return false;
+    if (!isBarrierLegalXY(Game.map.getRoomTerrain(pos.roomName), pos.x, pos.y)) return false;
     if (isNaturalUnbuildableTile(pos)) return false;
     return true;
 }
@@ -906,41 +940,6 @@ function canPlaceConstructedWall(pos) {
     return true;
 }
 
-const ROAD_CACHE_TTL = 5000;
-
-function cacheRoad(room, from, to, path, profile = 'owned') {
-    const {cachePath} = require('planGeomRoads');
-    cachePath(room, from, to, path, profile);
-}
-
-function getRoadCacheEntry(room, from, to, profile = 'owned') {
-    const {getCachedPath} = require('planGeomRoads');
-    const path = getCachedPath(room, from, to, profile);
-    if (!path) return;
-    return {path: JSON.stringify(path), tick: Game.time};
-}
-
-function getRoad(room, from, to, profile = 'owned') {
-    const {getCachedPath} = require('planGeomRoads');
-    const path = getCachedPath(room, from, to, profile);
-    return path ? JSON.stringify(path) : undefined;
-}
-
-function isRoadPathComplete(room, from, to, profile = 'remote') {
-    const {getCachedPath, pathTilesNeedRoads} = require('planGeomRoads');
-    const path = getCachedPath(room, from, to, profile);
-    if (!path) return false;
-    return !pathTilesNeedRoads(room, path, to);
-}
-
-function markRoadPathComplete() {
-    // No-op: completion is derived from room tiles, not cache flags.
-}
-
-function getPathKey(from, to) {
-    return getPosKey(from) + '$' + getPosKey(to);
-}
-
 function getPosKey(pos) {
     return pos.x + 'x' + pos.y;
 }
@@ -1104,6 +1103,122 @@ function preferredSourceContainerPos(source) {
     return pos;
 }
 
+function isHubLinkId(room, id) {
+    return !!(id && room && room.memory && room.memory.hubLink && id === room.memory.hubLink);
+}
+
+function posOf(obj) {
+    if (!obj) return null;
+    if (obj.x != null && obj.y != null) return obj;
+    return obj.pos || null;
+}
+
+function harvestStandWalkable(pos) {
+    if (!pos || pos.x < 1 || pos.x > 48 || pos.y < 1 || pos.y > 48) return false;
+    if (pos.checkForWall && pos.checkForWall()) return false;
+    if (pos.checkForObstacleStructure && pos.checkForObstacleStructure()) return false;
+    return true;
+}
+
+/**
+ * Walkable tile adjacent to both the source and the dump link so a 0-MOVE
+ * harvester can harvest and transfer without stepping off the pad.
+ */
+function harvestStandPos(source, link) {
+    const src = posOf(source);
+    const lp = posOf(link);
+    if (!src || !lp) return null;
+    const roomName = src.roomName || (lp && lp.roomName);
+    let best = null;
+    const container = source && source.memory
+        ? Game.getObjectById(source.memory.container || source.memory.containerID)
+        : null;
+    for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+            if (!dx && !dy) continue;
+            const x = src.x + dx;
+            const y = src.y + dy;
+            if (x === lp.x && y === lp.y) continue;
+            if (Math.max(Math.abs(x - lp.x), Math.abs(y - lp.y)) > 1) continue;
+            const pos = roomName ? new RoomPosition(x, y, roomName) : {x, y};
+            if (!harvestStandWalkable(pos)) continue;
+            if (container && container.pos && container.pos.x === x && container.pos.y === y) return pos;
+            if (!best) best = pos;
+        }
+    }
+    return best;
+}
+
+function sourceDumpLink(source, room) {
+    if (!source || !source.pos) return null;
+    room = room || Game.rooms[source.pos.roomName];
+    const consider = (link) => {
+        if (!link || (link.structureType && link.structureType !== STRUCTURE_LINK)) return null;
+        if (isHubLinkId(room, link.id)) return null;
+        if (link.isActive && !link.isActive()) return null;
+        if (room && room.memory && room.memory.controllerLink && link.id === room.memory.controllerLink) {
+            const ctrl = room.controller;
+            if (!(ctrl && source.pos.getRangeTo(ctrl) <= 2)) return null;
+        }
+        if (!harvestStandPos(source, link)) return null;
+        return link;
+    };
+    const remembered = source.memory && source.memory.link && Game.getObjectById(source.memory.link);
+    const hit = consider(remembered);
+    if (hit) return hit;
+    if (remembered && isHubLinkId(room, remembered.id) && source.memory) {
+        source.memory.link = undefined;
+    }
+    const links = (room && room.links) || [];
+    for (let i = 0; i < links.length; i++) {
+        const link = links[i];
+        if (!link || !link.pos || link.pos.getRangeTo(source) > 2) continue;
+        const ok = consider(link);
+        if (ok) {
+            if (source.memory) source.memory.link = ok.id;
+            return ok;
+        }
+    }
+    return null;
+}
+
+function sourceDumpLinkSite(source, room) {
+    if (!source || !source.pos) return null;
+    room = room || Game.rooms[source.pos.roomName];
+    const sites = (room && room.constructionSites) || [];
+    for (let i = 0; i < sites.length; i++) {
+        const site = sites[i];
+        if (!site || site.structureType !== STRUCTURE_LINK || !site.pos) continue;
+        if (site.pos.getRangeTo(source) > 2) continue;
+        if (harvestStandPos(source, site)) return site;
+    }
+    return null;
+}
+
+function dumpLinkEnergized(link, room, source) {
+    if (!link || !(link.hits > 0)) return false;
+    if (link.isActive && !link.isActive()) return false;
+    const store = link.store;
+    const energy = store
+        ? ((store[RESOURCE_ENERGY] != null ? store[RESOURCE_ENERGY] : store.energy) || 0)
+        : 0;
+    if (energy > 0) return true;
+    const creeps = room && room.myCreeps;
+    if (!creeps || !creeps.length) return true;
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        if (!c || c.spawning || !c.memory) continue;
+        if (c.memory.role !== 'stationaryHarvester') continue;
+        const assigned = (c.memory.other && c.memory.other.source) || c.memory.assignment;
+        if (assigned === source.id) return false;
+    }
+    return true;
+}
+
+function sourceNeedsHarvestPad(source, room) {
+    return !sourceDumpLink(source, room) && !sourceDumpLinkSite(source, room);
+}
+
 function determineTowerDamage(range) {
     if (range <= TOWER_OPTIMAL_RANGE) return TOWER_POWER_ATTACK;
     const falloff = typeof TOWER_FALLOFF === 'number' ? TOWER_FALLOFF : 0.75;
@@ -1113,7 +1228,6 @@ function determineTowerDamage(range) {
     }
     return Math.round(TOWER_POWER_ATTACK * (1 - falloff));
 }
-
 
 function roomMinerals(room) {
     if (!room) return [];
@@ -1139,16 +1253,6 @@ function isNearAnyMineral(pos, room, range = 1) {
     }
     return false;
 }
-
-function isCoreHubTileValid(pos, room) {
-    if (!pos || pos.x < 1 || pos.x > 48 || pos.y < 1 || pos.y > 48) return false;
-    const terrain = Game.map.getRoomTerrain(pos.roomName);
-    if (terrain.get(pos.x, pos.y) === TERRAIN_MASK_WALL) return false;
-    if (room && room.controller && pos.isNearTo(room.controller)) return false;
-    if (isNearAnyMineral(pos, room, 1)) return false;
-    return !isNearAnySource(pos, room, 1);
-}
-
 
 function isNearAnySource(pos, room, range = 1) {
     const sources = (room && room.sources) || [];
@@ -1464,7 +1568,6 @@ function resolveControllerContainer(room, syncMemory = false) {
     return null;
 }
 
-
 let sourceAdjTick = -1;
 const sourceAdjContainers = Object.create(null);
 const sourceAdjSites = Object.create(null);
@@ -1593,24 +1696,11 @@ function sourceHasBuiltContainer(source, room) {
 function roomHasUnbuiltSourcePad(room) {
     if (!room || !room.sources) return false;
     for (let i = 0; i < room.sources.length; i++) {
-        if (!sourceHasBuiltContainer(room.sources[i], room)) return true;
+        const source = room.sources[i];
+        if (!sourceNeedsHarvestPad(source, room)) continue;
+        if (!sourceHasBuiltContainer(source, room) && !hasSourceContainerSite(source)) return true;
     }
     return false;
-}
-
-function sourceContainerSitesInRoom(room) {
-    if (!room || !room.sources) return [];
-    const out = [];
-    const seen = new Set();
-    for (let i = 0; i < room.sources.length; i++) {
-        const sites = sourceContainerSitesAdjacent(room.sources[i]);
-        for (let j = 0; j < sites.length; j++) {
-            if (seen.has(sites[j].id)) continue;
-            seen.add(sites[j].id);
-            out.push(sites[j]);
-        }
-    }
-    return out;
 }
 
 function containerCandidatePositions(source) {
@@ -1642,6 +1732,11 @@ function ensureSourceContainerSite(source, room) {
         return source._ensuredSite;
     }
     room = room || Game.rooms[source.pos.roomName];
+    if (!sourceNeedsHarvestPad(source, room)) {
+        source._ensuredSiteTick = Game.time;
+        source._ensuredSite = null;
+        return null;
+    }
     const built = resolveSourceContainer(source, room);
     if (built) {
         source._ensuredSiteTick = Game.time;
@@ -1747,6 +1842,7 @@ module.exports = {
 
     isValidRampartPosition,
     isPerimeterPlanTile,
+    isBarrierLegalXY,
     isPerimeterBarrierTile,
     filterPerimeterBarrierSpots,
     bridgePerimeterGaps,
@@ -1758,18 +1854,6 @@ module.exports = {
     isPlannedConstructionSite,
     alreadyFreedSiteSlots,
     markFreedSiteSlots,
-
-    cacheRoad,
-
-    getRoad,
-
-    getRoadCacheEntry,
-
-    isRoadPathComplete,
-
-    markRoadPathComplete,
-
-    getPathKey,
 
     getPosKey,
 
@@ -1786,7 +1870,6 @@ module.exports = {
 
     determineTowerDamage,
 
-    isCoreHubTileValid,
     roomMinerals,
     isNearAnyMineral,
 
@@ -1833,9 +1916,14 @@ module.exports = {
     hasSourceContainerSite,
     sourceHasBuiltContainer,
     roomHasUnbuiltSourcePad,
-    sourceContainerSitesInRoom,
     ensureSourceContainerSite,
 
     sourceContainersAdjacent,
+
+    harvestStandPos,
+    sourceDumpLink,
+    sourceDumpLinkSite,
+    dumpLinkEnergized,
+    sourceNeedsHarvestPad,
 
 };

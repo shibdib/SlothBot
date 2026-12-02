@@ -33,6 +33,7 @@ function loadGrafana() {
         'hcReadiness': {getEmpireReadiness: function () { return {combatReady: 1}; }},
         'hcState': {OPERATION_LIMIT: 2, SIEGE_LIMIT: 1, ALLOW_NEW_OPS: true},
         'cpuPhases': require(path.join(ROOT, 'default/modules/cpuPhases.js')),
+        'module.memoryPersist': require(path.join(ROOT, 'default/modules/module.memoryPersist.js')),
     };
     const mod = {exports: {}};
     const localRequire = function (name) {

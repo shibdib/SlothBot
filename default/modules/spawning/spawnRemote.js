@@ -29,6 +29,38 @@ function maxRemoteHarvesters(room) {
     return remoteMining.remoteSourceStaffCap(room);
 }
 
+// Conservative ceiling over carryEnergyForRate's own margin (HAUL_MARGIN 1.12,
+// keeper +0.15). Live plus queued carry above this is waste, not coverage.
+const HAUL_CAP_RATIO = 1.2;
+const HAUL_CAP_LOG_INTERVAL = 1500;
+const haulCapLastLog = Object.create(null);
+
+function haulCarryCap(targetCapacity) {
+    return Math.ceil((targetCapacity || 0) * HAUL_CAP_RATIO);
+}
+
+/**
+ * Parts for the next hauler body, or 0 to refuse. With no carry yet this is
+ * the caller's size. Otherwise the body must keep have + body under the cap.
+ * A short source (have < target) may take a smaller body that fits, min 2 CARRY.
+ */
+function fitHaulBody(have, targetCapacity, cap, bodyParts) {
+    if (!(have > 0)) return bodyParts;
+    if (have + bodyParts * CARRY_CAPACITY <= cap) return bodyParts;
+    const fit = Math.floor((cap - have) / CARRY_CAPACITY);
+    if (have < targetCapacity && fit >= 2) return Math.min(bodyParts, fit);
+    return 0;
+}
+
+function logHaulCap(remoteName, sourceId, have, targetCapacity, cap, bodyParts) {
+    const key = sourceId || remoteName || '';
+    const last = haulCapLastLog[key];
+    if (last !== undefined && Game.time - last < HAUL_CAP_LOG_INTERVAL) return;
+    haulCapLastLog[key] = Game.time;
+    const short = String(sourceId || '').slice(-4);
+    console.log(`[HAULCAP] ${remoteName} ${short} have ${have} need ${targetCapacity} cap ${cap} body ${bodyParts}`);
+}
+
 function assignedRemoteSourceSet(roomName) {
     const set = new Set();
     const list = ROOM_REMOTE_TARGETS[roomName] || [];
@@ -270,6 +302,10 @@ function sourceNeedsHaulerSpawn(opts) {
         rate, walk, onRoads, level, slots, allowed, urgent,
     } = opts;
     const tally = sourceHaulTally(opts);
+    if (tally.have > 0 && tally.have >= haulCarryCap(targetCapacity)) {
+        logHaulCap(opts.dest, opts.sourceId, tally.have, targetCapacity, haulCarryCap(targetCapacity), 0);
+        return false;
+    }
     // A small live hauler is not "missing". Queueing a near-max replacement
     // while the bank is short leaves every spawn idle. One affordable body
     // is enough until the room can fill a real one.
@@ -315,14 +351,8 @@ function skTowersOrCombatBlock(remoteName) {
 /** 1-MOVE scouts die to SK strongholds / invader cores. Do not queue them in. */
 function scoutBlockedByThreat(remoteName) {
     if (!remoteName) return false;
+    if (remoteMining.coreBlocksRoom(remoteName).block) return true;
     if (remoteMining.skCombatBlocksMining(remoteName)) return true;
-    const intel = INTEL[remoteName];
-    if (!intel) return false;
-    if (intel.invaderCore && intel.invaderCore > Game.time) return true;
-    if (intel.sk && intel.towers) {
-        const seen = Math.max(intel.lastObservation || 0, intel.cached || 0, intel.microUpdate || 0);
-        if (seen && seen + CREEP_LIFE_TIME > Game.time) return true;
-    }
     return false;
 }
 
@@ -399,6 +429,12 @@ function colonyAlreadyIngestedRemote(colonyName, rName) {
 
 function ingestColonyRemoteSources(colonyRoom, rName, options = {}) {
     ensureSkIntel(rName);
+    // A remote parked by netHeld (clearly negative measured net, energy-per-CPU
+    // floor, or a CPU drop) is not re-papered by refresh or ingest. The probe
+    // window reopens it. Exit-neighbor net parks are covered here too.
+    let parked = false;
+    try { parked = require('remoteBudget').netHeld(rName); } catch (e) { parked = false; }
+    if (parked) return false;
     if (isSkRoom(rName) && !remoteMining.isAllowedSkRoom(colonyRoom.name, rName)) return false;
     const adjacent = options.adjacent || remoteMining.isExitNeighbor(colonyRoom.name, rName);
     if (adjacent) remoteMining.ensureAdjacentMiningRoute(colonyRoom.name, rName);
@@ -455,10 +491,10 @@ function ingestColonyRemoteSources(colonyRoom, rName, options = {}) {
                     continue;
                 }
             }
-            if (!remoteMining.isRemoteSourceWorthMining(colonyRoom, {room: rName, source: sd.source, score})) continue;
         } else if (!score) {
             score = rec.estimateScore || 32;
         }
+        if (!remoteMining.isRemoteSourceWorthMining(colonyRoom, {room: rName, source: sd.source, score})) continue;
         if (!remoteMining.canIngestRemoteSource(colonyRoom, {room: rName, source: sd.source, score})) continue;
 
         if (sd.colony !== colonyRoom.name) {
@@ -531,13 +567,14 @@ function maybeSkFirstVisit(room, rName) {
 function roomReadyForRemotes(room) {
     if (!room.controller) return false;
     if (room.level < 2) return false;
+    if (require('bodyHelpers').roomBootstrapping(room)) return false;
     if (roomNeedsSpawnReboot(room) || roomInSpawnRecovery(room)) return false;
     // Empire energy is dumping here — spend spawn on upgraders, not new remotes.
     if (isFunnelRoom(room) && empireHasRcl8Terminal()) return false;
     return true;
 }
 
-/** Exit neighbors are always assigned. Own-room split, ally skip, else compete. */
+/** Exit neighbors ingest through the same estimator and admit gate as far remotes. */
 function roomExitValues(roomName) {
     const exits = (typeof roomExits === 'function' ? roomExits(roomName) : Game.map.describeExits(roomName));
     if (!exits) return [];
@@ -809,6 +846,12 @@ function handleThreatLevel(room, remoteName) {
     if (!remoteName || !INTEL[remoteName]) return;
     if (remoteMining.isKeeperYieldRoom(remoteName) || INTEL[remoteName].sk) return;
     room.memory.borderPatrol = remoteName;
+    // Queue on the remote pass (every 5 ticks) instead of waiting on misc
+    // (every 12). Civilians have already fled; the body has to start now.
+    try {
+        require('spawnMisc').queueBorderPatrol(room, remoteName);
+    } catch (e) { /* spawnMisc optional in harness extracts */
+    }
 }
 
 function remoteCreepArmed(creep) {
@@ -876,6 +919,8 @@ function assignedRemoteNeedsPatrol(remoteName, homeName) {
         player,
         threatLevel: player ? Math.max(intel.threatLevel || 0, 3) : (intel.threatLevel || 2),
         hostilePower: intel.hostilePower || 1,
+        parts: intel.hostileParts,
+        boosted: !!intel.hostileBoosted,
         ttl,
         distance,
     });
@@ -923,11 +968,10 @@ function handleReservation(room, remoteName) {
     if (cap < 1) return;
     const ticks = remoteMining.reservationTicksLeft(remoteName);
     const reserved = INTEL[remoteName] && INTEL[remoteName].reservation === MY_USERNAME;
-    // One body is enough to hold. A second only helps fill/attack when the
-    // controller actually has two stand tiles — overlap spawn on a 1-tile
-    // controller just stacks two CLAIM creeps on the same square.
-    const want = (!reserved || ticks < 1000) ? Math.min(2, cap) : 1;
-    const numberNeeded = Math.min(want, cap);
+    // One reserver per destination by default. A second concurrent body is
+    // only queued when one body cannot keep the reservation up (shared helper).
+    const claimPerBody = room.level >= 7 ? 3 : 2;
+    const numberNeeded = remoteMining.reserverBodiesWanted(remoteName, claimPerBody);
     const reserverPriority = (!reserved || ticks < 2000)
         ? PRIORITIES.reserver - 1
         : PRIORITIES.reserver;
@@ -937,7 +981,6 @@ function handleReservation(room, remoteName) {
         priority: reserverPriority,
         numberNeeded,
         destination: remoteName,
-        noExpireReplace: numberNeeded >= cap,
     });
 }
 
@@ -1435,6 +1478,7 @@ function handleRemoteHaulers(room) {
             maxCarryPerHauler, maxHaulers: haulLimit, padBuilt,
             rate, walk, onRoads, level: room.level,
             slots, allowed, urgent, starved,
+            dest, sourceId,
         };
         while (targetCapacity && sourceNeedsHaulerSpawn(Object.assign(haulOpts, {
             queuedHaulers: plan.n, queuedCarry: plan.carry, slots,
@@ -1450,7 +1494,14 @@ function handleRemoteHaulers(room) {
                 haveForSize, targetCapacity, maxCarryPerHauler, onRoads, room.level, rate, walk);
             // parts is 0 when paper regen already fits. The pad is full anyway,
             // so this creep is a minCarry drain, not a 1-CARRY drip.
-            const spawnParts = parts > 0 ? parts : minCarryPerHauler;
+            const minParts = parts > 0 ? parts : minCarryPerHauler;
+            const cap = haulCarryCap(targetCapacity);
+            const spawnParts = fitHaulBody(tally.have, targetCapacity, cap, minParts);
+            if (!spawnParts) {
+                logHaulCap(dest, sourceId, tally.have, targetCapacity, cap, minParts);
+                break;
+            }
+            if (spawnParts < minParts) logHaulCap(dest, sourceId, tally.have, targetCapacity, cap, spawnParts);
             const added = queueCreep(room, priority + haulSlot, {
                 role: 'remoteHauler',
                 destination: room.name,
@@ -1478,7 +1529,7 @@ function processRemoteSpecificTasks(room, remoteName) {
     remoteMining.trackRemoteRoom(remoteName, room);
     remoteMining.noteRemoteRoom(remoteName);
     if (!isSkRoom(remoteName)) handleReservation(room, remoteName);
-    if (INTEL[remoteName].invaderCore) handleInvaderCore(room, remoteName);
+    if (INTEL[remoteName].invaderCore > Game.time) handleInvaderCore(room, remoteName);
 }
 
 let skipRemoteTick = -1;
@@ -1579,8 +1630,7 @@ function coreClearColony(remoteName) {
     return pick;
 }
 
-/** Level-0 invader cores in our owned rooms or on our remote lists (not allied) get a clearing attacker. */
-const coreClearScanTick = Object.create(null);
+/** Level 0–1 invader cores in our owned rooms or on our remote lists (not allied) get a clearing attacker. */
 let coreClearAssignTick = -1;
 let coreClearByColony = Object.create(null);
 
@@ -1607,9 +1657,8 @@ function coreClearAssignments() {
 }
 
 function queueLevelZeroCoreClears(room, activeRemotes) {
-    // remoteCreepQueue is already throttled per room, so a Game.time modulo would never line up.
-    if (coreClearScanTick[room.name] && Game.time - coreClearScanTick[room.name] < 10) return;
-    coreClearScanTick[room.name] = Game.time;
+    // remoteCreepQueue is already throttled per room (REMOTE_INTERVAL). A
+    // second 10-tick skip meant every other remote pass ignored a new core.
     const active = activeRemotes || [];
     const assigned = coreClearAssignments()[room.name] || [];
     for (let i = 0; i < assigned.length; i++) {
@@ -1625,6 +1674,13 @@ function handleInvaderCore(room, remoteName) {
     // SK cores sit on keeper pads. A generic attacker dies to keepers; abandon
     // like an invader wave (skCombatBlocksMining) until the core is gone.
     if (isSkRoom(remoteName)) return;
+    // L2+ / towers are a skip, not a suicide attacker.
+    if (!remoteMining.clearableInvaderCore(remoteName)) return;
+    // Armed guards are a patrol, not a second body on the same core.
+    const vis = Game.rooms[remoteName];
+    if (vis && vis.hostileCreeps && vis.hostileCreeps.length) return;
+    const coreIntel = INTEL[remoteName];
+    if ((coreIntel.threatLevel || 0) > 1 && (coreIntel.invaderTTL || 0) > Game.time) return;
     queueCreepIfNeeded({
         room, role: 'attacker', priority: PRIORITIES.drone - 0.5,
         numberNeeded: 1, destination: remoteName
@@ -1688,6 +1744,23 @@ function roomRemoteRecoveryView(room, energyRecovery) {
 
 function remoteCreepQueue(room) {
     if (typeof REMOTE_MINING !== 'undefined' && !REMOTE_MINING) return;
+    // Bootstrap rooms hold no paper remotes. E43S9 claimed three neighbors
+    // at RCL1 with no spawn. Unstaffed ones drop so a staffed neighbor can
+    // take them; a remote with live workers stays for the haul path below.
+    const bootstrap = require('bodyHelpers').roomBootstrapping(room);
+    if (bootstrap) {
+        const held = ROOM_REMOTE_TARGETS[room.name];
+        const names = [];
+        for (let i = 0; held && i < held.length; i++) {
+            const r = held[i] && held[i].room;
+            if (r && names.indexOf(r) === -1 && !remoteMining.hasLiveRemoteStaff(room.name, r)) names.push(r);
+        }
+        for (let i = 0; i < names.length; i++) remoteMining.dropRemoteFromColony(room.name, names[i]);
+        if (!(ROOM_REMOTE_TARGETS[room.name] || []).length) {
+            forgetBorderPatrol(room, room.memory.borderPatrol);
+            return;
+        }
+    }
     // Named energy recovery must not clear the remote fleet before the
     // spawn-collapse path. That wipe removed the income the room needed
     // to leave recovery. A room that can still pay keeps staffing. A real
@@ -1718,7 +1791,7 @@ function remoteCreepQueue(room) {
         return;
     }
     const tAs = Game.cpu.getUsed();
-    assignNeighborRemotes(room);
+    if (!bootstrap) assignNeighborRemotes(room);
     if (typeof noteHot === 'function') noteHot('rq.as', room.name, Game.cpu.getUsed() - tAs);
     // Local 5W harvesters still beat remotes on priority. Energy state never
     // blocks queueing a next-door harvester.
@@ -1860,4 +1933,7 @@ function remoteCreepQueue(room) {
     noteSpent('rq.st', room, tStaff);
 }
 
-module.exports = {remoteCreepQueue};
+module.exports = {
+    remoteCreepQueue, haulCarryCap, fitHaulBody, sourceNeedsHaulerSpawn,
+    assignedRemoteNeedsPatrol, handleInvaderCore,
+};

@@ -13,7 +13,14 @@ const {
     stampForRoom,
     roomLayoutMode,
     FASTFILL_BUFFER_OFFSETS,
+    FASTFILL_CORE_OFFSETS,
     fastfillBatteryLinkAllowed,
+    fastfillSquareLinkAllowed,
+    isOnFastfillStamp,
+    hubLinkOffsetForRoom,
+    geomForRoom,
+    fastfillRotationOf,
+    fastfillVariantOf,
 } = require('planTemplates');
 const {
     isAttackRecoveryMode,
@@ -24,13 +31,14 @@ const {
 const {
     getDynamicSpecialAssignments,
     shouldDeferDynamicSpecials,
+    specialsHeldForCore,
     getExtensionDeficit,
     DYNAMIC_SPECIAL_EXTENSION_DEFICIT_GATE,
     DYNAMIC_SPECIAL_SITE_TYPES,
     isHubRelativeExtensionParity,
 } = require('planGeomExtensions');
 
-const {ensurePlan, getPlan, pushFailure, FailureCodes, packTiles, getPlanMode} = require('planDoc');
+const {ensurePlan, getPlan, pushFailure, FailureCodes, packTiles, getPlanMode, rebuildActive, rebuildOnPlan, finishRebuildIfDone} = require('planDoc');
 const siteBudget = require('planSiteBudget');
 const {isPlannerShadow} = require('planFlag');
 const {hasSpawnOrSpawnSite} = require('planActors');
@@ -47,6 +55,60 @@ const CORE_PLACE_PRIORITY = {
 };
 const MAX_CORE_SITES_PER_TICK = 3;
 const MAX_SPECIAL_SITES_PER_TICK = 2;
+const STAMP_SPECIAL_FALLBACK = {
+    [STRUCTURE_FACTORY]: 1,
+    [STRUCTURE_OBSERVER]: 1,
+    [STRUCTURE_NUKER]: 1,
+    [STRUCTURE_POWER_SPAWN]: 1,
+};
+
+function stampSpecialTileOpen(room, x, y, type) {
+    if (x < 2 || x > 47 || y < 2 || y > 47) return false;
+    const terrain = Game.map.getRoomTerrain(room.name);
+    const wallBit = typeof TERRAIN_MASK_WALL === 'number' ? TERRAIN_MASK_WALL : 1;
+    if ((terrain.get(x, y) & wallBit) !== 0) return false;
+    const pos = new RoomPosition(x, y, room.name);
+    const structs = pos.lookFor(LOOK_STRUCTURES) || [];
+    for (let i = 0; i < structs.length; i++) {
+        const t = structs[i].structureType;
+        if (t === STRUCTURE_ROAD || t === STRUCTURE_RAMPART) continue;
+        if (t === STRUCTURE_EXTENSION) continue;
+        return false;
+    }
+    const sites = pos.lookFor(LOOK_CONSTRUCTION_SITES) || [];
+    for (let i = 0; i < sites.length; i++) {
+        const t = sites[i].structureType;
+        if (t === STRUCTURE_ROAD || t === STRUCTURE_RAMPART || t === STRUCTURE_EXTENSION) continue;
+        if (t === type) return false;
+        return false;
+    }
+    return true;
+}
+
+/** When the stamp tile is a wall, take the next hub-ring extension-color tile. */
+function findStampSpecialFallback(room, hub, type, need) {
+    const out = [];
+    if (!hub || !need) return out;
+    const reserved = reservedHubTileKeys(hub);
+    const take = (wantParity) => {
+        for (let r = 1; r <= 8 && out.length < need; r++) {
+            for (let dy = -r; dy <= r && out.length < need; dy++) {
+                for (let dx = -r; dx <= r && out.length < need; dx++) {
+                    if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+                    const x = hub.x + dx;
+                    const y = hub.y + dy;
+                    if (reserved.has(`${x},${y}`)) continue;
+                    if (!!isHubRelativeExtensionParity(hub, x, y) !== wantParity) continue;
+                    if (!stampSpecialTileOpen(room, x, y, type)) continue;
+                    out.push({x, y});
+                }
+            }
+        }
+    };
+    take(true);
+    if (out.length < need) take(false);
+    return out;
+}
 
 function getStructureCounts(room) {
     const counts = {};
@@ -112,8 +174,9 @@ function computeCoreStampPlan(room) {
         const tiles = [];
         if (type === STRUCTURE_LINK) {
             // Hub receiver is one specific tile. Other links must not satisfy the stamp.
-            const lx = hub.x + hubLinkOffset.x;
-            const ly = hub.y + hubLinkOffset.y;
+            const off = hubLinkOffsetForRoom(room);
+            const lx = hub.x + off.x;
+            const ly = hub.y + off.y;
             if (lx < 1 || lx > 48 || ly < 1 || ly > 48) continue;
             const hubPos = new RoomPosition(lx, ly, room.name);
             const onTileStructs = hubPos.lookFor(LOOK_STRUCTURES) || [];
@@ -154,7 +217,14 @@ function computeCoreStampPlan(room) {
                 const onSite = (pos.lookFor(LOOK_CONSTRUCTION_SITES) || [])
                     .some(s => s.structureType === type);
                 if (onSite) continue;
+                // A link/spawn already on the stamp observer tile is not a
+                // wall, so pushing it here skipped fallback and left 0/1.
+                if (STAMP_SPECIAL_FALLBACK[type] && !stampSpecialTileOpen(room, x, y, type)) continue;
                 tiles.push({x, y});
+            }
+            if (!tiles.length && remaining > 0 && STAMP_SPECIAL_FALLBACK[type]) {
+                const alt = findStampSpecialFallback(room, hub, type, remaining);
+                for (let a = 0; a < alt.length; a++) tiles.push(alt[a]);
             }
         }
         if (!tiles.length) continue;
@@ -182,7 +252,7 @@ function computeCoreStampPlan(room) {
  */
 function computeSpecialsPlan(room) {
     const mode = roomLayoutMode(room);
-    if ((mode !== 'dynamic' && mode !== 'fastfill') || !room.controller) {
+    if (mode !== 'dynamic' || !room.controller) {
         return {assignments: [], deferred: false, reason: 'not-dynamic'};
     }
     const assignments = getDynamicSpecialAssignments(room) || [];
@@ -392,7 +462,8 @@ function relocateHubObserver(room) {
         if (!dest) return {ok: false, reason: 'no-dest'};
         if (dest.x === hub.x && dest.y === hub.y) return {ok: false, reason: 'dest-hub'};
 
-        reclaimHubCollarTile(room, new RoomPosition(hub.x + hubLinkOffset.x, hub.y + hubLinkOffset.y, room.name), STRUCTURE_LINK);
+        const linkOff = hubLinkOffsetForRoom(room);
+        reclaimHubCollarTile(room, new RoomPosition(hub.x + linkOff.x, hub.y + linkOff.y, room.name), STRUCTURE_LINK);
 
         const freed = freeTileForSpecial(room, dest, STRUCTURE_OBSERVER);
         const destReady = freed === true || (freed && freed.already);
@@ -410,7 +481,7 @@ function relocateHubObserver(room) {
         if (destReady || (site && !isHubPos(hub, site.pos))) {
             return {ok: true, reason: 'ready'};
         }
-        if (shouldDeferDynamicSpecials(room)) return {ok: true, reason: 'defer'};
+        if (shouldDeferDynamicSpecials(room) || specialsHeldForCore(room)) return {ok: true, reason: 'defer'};
 
         const placed = dest.createConstructionSite(STRUCTURE_OBSERVER);
         if (placed === OK) {
@@ -552,8 +623,8 @@ function tileAlreadyHas(pos, structureType) {
 }
 
 /**
- * Containers as soon as the core is up. The battery link only when the room
- * still has a link slot after hub, sources, and the controller.
+ * Containers as soon as the core is up. Square-center links only when the
+ * room still has a link slot after hub, sources, and the controller.
  */
 function placeFastfillBuffers(room, hub, placed, max, details, shadow) {
     const level = room.controller.level || 0;
@@ -562,12 +633,15 @@ function placeFastfillBuffers(room, hub, placed, max, details, shadow) {
     const linkCap = linkTable ? (linkTable[level] || 0) : 0;
     const counts = getStructureCounts(room);
     let links = counts[STRUCTURE_LINK] || 0;
-    for (let i = 0; i < FASTFILL_BUFFER_OFFSETS.length; i++) {
+    const buffers = geomForRoom(room).buffers || FASTFILL_BUFFER_OFFSETS;
+    let squareLinkIndex = 0;
+    for (let i = 0; i < buffers.length; i++) {
         if (placed >= max) break;
-        const off = FASTFILL_BUFFER_OFFSETS[i];
+        const off = buffers[i];
         const type = off.structureType;
         if (type === STRUCTURE_LINK) {
-            if (!fastfillBatteryLinkAllowed(room)) continue;
+            const idx = squareLinkIndex++;
+            if (!fastfillSquareLinkAllowed(room, idx)) continue;
             if (links >= linkCap) continue;
         }
         const x = hub.x + off.x;
@@ -605,6 +679,182 @@ function placeFastfillBuffers(room, hub, placed, max, details, shadow) {
         }
     }
     return placed;
+}
+
+function coreOffsetOf(structureType, room) {
+    const core = (room ? geomForRoom(room).core : null) || FASTFILL_CORE_OFFSETS;
+    for (let i = 0; i < core.length; i++) {
+        if (core[i].structureType === structureType) return core[i];
+    }
+    return null;
+}
+
+/**
+ * During force-fastfill, swap off-plan storage/terminal once the stamp tile is
+ * free, and drop extra off-plan spawns after an on-plan spawn exists.
+ */
+function stampCoreOffsetOf(structureType, room) {
+    const tpl = require('planTemplates').stampForRoom(room) || [];
+    for (let i = 0; i < tpl.length; i++) {
+        const entry = tpl[i];
+        if (entry && entry.structureType === structureType && entry.pos && entry.pos.length) return entry.pos[0];
+    }
+    return null;
+}
+
+function retireOffPlanExtension(room, hub) {
+    const exts = room.extensions || [];
+    if (!exts.length) return false;
+    const level = (room.controller && room.controller.level) | 0;
+    const cap = (typeof CONTROLLER_STRUCTURES !== 'undefined' && CONTROLLER_STRUCTURES.extension
+        && CONTROLLER_STRUCTURES.extension[level]) | 0;
+    const sites = (room.constructionSites || []).filter((c) => c && c.structureType === STRUCTURE_EXTENSION).length;
+    const off = [];
+    let blocking = null;
+    for (let i = 0; i < exts.length; i++) {
+        const e = exts[i];
+        if (!e || !e.pos || rebuildOnPlan(room, 'extension', e.pos) !== false) continue;
+        off.push(e);
+        if (!blocking && (rebuildOnPlan(room, 'spawn', e.pos) === true || rebuildOnPlan(room, 'tower', e.pos) === true
+            || rebuildOnPlan(room, 'storage', e.pos) === true || rebuildOnPlan(room, 'terminal', e.pos) === true)) {
+            blocking = e;
+        }
+    }
+    if (!off.length) return false;
+    let pick = blocking;
+    if (!pick) {
+        if (!cap || exts.length + sites < cap) return false;
+        let best = -1;
+        for (let i = 0; i < off.length; i++) {
+            const d = Math.max(Math.abs(off[i].pos.x - hub.x), Math.abs(off[i].pos.y - hub.y));
+            if (d > best) {
+                best = d;
+                pick = off[i];
+            }
+        }
+    }
+    if (!pick || !require('planRoads').mayRemoveBuilt(room, pick, 'rebuild-retire')) return false;
+    return pick.destroy() === OK;
+}
+
+function replaceOffPlanFastfillCore(room, hub) {
+    if (!room || !room.memory) return {destroyed: 0};
+    if (room.memory.keepLiveLayout) return {destroyed: 0};
+    if (isPlannerShadow(room) || !hub) return {destroyed: 0};
+    const fastfill = getPlanMode(room) === 'fastfill';
+    const rb = rebuildActive(room);
+    // Force-fastfill conversion, or any staged rebuild (fastfill or dynamic).
+    if (!rb && !(fastfill && room.memory.forceFastfill)) return {destroyed: 0};
+    let destroyed = 0;
+    const rot = fastfill ? fastfillRotationOf(room) : 0;
+    const variant = fastfill ? fastfillVariantOf(room) : null;
+    const onPlan = (pos, type) => (fastfill
+        ? isOnFastfillStamp(hub, pos, type, rot, variant)
+        : rebuildOnPlan(room, type, pos) !== false);
+    const swap = (existing, type) => {
+        if (!existing || !existing.pos || !existing.destroy) return;
+        if (onPlan(existing.pos, type)) return;
+        const off = fastfill ? coreOffsetOf(type, room) : stampCoreOffsetOf(type, room);
+        if (!off) return;
+        const dest = new RoomPosition(hub.x + off.x, hub.y + off.y, room.name);
+        if (tileAlreadyHas(dest, type)) return;
+        const freed = freeTileForSpecial(room, dest, type);
+        if (freed && freed.already) return;
+        if (!freed || freed.ok === false) return;
+        try {
+            if (!require('planRoads').mayRemoveBuilt(room, existing, 'fastfill-replace')) return;
+            if (existing.destroy() === OK) destroyed++;
+        } catch (e) { /* ignore */ }
+    };
+    if (room.storage) swap(room.storage, STRUCTURE_STORAGE);
+    if (room.terminal) swap(room.terminal, STRUCTURE_TERMINAL);
+
+    const spawns = room.spawns || [];
+    let onPlanSpawn = false;
+    const offPlan = [];
+    for (let i = 0; i < spawns.length; i++) {
+        const s = spawns[i];
+        if (!s || !s.pos) continue;
+        if (onPlan(s.pos, STRUCTURE_SPAWN)) onPlanSpawn = true;
+        else offPlan.push(s);
+    }
+    // During a rebuild rebuildGate decides (replacement, or a cap swap).
+    if ((onPlanSpawn || rb) && offPlan.length) {
+        offPlan.sort((a, b) => (a.spawning ? 1 : 0) - (b.spawning ? 1 : 0));
+        const extra = offPlan[0];
+        try {
+            if (require('planRoads').mayRemoveBuilt(room, extra, 'fastfill-replace')
+                && extra.destroy && extra.destroy() === OK) destroyed++;
+        } catch (e) { /* ignore */ }
+    }
+    // Staged rebuild only: an off-plan tower goes once a built on-plan tower
+    // exists (rebuildGate holds the floor). One per call.
+    if (rebuildActive(room)) {
+        const towers = room.towers || [];
+        for (let i = 0; i < towers.length; i++) {
+            const t = towers[i];
+            if (!t || !t.pos || rebuildOnPlan(room, 'tower', t.pos)) continue;
+            try {
+                if (require('planRoads').mayRemoveBuilt(room, t, 'fastfill-replace')
+                    && t.destroy && t.destroy() === OK) {
+                    destroyed++;
+                    break;
+                }
+            } catch (e) { /* ignore */ }
+        }
+        // Factory / power spawn off the specials plan (rebuildGate checks stock).
+        const specials = fastfill ? [] : (room.structures || []).filter((s) => s && s.pos
+            && (s.structureType === STRUCTURE_FACTORY || s.structureType === STRUCTURE_POWER_SPAWN));
+        for (let i = 0; i < specials.length; i++) {
+            const sp = specials[i];
+            if (rebuildOnPlan(room, sp.structureType, sp.pos) !== false) continue;
+            try {
+                if (require('planRoads').mayRemoveBuilt(room, sp, 'fastfill-replace')
+                    && sp.destroy && sp.destroy() === OK) destroyed++;
+            } catch (e) { /* ignore */ }
+        }
+        // Dynamic rebuild: old extensions only came down when something else
+        // wanted their tile, so a moved base sat at the cap with the new tiles
+        // unbuilt. Retire one off-plan extension per beat (rebuildGate paces
+        // and floors it): first any on a planned core/tower tile, then, at the
+        // cap, the one farthest from the new hub.
+        if (!fastfill) {
+            try {
+                retireOffPlanExtension(room, hub);
+            } catch (e) { /* ignore */ }
+        }
+        // Labs: an off-plan lab goes once the gate says the new pack is on
+        // its way (seal built, drained, no duty, paced).
+        if (!fastfill) {
+            try {
+                const labs = room.labs || [];
+                for (let i = 0; i < labs.length; i++) {
+                    const l = labs[i];
+                    if (!l || !l.pos || rebuildOnPlan(room, 'lab', l.pos) !== false) continue;
+                    if (require('planRoads').mayRemoveBuilt(room, l, 'rebuild-retire') && l.destroy() === OK) {
+                        destroyed++;
+                        break;
+                    }
+                }
+            } catch (e) { /* ignore */ }
+        }
+        // Old seal: strays of the replanned seal retire at the start, a few per
+        // beat. Never while the seal set is empty (rebuildGate and
+        // isRemovableStrayBarrier both refuse that).
+        if (!fastfill) {
+            try {
+                const st = require('planGeomRamparts').rebuildSealState(room);
+                if (st.spots) {
+                    const r = require('planRamparts').cleanupOffPlanBarriers(room, {maxDestroy: 3, force: true});
+                    if (r && r.removed) destroyed += r.removed;
+                }
+            } catch (e) { /* ignore */ }
+        }
+        try {
+            finishRebuildIfDone(room);
+        } catch (e) { /* ignore */ }
+    }
+    return {destroyed};
 }
 
 /**
@@ -672,16 +922,6 @@ function placeCoreStamps(room, options) {
         }
     }
 
-    if (!stampPlan.length) {
-        return {
-            placed: 0,
-            details,
-            reason: 'none-needed',
-            stampPlan,
-            attackRecovery: attackRecovery || undefined,
-        };
-    }
-
     // C4: room.hub is plan-first; getHub fallback if prototype not ready.
     const hub = room.hub || (() => {
         try {
@@ -690,7 +930,24 @@ function placeCoreStamps(room, options) {
             return room.memory.bunkerHub;
         }
     })();
+
+    if (!stampPlan.length) {
+        let bufPlaced = 0;
+        if (getPlanMode(room) === 'fastfill' && hub) {
+            bufPlaced = placeFastfillBuffers(room, hub, 0, max, details, shadow);
+        }
+        return {
+            placed: bufPlaced,
+            details,
+            reason: bufPlaced ? 'fastfill-buffers' : 'none-needed',
+            stampPlan,
+            attackRecovery: attackRecovery || undefined,
+        };
+    }
+
     if (!hub) return {placed: 0, details, reason: 'no-hub'};
+
+    if (!shadow) replaceOffPlanFastfillCore(room, hub);
 
     outer:
         for (let i = 0; i < stampPlan.length; i++) {
@@ -698,6 +955,20 @@ function placeCoreStamps(room, options) {
             const type = entry.structureType;
             let typePlaced = 0;
             const typeHave = entry.have;
+
+            // Rebuild phase order: terminal, then storage, each after the layer
+            // before it; stamped specials wait for the core.
+            if (!shadow && entry.have < entry.needed) {
+                const phase = (type === STRUCTURE_TERMINAL || type === STRUCTURE_STORAGE)
+                    ? require('planDoc').rebuildPhaseHold(room, type) : null;
+                const held = phase || ((type === STRUCTURE_FACTORY || type === STRUCTURE_POWER_SPAWN
+                    || type === STRUCTURE_NUKER || type === STRUCTURE_OBSERVER) && specialsHeldForCore(room)
+                    ? 'core-first' : null);
+                if (held) {
+                    details.push({type, status: 'phase-hold', why: held});
+                    continue;
+                }
+            }
 
             for (let t = 0; t < entry.tiles.length; t++) {
                 if (placed >= max) break outer;
@@ -709,7 +980,9 @@ function placeCoreStamps(room, options) {
                 // Storage/terminal unlock roads + economy — clear extension/container
                 // blockers the way dynamic specials do (live only).
                 const isCriticalStamp = type === STRUCTURE_STORAGE || type === STRUCTURE_TERMINAL
-                    || type === STRUCTURE_OBSERVER || type === STRUCTURE_LINK;
+                    || type === STRUCTURE_OBSERVER || type === STRUCTURE_LINK
+                    || type === STRUCTURE_FACTORY || type === STRUCTURE_NUKER
+                    || type === STRUCTURE_POWER_SPAWN;
                 if (isCriticalStamp && !shadow) {
                     const freed = freeTileForSpecial(room, pos, type);
                     if (freed && freed.already) {
@@ -813,6 +1086,19 @@ function placeSpecials(room, options) {
 
     if (!room.controller || room.controller.level < 7) {
         return {placed: 0, destroyedExtensions: 0, details: [], skipped: 'rcl'};
+    }
+
+    // A staged rebuild, or a room with no storage or terminal, places no
+    // specials: the new core and seal come first.
+    if (specialsHeldForCore(room)) {
+        return {
+            placed: 0,
+            destroyedExtensions: 0,
+            details: [],
+            skipped: 'core-first',
+            deficit: specialsPlan.deficit,
+            gate: specialsPlan.gate,
+        };
     }
 
     // Idle special sites are cancelled to free the room cap while extensions
@@ -956,16 +1242,6 @@ function placeSpecials(room, options) {
 }
 
 /**
- * Combined core + specials pass.
- * @param {Room} room
- */
-function placeCoreAndSpecials(room) {
-    const core = placeCoreStamps(room);
-    const specials = placeSpecials(room);
-    return {core, specials};
-}
-
-/**
  * @param {Room} room
  */
 function inspectCore(room) {
@@ -997,7 +1273,7 @@ module.exports = {
     syncCorePlanToDoc,
     placeCoreStamps,
     placeSpecials,
-    placeCoreAndSpecials,
+    replaceOffPlanFastfillCore,
     relocateHubObserver,
     inspectCore,
     MAX_CORE_SITES_PER_TICK,

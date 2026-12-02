@@ -137,6 +137,10 @@ for (let i = 0; i < labTemplate.length; i++) {
     assert(cheby > 1, 'lab sits on the hub apron ' + x + ',' + y);
 }
 console.log('lab hub ' + first);
+const firstCap = room.memory.plan && room.memory.plan.anchors && room.memory.plan.anchors.labCap;
+const firstRole = room.memory.plan && room.memory.plan.anchors && room.memory.plan.anchors.labRole;
+assert(firstCap === 10, 'open room labCap is ' + firstCap + ', want 10');
+assert(firstRole === 'cook', 'open room labRole is ' + firstRole + ', want cook');
 if (hub) {
     for (let i = 0; i < labTemplate.length; i++) {
         const x = hub.x + labTemplate[i].x;
@@ -218,6 +222,253 @@ builtLabs.forEach(function (xy) {
 const e43cache = e43.memory.labClusterCache;
 assert(e43cache && e43cache.built, 'built cluster was sent through keep-if-no-worse');
 console.log('built labs kept ' + e43.labs.length);
+// A later road-layer fingerprint must not wipe the cluster. #293's
+// labVerifyAccepted treated a padded 10-tile stamp with <10 finished labs
+// as stalled and force-destroyed them.
+if (!e43.memory.plan) e43.memory.plan = {};
+if (!e43.memory.plan.layers) e43.memory.plan.layers = {};
+e43.memory.plan.layers.roads = {packed: [100, 200, 300, 400, 500, 600, 700, 800, 900]};
+e43.memory.plan.layers.extensions = {packed: [1, 2, 3, 4, 5, 6, 7, 8]};
+Game.time += 1;
+anchors.findLabHub(e43);
+assert(labsDestroyed === 0, 'built labs were removed after fingerprint change');
+assert(e43.labs.length >= 8, 'built lab cluster was dropped after fingerprint change');
+assert(!(e43.memory.labClusterCache && e43.memory.labClusterCache.skipSeed), 'skipSeed set on a built cluster');
+assert(e43.memory.labClusterCache && e43.memory.labClusterCache.accepted, 'built cluster lost accepted after fingerprint change');
+console.log('built labs kept after fingerprint change');
+
+// Dojo formup / RCL7: six labs, then a road-plan fingerprint change.
+const sixXY = [
+    [36, 30], [36, 31], [36, 32],
+    [37, 30], [37, 31], [37, 32],
+];
+let sixDestroyed = 0;
+const sixRoom = {
+    name: 'W0N1',
+    memory: {bunkerHub: {x: 25, y: 25}},
+    controller: {my: true, level: 7, pos: {x: 20, y: 20, roomName: 'W0N1'}},
+    sources: [
+        {pos: {x: 10, y: 30, roomName: 'W0N1'}},
+        {pos: {x: 40, y: 12, roomName: 'W0N1'}},
+    ],
+    structures: [],
+    constructionSites: [],
+    labs: [],
+    towers: [],
+};
+sixXY.forEach(function (xy) {
+    const lab = {
+        structureType: 'lab',
+        pos: {x: xy[0], y: xy[1], roomName: 'W0N1'},
+        destroy: function () { sixDestroyed++; return 0; },
+        remove: function () { sixDestroyed++; return 0; },
+    };
+    sixRoom.labs.push(lab);
+    sixRoom.structures.push(lab);
+});
+Game.rooms.W0N1 = sixRoom;
+sixRoom._planLabsAfterSeal = true;
+Game.time += 1;
+anchors.findLabHub(sixRoom);
+if (!sixRoom.memory.plan) sixRoom.memory.plan = {};
+if (!sixRoom.memory.plan.layers) sixRoom.memory.plan.layers = {};
+sixRoom.memory.plan.layers.roads = {packed: [100, 200, 300, 400, 500, 600, 700, 800, 900]};
+sixRoom.memory.plan.layers.extensions = {packed: [1, 2, 3, 4, 5, 6, 7, 8]};
+Game.time += 1;
+anchors.findLabHub(sixRoom);
+assert(sixDestroyed === 0, 'six-lab cluster was removed after fingerprint change');
+assert(sixRoom.labs.length === 6, 'six-lab cluster length changed');
+assert(!(sixRoom.memory.labClusterCache && sixRoom.memory.labClusterCache.skipSeed), 'skipSeed set on a six-lab cluster');
+assert(sixRoom.memory.labClusterCache && sixRoom.memory.labClusterCache.accepted, 'six-lab cluster lost accepted after fingerprint change');
+console.log('six built labs kept after fingerprint change');
+
+// Crowded seed: padding cannot reach 10 around the built labs. Below RCL8 the
+// built count is not what fits (RCL6 3 labs, RCL7 6 labs), so the hub stays a
+// growing partial cook stamp (cap 10, never a boost demotion). At RCL8 the pad
+// is final and becomes a boost pack of every padded tile.
+(function crowdedSeed() {
+    const savedGet = terrain.get;
+    const open = {};
+    [[36, 30], [36, 31], [36, 32], [37, 30], [37, 31], [37, 32], [36, 33], [37, 33]].forEach(function (xy) { open[xy[0] + ',' + xy[1]] = 1; });
+    terrain.get = function (x, y) {
+        return (x >= 32 && x <= 41 && y >= 26 && y <= 37 && !open[x + ',' + y]) ? 1 : 0;
+    };
+    const planDoc = require('planDoc');
+    [[6, [[36, 30], [36, 31], [36, 32]]], [7, [[36, 30], [36, 31], [36, 32], [37, 30], [37, 31], [37, 32]]], [8, [[36, 30], [36, 31], [36, 32], [37, 30], [37, 31], [37, 32]]]].forEach(function (row, idx) {
+        const level = row[0];
+        const xy = row[1];
+        const name = 'W0S' + (5 + idx);
+        const r = {
+            name: name,
+            memory: {bunkerHub: {x: 25, y: 25}},
+            controller: {my: true, level: level, pos: {x: 20, y: 20, roomName: name}},
+            sources: [{pos: {x: 10, y: 30, roomName: name}}, {pos: {x: 40, y: 12, roomName: name}}],
+            structures: [], constructionSites: [], labs: [], towers: [],
+        };
+        let destroyed = 0;
+        xy.forEach(function (p) {
+            const lab = {
+                structureType: 'lab', pos: {x: p[0], y: p[1], roomName: name},
+                destroy: function () { destroyed++; return 0; }, remove: function () { destroyed++; return 0; },
+            };
+            r.labs.push(lab);
+            r.structures.push(lab);
+        });
+        Game.rooms[name] = r;
+        r._planLabsAfterSeal = true;
+        Game.time += 1;
+        anchors.findLabHub(r);
+        const cache = r.memory.labClusterCache || {};
+        const tiles = (cache.tiles || []).length;
+        const hub = planDoc.getLabHub(r);
+        assert(destroyed === 0, 'crowded seed RCL' + level + ' destroyed a built lab');
+        assert(tiles >= xy.length, 'crowded seed RCL' + level + ' dropped padded/built tiles ' + tiles);
+        if (tiles >= 10) {
+            assert(hub.role === 'cook' && hub.cap === 10, 'crowded seed RCL' + level + ' reached 10 but is ' + JSON.stringify(hub));
+        } else if (level < 8) {
+            assert(hub.role === 'cook' && hub.cap === 10 && hub.partial === true,
+                'RCL' + level + ' padded ' + tiles + ' was demoted instead of staying a growing partial ' + JSON.stringify(hub));
+        } else {
+            assert(hub.role === 'boost' && hub.cap === tiles && hub.partial === false,
+                'RCL8 padded ' + tiles + ' is not a boost pack of the padded tiles ' + JSON.stringify(hub));
+        }
+        // Legacy plan written before labCap existed: partial + short cache tiles must read cook.
+        if (level < 8 && tiles < 10) {
+            const plan = r.memory.plan;
+            if (plan && plan.anchors) { plan.anchors.labCap = null; plan.anchors.labRole = null; }
+            delete r.memory.labCap;
+            delete r.memory.labRolePlan;
+            const legacy = planDoc.getLabHub(r);
+            assert(legacy.role === 'cook' && legacy.cap === 10, 'legacy partial hub infers ' + JSON.stringify(legacy));
+        }
+        console.log('crowded seed RCL' + level + ' tiles ' + tiles + ' role ' + hub.role + ' cap ' + hub.cap + ' partial ' + hub.partial);
+    });
+    terrain.get = savedGet;
+})();
+
+// No planner path destroys a built lab: dropLabCandidate used to call
+// destroyLabsNotIn(room, [], true), which bypassed mayRemoveBuilt and wiped
+// a whole live cluster (E44S23, 10 labs). Forced or not, only unbuilt lab
+// sites off the plan are cleared; standing labs are re-adopted next pass.
+let sixSiteRemoved = 0;
+sixRoom.constructionSites = [{structureType: 'lab', pos: {x: 40, y: 40, roomName: 'W0N1'},
+    remove: function () { sixSiteRemoved++; return 0; }}];
+anchors.destroyLabsNotIn(sixRoom, [], true);
+anchors.destroyLabsNotIn(sixRoom, []);
+assert(sixDestroyed === 0, 'destroyLabsNotIn destroyed built labs');
+assert(sixSiteRemoved >= 1, 'off-plan lab site was not cleared');
+sixRoom.constructionSites = [];
+Game.time += 1;
+anchors.abandonLabCluster(sixRoom);
+Game.time += 1;
+anchors.findLabHub(sixRoom);
+assert(sixDestroyed === 0, 'built labs destroyed after abandon + re-plan');
+assert(sixRoom.labs.length === 6, 'built lab count changed after abandon');
+const sixCache = sixRoom.memory.labClusterCache || {};
+assert(!sixCache.skipSeed, 'skipSeed set after abandon');
+assert(sixCache.built || sixCache.accepted, 'six built labs not re-adopted after abandon');
+console.log('built labs survive forced drop and are re-adopted');
+
+// Recovery: an RCL6+ room with no labs, no lab sites and a recorded miss
+// (cache.none) for this plan key, stuck behind its own blocked-tile list,
+// clears the list and searches once more. One attempt per plan key.
+const emptyRoom = {
+    name: 'W0N2',
+    memory: {bunkerHub: {x: 25, y: 25}},
+    controller: {my: true, level: 8, pos: {x: 20, y: 20, roomName: 'W0N2'}},
+    sources: [{pos: {x: 10, y: 30, roomName: 'W0N2'}}, {pos: {x: 40, y: 12, roomName: 'W0N2'}}],
+    structures: [], constructionSites: [], labs: [], towers: [],
+};
+Game.rooms.W0N2 = emptyRoom;
+const emptyKey = anchors.labPlanKey(emptyRoom);
+assert(!!emptyKey, 'empty room has no lab plan key');
+emptyRoom.memory.labBlacklist = ['6,36', '6,37', '7,36'];
+emptyRoom.memory.labClusterCache = {key: emptyKey, none: 1, phase: 'direct'};
+emptyRoom.memory.labHubSearchFailed = Game.time - 1;
+Game.time += 1;
+anchors.findLabHub(emptyRoom);
+assert(emptyRoom.memory.labBlacklist.length === 0, 'empty room kept its blocked lab tiles');
+assert(!(emptyRoom.memory.labClusterCache && emptyRoom.memory.labClusterCache.none), 'empty room still marked no lab spot');
+assert(emptyRoom.memory.labRecoverKey === emptyKey, 'recovery attempt not memoised');
+// The fresh search may run now; it must not be blocked by the old miss.
+Game.time += 1;
+anchors.findLabHub(emptyRoom);
+// Same key misses again: no second clear (no thrash).
+emptyRoom.memory.labBlacklist = ['9,9'];
+emptyRoom.memory.labClusterCache = {key: emptyKey, none: 1, phase: 'direct'};
+Game.time += 1;
+anchors.findLabHub(emptyRoom);
+assert(emptyRoom.memory.labBlacklist.length === 1, 'recovery repeated on the same plan key');
+// Low RCL, or a room with built labs or lab sites, is left alone.
+emptyRoom.memory.labRecoverKey = '';
+emptyRoom.controller.level = 5;
+assert(anchors.labEmptyRoomRetry(emptyRoom, emptyKey) === false, 'recovery ran below RCL6');
+emptyRoom.controller.level = 8;
+emptyRoom.constructionSites = [{structureType: 'lab', pos: {x: 30, y: 30, roomName: 'W0N2'}}];
+assert(anchors.labEmptyRoomRetry(emptyRoom, emptyKey) === false, 'recovery ran with a lab site');
+emptyRoom.constructionSites = [];
+sixRoom.memory.labBlacklist = ['1,1'];
+assert(anchors.labEmptyRoomRetry(sixRoom, anchors.labPlanKey(sixRoom)) === false, 'recovery ran in a room with built labs');
+assert(sixRoom.memory.labBlacklist.length === 1, 'built-lab room lost its blocked tiles');
+delete sixRoom.memory.labBlacklist;
+console.log('empty lab room re-searches once with blocked tiles cleared');
+
+// Lab padding keeps every lab reachable from the core: a lab ringed by other
+// labs and fixed structures (boxed in) is rejected.
+const reachRoom = {name: 'W0N3', memory: {bunkerHub: {x: 25, y: 25}},
+    controller: {my: true, level: 8, pos: {x: 20, y: 20, roomName: 'W0N3'}},
+    structures: [], constructionSites: [], labs: [], towers: [], sources: []};
+Game.rooms.W0N3 = reachRoom;
+const boxRing = [];
+for (let y = 29; y <= 31; y++) for (let x = 29; x <= 31; x++) boxRing.push({x: x, y: y});
+assert(anchors.labTilesReachable(reachRoom, boxRing) === false, 'boxed-in centre lab accepted');
+assert(anchors.labTilesReachable(reachRoom, boxRing.filter(function (t) { return !(t.x === 31 && t.y === 30); })) === true, 'lab with an open side rejected');
+const twoRows = [];
+for (let x = 29; x <= 33; x++) { twoRows.push({x: x, y: 30}); twoRows.push({x: x, y: 31}); }
+assert(anchors.labTilesReachable(reachRoom, twoRows) === true, 'two-row lab block rejected');
+reachRoom.structures.push({structureType: 'constructedWall', pos: {x: 31, y: 30, roomName: 'W0N3'}});
+assert(anchors.labTilesReachable(reachRoom, boxRing.filter(function (t) { return !(t.x === 31 && t.y === 30); })) === false, 'lab sealed by a wall accepted');
+console.log('lab padding rejects boxed-in labs');
+
+// Walls fill the seal except a 2x2 pocket. A 10-pack cannot seat; findLabHub
+// must commit a 4-lab boost pack instead of missing or padding a fake 10.
+ROOM_RAMPART_SPOTS.W0N4 = ROOM_RAMPART_SPOTS.W0N0;
+const pocket = {
+    name: 'W0N4',
+    memory: {bunkerHub: {x: 25, y: 25}},
+    controller: {my: true, level: 8, pos: {x: 20, y: 20, roomName: 'W0N4'}},
+    sources: [{pos: {x: 10, y: 30, roomName: 'W0N4'}}],
+    structures: [], constructionSites: [], labs: [], towers: [],
+};
+Game.rooms.W0N4 = pocket;
+for (let y = 11; y <= 39; y++) {
+    for (let x = 11; x <= 39; x++) {
+        if (Math.max(Math.abs(x - 25), Math.abs(y - 25)) <= 3) continue;
+        if (x >= 28 && x <= 29 && y >= 28 && y <= 29) continue;
+        if (x >= 25 && x <= 28 && y === 28) continue;
+        pocket.structures.push({
+            structureType: 'constructedWall',
+            pos: {x: x, y: y, roomName: 'W0N4'},
+        });
+    }
+}
+pocket._planLabsAfterSeal = true;
+Game.time += 1;
+let pocketOk = false;
+for (let n = 0; n < 400 && !pocketOk; n++) {
+    pocketOk = anchors.findLabHub(pocket);
+    if (!pocketOk) Game.time += 1;
+}
+const pocketCap = pocket.memory.plan && pocket.memory.plan.anchors && pocket.memory.plan.anchors.labCap;
+const pocketRole = pocket.memory.plan && pocket.memory.plan.anchors && pocket.memory.plan.anchors.labRole;
+const pocketTiles = (pocket.memory.labClusterCache && pocket.memory.labClusterCache.tiles) || [];
+assert(pocketOk === true, 'findLabHub did not commit a boost pack in a 2x2 pocket');
+assert(pocketRole === 'boost', 'pocket labRole is ' + pocketRole + ', want boost');
+assert(pocketCap >= 4 && pocketCap < 10, 'pocket labCap is ' + pocketCap + ', want 4..9');
+assert(pocketTiles.length === pocketCap, 'pocket cache tiles ' + pocketTiles.length + ' != labCap ' + pocketCap);
+assert(!(pocket.memory.plan && pocket.memory.plan.anchors && pocket.memory.plan.anchors.labPartial),
+    'boost pack was marked partial');
+console.log('boost pocket labCap ' + pocketCap + ' role ' + pocketRole);
 
 // Towers dev already planned stay off the lab stamp and the access road.
 const towerXY = [[13, 41], [16, 43], [17, 31], [19, 31]];

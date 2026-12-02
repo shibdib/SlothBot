@@ -8,7 +8,6 @@
 
  */
 
-
 const state = require('hcState');
 const {
     empireNeedsPower,
@@ -198,10 +197,6 @@ function powerPlanMult() {
     return powerPlanBoostMult(0);
 }
 
-function powerAttackDps() {
-    return POWER_ATTACK_PARTS * POWER_ATTACK_POWER * powerPlanMult();
-}
-
 function forEachPowerRoom(cb) {
     const seen = {};
     const idx = global.getIntelIndexes ? global.getIntelIndexes() : null;
@@ -234,13 +229,10 @@ function powerOriginSkipReason() {
     return `no RCL8 within ${POWER_MAX_RANGE} rooms`;
 }
 
-function powerTravelTicks(linear) {
-    return (linear + POWER_EXIT_HOP) * POWER_TRAVEL_PER_ROOM;
-}
-
 /**
  * Shared planner inputs. DPS is UNBOOSTED on purpose: boosts are optional and
- * not applied live, and relay waves do not overlap (see powerCalendarTicks).
+ * not applied live. Relay replacements are timed to arrive as incumbents die,
+ * so the calendar overlaps waves (see powerCalendarTicks).
  */
 function powerPlanOpts(rName, r, linear) {
     const hits = r.powerHits != null ? r.powerHits : POWER_BANK_MAX_HITS;
