@@ -7,7 +7,7 @@
  * plan.layers.roads.packed; PathFinder only reruns when the fingerprint changes.
  */
 
-const {getPlan, pushFailure, FailureCodes} = require('planDoc');
+const {getPlan, pushFailure, FailureCodes, shouldKeepEconomyAnchor, rebuildActive, rebuildGate, rebuildChargeTower} = require('planDoc');
 const siteBudget = require('planSiteBudget');
 const {isPlannerShadow} = require('planFlag');
 const {computeLayoutPending} = require('planLayout');
@@ -163,11 +163,93 @@ function builtKeep(room) {
     return keep;
 }
 
+/**
+ * Built-road snapshots (#103) protect roads this bot laid before the planner
+ * owned the room. A room claimed after that has been planned since its first
+ * tick, so every road it should keep is in the plan and every other road was
+ * left by the previous owner or a neutral room (E43S9: 82 inherited roads,
+ * frozen as "built" at claim and never pruned).
+ */
+const ROAD_SNAPSHOT_EPOCH = 8290000;
+const ROAD_SNAP_REV = 1;
+
+function claimTick(room) {
+    const stats = room && room.memory && room.memory.stats;
+    const t = stats && stats.levelInfo && stats.levelInfo['1'];
+    return typeof t === 'number' ? t : null;
+}
+
+/** First ticks of a claim: anything already standing is not ours. */
+function isFreshClaim(room) {
+    const c = room && room.controller;
+    if (!c || !c.my || c.level > 2) return false;
+    const stats = room.memory && room.memory.stats;
+    return !(stats && stats.highestRCL > 2);
+}
+
+/**
+ * One-time fix for rooms whose snapshot was taken at claim: drop the snapshot
+ * roads from the keep list and the packed plan, then force a seeded replan so
+ * off-plan pruning can remove them. Roads the plan still wants (exits used by
+ * remote routes, source/controller paths) get repainted by the replan.
+ */
+function purgeInheritedRoadSnapshot(room) {
+    if (!room || !room.memory || !snapReady(room)) return false;
+    const mem = room.memory;
+    if (mem.roadSnapRev === ROAD_SNAP_REV) return false;
+    const claimed = claimTick(room);
+    const snap = mem.liveRoadSnapshot;
+    const inherited = claimed != null && claimed > ROAD_SNAPSHOT_EPOCH
+        && claimed <= Game.time && snap && snap.length;
+    if (!inherited) {
+        mem.roadSnapRev = ROAD_SNAP_REV;
+        return false;
+    }
+    const doc = getPlan(room);
+    // Plan doc not loaded yet: try again next tick rather than leave stale packed.
+    if (!doc || !doc.layers || !doc.layers.roads) return false;
+    const drop = {};
+    for (let i = 0; i < snap.length; i++) {
+        const comma = snap[i].indexOf(',');
+        drop[(+snap[i].slice(comma + 1)) * 50 + (+snap[i].slice(0, comma))] = 1;
+    }
+    const layer = doc.layers.roads;
+    if (layer.packed && layer.packed.length) {
+        layer.packed = layer.packed.filter((n) => !drop[n]);
+        layer.rev = (layer.rev || 0) + 1;
+    }
+    if (layer.extra) {
+        delete layer.extra.fingerprint;
+        delete layer.extra.complete;
+    }
+    const count = snap.length;
+    mem.liveRoadSnapshot = [];
+    mem.roadSnapRev = ROAD_SNAP_REV;
+    room._builtKeep = null;
+    room._roadKeepTick = undefined;
+    room._roadKeepSet = undefined;
+    room._needsRoadWorkTick = undefined;
+    room._roadPlanFrozen = undefined;
+    if (geom.clearRoomPlanCache) geom.clearRoomPlanCache(room.name);
+    if (typeof log !== 'undefined' && log.a) {
+        log.a(room.name + ' dropped ' + count + ' inherited road(s) from the built-road snapshot (claimed '
+            + claimed + ')', 'PLANNER');
+    }
+    return true;
+}
+
 function liveRoadSnapshot(room) {
     if (!room || !room.memory) return new Set();
     if (!snapReady(room)) return new Set();
     if (!room.memory.liveRoadSnapshot) {
         const keys = [];
+        // A new claim keeps nothing it found: those roads are not ours.
+        if (isFreshClaim(room)) {
+            room.memory.liveRoadSnapshot = keys;
+            room.memory.roadSnapRev = ROAD_SNAP_REV;
+            room._builtKeep = null;
+            return (room._builtKeep || builtKeep(room)).roads;
+        }
         const roads = room.roads || [];
         for (let i = 0; i < roads.length; i++) {
             const road = roads[i];
@@ -195,19 +277,52 @@ function plannerAlreadyLogged(room, id) {
 
 function mayRemoveBuilt(room, obj, reason) {
     if (!room || !obj || !obj.pos || !room.memory) return true;
+    // Storage and terminal stock leaves first (room evacuation). Hostile
+    // structures are not ours to drain.
+    if (reason !== 'hostile' && obj.my !== false && obj.store
+        && (obj.structureType === STRUCTURE_STORAGE || obj.structureType === STRUCTURE_TERMINAL)
+        && !require('module.evacuate').rebuildMayDemolish(room, obj)) return false;
+    if (room.memory.keepLiveLayout && reason !== 'hostile') return false;
+    if (shouldKeepEconomyAnchor(room, obj, reason)) return false;
+    // Staged rebuild: the seal stays up, and extension retirement is paced.
+    // Rebuild reasons are exempt from the built-structure snapshot below, so
+    // an off-plan structure can come down without freezing new stamp tiles.
+    const rebuildOn = rebuildActive(room) && obj.my !== false;
+    const rebuildReason = rebuildOn && (reason === 'fastfill-replace' || reason === 'rebuild-retire');
+    if (rebuildOn) {
+        const t0 = obj.structureType || obj.type;
+        // Barriers: held until the new seal is built, then only strays go.
+        if ((t0 === STRUCTURE_RAMPART || t0 === STRUCTURE_WALL) && reason !== 'hostile'
+            && !rebuildGate(room, obj, reason).ok) return false;
+        // Any extension removal (clearance included) is paced and floored while the layout moves.
+        // Dry here; the retire window is charged only when the removal is granted.
+        if ((t0 === STRUCTURE_EXTENSION || t0 === STRUCTURE_LAB) && reason !== 'hostile'
+            && !rebuildGate(room, obj, reason, {dry: true}).ok) return false;
+    }
     // Snapshot not loaded: keep everything this tick.
     if (!snapReady(room)) return false;
     const sets = room._builtKeep || builtKeep(room);
-    if (sets.empty) return true;
     const type = obj.structureType || obj.type;
+    if (sets.empty) {
+        if (rebuildOn && (type === STRUCTURE_EXTENSION || type === STRUCTURE_LAB) && reason !== 'hostile') return rebuildGate(room, obj, reason).ok;
+        if (rebuildOn && type === STRUCTURE_TOWER) rebuildChargeTower(room);
+        return true;
+    }
     const key = obj.pos.x + ',' + obj.pos.y;
     const mem = room.memory;
     let keep = false;
     if (type === STRUCTURE_ROAD && sets.roads.has(key)
-        && reason !== 'lab-tile' && !labOnTile(room, obj.pos.x, obj.pos.y)) {
+        && reason !== 'lab-tile' && reason !== 'enclosed-road'
+        && !labOnTile(room, obj.pos.x, obj.pos.y)) {
         keep = true;
     }
-    if (type !== STRUCTURE_ROAD && sets.structs.has(type + '@' + key)) {
+    const barrier = type === STRUCTURE_RAMPART || type === STRUCTURE_WALL;
+    // During a rebuild the gate owns extensions (off-plan only, paced, floored).
+    const exempt = (rebuildOn && barrier) || (rebuildOn && (type === STRUCTURE_EXTENSION || type === STRUCTURE_LAB))
+        || rebuildReason && (type === STRUCTURE_SPAWN
+        || type === STRUCTURE_STORAGE || type === STRUCTURE_TERMINAL || type === STRUCTURE_TOWER
+        || type === STRUCTURE_FACTORY || type === STRUCTURE_POWER_SPAWN);
+    if (type !== STRUCTURE_ROAD && !exempt && sets.structs.has(type + '@' + key)) {
         keep = true;
     }
     const id = (keep ? 'keep:' : 'drop:') + type + ':' + key + ':' + reason;
@@ -221,6 +336,8 @@ function mayRemoveBuilt(room, obj, reason) {
         && typeof log !== 'undefined' && log.a && !plannerAlreadyLogged(room, id)) {
         log.a(room.name + ' removed built road ' + key + ' (' + reason + ')', 'PLANNER');
     }
+    if (rebuildOn && (type === STRUCTURE_EXTENSION || type === STRUCTURE_LAB) && reason !== 'hostile') return rebuildGate(room, obj, reason).ok;
+    if (rebuildOn && type === STRUCTURE_TOWER) rebuildChargeTower(room);
     return true;
 }
 
@@ -733,6 +850,7 @@ module.exports = Object.assign({}, geom, {
     tryPlaceNextRemoteRoad,
     removeRoadsUnderObstacles,
     rememberLiveRoads: liveRoadSnapshot,
+    purgeInheritedRoadSnapshot,
     mayRemoveBuilt,
     keepLiveRoadsInPacked,
     removeOffPlanOwnedRoads,

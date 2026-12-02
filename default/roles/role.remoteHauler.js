@@ -736,6 +736,9 @@ function shouldDeliver(creep) {
     const remoteRoom = creep.memory.other && creep.memory.other.remoteRoom;
     // Off dest (including SK flee): any cargo goes home. Do not scoop in the hallway.
     if (!remoteRoom || creep.room.name !== remoteRoom) return true;
+    // The budget parked this remote (net or energy-per-CPU floor). Nothing
+    // more is staffed here, so a part load does not wait for a pile to fill it.
+    if (remoteParkedByBudget(remoteRoom)) return true;
     if (ttlTooLowToWait(creep)) return true;
     // Just entered / still walking to the pad: finish the approach before
     // dumping a trickle home from the portal. Nothing worth taking is not
@@ -749,6 +752,14 @@ function shouldDeliver(creep) {
     if (!nearAssignment(creep) && waitingAtAssignment()) return false;
     // Source empty / no pile: don't sit a regen cycle on a half load.
     return used >= CARRY_CAPACITY && !waitingAtAssignment();
+}
+
+function remoteParkedByBudget(remoteRoom) {
+    try {
+        return !!require('remoteBudget').netHeld(remoteRoom);
+    } catch (e) { /* budget module optional */
+        return false;
+    }
 }
 
 function nearAssignment(creep) {

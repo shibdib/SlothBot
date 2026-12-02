@@ -31,9 +31,11 @@
 const {
     labTemplate,
     hubLinkOffset,
+    hubLinkOffsetForRoom,
     coreTemplate,
     reservedHubTileKeys,
-    fastfillBatteryPos,
+    fastfillSquareLinkPositions,
+    roomLayoutMode,
 } = require('planTemplates');
 const {
     findBestContainerPos,
@@ -43,7 +45,13 @@ const {
     hasControllerContainerSite,
     controllerContainersAdjacent,
     resolveSourceContainer,
+    resolveSourceContainerSite,
     hasSourceContainerSite,
+    harvestStandPos,
+    sourceDumpLink,
+    sourceDumpLinkSite,
+    dumpLinkEnergized,
+    sourceNeedsHarvestPad,
     isControllerLinkPos,
     isControllerAreaLink,
     CONTROLLER_LINK_MAX_RANGE,
@@ -281,6 +289,46 @@ function noteLayerTile(room, layerName, pos) {
 // Sources
 // ---------------------------------------------------------------------------
 
+/**
+ * Fastfill (and GT500) spend the 5-container cap on square pads + mineral.
+ * A source pad is only kept until that source's dump link is built and has
+ * taken energy (or there is no harvester to feed it, so the planner can
+ * free the slot). Never destroy the pad while the source has neither.
+ */
+function teardownLinkedSourceContainers(room) {
+    if (!room || isPlannerShadow(room)) return {removed: 0};
+    const sources = room.sources || [];
+    let removed = 0;
+    for (let i = 0; i < sources.length; i++) {
+        const source = sources[i];
+        const link = sourceDumpLink(source, room);
+        if (!link || !dumpLinkEnergized(link, room, source)) continue;
+        const site = resolveSourceContainerSite(source);
+        if (site && site.remove) {
+            try { site.remove(); } catch (e) { /* ignore */ }
+        }
+        const pad = resolveSourceContainer(source, room, false);
+        if (!pad) {
+            if (source.memory) {
+                source.memory.container = undefined;
+                delete source.memory.containerID;
+            }
+            continue;
+        }
+        try {
+            if (!require('planRoads').mayRemoveBuilt(room, pad, 'source-link')) continue;
+            if (pad.destroy && pad.destroy() === OK) {
+                removed++;
+                if (source.memory) {
+                    source.memory.container = undefined;
+                    delete source.memory.containerID;
+                }
+            }
+        } catch (e) { /* ignore */ }
+    }
+    return {removed};
+}
+
 function placeSourceContainers(room) {
     // Site at RCL2 after extensions. Drones skip these pads until RCL3 so
     // harvest overflow still feeds the controller.
@@ -299,13 +347,18 @@ function placeSourceContainers(room) {
         }
         if (extDeficit > 0) return {placed: 0, reason: 'extensions'};
     }
+    const torn = teardownLinkedSourceContainers(room);
     let placed = 0;
-    const details = [];
+    const details = torn.removed ? [{status: 'teardown', removed: torn.removed}] : [];
     const sources = room.sources || [];
 
     for (let i = 0; i < sources.length; i++) {
         if (placed >= MAX_SITES_PER_SUBPHASE) break;
         const source = sources[i];
+        if (!sourceNeedsHarvestPad(source, room)) {
+            details.push({source: source.id, status: 'linked'});
+            continue;
+        }
         const existing = resolveSourceContainer(source, room, true);
         if (existing) {
             // V1 always wrote distanceToHub when missing (assumes hub). Guard hub.
@@ -820,13 +873,9 @@ function scoreControllerLinkCandidate(pos, room, sourceContainer) {
 function bindNeighborSourceToLink(room, link) {
     const source = getControllerNeighborSource(room);
     if (!source || !link || !link.pos) return false;
-    const container = resolveSourceContainer(source, room, false)
-        || Game.getObjectById(source.memory && source.memory.container);
-    if (container && link.pos.isNearTo(container)) {
-        source.memory.link = link.id;
-        return true;
-    }
-    return false;
+    if (!harvestStandPos(source, link)) return false;
+    source.memory.link = link.id;
+    return true;
 }
 
 function linkTileBlocked(pos) {
@@ -884,41 +933,31 @@ function buildSourceLink(room, source) {
     // skipped links after wipe/stale memory even when a container existed.
     const sourceContainer = resolveSourceContainer(source, room, true)
         || Game.getObjectById(source.memory && source.memory.container);
-    if (!sourceContainer) return {ok: false, reason: 'no-container'};
 
     if (source.memory.link && source.memory.link === room.memory.hubLink) {
         source.memory.link = undefined;
     }
-    const existingLinks = sourceContainer.pos.findInRange(room.links, 1)
-        .filter(l => l.id !== room.memory.hubLink);
+    const existingDump = sourceDumpLink(source, room);
     const shared = isControllerNeighborSource(source, room);
-    if (existingLinks.length) {
-        existingLinks.sort((a, b) => {
-            if (shared) {
-                const sa = isControllerLinkPos(a.pos, room) ? 0 : 1;
-                const sb = isControllerLinkPos(b.pos, room) ? 0 : 1;
-                if (sa !== sb) return sa - sb;
-            }
-            return a.pos.getRangeTo(sourceContainer) - b.pos.getRangeTo(sourceContainer);
-        });
-        const existingLink = existingLinks[0];
-        source.memory.link = existingLink.id;
-        if (shared && isControllerLinkPos(existingLink.pos, room)) {
-            room.memory.controllerLink = existingLink.id;
+    if (existingDump) {
+        source.memory.link = existingDump.id;
+        if (shared && isControllerLinkPos(existingDump.pos, room)) {
+            room.memory.controllerLink = existingDump.id;
             return {ok: false, reason: 'shared-controller'};
         }
         return {ok: false, reason: 'have'};
     }
     const ctrlLink = Game.getObjectById(room.memory.controllerLink);
-    if (shared && ctrlLink && ctrlLink.pos.isNearTo(sourceContainer)) {
+    if (shared && ctrlLink && harvestStandPos(source, ctrlLink)) {
         source.memory.link = ctrlLink.id;
         return {ok: false, reason: 'shared-controller'};
     }
 
-    const site = _.find(
-        sourceContainer.pos.findInRange(FIND_CONSTRUCTION_SITES, 1),
-        s => s.structureType === STRUCTURE_LINK
-    );
+    const site = sourceDumpLinkSite(source, room)
+        || (sourceContainer && _.find(
+            sourceContainer.pos.findInRange(FIND_CONSTRUCTION_SITES, 1),
+            s => s.structureType === STRUCTURE_LINK
+        ));
     // Neighbor source: pull a site that cannot serve as the controller link so
     // the shared tile can be sited instead.
     if (site && shared && !isControllerLinkPos(site.pos, room) && !isPlannerShadow(room)) {
@@ -943,8 +982,10 @@ function buildSourceLink(room, source) {
         seen.add(key);
         around.push(pos);
     };
-    const nearContainer = adjacentPositions(sourceContainer.pos);
-    for (let i = 0; i < nearContainer.length; i++) pushAround(nearContainer[i]);
+    if (sourceContainer) {
+        const nearContainer = adjacentPositions(sourceContainer.pos);
+        for (let i = 0; i < nearContainer.length; i++) pushAround(nearContainer[i]);
+    }
     const origin = source.pos || source;
     for (let dy = -2; dy <= 2; dy++) {
         for (let dx = -2; dx <= 2; dx++) {
@@ -960,6 +1001,7 @@ function buildSourceLink(room, source) {
     for (let i = 0; i < around.length; i++) {
         const position = around[i];
         if (linkTileBlocked(position)) continue;
+        if (!harvestStandPos(source, position)) continue;
         if (!shared && room.controller && position.isNearTo(room.controller)) continue;
         let score = position.countOpenTerrainAround ? (position.countOpenTerrainAround(true, true) || 0) : 0;
         if (sourceContainer && position.isNearTo(sourceContainer)) score += 50;
@@ -1032,8 +1074,9 @@ function countLinksAndSites(room) {
 
 function hubLinkPreferredPos(room) {
     if (!room || !room.hub) return null;
-    const x = room.hub.x + hubLinkOffset.x;
-    const y = room.hub.y + hubLinkOffset.y;
+    const off = hubLinkOffsetForRoom(room);
+    const x = room.hub.x + off.x;
+    const y = room.hub.y + off.y;
     if (x < 0 || x > 49 || y < 0 || y > 49) return null;
     return new RoomPosition(x, y, room.name);
 }
@@ -1155,6 +1198,37 @@ function bindHubLinkMemory(room) {
     return null;
 }
 
+function bindSquareLinkMemory(room) {
+    if (!room || !room.memory) return [];
+    const positions = fastfillSquareLinkPositions(room);
+    if (!positions.length) {
+        if (room.memory.batteryLink) room.memory.batteryLink = undefined;
+        if (room.memory.squareLinks) room.memory.squareLinks = undefined;
+        return [];
+    }
+    const found = [];
+    const ids = [];
+    for (let i = 0; i < positions.length; i++) {
+        const pos = positions[i];
+        const tile = typeof RoomPosition === 'function'
+            ? new RoomPosition(pos.x, pos.y, room.name)
+            : pos;
+        const existing = linkOnTile(tile, room);
+        if (existing && existing.store) {
+            found.push(existing);
+            ids.push(existing.id);
+        }
+    }
+    room.memory.squareLinks = ids.length ? ids : undefined;
+    room.memory.batteryLink = ids[0] || undefined;
+    return found;
+}
+
+function bindBatteryLinkMemory(room) {
+    const list = bindSquareLinkMemory(room);
+    return list.length ? list[0] : null;
+}
+
 function sourceDumpContainer(source, room) {
     return resolveSourceContainer(source, room, false)
         || Game.getObjectById(source.memory && source.memory.container)
@@ -1177,6 +1251,7 @@ function forgetLinkId(room, id) {
     if (!id || !room || !room.memory) return;
     if (room.memory.hubLink === id) room.memory.hubLink = undefined;
     if (room.memory.controllerLink === id) room.memory.controllerLink = undefined;
+    if (room.memory.batteryLink === id) room.memory.batteryLink = undefined;
     const sources = room.sources || [];
     for (let i = 0; i < sources.length; i++) {
         const mem = sources[i].memory;
@@ -1269,6 +1344,17 @@ function extraHasLink(extras, link) {
 }
 
 /**
+ * Hub + controller + two economy slots + one dump per source.
+ * 1-source rooms want 5; 2-source rooms want the RCL8 cap of 6.
+ */
+function expectedOwnedLinks(room) {
+    const rcl = controllerRcl(room);
+    const cap = CONTROLLER_STRUCTURES[STRUCTURE_LINK][rcl] || 0;
+    const sources = (room.sources && room.sources.length) || 0;
+    return Math.min(cap, 4 + sources);
+}
+
+/**
  * Keep at most: 1 hub (stamp tile, or a ring fallback only if the stamp is a
  * wall), 1 dump per source, 1 controller-area (hub receiver is never this slot),
  * 1 remote per active exit. Everything else is extra.
@@ -1307,10 +1393,11 @@ function classifyRoomLinks(room) {
     }
     if (hubKeep) keep[hubKeep.id] = 'hub';
 
-    const batteryPos = fastfillBatteryPos(room);
-    if (batteryPos) {
-        const battery = linkOnTile(new RoomPosition(batteryPos.x, batteryPos.y, room.name), room);
-        if (battery && !keep[battery.id]) keep[battery.id] = 'battery';
+    const squarePos = fastfillSquareLinkPositions(room);
+    for (let i = 0; i < squarePos.length; i++) {
+        const p = squarePos[i];
+        const square = linkOnTile(new RoomPosition(p.x, p.y, room.name), room);
+        if (square && !keep[square.id]) keep[square.id] = i === 0 ? 'battery' : 'square';
     }
 
     for (let s = 0; s < sources.length; s++) {
@@ -1432,10 +1519,50 @@ function classifyRoomLinks(room) {
         }
     }
 
+    const want = Math.min(cap, 4 + sources.length);
+    let keptN = 0;
+    for (const id in keep) keptN++;
+    const leftover = [];
     for (let i = 0; i < links.length; i++) {
         const l = links[i];
         if (keep[l.id] || extraHasLink(extras, l)) continue;
-        extras.push({link: l, reason: 'stray'});
+        leftover.push(l);
+    }
+    const origin = (room.storage && room.storage.pos) || room.hub;
+    leftover.sort((a, b) => {
+        if (!origin) return 0;
+        const da = Math.max(Math.abs(a.pos.x - origin.x), Math.abs(a.pos.y - origin.y));
+        const db = Math.max(Math.abs(b.pos.x - origin.x), Math.abs(b.pos.y - origin.y));
+        return da - db;
+    });
+    for (let i = 0; i < leftover.length; i++) {
+        if (keptN < want) {
+            keep[leftover[i].id] = 'storage';
+            keptN++;
+        } else {
+            extras.push({link: leftover[i], reason: 'stray'});
+        }
+    }
+    // Economy seats next to storage are not a second controller link.
+    // Destroying them as duplicate-controller left skinny rooms at 4/6.
+    if (origin) {
+        const keptExtras = [];
+        for (let i = 0; i < extras.length; i++) {
+            const ex = extras[i];
+            if (!ex || !ex.link || keep[ex.link.id]) continue;
+            const reason = ex.reason;
+            const p = ex.link.pos;
+            if ((reason === 'duplicate-controller' || reason === 'duplicate-remote')
+                && keptN < want && p
+                && Math.max(Math.abs(p.x - origin.x), Math.abs(p.y - origin.y)) <= 8) {
+                keep[ex.link.id] = 'storage';
+                keptN++;
+                continue;
+            }
+            keptExtras.push(ex);
+        }
+        extras.length = 0;
+        for (let i = 0; i < keptExtras.length; i++) extras.push(keptExtras[i]);
     }
 
     if (!hubKeep && cap > 0 && links.length >= cap && !extras.length) {
@@ -1475,7 +1602,8 @@ function sourceHasKeptDump(classified, source, room) {
     const links = room.links || [];
     for (let i = 0; i < links.length; i++) {
         const l = links[i];
-        if (!classified.keep[l.id] || classified.keep[l.id] === 'hub' || classified.keep[l.id] === 'battery') continue;
+        if (!classified.keep[l.id] || classified.keep[l.id] === 'hub'
+            || classified.keep[l.id] === 'battery' || classified.keep[l.id] === 'square') continue;
         if (isSourceDumpAt(l, source, room)) return true;
     }
     return false;
@@ -1486,7 +1614,8 @@ function hasKeptControllerLink(classified, room) {
     const links = room.links || [];
     for (let i = 0; i < links.length; i++) {
         const l = links[i];
-        if (!classified.keep[l.id] || classified.keep[l.id] === 'hub' || classified.keep[l.id] === 'battery') continue;
+        if (!classified.keep[l.id] || classified.keep[l.id] === 'hub'
+            || classified.keep[l.id] === 'battery' || classified.keep[l.id] === 'square') continue;
         if (isControllerLinkPos(l.pos, room)) return true;
     }
     return false;
@@ -1504,8 +1633,10 @@ function remoteExitCovered(room, anchor, classified) {
 
 function isWantedLinkSite(pos, room, classified) {
     if (!pos) return false;
-    const batteryPos = fastfillBatteryPos(room);
-    if (batteryPos && pos.x === batteryPos.x && pos.y === batteryPos.y) return true;
+    const squares = fastfillSquareLinkPositions(room);
+    for (let i = 0; i < squares.length; i++) {
+        if (pos.x === squares[i].x && pos.y === squares[i].y) return true;
+    }
     const preferred = hubLinkPreferredPos(room);
     if (classified.hubMissing && preferred && pos.x === preferred.x && pos.y === preferred.y) {
         return true;
@@ -1538,6 +1669,21 @@ function isWantedLinkSite(pos, room, classified) {
             if (remoteExitCovered(room, anchors[a], classified)) continue;
             return true;
         }
+    }
+    const sourceN = (room.sources || []).length;
+    const want = Math.min(classified.cap, 4 + sourceN);
+    let keptN = 0;
+    for (const id in classified.keep) keptN++;
+    if (keptN < want) {
+        const origin = (room.storage && room.storage.pos) || room.hub;
+        if (origin && Math.max(Math.abs(pos.x - origin.x), Math.abs(pos.y - origin.y)) <= 8) {
+            return true;
+        }
+        try {
+            if (require('planGeomExtensions').spareLinkKeys(room).has(pos.x + ',' + pos.y)) {
+                return true;
+            }
+        } catch (e) { /* optional */ }
     }
     return false;
 }
@@ -1813,8 +1959,7 @@ function placeLinks(room) {
                 }
                 if (site) {
                     details.push({step: 'controller', reason: 'site', busy: true});
-                    return {placed, details, reason: 'controller-site'};
-                }
+                } else {
 
                 let candidates = collectControllerLinkCandidates(room, srcCont, false);
                 if (!candidates.length && shareWithNeighbor) {
@@ -1854,6 +1999,7 @@ function placeLinks(room) {
                         break;
                     }
                 }
+                }
             }
         } else {
             const srcCont = neighborSourceContainer(room);
@@ -1883,9 +2029,6 @@ function placeLinks(room) {
             const r = buildSourceLink(room, neighborSource);
             details.push(Object.assign({step: 'source-neighbor'}, r));
             if (r.ok) placed++;
-            if (r.busy) {
-                return {placed, details, reason: 'source-neighbor-site'};
-            }
         }
     }
 
@@ -1899,9 +2042,6 @@ function placeLinks(room) {
             const r = buildSourceLink(room, sortedSources[1]);
             details.push(Object.assign({step: 'source1'}, r));
             if (r.ok) placed++;
-            if (r.busy) {
-                return {placed, details, reason: 'source1-site'};
-            }
         }
     }
 
@@ -1966,6 +2106,79 @@ function placeLinks(room) {
         }
     }
 
+    // Fill remaining owned-link slots (square-equivalent economy links) so
+    // skinny dynamic rooms still hit 5/6 rather than stopping at hub+sources.
+    // Fastfill squares already are those seats; skip through-road pads so a
+    // 6th economy link cannot split the hauler net (gen-sources hop-21).
+    if (placed < MAX_SITES_PER_SUBPHASE && canPlaceNonHub()
+        && currentLinks + placed < expectedOwnedLinks(room)
+        && currentLinks + placed < linkLimit) {
+        const origin = (room.storage && room.storage.pos) || room.hub;
+        if (origin) {
+            const skip = reservedHubTileKeys(room.hub || origin);
+            const core = coreTemplate || [];
+            if (room.hub) {
+                for (let e = 0; e < core.length; e++) {
+                    const posList = core[e].pos || [];
+                    for (let p = 0; p < posList.length; p++) {
+                        skip.add((room.hub.x + posList[p].x) + ',' + (room.hub.y + posList[p].y));
+                    }
+                }
+            }
+            const candidates = [];
+            const reserved = new Set();
+            try {
+                require('planGeomExtensions').spareLinkKeys(room).forEach(function (k) {
+                    if (skip.has(k)) return;
+                    const comma = k.indexOf(',');
+                    const x = +k.slice(0, comma);
+                    const y = +k.slice(comma + 1);
+                    reserved.add(k);
+                    candidates.push(new RoomPosition(x, y, room.name));
+                });
+            } catch (e) { /* optional */ }
+            for (let r = 1; r <= 8; r++) {
+                for (let dy = -r; dy <= r; dy++) {
+                    for (let dx = -r; dx <= r; dx++) {
+                        if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+                        const x = origin.x + dx;
+                        const y = origin.y + dy;
+                        if (x < 2 || x > 47 || y < 2 || y > 47) continue;
+                        if (skip.has(x + ',' + y) || reserved.has(x + ',' + y)) continue;
+                        candidates.push(new RoomPosition(x, y, room.name));
+                    }
+                }
+            }
+            for (let i = 0; i < candidates.length && placed < MAX_SITES_PER_SUBPHASE
+                && currentLinks + placed < expectedOwnedLinks(room); i++) {
+                const pos = candidates[i];
+                if (!pos || (pos.checkForWall && pos.checkForWall())) continue;
+                if (linkTileOnRoadNet(pos, room)) continue;
+                if (!isPlannerShadow(room) && reserved.has(pos.x + ',' + pos.y)) {
+                    const structs = pos.lookFor(LOOK_STRUCTURES) || [];
+                    for (let b = 0; b < structs.length; b++) {
+                        if (structs[b].structureType !== STRUCTURE_EXTENSION) continue;
+                        try {
+                            if (!require('planRoads').mayRemoveBuilt(room, structs[b], 'link')) continue;
+                            structs[b].destroy();
+                        } catch (e) { /* ignore */ }
+                    }
+                }
+                const res = tryPlaceLink(room, pos);
+                if (res.ok) {
+                    placed++;
+                    noteLayerTile(room, 'links', pos);
+                    details.push({step: 'storage', status: 'placed', x: pos.x, y: pos.y});
+                    break;
+                }
+                if (res.code === FailureCodes.SITE_BUDGET_ROOM
+                    || res.code === FailureCodes.SITE_BUDGET_GLOBAL) {
+                    break;
+                }
+            }
+        }
+    }
+
     return {
         placed,
         details,
@@ -1986,21 +2199,30 @@ function placeLabs(room) {
     // C4: plan.anchors.lab first.
     let labXY = null;
     let partial = false;
+    let labCap = 10;
     try {
         const res = require('planDoc').getLabHub(room);
         labXY = res && res.hub;
         partial = !!(res && res.partial);
+        if (res && res.cap != null) labCap = res.cap | 0;
     } catch (e) {
         labXY = room.memory.labHub;
         partial = !!room.memory.labHubPartial;
+        if (room.memory.labCap != null) labCap = room.memory.labCap | 0;
     }
     if (!labXY) return {placed: 0, reason: 'no-lab-hub'};
 
     const builtLabs = room.labs ? room.labs.length : 0;
-    const allowed = CONTROLLER_STRUCTURES[STRUCTURE_LAB][level] || 0;
+    const rclCap = CONTROLLER_STRUCTURES[STRUCTURE_LAB][level] || 0;
+    const allowed = Math.min(rclCap, labCap > 0 ? labCap : rclCap);
     if (allowed <= builtLabs) return {placed: 0, reason: 'have'};
 
-    const labInBuild = (room.constructionSites || []).some(s => s.structureType === STRUCTURE_LAB);
+    // Labs wait for a staged rebuild to end and for storage and terminal.
+    if (require('planGeomExtensions').specialsHeldForCore(room)) return {placed: 0, reason: 'core-first'};
+    // A lab site the new plan does not hold must not block the new pack.
+    const planDoc = require('planDoc');
+    const labInBuild = (room.constructionSites || []).some(s => s.structureType === STRUCTURE_LAB
+        && !planDoc.rebuildOffPlanSite(room, s));
     if (labInBuild) return {placed: 0, reason: 'site', busy: true};
 
     const labHub = new RoomPosition(labXY.x, labXY.y, room.name);
@@ -2016,10 +2238,13 @@ function placeLabs(room) {
     }
     if (!planned || !planned.length) {
         planned = [];
-        for (let i = 0; i < labTemplate.length; i++) {
-            planned.push({x: labHub.x + labTemplate[i].x, y: labHub.y + labTemplate[i].y});
+        if (labCap >= 10) {
+            for (let i = 0; i < labTemplate.length; i++) {
+                planned.push({x: labHub.x + labTemplate[i].x, y: labHub.y + labTemplate[i].y});
+            }
         }
     }
+    if (labCap > 0 && planned.length > labCap) planned = planned.slice(0, labCap);
 
     for (let i = 0; i < planned.length; i++) {
         const pos = new RoomPosition(planned[i].x, planned[i].y, room.name);
@@ -2586,6 +2811,7 @@ const ECONOMY_PARITY_NOTES = [
     'order: controller → sources → mineral (RCL6, no storage gate) → [storage] labs → links',
     'missing containers: early phase before core/extensions + site-slot reclaim of idle roads/barriers',
     'source pads site at RCL2 after extensions; drones skip them until RCL3 (harvester regen build)',
+    'source pad yields to a dump link with a harvest stand; 5-cap prefers 4 square containers + mineral',
     'source within 2 of controller: shared controller/source link; controller container avoids that tile',
     'stray/duplicate links destroyed (one/tick) so hub/source/controller can use the cap',
     'hub stamp tile (0,1) wins over ring fallbacks; fallbacks only when that tile is a wall',
@@ -2665,7 +2891,17 @@ function inspectEconomy(room) {
             }
         })(),
         labs: room.labs ? room.labs.length : 0,
-        labAllowed: CONTROLLER_STRUCTURES[STRUCTURE_LAB][level] || 0,
+        labAllowed: Math.min(
+            CONTROLLER_STRUCTURES[STRUCTURE_LAB][level] || 0,
+            (() => {
+                try {
+                    const res = require('planDoc').getLabHub(room);
+                    return res && res.cap != null ? res.cap | 0 : 10;
+                } catch (e) {
+                    return 10;
+                }
+            })()
+        ),
         extractor: !!(room.extractor),
         extractorContainer: room.memory.extractorContainer,
         links: room.links ? room.links.length : 0,
@@ -2713,6 +2949,7 @@ function inspectEconomy(room) {
 
 module.exports = {
     placeSourceContainers,
+    teardownLinkedSourceContainers,
     placeControllerContainer,
     placeLinks,
     placeLabs,
@@ -2722,6 +2959,8 @@ module.exports = {
     diagnoseControllerContainer,
     isControllerLinkSkippedNearHub,
     bindHubLinkMemory,
+    bindBatteryLinkMemory,
+    bindSquareLinkMemory,
     cleanupMisplacedLinks,
     classifyRoomLinks,
     ECONOMY_PARITY_NOTES,

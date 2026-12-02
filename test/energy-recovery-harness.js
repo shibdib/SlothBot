@@ -63,6 +63,8 @@ assert(gov.stepRecovery(false, view({storageEnergy: 0, terminalEnergy: 80000, us
     'empty storage plus a healthy terminal does not enter');
 assert(gov.stepRecovery(false, view({storageEnergy: 10000, terminalEnergy: 70000, usable: 0})) === false,
     'storage under the lab reserve is not recovery when the terminal holds the pile');
+assert(gov.stepRecovery(false, view({storageEnergy: 8662, terminalEnergy: 23424, usable: 0})) === true,
+    'terminal-masks-storage: 8662 storage with 23424 terminal enters recovery');
 assert(gov.stepRecovery(false, view({liquid: 20000, spawnCrisis: false, usable: 1})) === false,
     '20k with a working spawn does not enter');
 assert(gov.stepRecovery(false, view({liquid: 20000, spawnCrisis: true})) === true,

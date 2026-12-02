@@ -1243,6 +1243,7 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
     }
     if (!creep.memory._mazeOpsRetry && (options.maxOps || 0) < MAZE_MAXOPS) {
         creep.memory._mazeOpsRetry = Game.time;
+        stepOffArrivalExit(creep, options);
         return false;
     }
 
@@ -1258,6 +1259,7 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
         creep.memory.repathAttempt = Game.time;
         if (canBump) {
             creep.memory._pathRangeBump = econMover ? Math.min(baseRange + 1, 10) : baseRange + 1;
+            stepOffArrivalExit(creep, options);
             return false;
         }
     }
@@ -1358,6 +1360,23 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
     return false;
 }
 
+
+/**
+ * A "retry next tick" return issues no move. On 0/49 the engine carries the
+ * creep back to the room it just left, so the retry runs there instead and
+ * the creep ping-pongs: ptH8724/ptH8962 crossed E43S9 (0,28) <-> E42S9
+ * (49,28) every 3 ticks until they died, because the first 2000-op hop search
+ * out of E42S9's east strip is incomplete and the maze retry never got a tick
+ * in E42S9. Step inland unless this exit is the hop we are crossing.
+ */
+function stepOffArrivalExit(creep, options) {
+    if (!creep || !creep.pos || !onExitTile(creep.pos)) return false;
+    if (options && options.hopExitDir && onExitToward(creep.pos, options.hopExitDir)) return false;
+    const mem = creep.memory;
+    if (mem && (mem.military || mem.holdPortal)) return false;
+    if (isSquadCreep(creep)) return false;
+    return stepInlandOffExit(creep);
+}
 
 // Economy movers only: haulers, remote haulers, pre-haulers and other non-military
 // walkers. Military, squad and quad movement keeps the existing incomplete tail.

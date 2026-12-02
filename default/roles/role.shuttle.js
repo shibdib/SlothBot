@@ -91,7 +91,11 @@ class RoleShuttle {
         if (!this.creep.memory.assignment) return undefined;
         const source = Game.getObjectById(this.creep.memory.assignment);
         if (!source) return undefined;
-        if (source.memory.container) return Game.getObjectById(source.memory.container);
+        if (source.memory.container) {
+            const pad = Game.getObjectById(source.memory.container);
+            if (pad) return pad;
+            source.memory.container = undefined;
+        }
         return global.resolveSourceContainer(source, this.room);
     }
 

@@ -407,7 +407,12 @@ function roomHasBoostWork(room) {
     if (!room) return false;
     if (room.memory && room.memory.producingBoost) return true;
     if (boostClaimNeedsHaul(room)) return true;
-    return hasLiveBoostClaim(room);
+    if (hasLiveBoostClaim(room)) return true;
+    try {
+        return require('module.labRole').standingFillNeeded(room);
+    } catch (e) {
+        return false;
+    }
 }
 
 // Capacity only. The probe creep is never spawned or moved.
