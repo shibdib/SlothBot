@@ -235,7 +235,9 @@ function checkPathability(layout, objects, plan) {
         }
     }
 
-    const labs = by.lab || [];
+        const labs = by.lab || [];
+    const labCap = plan && plan.anchors && plan.anchors.labCap != null ? (plan.anchors.labCap | 0) : 10;
+    const labRole = (plan && plan.anchors && plan.anchors.labRole) || (labCap < 10 ? 'boost' : 'cook');
     if (!labs.length) {
         // completeness already flags 0 labs
     } else {
@@ -243,10 +245,20 @@ function checkPathability(layout, objects, plan) {
             if (!reachableAdj(lab.x, lab.y)) {
                 failures.push({reason: 'lab is not reachable from the core', x: lab.x, y: lab.y});
             }
+            if (labRole === 'boost') {
+                const stands = adjWalkable(terrain, tileObjs, lab.x, lab.y);
+                if (!stands.length) {
+                    failures.push({reason: 'boost lab has no walkable stand tile', x: lab.x, y: lab.y});
+                }
+            }
         }
         // Reaction pattern: range-2 graph must be connected, and enough labs
         // must have 2+ neighbors so they can be product labs (official LAB_RANGE=2).
+        // Boost-only rooms skip range-2; they only need reachability and a stand.
         const n = labs.length;
+        if (labRole === 'boost') {
+            // stand + reach already scored
+        } else {
         const adj = labs.map(() => []);
         for (let i = 0; i < n; i++) {
             for (let j = i + 1; j < n; j++) {
@@ -276,6 +288,7 @@ function checkPathability(layout, objects, plan) {
                 reason: `lab reaction pattern is too sparse: only ${producers} lab(s) have two neighbors in range 2`,
                 x: labs[0].x, y: labs[0].y,
             });
+        }
         }
     }
 
@@ -577,6 +590,19 @@ function checkCompleteness(layout, objects, C, plan) {
                     metrics.extensionBackfillShort = short;
                 }
                 failures.push({reason, x: null, y: null});
+            }
+            continue;
+        }
+        if (type === 'lab') {
+            const labCap = plan && plan.anchors && plan.anchors.labCap != null
+                ? (plan.anchors.labCap | 0) : 10;
+            const labRole = (plan && plan.anchors && plan.anchors.labRole)
+                || (labCap < 10 ? 'boost' : 'cook');
+            const wantLabs = labCap > 0 ? labCap : 10;
+            metrics.labCap = wantLabs;
+            metrics.labRole = labRole;
+            if (n < wantLabs) {
+                failures.push({reason: `${type} incomplete: ${n}/${wantLabs}`, x: null, y: null});
             }
             continue;
         }

@@ -75,6 +75,8 @@ function createEmptyPlan(options) {
             towers: [],
             lab: null,
             labPartial: false,
+            labCap: null,
+            labRole: null,
         },
         layers,
         meta: {
@@ -190,20 +192,46 @@ function getTowerHubs(room) {
     return cloneTowers(room.memory.towerHubs);
 }
 
+function inferLabCapRole(room, hub, partial) {
+    const plan = room && getPlan(room);
+    const anchors = plan && plan.anchors;
+    let cap = anchors && anchors.labCap != null ? (anchors.labCap | 0) : null;
+    let role = anchors && (anchors.labRole === 'boost' || anchors.labRole === 'cook')
+        ? anchors.labRole : null;
+    // A partial hub is a cook stamp still growing toward 10, whatever its
+    // padded tile count (plans written before labCap existed carry <10 tiles).
+    if (cap == null && partial) {
+        cap = 10;
+        if (role == null) role = 'cook';
+    }
+    if (cap == null) {
+        const cache = room && room.memory && room.memory.labClusterCache;
+        if (cache && cache.tiles && cache.tiles.length) cap = cache.tiles.length | 0;
+    }
+    if (role == null && cap != null && cap < 10) role = 'boost';
+    if (role == null && hub && !partial) role = 'cook';
+    if (cap == null && role === 'cook') cap = 10;
+    if (cap == null && role === 'boost') cap = 4;
+    return {cap: cap, role: role};
+}
+
 /**
  * @param {Room} room
- * @returns {{hub:{x:number,y:number}|null, partial:boolean}}
+ * @returns {{hub:{x:number,y:number}|null, partial:boolean, cap:number|null, role:string|null}}
  */
 function getLabHub(room) {
-    if (!room || !room.memory) return {hub: null, partial: false};
+    if (!room || !room.memory) return {hub: null, partial: false, cap: null, role: null};
     const plan = getPlan(room);
     if (plan && isValidHub(plan.anchors.lab)) {
-        return {hub: cloneHub(plan.anchors.lab), partial: !!plan.anchors.labPartial};
+        const hub = cloneHub(plan.anchors.lab);
+        const partial = !!plan.anchors.labPartial;
+        const meta = inferLabCapRole(room, hub, partial);
+        return {hub: hub, partial: partial, cap: meta.cap, role: meta.role};
     }
-    return {
-        hub: cloneHub(room.memory.labHub),
-        partial: !!room.memory.labHubPartial,
-    };
+    const hub = cloneHub(room.memory.labHub);
+    const partial = !!room.memory.labHubPartial;
+    const meta = inferLabCapRole(room, hub, partial);
+    return {hub: hub, partial: partial, cap: meta.cap, role: meta.role};
 }
 
 /**
@@ -429,6 +457,12 @@ function startRebuild(room, info) {
         win: 0,
         winN: 0,
     };
+    // Sites the old layout left behind fill the per-room cap; cancel them now
+    // (the rebuild beat repeats this once the new plan is known).
+    try {
+        room.memory.rebuild.swept = sweepOffPlanSites(room);
+    } catch (e) { /* optional */
+    }
     return room.memory.rebuild;
 }
 
@@ -627,6 +661,10 @@ function rebuildGate(room, obj, reason, opts) {
         // starts a 'rebuild' evacuation (keep 0) and refuses until the
         // structure is dust; allowDemolish overrides. Without the module the
         // gate itself requires an empty store.
+        if (!rebuildExtensionsDone(room)) return {ok: false, why: 'extensions-first'};
+        if ((type === STRUCTURE_STORAGE || type === 'storage') && !rebuildCoreBuilt(room, STRUCTURE_TERMINAL)) {
+            return {ok: false, why: 'terminal-first'};
+        }
         const used = storeUsed(obj);
         const ev = evacuateModule();
         if (ev && typeof ev.rebuildMayDemolish === 'function') {
@@ -682,10 +720,11 @@ function rebuildGate(room, obj, reason, opts) {
 }
 
 /**
- * Barriers during a staged rebuild: nothing comes down until the new seal
- * (replanned around the new layout) is fully built; after that only barriers
- * that are strays of the new plan (not on the seal, not covering a
- * structure, not a walkway/trap/pad) retire, and never with hostiles in the room.
+ * Barriers during a staged rebuild: once the new seal is planned, barriers that
+ * are strays of it (not on the seal, not covering a structure, not a
+ * walkway/trap/pad) retire right away, never with hostiles in the room. Seal
+ * tiles and kept barriers stay. The new seal itself is built last (see
+ * rebuildPhaseHold), so nothing waits on it to retire strays.
  */
 function rebuildBarrierGate(room, obj) {
     let geom = null;
@@ -703,7 +742,6 @@ function rebuildBarrierGate(room, obj) {
     }
     if (!st.spots) return {ok: false, why: 'seal-unplanned'};
     if (st.set.has(obj.pos.x + ',' + obj.pos.y)) return {ok: false, why: 'on-seal'};
-    if (!st.complete) return {ok: false, why: 'seal-held'};
     if (hostilesPresent(room)) return {ok: false, why: 'hostiles'};
     let stray = false;
     try {
@@ -712,6 +750,114 @@ function rebuildBarrierGate(room, obj) {
         stray = false;
     }
     return stray ? {ok: true, why: 'old-seal'} : {ok: false, why: 'kept-barrier'};
+}
+
+/** Site types whose place on the new plan rebuildOnPlan can answer. */
+const REBUILD_SITE_TYPES = {spawn: 1, tower: 1, extension: 1, storage: 1, terminal: 1, lab: 1, factory: 1, powerSpawn: 1, nuker: 1, observer: 1};
+const REBUILD_FASTFILL_SITE_TYPES = {spawn: 1, tower: 1, extension: 1, storage: 1, terminal: 1};
+
+/**
+ * A construction site for a structure the new plan does not hold. Only while a
+ * rebuild runs. Unknown plan status (null) is never off-plan: no guessing.
+ */
+function rebuildOffPlanSite(room, site) {
+    if (!rebuildActive(room) || !site || !site.pos) return false;
+    const type = site.structureType;
+    const types = getPlanMode(room) === 'fastfill' ? REBUILD_FASTFILL_SITE_TYPES : REBUILD_SITE_TYPES;
+    if (!types[type]) return false;
+    return rebuildOnPlan(room, type, site.pos) === false;
+}
+
+/**
+ * Rebuild start: cancel sites the old layout left behind (off-plan structures
+ * and stray barriers of the new seal). They fill the per-room site cap, so the
+ * new layout's sites could never be placed. Returns the number removed.
+ */
+function sweepOffPlanSites(room) {
+    if (!rebuildActive(room) || !room.constructionSites || !room.constructionSites.length) return 0;
+    let geom = null;
+    let st = null;
+    try {
+        geom = require('planGeomRamparts');
+        st = geom.rebuildSealState(room);
+    } catch (e) {
+        geom = null;
+    }
+    const hostile = hostilesPresent(room);
+    let n = 0;
+    const sites = room.constructionSites.slice();
+    for (let i = 0; i < sites.length; i++) {
+        const s = sites[i];
+        if (!s || !s.pos || s.my === false) continue;
+        let off = rebuildOffPlanSite(room, s);
+        if (!off && !hostile && geom && st && st.spots
+            && (s.structureType === STRUCTURE_RAMPART || s.structureType === STRUCTURE_WALL)) {
+            try {
+                off = geom.isRemovableStrayBarrier(s.pos, room, st.set);
+            } catch (e) {
+                off = false;
+            }
+        }
+        if (!off) continue;
+        try {
+            if (s.remove() === (typeof OK !== 'undefined' ? OK : 0)) n++;
+        } catch (e) { /* ignore */ }
+    }
+    if (n) {
+        try {
+            require('planUtils').invalidateRoomConstructionSiteCache(room);
+        } catch (e) { /* optional */ }
+        if (room._invalidateStructureCaches) room._invalidateStructureCaches();
+    }
+    return n;
+}
+
+function rebuildOffPlanBuilt(room, list) {
+    let n = 0;
+    for (let i = 0; i < (list || []).length; i++) {
+        if (list[i] && list[i].pos && rebuildOnPlan(room, 'extension', list[i].pos) === false) n++;
+    }
+    return n;
+}
+
+/** Every planned extension is built or sited and no off-plan one is left. */
+function rebuildExtensionsDone(room) {
+    try {
+        if (require('planGeomExtensions').getExtensionDeficit(room) > 0) return false;
+    } catch (e) {
+        return true;
+    }
+    return rebuildOffPlanBuilt(room, room.extensions) === 0;
+}
+
+/** Storage / terminal stand on the new plan (or this RCL has none). */
+function rebuildCoreBuilt(room, type) {
+    if (!controllerCap(room, type)) return true;
+    const obj = type === STRUCTURE_STORAGE ? room.storage : room.terminal;
+    return !!(obj && rebuildOnPlan(room, type, obj.pos) !== false);
+}
+
+/**
+ * Phase order of a staged rebuild: purge (strays, off-plan sites), spawns and
+ * towers, extensions, terminal, storage last, then the new seal, then specials
+ * and labs. Returns why a layer waits, or null when it may place. what is
+ * 'terminal', 'storage', 'ramparts' (the new seal) or 'specials' (specials and
+ * labs). Hostiles lift the seal hold so a fight is never run without walls.
+ */
+function rebuildPhaseHold(room, what) {
+    if (!rebuildActive(room)) return null;
+    if (what === 'terminal' || what === 'storage') {
+        if (!rebuildExtensionsDone(room)) return 'extensions';
+        if (what === 'storage' && !rebuildCoreBuilt(room, STRUCTURE_TERMINAL)) return 'terminal';
+        return null;
+    }
+    if (what === 'ramparts') {
+        if (hostilesPresent(room)) return null;
+        if (!rebuildCoreBuilt(room, STRUCTURE_TERMINAL) || !rebuildCoreBuilt(room, STRUCTURE_STORAGE)) return 'core';
+        return null;
+    }
+    if (what === 'specials') return 'rebuild';
+    return null;
 }
 
 /** Specials a staged rebuild moves; one of each, so the old one goes first. */
@@ -773,7 +919,7 @@ function rebuildGateLab(room, obj, reason, opts) {
         const ev = evacuateModule();
         if (!em && ev && typeof ev.begin === 'function' && !(opts && opts.dry)) {
             try {
-                ev.begin(room, {reason: 'rebuild', keep: 0});
+                ev.begin(room, {reason: 'rebuild'});
             } catch (e) { /* hold anyway */ }
         }
         return {ok: false, why: 'evacuating'};
@@ -1077,6 +1223,10 @@ function syncToLegacy(room, plan, options) {
             mem.labHub = cloneHub(plan.anchors.lab);
             if (plan.anchors.labPartial) mem.labHubPartial = true;
             else delete mem.labHubPartial;
+            if (plan.anchors.labCap != null) mem.labCap = plan.anchors.labCap | 0;
+            else delete mem.labCap;
+            if (plan.anchors.labRole) mem.labRolePlan = plan.anchors.labRole;
+            else delete mem.labRolePlan;
         }
     }
 
@@ -1132,6 +1282,8 @@ function reconcilePlanLegacy(room, plan) {
     if (!isValidHub(plan.anchors.lab) && isValidHub(mem.labHub)) {
         plan.anchors.lab = cloneHub(mem.labHub);
         plan.anchors.labPartial = !!mem.labHubPartial;
+        if (plan.anchors.labCap == null && mem.labCap != null) plan.anchors.labCap = mem.labCap | 0;
+        if (!plan.anchors.labRole && mem.labRolePlan) plan.anchors.labRole = mem.labRolePlan;
     }
 
     // Mode: prefer plan; if plan has no hub yet, adopt legacy dynamic flag.
@@ -1216,6 +1368,8 @@ function syncFromLegacy(room, plan) {
     plan.anchors.towers = cloneTowers(mem.towerHubs);
     plan.anchors.lab = cloneHub(mem.labHub);
     plan.anchors.labPartial = !!mem.labHubPartial;
+    if (mem.labCap != null) plan.anchors.labCap = mem.labCap | 0;
+    if (mem.labRolePlan) plan.anchors.labRole = mem.labRolePlan;
 
     // Extensions / corridors / specials (dynamic layout packs)
     if (mem.dynamicExtensionsPacked) {
@@ -1501,6 +1655,8 @@ function inspectPlan(room) {
             towers: plan.anchors.towers,
             lab: plan.anchors.lab,
             labPartial: plan.anchors.labPartial,
+            labCap: plan.anchors.labCap,
+            labRole: plan.anchors.labRole,
         },
         /** Effective values used by V2 placement (plan first). */
         resolved: {
@@ -1508,6 +1664,8 @@ function inspectPlan(room) {
             towers: resolvedTowers,
             lab: resolvedLab.hub,
             labPartial: resolvedLab.partial,
+            labCap: resolvedLab.cap,
+            labRole: resolvedLab.role,
             mode: getPlanMode(room),
         },
         layers: layerSummary,
@@ -1569,6 +1727,8 @@ function remigratePlan(room) {
         towers: cloneTowers(prior.anchors.towers),
         lab: cloneHub(prior.anchors.lab),
         labPartial: !!prior.anchors.labPartial,
+        labCap: prior.anchors.labCap != null ? prior.anchors.labCap : null,
+        labRole: prior.anchors.labRole || null,
         mode: prior.mode,
         seats: prior.anchors.seats ? cloneTowers(prior.anchors.seats) : null,
         buffers: prior.anchors.buffers ? prior.anchors.buffers.map(b => ({
@@ -1589,6 +1749,8 @@ function remigratePlan(room) {
         if (!isValidHub(plan.anchors.lab) && isValidHub(saved.lab)) {
             plan.anchors.lab = saved.lab;
             plan.anchors.labPartial = saved.labPartial;
+            if (saved.labCap != null) plan.anchors.labCap = saved.labCap;
+            if (saved.labRole) plan.anchors.labRole = saved.labRole;
         }
         // Restore the mode the room already had. Never invent fastfill here:
         // a bunker or dynamic doc stays that mode, and legacy migrate cannot
@@ -1645,6 +1807,9 @@ module.exports = {
     rebuildGate,
     rebuildStatus,
     rebuildOnPlan,
+    rebuildOffPlanSite,
+    sweepOffPlanSites,
+    rebuildPhaseHold,
     finishRebuildIfDone,
     rebuildChargeTower,
     selectFreshPlanMode,
