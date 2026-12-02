@@ -343,6 +343,21 @@ function getRoomUpgradeBoostNeed(room, resource) {
  * What this room actually needs on hand: lab reaction inputs, reserved
  * boost labs, and a small upgrader working stock. Not the empire stockpile.
  */
+let labRoleApi = null;
+let labRoleMissing = false;
+function standingNeedOf(room) {
+    if (labRoleMissing) return null;
+    if (!labRoleApi) {
+        try {
+            labRoleApi = require('module.labRole');
+        } catch (e) {
+            labRoleMissing = true;
+            return null;
+        }
+    }
+    return labRoleApi.standingNeed(room);
+}
+
 function getRoomOperationalNeed(room, resource) {
     if (!room || !resource) return 0;
     let need = 0;
@@ -357,6 +372,8 @@ function getRoomOperationalNeed(room, resource) {
     if (isUpgradeBoost(resource)) {
         need = Math.max(need, getRoomUpgradeBoostNeed(room, resource));
     }
+    const standing = standingNeedOf(room);
+    if (standing && standing[resource]) need = Math.max(need, standing[resource]);
     return need;
 }
 
@@ -477,6 +494,22 @@ function addRoomKeepDemand(room, demand, resourceSet) {
         }
     }
     if (room.mineral) add(room.mineral.mineralType);
+
+    const standing = standingNeedOf(room);
+    if (standing) {
+        for (const res in standing) add(res);
+        if (roomCanUseUpgradeBoosts(room) && typeof BOOST_USE !== 'undefined'
+            && BOOST_USE && BOOST_USE.upgrade) {
+            for (let i = 0; i < BOOST_USE.upgrade.length; i++) add(BOOST_USE.upgrade[i]);
+        }
+        if (room.factory) {
+            const compressed = compressedSet();
+            if (compressed) {
+                for (const c of compressed) add(c);
+            }
+        }
+        return;
+    }
 
     const hubOrCore = isHubRoom(room) || isCoreRoom(room);
     if (hubOrCore) {

@@ -314,6 +314,16 @@ function testMoveGuards() {
     assert(shape.dojoFault({kind: 'dir-wall', blocks: [{kind: 'wall'}]}) === 'dir-wall', 'a wall step is an assertion');
     assert(shape.dojoFault({kind: 'move-stuck', rc: 0, fatigue: 0, swap: true, issued: true, moved: false, streak: 1}) === '',
         'one tick blocked by a squadmate who is leaving is traffic, not a stall');
+    assert(shape.dojoFault({kind: 'move-stuck', rc: 0, fatigue: 0, swap: false, issued: true, moved: false, streak: 3, labWait: true}) === '',
+        'a lab wait is a chosen hold, not a stall');
+    assert(shape.dojoFault({kind: 'move-stuck', rc: 0, fatigue: 0, swap: false, issued: true, moved: false, streak: 3, hold: true}) === '',
+        'an explicit hold is not a stall');
+    assert(shape.dojoFault({kind: 'move-stuck', rc: 0, fatigue: 0, swap: false, issued: true, moved: false, streak: 3, labWait: true, boostOpen: false}) === 'move-stuck',
+        'a finished body holding a stand is a stall, not a lab wait');
+    assert(shape.boostParkRange(false) === 2 && shape.boostParkRange(true) === 1,
+        'wait off the stand until the lab is ready, then step on');
+    assert(shape.boostClearRange() === 3 && shape.onBoostPad(2) === true && shape.onBoostPad(3) === false,
+        'a finished body must leave the Chebyshev-2 wait ring');
     assert(shape.dojoFault({kind: 'move-stuck', rc: 0, fatigue: 0, swap: false, issued: true, moved: false, streak: 3}) === 'move-stuck',
         'three OK moves that do not change position are a stall');
     assert(shape.dojoFault({kind: 'move-stuck', rc: 0, fatigue: 0, swap: false, issued: true, moved: false, blocked: true, creepBlock: false, streak: 1}) === 'move-stuck',
@@ -338,6 +348,17 @@ function testMoveGuards() {
         'the wrapped inner move is not a multi-move');
     assert(shape.dojoFault({kind: 'multi', count: shape.engineIntentCount(twice)}) === 'multi-move',
         'two engine-level moves in one tick are an assertion');
+    const dropped = [{via: 'move', nested: false, rc: 0}, {via: 'move', nested: false, rc: 0, later: 1}];
+    assert(shape.engineIntentCount(dropped) === 1,
+        'a later=1 call the wrapper dropped is not a second intent');
+    assert(shape.engineIntent('move', false, 0, 1) === false,
+        'engineIntent itself ignores a dropped later call');
+    assert(shape.engineIssueBlocked({
+        waveOpen: false, committed: false, waitFor: 4, live: 3,
+    }) === true, 'an incomplete waitFor wave is not an engine write');
+    assert(shape.engineIssueBlocked({
+        waveOpen: false, committed: true, waitFor: 4, live: 3,
+    }) === false, 'a committed remnant below waitFor is still the engine');
     assert(shape.dojoFault({kind: 'path', incomplete: true, squadDest: true}) === 'path-incomplete',
         'an incomplete path to the squad destination is an assertion');
     assert(shape.dojoFault({kind: 'recycle', boosted: true, opLive: true, recycled: true}) === 'boost-recycle',
@@ -398,6 +419,8 @@ function testMoveGuards() {
     }, 1);
     assert(occupied && !(occupied.x === 19 && occupied.y === 33),
         'boost travel does not stand on a tile an unmoved creep still holds, ' + JSON.stringify(occupied));
+    const packed = shape.labStand({x: 18, y: 34}, {x: 20, y: 34}, function () { return true; }, 1);
+    assert(!packed, 'no stand when every adjacent tile is occupied — do not issue a doomed move');
     const boosting = [
         {name: 'a', leader: true, pending: true},
         {name: 'b', pending: false},

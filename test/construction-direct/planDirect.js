@@ -185,6 +185,28 @@ function planLayout(layout, opts) {
     const engine2 = engine;
     const world = createWorld(layout, engine2, opts);
     world.installGlobals();
+    // Live Memory keeps plan.anchors.hub across a nuke. createWorld starts a
+    // fresh Memory, so seed the first-pass hub/mode before replan — otherwise
+    // inferHubFromLiveCollar has no collar (nuke range 2 wiped storage/spawn).
+    const roomMem = global.Memory.rooms[world.roomName]
+        || (global.Memory.rooms[world.roomName] = {});
+    if (first.plan) {
+        try {
+            roomMem.plan = JSON.parse(JSON.stringify(first.plan));
+        } catch (e) {
+            roomMem.plan = first.plan;
+        }
+    }
+    if (first.hub) {
+        roomMem.bunkerHub = {x: first.hub.x, y: first.hub.y};
+        if (roomMem.plan) {
+            roomMem.plan.anchors = roomMem.plan.anchors || {};
+            roomMem.plan.anchors.hub = {x: first.hub.x, y: first.hub.y};
+            if (first.plan && first.plan.mode) roomMem.plan.mode = first.plan.mode;
+        }
+    }
+    if (first.plan && first.plan.mode === 'dynamic') roomMem.dynamicLayout = true;
+    else delete roomMem.dynamicLayout;
     const {planner} = loadPlanner(botDir);
     // Rebuild first-pass structures so the nuke has something to destroy.
     const keepTypes = new Set(['controller', 'source', 'mineral']);
