@@ -130,27 +130,7 @@ function pickStorageCargo(storageStore, terminalStore, terminalFree, keep, feeRe
     return feeCargo();
 }
 
-function minSend(resource) {
-    return resource === energyKey() ? ENERGY_MIN : RESOURCE_MIN;
-}
 
-// Shrink the shipment until the terminal can pay the fee (and the energy
-// payload, when the payload is energy). feeFor(amount) is the energy cost.
-function clampToFee(amount, resource, energy, feeFor) {
-    const floor = minSend(resource);
-    let n = Math.floor(amount || 0);
-    const have = energy || 0;
-    if (n < floor || have <= 0 || typeof feeFor !== 'function') return 0;
-    while (n >= floor) {
-        const fee = feeFor(n) || 0;
-        const need = (resource === energyKey() ? n : 0) + fee;
-        if (need <= have) return n;
-        const next = Math.floor(n * 0.75);
-        if (next === n) return 0;
-        n = next;
-    }
-    return 0;
-}
 
 function pickDest(candidates) {
     let best = null;
@@ -333,57 +313,6 @@ function nukeThreatens(room) {
     return false;
 }
 
-function destCandidates(room, resource) {
-    const names = (typeof MY_ROOMS !== 'undefined' && MY_ROOMS) || [];
-    const out = [];
-    const need = minSend(resource);
-    for (let i = 0; i < names.length; i++) {
-        const name = names[i];
-        const dest = Game.rooms[name];
-        if (!dest || !dest.terminal || !dest.controller || !dest.controller.my) continue;
-        const free = dest.terminal.store.getFreeCapacity(resource);
-        out.push({
-            name,
-            role: roleOf(dest),
-            dist: Game.map.getRoomLinearDistance(room.name, name),
-            free: free >= need ? free : 0,
-            self: name === room.name,
-            dangerous: !!(dest.memory && dest.memory.dangerousAttack),
-            breaching: !!(dest.memory && dest.memory.breachEvac),
-        });
-    }
-    return out;
-}
-
-function sendCargo(room) {
-    const terminal = room.terminal;
-    if (!terminal || terminal.cooldown) return false;
-    const transfers = require('termTransfers');
-    if (!transfers.canUseTerminal(room.name)) return false;
-    const storageEnergy = (room.storage && room.storage.store && room.storage.store[energyKey()]) || 0;
-    const cargo = pickCargo(terminal.store, storageEnergy, ENERGY_KEEP, FEE_RESERVE, RESOURCE_MAX, ENERGY_MAX);
-    if (!cargo) return false;
-    const dest = pickDest(destCandidates(room, cargo.resource));
-    if (!dest) return false;
-    const destRoom = Game.rooms[dest];
-    const destFree = destRoom && destRoom.terminal
-        ? destRoom.terminal.store.getFreeCapacity(cargo.resource)
-        : 0;
-    const energy = (terminal.store && terminal.store[energyKey()]) || 0;
-    const amount = clampToFee(Math.min(cargo.amount, destFree), cargo.resource, energy, (n) => {
-        return Game.market.calcTransactionCost(n, room.name, dest);
-    });
-    if (!amount) return false;
-    if (terminal.send(cargo.resource, amount, dest) !== OK) return false;
-    // Kind 'resource' arms the mineral reverse cooldown. Energy and battery
-    // arm it on every kind, so the destination does not hand the pile back.
-    transfers.markTerminalsUsed(room.name, dest, cargo.resource, 'resource');
-    transfers.recordTransferEnergyCost(terminal, cargo.resource, amount, dest);
-    if (typeof log !== 'undefined' && log.w) {
-        log.w(`Breach evacuation: ${amount} ${cargo.resource} to ${roomText(dest)} from ${roomText(room.name)}`, 'EVAC');
-    }
-    return true;
-}
 
 function hubIsAlive(creeps) {
     if (!creeps) return false;
@@ -604,7 +533,6 @@ module.exports = {
     terminalEnergySendable,
     pickCargo,
     pickStorageCargo,
-    clampToFee,
     pickDest,
     wanted,
     shouldClear,

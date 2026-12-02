@@ -780,13 +780,6 @@ function partCounts(creep) {
     return {attack, ranged};
 }
 
-function standableRampart(rampart, creep) {
-    if (!rampart || !(rampart.hits > 0) || !rampart.pos) return false;
-    if (rampart.pos.checkForObstacleStructure && rampart.pos.checkForObstacleStructure()) return false;
-    const occ = rampart.pos.checkForCreep && rampart.pos.checkForCreep();
-    if (occ && occ.id !== creep.id) return false;
-    return true;
-}
 
 function coreSpots(room) {
     const out = [];
