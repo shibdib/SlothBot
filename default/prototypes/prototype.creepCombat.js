@@ -79,6 +79,8 @@ function friendlyRoomBlocksCombat(room) {
 
 function isStructureCombatHostile(structure) {
     if (!structure || !(structure instanceof Structure)) return false;
+    // Season 12: the neutral terminal node is never a target (it self-heals and relays our terminals).
+    if (structure.structureType === 'terminalNode') return false;
     if (structMy(structure)) return false;
     const room = structure.room || Game.rooms[structure.pos.roomName];
     const owner = structOwner(structure);
