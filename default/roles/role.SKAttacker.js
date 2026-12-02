@@ -67,8 +67,11 @@ class RoleSKAttacker {
         const core = this.room.impassibleStructures.find(s => s.structureType === STRUCTURE_INVADER_CORE);
         if (core) {
             this.room.cacheRoomIntel(true);
-            this.waitOutCombat(true);
-            return true;
+            // A deploying (level-0) core does not shut the room. Keep killing keepers.
+            if (remoteMining.coreBlocksRoom(this.room.name).block) {
+                this.waitOutCombat(true);
+                return true;
+            }
         }
     }
 
