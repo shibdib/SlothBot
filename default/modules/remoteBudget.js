@@ -471,7 +471,9 @@ function blendedRow(colonyRoom, name, stat) {
             estNet: est.net,
         };
     }
-    if (stat && stat.cpu > 0.01) {
+    // Without the estimator, only a full window is evidence. A short window
+    // after a reset or probe must not park the remote on its raw numbers.
+    if (stat && stat.cpu > 0.01 && stat.ticks >= MIN_SAMPLE && stat.energyTicks >= MIN_SAMPLE) {
         return {epc: stat.energyPerCpu, cpu: stat.cpu, net: stat.net, estEpc: null, estCpu: null, estNet: null};
     }
     return null;
