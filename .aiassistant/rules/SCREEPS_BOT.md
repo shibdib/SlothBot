@@ -1148,6 +1148,12 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   and `rooms.<R>.lowPower`. A full room still leaves the empire remote budget,
   burst miner sizing, and `cpu.remoteBudget` / `cpu.remoteCpu` / `cpu.yieldPerCPU`
   in place for rooms that are not full.
+- **2026-12-02** â€” A net-parked remote (`Memory._netPark`, budget park) does not strand its fleet.
+  A remote hauler that already holds cargo is not parked: it walks the load home and
+  delivers (`shouldDeliver` is true for any cargo while the remote is held), and a net park
+  never drops cargo (only low power drops a haul outside). Once empty, a parked remote hauler
+  or miner is recycled instead of idling out the probe window (E35S17 held 10 E35S16
+  haulers, 3200 energy in cargo, for a floor-parked keeper room).
 - **2026-11-12** — CPU-sized harvesters and an empire remote budget. Home and
   remote miners trade body energy against harvest-intent CPU (`harvestCpu.js`),
   so a buffered source runs about 15 WORK, empties in a burst, and sleeps until

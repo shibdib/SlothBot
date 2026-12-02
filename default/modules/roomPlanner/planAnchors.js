@@ -39,6 +39,8 @@ const {
     FASTFILL_ROAD_OFFSETS,
     stampForRoom,
     roomLayoutMode,
+    fastfillRotationOf,
+    fastfillVariantOf,
 } = require('planTemplates');
 const planAccess = require('planAccess');
 
@@ -64,6 +66,7 @@ const {
     countPlaceableBunkerExtensionsAt,
     getDynamicSpecialAssignments,
     provisionalLabCenter,
+    DYNAMIC_EXTENSION_FLOOR,
 } = require('planGeomExtensions');
 
 const {
@@ -79,6 +82,8 @@ const {
     syncToLegacy,
     roomEligibleForFastfill,
     roomForcedFastfill,
+    rebuildActive,
+    startRebuild,
     wipePackedLayoutLayers,
     applyFastfillConvert,
     selectFreshPlanMode,
@@ -157,10 +162,14 @@ function clearLabHubAnchor(room) {
     if (plan && plan.anchors) {
         plan.anchors.lab = null;
         plan.anchors.labPartial = false;
+        plan.anchors.labCap = null;
+        plan.anchors.labRole = null;
     }
     if (room.memory) {
         delete room.memory.labHub;
         delete room.memory.labHubPartial;
+        delete room.memory.labCap;
+        delete room.memory.labRolePlan;
         delete room.memory.labHubSearchFailed;
     }
 }
@@ -199,6 +208,13 @@ function resetSealAndTowersForHubMove(room) {
     } catch (e) { /* optional */
     }
     commitTowerHubs(room, []);
+    // The accepted lab cluster belongs to the old seal and hub: search again
+    // inside the new seal (live labs are not a plan during a dynamic rebuild).
+    delete room.memory.labClusterCache;
+    delete room.memory.labHubSearchFailed;
+    room._labJob = null;
+    room._labBuilt = null;
+    room._labMaskKey = null;
     // Lab stamp is chosen from the core hub. Drop the planned hub so the next
     // ensureLabHub recovers from live labs or re-searches at the new origin.
     clearLabHubAnchor(room);
@@ -266,18 +282,44 @@ function commitTowerHubs(room, hubs) {
     return list;
 }
 
-function commitLabHub(room, lab, partial) {
+function labCapFromRoom(room) {
+    const plan = room && room.memory && room.memory.plan;
+    if (plan && plan.anchors && plan.anchors.labCap != null) return plan.anchors.labCap | 0;
+    if (room && room.memory && room.memory.labCap != null) return room.memory.labCap | 0;
+    // A partial hub is a cook stamp still growing toward 10 (RCL6/7 build-up).
+    // Its padded tiles are not a finished boost pack.
+    if ((plan && plan.anchors && plan.anchors.labPartial) || (room && room.memory && room.memory.labHubPartial)) return 10;
+    const cache = room && room.memory && room.memory.labClusterCache;
+    if (cache && cache.tiles && cache.tiles.length) return cache.tiles.length | 0;
+    return 10;
+}
+
+function labRoleFromTiles(n) {
+    return (n | 0) < 10 ? 'boost' : 'cook';
+}
+
+function commitLabHub(room, lab, partial, extra) {
     if (!isValidXY(lab)) return false;
+    const n = extra && extra.cap != null ? (extra.cap | 0)
+        : (extra && extra.tiles && extra.tiles.length) || labCapFromRoom(room);
+    const role = (extra && extra.role) || labRoleFromTiles(n);
+    const cap = n > 0 ? n : (role === 'boost' ? 4 : 10);
+    // Boost packs are a finished plan, not a partial 10-stamp.
+    const isPartial = role === 'boost' ? false : !!partial;
     const plan = ensurePlan(room, {resync: false}) || getPlan(room);
     if (plan) {
         plan.anchors.lab = {x: lab.x, y: lab.y};
-        plan.anchors.labPartial = !!partial;
+        plan.anchors.labPartial = isPartial;
+        plan.anchors.labCap = cap;
+        plan.anchors.labRole = role;
         plan.meta.authority = 'plan';
         syncToLegacy(room, plan);
     } else {
         room.memory.labHub = {x: lab.x, y: lab.y};
-        if (partial) room.memory.labHubPartial = true;
+        if (isPartial) room.memory.labHubPartial = true;
         else delete room.memory.labHubPartial;
+        room.memory.labCap = cap;
+        room.memory.labRolePlan = role;
     }
     delete room.memory.labHubSearchFailed;
     try {
@@ -630,6 +672,8 @@ function inferHubFromLiveCollar(room) {
 
 function maybeSnapHubToLiveCollar(room) {
     if (getPlanMode(room) === 'fastfill') return false;
+    // A staged rebuild moved the hub on purpose; the old collar is off-plan.
+    if (rebuildActive(room)) return false;
     const current = resolveHub(room);
     if (hubMatchesLiveCollar(room, current)) {
         return maybePromoteUnfitStampToDynamic(room);
@@ -809,6 +853,247 @@ function rankDefensibleHubs(room, candidates, template, sources) {
     return candidates;
 }
 
+/**
+ * Compactness of a dynamic base around a hub. The base needs roughly
+ * COMPACT_BLOB open tiles (core, 60 extensions, labs, towers, specials and
+ * the walks between them). Take that many tiles in walk order from the hub:
+ *  - short:     tiles missing when the hub's open area is smaller than that
+ *  - meanWalk:  mean walk to them (filler trips)
+ *  - ramparts:  min-cut seal size around them (repair cost, defense)
+ *  - econWalk:  mean walk to sources and controller (terrain aware; the
+ *               economy term in rankDefensibleHubs is straight-line)
+ */
+const COMPACT_BLOB = 190;
+const COMPACT_TOPK = 12;
+const COMPACT_SPACING = 3;
+const COMPACT_SWITCH_MARGIN = 5;
+const COMPACT_W = {ramparts: 3, meanWalk: 4, econWalk: 2, short: 10};
+// Required structures must fit inside the cut: a lab pack (10 labs) that
+// fits nowhere inside costs LAB_MISS; the cut area must hold the core, 60
+// extensions on a checkerboard, towers, specials and labs (CAP_NEED tiles).
+const COMPACT_LAB_MISS = 40;
+const COMPACT_CAP_NEED = 173;
+const COMPACT_CAP_W = 2;
+// A staged rebuild pays for every live core structure the new base leaves
+// outside its blob (it has to be rebuilt, not reused).
+const COMPACT_MOVE_W = 1.5;
+const MOVE_TYPES = ['lab', 'tower', 'spawn', 'storage', 'terminal', 'factory', 'powerSpawn', 'nuker', 'observer'];
+
+function labPackFits(inside, hub) {
+    const tpl = labTemplate || [];
+    if (!tpl.length) return 1;
+    let n = 0;
+    for (let rot = 0; rot < 4; rot++) {
+        const pts = tpl.map((t) => {
+            let x = t.x;
+            let y = t.y;
+            for (let r = 0; r < rot; r++) {
+                const nx = -y;
+                y = x;
+                x = nx;
+            }
+            return {x, y};
+        });
+        // One placement is enough: the planner scores the real pack later.
+        for (const k of inside) {
+            const ox = k % 50;
+            const oy = (k / 50) | 0;
+            if (Math.max(Math.abs(ox - hub.x), Math.abs(oy - hub.y)) <= 3) continue;
+            let fit = true;
+            for (let i = 0; i < pts.length && fit; i++) {
+                const px = ox + pts[i].x;
+                const py = oy + pts[i].y;
+                if (!inside.has(px + py * 50)
+                    || Math.max(Math.abs(px - hub.x), Math.abs(py - hub.y)) <= 2) fit = false;
+            }
+            if (fit) return 1;
+        }
+    }
+    return n;
+}
+const FASTFILL_SITE_EPS = 3;
+
+function walkFlood(terrain, start, limit) {
+    const dist = new Map();
+    const order = [];
+    const k0 = start.x + start.y * 50;
+    dist.set(k0, 0);
+    order.push(k0);
+    for (let qi = 0; qi < order.length; qi++) {
+        const k = order[qi];
+        const x = k % 50;
+        const y = (k / 50) | 0;
+        const d = dist.get(k);
+        for (let dx = -1; dx <= 1; dx++) {
+            for (let dy = -1; dy <= 1; dy++) {
+                if (!dx && !dy) continue;
+                const nx = x + dx;
+                const ny = y + dy;
+                if (nx < 0 || nx > 49 || ny < 0 || ny > 49) continue;
+                const nk = nx + ny * 50;
+                if (dist.has(nk) || terrain.get(nx, ny) === TERRAIN_MASK_WALL) continue;
+                dist.set(nk, d + 1);
+                order.push(nk);
+                if (limit && order.length >= limit) return {dist, order};
+            }
+        }
+    }
+    return {dist, order};
+}
+
+function hubCompactness(room, hub, terrainIn, sources, opts) {
+    const terrain = terrainIn || Game.map.getRoomTerrain(room.name);
+    const full = walkFlood(terrain, hub, 0);
+    const blob = [];
+    let walkSum = 0;
+    for (let i = 0; i < full.order.length && blob.length < COMPACT_BLOB; i++) {
+        const k = full.order[i];
+        const x = k % 50;
+        const y = (k / 50) | 0;
+        if (x < 3 || x > 46 || y < 3 || y > 46) continue;
+        blob.push({x, y});
+        walkSum += full.dist.get(k);
+    }
+    const short = Math.max(0, COMPACT_BLOB - blob.length);
+    const meanWalk = blob.length ? walkSum / blob.length : 50;
+    let ramparts = 99;
+    let cutSet = null;
+    try {
+        const cut = require('planGeomRamparts').computeMinCutSpots(room.name, blob);
+        if (cut) {
+            ramparts = cut.length;
+            cutSet = new Set(cut.map((p) => p.x + p.y * 50));
+        }
+    } catch (e) { /* keep the penalty */ }
+    // Area the cut keeps with the hub, and whether the lab pack fits in it.
+    const blobSet = new Set(blob.map((t) => t.x + t.y * 50));
+    const inside = new Set();
+    const hk = hub.x + hub.y * 50;
+    if (blobSet.has(hk) && !(cutSet && cutSet.has(hk))) {
+        inside.add(hk);
+        const q = [hk];
+        for (let qi = 0; qi < q.length; qi++) {
+            const k = q[qi];
+            const x = k % 50;
+            const y = (k / 50) | 0;
+            for (let dx = -1; dx <= 1; dx++) {
+                for (let dy = -1; dy <= 1; dy++) {
+                    const nk = (x + dx) + (y + dy) * 50;
+                    if (inside.has(nk) || !blobSet.has(nk) || (cutSet && cutSet.has(nk))) continue;
+                    inside.add(nk);
+                    q.push(nk);
+                }
+            }
+        }
+    }
+    const labFit = labPackFits(inside, hub);
+    const capMiss = Math.max(0, COMPACT_CAP_NEED - inside.size);
+    let move = 0;
+    if (opts && opts.live) {
+        const lists = [room.structures || [], room.constructionSites || []];
+        for (let L = 0; L < lists.length; L++) {
+            for (let i = 0; i < lists[L].length; i++) {
+                const st = lists[L][i];
+                if (!st || !st.pos || MOVE_TYPES.indexOf(st.structureType) === -1 || st.my === false) continue;
+                if (!blobSet.has(st.pos.x + st.pos.y * 50)) move++;
+            }
+        }
+    }
+    const targets = (sources || []).map((s) => s.pos || s);
+    if (room.controller && room.controller.pos) targets.push(room.controller.pos);
+    let econ = 0;
+    for (let i = 0; i < targets.length; i++) {
+        let best = 99;
+        for (let dx = -1; dx <= 1; dx++) {
+            for (let dy = -1; dy <= 1; dy++) {
+                const d = full.dist.get((targets[i].x + dx) + (targets[i].y + dy) * 50);
+                if (d != null && d < best) best = d;
+            }
+        }
+        econ += best;
+    }
+    const econWalk = targets.length ? econ / targets.length : 0;
+    const score = COMPACT_W.ramparts * ramparts + COMPACT_W.meanWalk * meanWalk
+        + COMPACT_W.econWalk * econWalk + COMPACT_W.short * short
+        + (labFit ? 0 : COMPACT_LAB_MISS) + COMPACT_CAP_W * capMiss + COMPACT_MOVE_W * move;
+    return {ramparts, meanWalk: Math.round(meanWalk * 10) / 10, econWalk: Math.round(econWalk * 10) / 10,
+        short, area: inside.size, labFit: labFit, move, score: Math.round(score * 10) / 10};
+}
+
+/**
+ * Re-rank the best-band candidates by compactness. Candidates are thinned to
+ * one per COMPACT_SPACING tiles (in rank order) so the whole open area is
+ * sampled, not just the economy-best pocket; at most COMPACT_TOPK min-cuts.
+ */
+function rankCompactHubs(room, ranked, sources, opts) {
+    if (!ranked.length) return ranked;
+    const band = ranked[0]._band;
+    const terrain = Game.map.getRoomTerrain(room.name);
+    const picked = [];
+    for (let i = 0; i < ranked.length && picked.length < COMPACT_TOPK; i++) {
+        const c = ranked[i];
+        if (c._band !== band) break;
+        let near = false;
+        for (let j = 0; j < picked.length; j++) {
+            if (Math.max(Math.abs(picked[j].x - c.x), Math.abs(picked[j].y - c.y)) < COMPACT_SPACING) {
+                near = true;
+                break;
+            }
+        }
+        if (near) continue;
+        c._compact = hubCompactness(room, c, terrain, sources, opts);
+        picked.push(c);
+    }
+    const econBest = picked[0];
+    picked.sort((a, b) => a._compact.score - b._compact.score || a._economy - b._economy || a.x - b.x || a.y - b.y);
+    // The proxy seal is coarse: leave the economy-best hub in place unless
+    // another one is clearly more compact.
+    if (econBest && picked[0] !== econBest
+        && econBest._compact.score - picked[0]._compact.score < COMPACT_SWITCH_MARGIN) {
+        picked.splice(picked.indexOf(econBest), 1);
+        picked.unshift(econBest);
+    }
+    // A hub chosen for compactness is planned with the compact packer.
+    picked[0]._compactPick = picked[0] !== econBest;
+    return picked;
+}
+
+/**
+ * Dynamic-layout hub search: terrain + anchors only, ranked by
+ * rankDefensibleHubs, then by compactness (rankCompactHubs). Returns the
+ * best tile (with rank fields) or null. Commits nothing.
+ */
+const NEW_HUB_MIN_SHIFT = 2;
+
+function dynamicHubTileOk(room, x, y, sources, anchors) {
+    if (x < 3 || x > 46 || y < 3 || y > 46) return false;
+    if (anchors.terrain.get(x, y) === TERRAIN_MASK_WALL) return false;
+    if (!hubLinkTileBuildable(room, {x, y})) return false;
+    if (!coreStampsTerrainValid(room, x, y, {requireLink: true}, anchors)) return false;
+    if (!coreCandidateDistanceOk(room, x, y, sources)) return false;
+    return coreBlockOpen({x, y}, anchors);
+}
+
+function searchDynamicHub(room, sourcesIn, anchorsIn, options) {
+    const sources = sourcesIn || (room.sources && room.sources.length ? room.sources : room.find(FIND_SOURCES));
+    const anchors = anchorsIn || hubSearchAnchors(room, sources);
+    const exclude = options && options.exclude;
+    const possiblePos = [];
+    for (let x = 3; x <= 46; x++) {
+        for (let y = 3; y <= 46; y++) {
+            if (exclude && Math.max(Math.abs(exclude.x - x), Math.abs(exclude.y - y)) <= (exclude.range || 0)) continue;
+            if (dynamicHubTileOk(room, x, y, sources, anchors)) possiblePos.push({x, y});
+        }
+    }
+    let ranked = rankDefensibleHubs(room, possiblePos, coreTemplate, sources);
+    if (!ranked.length) return null;
+    if (!(options && options.compact === false)) ranked = rankCompactHubs(room, ranked, sources, options);
+    const best = ranked[0];
+    best._candidates = possiblePos.length;
+    if (options && options.list) best._ranked = ranked.slice(0, options.list);
+    return best;
+}
+
 function findCoreHub(room, options) {
     const prefer = options && options.preferHub;
     const sources = room.sources && room.sources.length ? room.sources : room.find(FIND_SOURCES);
@@ -824,21 +1109,10 @@ function findCoreHub(room, options) {
         }
         return true;
     }
-    const possiblePos = [];
-    for (let x = 3; x <= 46; x++) {
-        for (let y = 3; y <= 46; y++) {
-            if (terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
-            if (!hubLinkTileBuildable(room, {x, y})) continue;
-            if (!coreStampsTerrainValid(room, x, y, {requireLink: true}, anchors)) continue;
-            if (!coreCandidateDistanceOk(room, x, y, sources)) continue;
-            if (!coreBlockOpen({x, y}, anchors)) continue;
-            possiblePos.push({x, y});
-        }
-    }
-    const ranked = rankDefensibleHubs(room, possiblePos, coreTemplate, sources);
-    const bestPos = ranked.length ? ranked[0] : null;
+    const bestPos = searchDynamicHub(room, sources, anchors);
     if (!bestPos) return false;
     commitCoreHub(room, bestPos, {dynamicLayout: true});
+    if (bestPos._compactPick && room.memory) room.memory.compactPack = 1;
     if (typeof log !== 'undefined' && log.a) {
         log.a(room.name + ' cannot fit full bunker — using dynamic layout at (' + bestPos.x + ', ' + bestPos.y
             + ') band=' + (bestPos._band != null ? bestPos._band : '?')
@@ -1089,6 +1363,7 @@ function findFastfillAnchor(room, opts) {
     const mem = room.memory;
     const scan = mem._ffScan || {y: HUB_SEARCH_MIN, x: HUB_SEARCH_MIN, ranked: []};
     const complete = !!(opts && opts.complete);
+    const variants = (opts && Array.isArray(opts.variants) && opts.variants.length) ? opts.variants : [0];
     const tileCap = complete ? 1e9 : FASTFILL_SEARCH_TILES;
     let scanned = 0;
     // Tile cap only. A millisecond slice stopped the raster at a different
@@ -1108,10 +1383,22 @@ function findFastfillAnchor(room, opts) {
         ranked.length = FASTFILL_SEARCH_KEEP;
         return ranked;
     };
+    // Stamp fit (hop extras) stays first; among equal fits the shared site
+    // scorer (hubCompactness, which also ranks dynamic hubs: seal size,
+    // filler walk, terrain-aware source/controller walk) replaces the
+    // straight-line anchor score.
     const pickQuality = (c) => {
         const hop = c.hopN != null ? c.hopN : c.extras;
         const edge = Math.min(c.x, c.y, 49 - c.x, 49 - c.y);
         return hop - (edge < 12 ? (12 - edge) * 4 : 0);
+    };
+    const scoreSite = (c) => {
+        if (c.site == null) {
+            const h = hubCompactness(room, c, terrain, sources);
+            c.site = h.score;
+            c.siteRamparts = h.ramparts;
+        }
+        return c;
     };
     const betterPick = (a, b) => {
         if (!a) return true;
@@ -1119,6 +1406,11 @@ function findFastfillAnchor(room, opts) {
         const qb = pickQuality(b);
         if (qb !== qa) return qb > qa;
         if (b.variant !== a.variant) return b.variant < a.variant;
+        // equal stamp fit: the shared site score decides (seal, walks)
+        // (scored lazily: only tied candidates pay for the min-cut)
+        scoreSite(a);
+        scoreSite(b);
+        if (Math.abs(b.site - a.site) >= FASTFILL_SITE_EPS) return b.site < a.site;
         if (b.score !== a.score) return b.score < a.score;
         return b.x < a.x || (b.x === a.x && b.y < a.y);
     };
@@ -1184,7 +1476,7 @@ function findFastfillAnchor(room, opts) {
         delete mem._ffPick;
         const c = pick.best;
         if (!c) return null;
-        return {x: c.x, y: c.y, rot: c.rot, variant: c.variant};
+        return {x: c.x, y: c.y, rot: c.rot, variant: c.variant, extras: c.extras, hopN: c.hopN};
     }
     const ranked = scan.ranked || [];
     const y0 = scan.y != null ? scan.y : HUB_SEARCH_MIN;
@@ -1201,23 +1493,26 @@ function findFastfillAnchor(room, opts) {
             const ed = exitDist[y * 50 + x];
             if (ed != null && ed < FASTFILL_STANDOFF_CORE) continue;
             let best = null;
-            // Dual-square only. Compact/ring used to force a skinny room
-            // onto 17 extras; those rooms fall through to dynamic.
-            const variant = 0;
-            for (let rot = 0; rot < 4; rot++) {
-                if (!fastfillStampFits(terrain, x, y, tileOk, rot, exitDist, true, variant, true)) continue;
-                if (fastfillStampBlocksCorridor(terrain, x, y, rot, variant, exitDist)) continue;
-                const labs = fastfillLabsFit(terrain, x, y, tileOk, rot, exitDist, variant);
-                const extras = fastfillCountOpenExtensions(terrain, x, y, tileOk, rot, exitDist, variant);
-                const score = fastfillAnchorScore(room, x, y, sources)
-                    - (labs ? 8 : 0) - 4;
-                if (!best
-                    || (!!labs && !best.labs)
-                    || ((!!labs === !!best.labs) && (extras > best.extras
-                        || (extras === best.extras && score < best.score)))) {
-                    best = {x, y, rot, variant, score, extras, labs: !!labs};
+            // Dual-square only unless the caller opts in (explicit staged
+            // rebuild). Compact/ring used to force a skinny room onto 17-26
+            // extras; automatic searches still fall through to dynamic.
+            for (let vi = 0; vi < variants.length && !best; vi++) {
+                const variant = variants[vi];
+                for (let rot = 0; rot < 4; rot++) {
+                    if (!fastfillStampFits(terrain, x, y, tileOk, rot, exitDist, true, variant, true)) continue;
+                    if (fastfillStampBlocksCorridor(terrain, x, y, rot, variant, exitDist)) continue;
+                    const labs = fastfillLabsFit(terrain, x, y, tileOk, rot, exitDist, variant);
+                    const extras = fastfillCountOpenExtensions(terrain, x, y, tileOk, rot, exitDist, variant);
+                    const score = fastfillAnchorScore(room, x, y, sources)
+                        - (labs ? 8 : 0) - 4;
+                    if (!best
+                        || (!!labs && !best.labs)
+                        || ((!!labs === !!best.labs) && (extras > best.extras
+                            || (extras === best.extras && score < best.score)))) {
+                        best = {x, y, rot, variant, score, extras, labs: !!labs};
+                    }
+                    break;
                 }
-                break;
             }
             if (best) {
                 ranked.push(best);
@@ -1240,64 +1535,234 @@ function findFastfillAnchor(room, opts) {
             if (betterKeyPick(best, c)) best = c;
         }
         if (!best) return null;
-        return {x: best.x, y: best.y, rot: best.rot, variant: best.variant};
+        return {x: best.x, y: best.y, rot: best.rot, variant: best.variant, extras: best.extras, hopN: best.hopN};
     }
     mem._ffPick = {ranked, i: 0, best: null};
     return {pending: true};
 }
 
+const FASTFILL_VARIANT_NAMES = ['dual-square', 'compact', 'ring'];
+
+function normalizeConvertVariants(list) {
+    const out = [];
+    const src = Array.isArray(list) && list.length ? list : [0, 1, 2];
+    for (let i = 0; i < src.length; i++) {
+        const v = src[i] === 'ring' ? 2 : src[i] === 'compact' ? 1
+            : (src[i] === 'dual-square' || src[i] === 'dual' ? 0 : +src[i]);
+        if ((v === 0 || v === 1 || v === 2) && out.indexOf(v) === -1) out.push(v);
+    }
+    return out.length ? out : [0];
+}
+
 /**
  * Staged rebuild of an existing owned room onto the fastfill stamp.
- * Requires room.memory.forceFastfill (or sets it). Prefers the current hub
- * when a stamp rotation fits; otherwise searches. Packed layers are wiped so
- * extensions/roads replan. Spawn/storage/terminal/controller container stay
- * until shouldKeepEconomyAnchor releases them.
+ *
+ * opts.allowVariants  variant search order, default [0,1,2] (dual-square, then
+ *                     compact, then ring). The first family that fits wins.
+ * opts.minExt         refuse when the winning stamp holds fewer extensions
+ *                     than this (default DYNAMIC_EXTENSION_FLOOR). 0 disables.
+ * opts.newHub         never keep the current hub (full rebuild on a new hub).
+ * opts.dryRun         search only: report the pick and change nothing.
+ * opts.force          re-run on a room that already has an active rebuild.
+ *
+ * A refusal is a structured {ok:false, error, tried:[...]} and leaves
+ * room.memory.forceFastfill as it was. A commit starts room.memory.rebuild
+ * (staged retire gates in planDoc.rebuildGate) and wipes packed layers so
+ * extensions/roads replan. Spawn/storage/terminal/towers/ramparts stay until
+ * their replacements are built (see rebuildGate).
  */
-function convertRoomToFastfill(room) {
+function convertRoomToFastfill(room, opts) {
     if (!room || !room.memory) return {ok: false, error: 'no-room'};
     if (!room.controller || !room.controller.my) return {ok: false, error: 'not-owned'};
-    room.memory.forceFastfill = true;
-    delete room.memory._ffScan;
-    delete room.memory._ffPick;
-    delete room.memory._ffNone;
+    const o = opts || {};
+    const mem = room.memory;
+    const variants = normalizeConvertVariants(o.allowVariants);
+    const minExt = o.minExt != null ? Math.max(0, +o.minExt || 0) : DYNAMIC_EXTENSION_FLOOR;
+    if (!o.force && !o.dryRun && rebuildActive(room) && getPlanMode(room) === 'fastfill') {
+        const hubNow = resolveHub(room);
+        return {ok: true, already: true, hub: hubNow, mode: 'fastfill',
+            variant: fastfillVariantOf(room), rot: fastfillRotationOf(room), rebuild: mem.rebuild};
+    }
+    const hadForce = mem.forceFastfill;
+    const hadPick = mem._ffPick;
+    const hadScan = mem._ffScan;
+    const hadNone = mem._ffNone;
+    const restore = () => {
+        if (hadForce === undefined) delete mem.forceFastfill;
+        else mem.forceFastfill = hadForce;
+        if (hadPick === undefined) delete mem._ffPick; else mem._ffPick = hadPick;
+        if (hadScan === undefined) delete mem._ffScan; else mem._ffScan = hadScan;
+        if (hadNone === undefined) delete mem._ffNone; else mem._ffNone = hadNone;
+    };
+    mem.forceFastfill = true;
+    delete mem._ffScan;
+    delete mem._ffPick;
+    delete mem._ffNone;
     const sources = room.sources && room.sources.length ? room.sources : (room.find ? room.find(FIND_SOURCES) : []);
     const anchors = hubSearchAnchors(room, sources);
     const terrain = anchors.terrain;
     const tileOk = (x, y) => coreTileTerrainOk(anchors, x, y);
     const exitDist = terrain ? cachedExitDist(room, terrain) : null;
     const current = resolveHub(room);
-    let hub = null;
-    let reused = false;
-    let rot = 0;
-    let variant = 0;
-    if (current) {
+    const tried = [];
+    let pick = null;
+    if (current && !o.newHub && variants.indexOf(0) !== -1) {
         const fit = fastfillFitStamp(terrain, current.x, current.y, tileOk, exitDist);
         if (fit && coreCandidateDistanceOk(room, current.x, current.y, sources)) {
-            hub = {x: current.x, y: current.y};
-            rot = fit.rot;
-            variant = fit.variant;
-            reused = true;
+            const hopN = fastfillCountHopExtensions(terrain, current.x, current.y, tileOk, fit.rot, exitDist, fit.variant);
+            pick = {x: current.x, y: current.y, rot: fit.rot, variant: fit.variant, hopN, extras: hopN, reused: true};
         }
     }
-    if (!hub) {
-        const spot = findFastfillAnchor(room, {complete: true});
+    for (let i = 0; i < variants.length && !pick; i++) {
+        const v = variants[i];
+        delete mem._ffScan;
+        delete mem._ffPick;
+        const spot = findFastfillAnchor(room, {complete: true, variants: [v]});
         if (spot && !spot.pending) {
-            hub = {x: spot.x, y: spot.y};
-            rot = spot.rot || 0;
-            variant = spot.variant || 0;
+            pick = {x: spot.x, y: spot.y, rot: spot.rot || 0, variant: spot.variant || 0,
+                hopN: spot.hopN, extras: spot.extras, reused: false};
+        } else {
+            tried.push({variant: v, name: FASTFILL_VARIANT_NAMES[v], fits: false});
         }
     }
-    if (!hub) {
-        return {ok: false, error: 'stamp-unfit', hub: current || null};
+    delete mem._ffScan;
+    delete mem._ffPick;
+    if (!pick) {
+        restore();
+        return {ok: false, error: 'stamp-unfit', hub: current || null, tried, variants};
     }
-    commitCoreHub(room, hub, {fastfill: true, fastfillRot: rot, fastfillVariant: variant});
-    const plan = getPlan(room) || applyFastfillConvert(room, hub);
+    const stampExt = pick.hopN != null ? pick.hopN : pick.extras;
+    const summary = {
+        hub: {x: pick.x, y: pick.y}, rot: pick.rot, variant: pick.variant,
+        variantName: FASTFILL_VARIANT_NAMES[pick.variant], stampExt, reused: !!pick.reused,
+        minExt, tried,
+        note: 'stampExt counts stamp extension tiles only; fastfill backfill (planGeomExtensions.sealSafeBackfill) may add more outside the stamp at plan time',
+    };
+    if (minExt > 0 && stampExt < minExt) {
+        restore();
+        return Object.assign({ok: false, error: 'ext-cap-below-floor'}, summary);
+    }
+    if (o.dryRun) {
+        restore();
+        return Object.assign({ok: true, dryRun: true}, summary);
+    }
+    commitCoreHub(room, pick, {fastfill: true, fastfillRot: pick.rot, fastfillVariant: pick.variant});
+    const plan = getPlan(room) || applyFastfillConvert(room, pick);
     if (plan) wipePackedLayoutLayers(plan);
+    startRebuild(room, {mode: 'fastfill', hub: pick, variant: pick.variant, rot: pick.rot, stampExt});
     if (typeof log !== 'undefined' && log.a) {
-        log.a(room.name + ' converting to fastfill at (' + hub.x + ',' + hub.y + ')'
+        log.a(room.name + ' converting to fastfill at (' + pick.x + ',' + pick.y + ') '
+            + FASTFILL_VARIANT_NAMES[pick.variant] + ' stampExt=' + stampExt
+            + (pick.reused ? ' (kept hub)' : ' (new hub)'), 'PLANNER');
+    }
+    return Object.assign({ok: true, mode: getPlanMode(room)}, summary, {rebuild: mem.rebuild});
+}
+
+/**
+ * Console entry for a staged rebuild. mode 'fastfill' runs the forced convert
+ * (see convertRoomToFastfill for opts). Other modes refuse with a structured
+ * error until their hub relocation exists; the retire gates in planDoc
+ * (rebuildGate) do not depend on the mode.
+ */
+function rebuildRoom(room, opts) {
+    const o = opts || {};
+    const mode = o.mode || 'fastfill';
+    if (mode === 'dynamic') return rebuildRoomDynamic(room, o);
+    if (mode !== 'fastfill') {
+        return {ok: false, error: 'mode-unsupported', mode, supported: ['fastfill', 'dynamic']};
+    }
+    return convertRoomToFastfill(room, o);
+}
+
+/**
+ * Staged rebuild onto a fresh dynamic layout. The hub search is the dynamic
+ * one (terrain/anchors only; live structures are ignored). With newHub the
+ * current hub is never kept; otherwise it is kept when it is still a valid
+ * dynamic hub and the search ranks nothing better.
+ *
+ * opts.dryRun  report the pick, change nothing.
+ * opts.force   re-run on a room that already has an active rebuild.
+ *
+ * Commit: drops force-fastfill and stale layout memory, commits the hub with
+ * dynamicLayout, wipes packed layers so extensions/roads/specials/labs/towers
+ * replan, and starts room.memory.rebuild (same rebuildGate as fastfill).
+ */
+function rebuildRoomDynamic(room, o) {
+    if (!room || !room.memory) return {ok: false, error: 'no-room'};
+    if (!room.controller || !room.controller.my) return {ok: false, error: 'not-owned'};
+    const mem = room.memory;
+    if (!o.force && !o.dryRun && rebuildActive(room) && mem.rebuild.mode === 'dynamic') {
+        return {ok: true, already: true, mode: 'dynamic', hub: resolveHub(room), rebuild: mem.rebuild};
+    }
+    const sources = room.sources && room.sources.length ? room.sources : (room.find ? room.find(FIND_SOURCES) : []);
+    const anchors = hubSearchAnchors(room, sources);
+    let current = resolveHub(room);
+    if (!current) {
+        const live = inferHubFromLiveCollar(room);
+        if (live && live.hub) current = {x: live.hub.x, y: live.hub.y};
+    }
+    let best = null;
+    if (o.newHub && typeof o.newHub === 'object') {
+        // explicit tile: must pass the same terrain checks as the search
+        const h = o.newHub;
+        if (!isValidXY(h) || !dynamicHubTileOk(room, h.x, h.y, sources, anchors)) {
+            return {ok: false, error: 'hub-invalid', hub: {x: h.x, y: h.y}, current: current || null};
+        }
+        best = {x: h.x, y: h.y, _candidates: 1};
+    } else {
+        best = searchDynamicHub(room, sources, anchors, {live: true});
+        // newHub:true never keeps the hub in use: take the best tile clear of
+        // the current core block (a shifted-by-one hub is not a new core)
+        if (o.newHub && best && current
+            && Math.max(Math.abs(best.x - current.x), Math.abs(best.y - current.y)) <= NEW_HUB_MIN_SHIFT) {
+            best = searchDynamicHub(room, sources, anchors,
+                {live: true, exclude: {x: current.x, y: current.y, range: NEW_HUB_MIN_SHIFT}});
+        }
+    }
+    const pick = best ? {x: best.x, y: best.y} : null;
+    if (!pick) return {ok: false, error: 'no-dynamic-hub', hub: current || null};
+    const reused = !!(current && current.x === pick.x && current.y === pick.y);
+    const summary = {
+        mode: 'dynamic', hub: pick, reused, current: current || null,
+        candidates: best._candidates,
+        rank: {band: best._band, sectors: best._sectors, ring: best._ring,
+            centroid: best._centroidDist, economy: best._economy != null ? Math.round(best._economy) : undefined},
+    };
+    if (o.dryRun) return Object.assign({ok: true, dryRun: true}, summary);
+    delete mem.forceFastfill;
+    delete mem._ffScan;
+    delete mem._ffPick;
+    delete mem._ffNone;
+    delete mem.keepLiveLayout;
+    delete mem.planFallback;
+    delete mem.planCheck;
+    delete mem.hubSearchFailTick;
+    delete mem.hubCollarSnapTick;
+    clearDynamicLayoutMemory(room);
+    const plan = getPlan(room);
+    if (plan && plan.anchors) {
+        delete plan.anchors.fastfillRot;
+        delete plan.anchors.fastfillVariant;
+        delete plan.anchors.seats;
+        delete plan.anchors.buffers;
+    }
+    commitCoreHub(room, pick, {dynamicLayout: true});
+    // Seal, towers and the lab stamp are chosen from the hub: replan them.
+    resetSealAndTowersForHubMove(room);
+    const after = getPlan(room);
+    if (after) {
+        after.mode = 'dynamic';
+        wipePackedLayoutLayers(after);
+    }
+    room._hub = undefined;
+    // The rebuilt layout is packed compactly; keep it that way on later replans.
+    mem.compactPack = 1;
+    startRebuild(room, {mode: 'dynamic', hub: pick});
+    if (typeof log !== 'undefined' && log.a) {
+        log.a(room.name + ' staged rebuild: dynamic layout at (' + pick.x + ',' + pick.y + ')'
             + (reused ? ' (kept hub)' : ' (new hub)'), 'PLANNER');
     }
-    return {ok: true, hub, reused, mode: getPlanMode(room)};
+    return Object.assign({ok: true}, summary, {rebuild: mem.rebuild});
 }
 
 function finishHubSearch(room, t0, ok, stampFail) {
@@ -1801,10 +2266,14 @@ function buildLabPlaceMask(room, hub) {
         }
     }
     let spotN = 0;
+    const spotXY = [];
     try {
         const spots = require('planGeomRamparts').getPerimeterSpots(room.name) || [];
         spotN = spots.length;
-        for (let i = 0; i < spots.length; i++) mark(spots[i].x, spots[i].y, LAB_M_SPOT);
+        for (let i = 0; i < spots.length; i++) {
+            mark(spots[i].x, spots[i].y, LAB_M_SPOT);
+            spotXY.push(spots[i].x, spots[i].y);
+        }
     } catch (e) { /* optional */
     }
     // A tile beside a road with only one way through is a choke. A lab there
@@ -1866,7 +2335,7 @@ function buildLabPlaceMask(room, hub) {
     }
     const ctrl = room.controller && room.controller.pos;
     return {
-        mask: mask, hasSeal: spotN > 0, labHere: labHere,
+        mask: mask, hasSeal: spotN > 0, labHere: labHere, spotXY: spotXY,
         controller: ctrl ? {x: ctrl.x, y: ctrl.y} : null,
         reserve: room._coreReserve || null,
     };
@@ -2567,6 +3036,7 @@ function labPickExtras(built, ax, ay, bx, by, hub) {
         if (p.y !== q.y) return p.y - q.y;
         return p.x - q.x;
     });
+    const need = 10;
     const tiles = [{x: bx, y: by}, {x: ax, y: ay}];
     const labAt = new Uint8Array(2500);
     labAt[ay * 50 + ax] = 1;
@@ -2593,18 +3063,20 @@ function labPickExtras(built, ax, ay, bx, by, hub) {
         }
         return false;
     };
-    for (let i = 0; i < extra.length && tiles.length < 10; i++) {
+    for (let i = 0; i < extra.length && tiles.length < need; i++) {
         if (openCount(extra[i].x, extra[i].y) === 0) continue;
         if (sealsChosen(extra[i].x, extra[i].y)) continue;
         tiles.push({x: extra[i].x, y: extra[i].y});
         labAt[extra[i].y * 50 + extra[i].x] = 1;
     }
-    if (tiles.length < 10) return null;
+    if (tiles.length < need) return null;
     if (openCount(ax, ay) === 0 || openCount(bx, by) === 0) return null;
     return tiles;
 }
 
-function labClusterFillable(built, tiles) {
+function labClusterFillable(built, tiles, need, hub) {
+    if (!tiles || !tiles.length) return false;
+    const want = need != null ? (need | 0) : tiles.length;
     const labAt = new Uint8Array(2500);
     for (let i = 0; i < tiles.length; i++) labAt[tiles[i].y * 50 + tiles[i].x] = 1;
     const walks = (x, y) => {
@@ -2617,6 +3089,33 @@ function labClusterFillable(built, tiles) {
         }
         return n;
     };
+    if (want < 10) {
+        for (let i = 0; i < tiles.length; i++) {
+            if (!walks(tiles[i].x, tiles[i].y)) return false;
+        }
+        return true;
+    }
+    // Cook packs that sit on the outer rampart fail construction-direct
+    // standoff (labs need FASTFILL_STANDOFF_CORE). Reject them here so the
+    // search can take a near-hub 10 or fall through to a 4-lab boost pack.
+    const spots = built.spotXY;
+    if (spots && spots.length) {
+        for (let i = 0; i < tiles.length; i++) {
+            let best = 99;
+            for (let s = 0; s < spots.length; s += 2) {
+                const d = Math.max(Math.abs(tiles[i].x - spots[s]), Math.abs(tiles[i].y - spots[s + 1]));
+                if (d < best) best = d;
+            }
+            if (best < FASTFILL_STANDOFF_CORE) return false;
+        }
+    }
+    // Fastfill template labs sit at (0,-6); a 10-pack around that is Chebyshev
+    // 4..8 from the core. Farther packs are the ones that spill into the seal.
+    if (hub && want >= 10) {
+        for (let i = 0; i < tiles.length; i++) {
+            if (Math.max(Math.abs(tiles[i].x - hub.x), Math.abs(tiles[i].y - hub.y)) > 8) return false;
+        }
+    }
     if (!walks(tiles[0].x, tiles[0].y) || !walks(tiles[1].x, tiles[1].y)) return false;
     let outs = 0;
     for (let i = 2; i < tiles.length; i++) if (walks(tiles[i].x, tiles[i].y)) outs++;
@@ -2634,6 +3133,71 @@ function labClusterFillable(built, tiles) {
         }
     }
     return shared >= 1;
+}
+
+/** Adjacent extras around a boost pack, no range-2 rule, cap 9. */
+function growBoostTiles(built, tiles, hub, maxN) {
+    const cap = maxN != null ? maxN : 9;
+    if (!tiles || tiles.length >= cap) return tiles;
+    const have = {};
+    for (let i = 0; i < tiles.length; i++) have[tiles[i].x + tiles[i].y * 50] = 1;
+    const openCount = (x, y, skipX, skipY) => {
+        const labAt = new Uint8Array(2500);
+        for (let i = 0; i < tiles.length; i++) labAt[tiles[i].y * 50 + tiles[i].x] = 1;
+        if (skipX != null) labAt[skipY * 50 + skipX] = 1;
+        let n = 0;
+        for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                if (!dx && !dy) continue;
+                const nx = x + dx;
+                const ny = y + dy;
+                if (nx === skipX && ny === skipY) continue;
+                if (labJobWalk(built, labAt, nx, ny)) n++;
+            }
+        }
+        return n;
+    };
+    while (tiles.length < cap) {
+        const extra = [];
+        for (let i = 0; i < tiles.length; i++) {
+            for (let dy = -1; dy <= 1; dy++) {
+                for (let dx = -1; dx <= 1; dx++) {
+                    if (!dx && !dy) continue;
+                    const x = tiles[i].x + dx;
+                    const y = tiles[i].y + dy;
+                    if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+                    const k = x + y * 50;
+                    if (have[k]) continue;
+                    if (!built.freeBit || !built.freeBit[k]) continue;
+                    extra.push({
+                        x: x, y: y,
+                        d: Math.max(Math.abs(x - hub.x), Math.abs(y - hub.y)),
+                    });
+                }
+            }
+        }
+        extra.sort(function (p, q) {
+            if (p.d !== q.d) return p.d - q.d;
+            if (p.y !== q.y) return p.y - q.y;
+            return p.x - q.x;
+        });
+        let added = null;
+        for (let i = 0; i < extra.length; i++) {
+            if (openCount(extra[i].x, extra[i].y) === 0) continue;
+            let seals = false;
+            for (let t = 0; t < tiles.length && !seals; t++) {
+                if (Math.max(Math.abs(tiles[t].x - extra[i].x), Math.abs(tiles[t].y - extra[i].y)) > 1) continue;
+                if (openCount(tiles[t].x, tiles[t].y, extra[i].x, extra[i].y) === 0) seals = true;
+            }
+            if (seals) continue;
+            added = extra[i];
+            break;
+        }
+        if (!added) break;
+        tiles.push({x: added.x, y: added.y});
+        have[added.x + added.y * 50] = 1;
+    }
+    return tiles;
 }
 
 function labTrafficStart(built, hub) {
@@ -2771,14 +3335,16 @@ function labOnCorridor(built, tiles) {
     return false;
 }
 
-function stepLabStamp(room, hub, started, cursor) {
+function stepLabStamp(room, hub, started, cursor, need) {
     const built = room._labBuilt;
     if (!built || !built.hasSeal) return {waiting: true};
+    const want = need != null ? (need | 0) : 10;
     const cands = (cursor && cursor.cands) ? cursor.cands.slice() : [];
-    if (labFreeCount(built) < labTemplate.length) return {chosen: null, cands: cands};
+    if (labFreeCount(built) < want) return {chosen: null, cands: cands};
     const startIndex = typeof cursor === 'number' ? cursor : (cursor && cursor.stampAt) || 0;
     const seen = {};
     for (let i = 0; i < cands.length; i++) seen[labCandSig(cands[i])] = 1;
+    const tileOk = (x, y) => labTilePlaceable(built, x, y);
     // Near-hub diamonds only. Pair/pack scan covers the rest of the seal.
     const maxR = Math.min(8, Math.max(hub.x, hub.y, 49 - hub.x, 49 - hub.y));
     let index = 0;
@@ -2792,27 +3358,40 @@ function stepLabStamp(room, hub, started, cursor) {
                 stop = {more: true, cursor: {stampAt: my, cands: cands}};
                 return;
             }
-            const fit = fitLabAnchor(built, cx, cy);
-            if (!fit) return;
-            if (labOnCorridor(built, fit.tiles) || labBlacklisted(room, cx, cy)
-                || (room.memory && room.memory.dynamicLayout && labTilesOnHubCollar(hub, fit.tiles))) {
-                labDbgAdd(room, 'choke');
-                return;
+            const fits = [];
+            if (want < 10) {
+                const variants = planLabs.variantsForBoost(cx, cy, tileOk);
+                for (let v = 0; v < variants.length; v++) {
+                    growBoostTiles(built, variants[v].tiles, hub, 9);
+                    fits.push(variants[v]);
+                }
+            } else {
+                const fit = fitLabAnchor(built, cx, cy);
+                if (fit) fits.push({kind: 'diamond', tiles: fit.tiles});
             }
-            if (!labClusterFillable(built, fit.tiles)) {
-                labDbgAdd(room, 'noStand');
-                return;
-            }
-            const cand = planLabs.candFromTiles('diamond', fit.tiles, hub);
-            if (!cand) return;
-            const sig = labCandSig(cand);
-            if (seen[sig]) return;
-            seen[sig] = 1;
-            cands.push(cand);
-            labDbgAdd(room, 'ok');
-            if (cands.length >= 8) {
-                stop = {done: true, cands: cands};
-                return;
+            for (let f = 0; f < fits.length; f++) {
+                const tiles = fits[f].tiles;
+                if (!tiles || tiles.length < want) continue;
+                if (labOnCorridor(built, tiles) || labBlacklisted(room, cx, cy)
+                    || (room.memory && room.memory.dynamicLayout && labTilesOnHubCollar(hub, tiles))) {
+                    labDbgAdd(room, 'choke');
+                    continue;
+                }
+                if (!labClusterFillable(built, tiles, want, hub)) {
+                    labDbgAdd(room, 'noStand');
+                    continue;
+                }
+                const cand = planLabs.candFromTiles(fits[f].kind || 'diamond', tiles, hub);
+                if (!cand) continue;
+                const sig = labCandSig(cand);
+                if (seen[sig]) continue;
+                seen[sig] = 1;
+                cands.push(cand);
+                labDbgAdd(room, 'ok');
+                if (cands.length >= 8) {
+                    stop = {done: true, cands: cands};
+                    return;
+                }
             }
             if (labSearchOver(started)) {
                 stop = {more: true, cursor: {stampAt: my + 1, cands: cands}};
@@ -2840,16 +3419,75 @@ function chosenFromCand(cand) {
     };
 }
 
+function stepBoostScan(room, hub, started, cursor, opts, built, free, cands) {
+    let at = cursor && cursor.at != null ? cursor.at : 0;
+    if (at < 0) at = 0;
+    const seen = {};
+    for (let i = 0; i < cands.length; i++) seen[labCandSig(cands[i])] = 1;
+    const tileOk = (x, y) => !!(built.freeBit && x >= 0 && y >= 0 && x <= 49 && y <= 49 && built.freeBit[y * 50 + x]);
+    const maxAt = Math.min(free.idx.length, 96);
+    for (; at < maxAt; at++) {
+        if ((at & 15) === 0 && labSearchOver(started)) {
+            return {more: true, cursor: {at: at, cands: cands}};
+        }
+        const p = free.idx[at];
+        const ox = p % 50;
+        const oy = (p / 50) | 0;
+        if (labBlacklisted(room, ox, oy)) continue;
+        const variants = planLabs.variantsForBoost(ox, oy, tileOk);
+        if (!variants.length) {
+            labDbgAdd(room, 'short');
+            continue;
+        }
+        let any = false;
+        for (let v = 0; v < variants.length; v++) {
+            const tiles = variants[v].tiles;
+            growBoostTiles(built, tiles, hub, 9);
+            if ((!(opts && opts.allowCorridor) && labOnCorridor(built, tiles))
+                || (room.memory && room.memory.dynamicLayout && labTilesOnHubCollar(hub, tiles))) {
+                labDbgAdd(room, 'choke');
+                continue;
+            }
+            if (!labClusterFillable(built, tiles, tiles.length, hub)) {
+                labDbgAdd(room, 'noStand');
+                continue;
+            }
+            const cand = planLabs.candFromTiles(variants[v].kind, tiles, hub);
+            if (!cand) continue;
+            const sig = labCandSig(cand);
+            if (seen[sig]) continue;
+            seen[sig] = 1;
+            cand.base = free.base ? 1 : 0;
+            cands.push(cand);
+            any = true;
+        }
+        if (any) labDbgAdd(room, 'ok');
+        if (labSearchOver(started)) return {more: true, cursor: {at: at + 1, cands: cands}};
+    }
+    planLabs.sortCandidates(cands);
+    if (!cands.length) return {chosen: null, cands: cands, cursor: {at: at}};
+    return {
+        chosen: chosenFromCand(cands[0]),
+        cands: cands,
+        cursor: {at: at, cands: cands},
+    };
+}
+
 function stepLabScan(room, hub, started, cursor, opts) {
     const built = room._labBuilt;
     if (!built || !built.hasSeal) return {waiting: true};
+    const want = (opts && opts.need != null) ? (opts.need | 0) : 10;
     const free = labFreeList(room, built, hub);
-    const pairs = labPairList(room, built, hub);
     const dbg = room._labDbg || (room._labDbg = {free: free.idx.length, pairs: 0, short: 0, noStand: 0, choke: 0, ok: 0});
     dbg.free = free.idx.length;
-    dbg.pairList = pairs.length;
     const cands = (cursor && cursor.cands) ? cursor.cands.slice() : [];
-    if (free.idx.length < 10 || !pairs.length) return {chosen: null, cands: cands};
+    if (free.idx.length < want) return {chosen: null, cands: cands};
+    if (want < 10) {
+        return stepBoostScan(room, hub, started, cursor, opts, built, free, cands);
+    }
+    const pairs = labPairList(room, built, hub);
+    dbg.pairList = pairs.length;
+    if (!pairs.length) return {chosen: null, cands: cands};
     let at = cursor && cursor.at != null ? cursor.at : 0;
     if (at < 0) at = 0;
     const seen = {};
@@ -2888,7 +3526,7 @@ function stepLabScan(room, hub, started, cursor, opts) {
                 labDbgAdd(room, 'choke');
                 continue;
             }
-            if (!labClusterFillable(built, tiles)) {
+            if (!labClusterFillable(built, tiles, 10, hub)) {
                 labDbgAdd(room, 'noStand');
                 continue;
             }
@@ -2922,6 +3560,12 @@ function labStampStillUsable(room, hub) {
     const cache = room.memory.labClusterCache;
     if (!cache || cache.none || cache.key !== labPlanKey(room)) return false;
     return cache.x === hub.x && cache.y === hub.y;
+}
+
+/** A dynamic staged rebuild is replanning the room around a new hub. */
+function dynamicRebuildOn(room) {
+    const rb = room && room.memory && room.memory.rebuild;
+    return !!(rb && rb.on && rb.mode === 'dynamic');
 }
 
 function recoverLabHubFromLabs(room) {
@@ -3000,13 +3644,21 @@ function isLabTemplateTileOpen(room, x, y) {
     return true;
 }
 
-function commitFoundLabHub(room, chosen, partial) {
-    commitLabHub(room, chosen, partial);
+function commitFoundLabHub(room, chosen, partial, extra) {
+    const meta = extra || {};
+    if (chosen && chosen.tiles && meta.cap == null) meta.cap = chosen.tiles.length;
+    if (chosen && chosen.tiles && !meta.role) meta.role = labRoleFromTiles(chosen.tiles.length);
+    commitLabHub(room, chosen, partial, meta);
     if (typeof log !== 'undefined' && log.a) {
-        if (partial) {
-            const extra = chosen.extraCount ? ', ' + chosen.extraCount + ' extra slot(s)' : '';
+        const role = meta.role || (partial ? 'cook' : 'cook');
+        const cap = meta.cap != null ? meta.cap : (partial ? 0 : 10);
+        if (role === 'boost') {
+            log.a('Lab hub (boost, ' + cap + ' labs) placed at (' + chosen.x + ',' + chosen.y + ') for ' + room.name
+                + ', range ' + chosen.score + ' from bunker hub');
+        } else if (partial) {
+            const extraN = chosen.extraCount ? ', ' + chosen.extraCount + ' extra slot(s)' : '';
             log.a('Lab hub (partial) placed at (' + chosen.x + ',' + chosen.y + ') for ' + room.name
-                + ', range ' + chosen.score + ' from bunker hub' + extra);
+                + ', range ' + chosen.score + ' from bunker hub' + extraN);
         } else {
             log.a('Lab hub (full) placed at (' + chosen.x + ',' + chosen.y + ') for ' + room.name
                 + ', range ' + chosen.score + ' from bunker hub');
@@ -3015,7 +3667,7 @@ function commitFoundLabHub(room, chosen, partial) {
     return true;
 }
 
-function labTilesOf(cache, hub) {
+function labTilesOf(cache, hub, room) {
     if (cache && cache.tiles && cache.tiles.length && hub
         && cache.x === hub.x && cache.y === hub.y) {
         const out = [];
@@ -3026,6 +3678,8 @@ function labTilesOf(cache, hub) {
         return out;
     }
     if (!hub) return [];
+    const cap = room ? labCapFromRoom(room) : 10;
+    if (cap < 10) return [];
     const out = [];
     for (let i = 0; i < labTemplate.length; i++) {
         out.push({x: hub.x + labTemplate[i].x, y: hub.y + labTemplate[i].y});
@@ -3035,7 +3689,7 @@ function labTilesOf(cache, hub) {
 
 function labPlacementTiles(room, hub) {
     const cache = room && room.memory && room.memory.labClusterCache;
-    return labTilesOf(cache, hub);
+    return labTilesOf(cache, hub, room);
 }
 
 function repairLabTiles(room, hub) {
@@ -3060,7 +3714,8 @@ function repairLabTiles(room, hub) {
 
 function labClusterStillOpen(room, hub) {
     const tiles = labPlacementTiles(room, hub);
-    if (tiles.length < labTemplate.length) return false;
+    const cap = labCapFromRoom(room);
+    if (tiles.length < cap) return false;
     const roads = new Set();
     const packed = room.memory && room.memory.plan && room.memory.plan.layers
         && room.memory.plan.layers.roads && room.memory.plan.layers.roads.packed;
@@ -3375,6 +4030,7 @@ function labTilesReachable(room, tiles) {
 }
 
 function seedBuiltLabCluster(room) {
+    if (dynamicRebuildOn(room)) return false;
     const cache0 = room.memory && room.memory.labClusterCache;
     if (cache0 && cache0.skipSeed) return false;
     const list = room.labs || [];
@@ -3422,6 +4078,7 @@ function seedBuiltLabCluster(room) {
     const by = labs[bestB].y;
     const have = new Set();
     const tiles = [];
+    let seedPartial = false;
     for (let i = 0; i < labs.length; i++) {
         const key = labs[i].x + labs[i].y * 50;
         if (have.has(key)) continue;
@@ -3429,6 +4086,7 @@ function seedBuiltLabCluster(room) {
         tiles.push(labs[i]);
     }
     if (tiles.length < 10 && bestN >= 0) {
+        // Pad toward a 10-pack only when extras still form a cook cluster.
         const terrain = Game.map.getRoomTerrain(room.name);
         const reserved = new Set();
         const plannedTowers = resolveTowerHubs(room) || [];
@@ -3471,6 +4129,15 @@ function seedBuiltLabCluster(room) {
             tiles.push(extra[i]);
             if (!labTilesReachable(room, tiles)) tiles.pop();
         }
+        // A pad that stops short of 10 keeps every reachable tile it found.
+        // Below RCL8 the labs are still being built (RCL6: 3, RCL7: 6), so the
+        // built count says nothing about what fits: stay a growing partial cook
+        // stamp (labCap 10) and never demote a room from its built-so-far count.
+        // At RCL8 the pad is final: a boost pack of the padded tiles.
+        if (tiles.length < 10) {
+            const lvl = (room.controller && room.controller.level) || 0;
+            if (lvl < 8) seedPartial = true;
+        }
     }
     const packed = [];
     for (let i = 0; i < tiles.length; i++) packed.push(tiles[i].x + tiles[i].y * 50);
@@ -3483,10 +4150,16 @@ function seedBuiltLabCluster(room) {
         built: 1,
         accepted: 1,
         pending: 0,
-        partial: tiles.length < 10 ? 1 : 0,
+        partial: seedPartial ? 1 : 0,
         phase: 'direct',
+        labCap: seedPartial ? 10 : tiles.length,
+        labRole: seedPartial ? 'cook' : labRoleFromTiles(tiles.length),
     };
-    commitFoundLabHub(room, {x: bx, y: by}, tiles.length < 10);
+    commitFoundLabHub(room, {x: bx, y: by}, seedPartial, {
+        cap: seedPartial ? 10 : tiles.length,
+        role: seedPartial ? 'cook' : labRoleFromTiles(tiles.length),
+        tiles: packed,
+    });
     return true;
 }
 
@@ -3526,11 +4199,15 @@ function labVerifyAccepted(room) {
         const s = sites[i];
         if (s && (s.structureType === STRUCTURE_LAB || s.type === 'lab')) have++;
     }
+    const cap = labCapFromRoom(room);
     const want = (held.tiles || []).length;
     const withLabs = planLabs.trialPack(room, core, held.tiles);
     const bare = planLabs.trialPack(room, core, null);
     const pathWorse = planLabs.trialFails('path', withLabs) > planLabs.trialFails('path', bare);
-    if (!pathWorse && !(want >= 10 && have > 0 && have < 10)) return;
+    // Stall only a cook stamp (cap >= 10) that never finished. Boost packs
+    // with cap 4..9 are complete by construction; #293: never treat a padded
+    // stamp with finished labs as stalled.
+    if (!pathWorse && !(cap >= 10 && want >= cap && have > 0 && have < cap)) return;
     const tiles = held.tiles || [];
     for (let i = 0; i < tiles.length; i++) {
         const t = tiles[i] | 0;
@@ -3546,17 +4223,43 @@ function labVerifyAccepted(room) {
 
 function tryCommitProvisionalLabHub(room) {
     const prov = provisionalLabCenter(room);
-    if (!prov || !labTemplate) return false;
-    const key = labPlanKey(room);
-    const packed = [];
-    for (let i = 0; i < labTemplate.length; i++) {
-        packed.push((prov.x + labTemplate[i].x) + (prov.y + labTemplate[i].y) * 50);
+    if (!prov) return false;
+    const hub = resolveHub(room);
+    const built = hub ? (room._labBuilt || buildLabPlaceMask(room, hub)) : null;
+    const tileOk = (x, y) => {
+        if (x < 1 || x > 48 || y < 1 || y > 48) return false;
+        if (built) return labTilePlaceable(built, x, y);
+        return true;
+    };
+    let packed = [];
+    let role = 'cook';
+    if (labTemplate) {
+        let ok = true;
+        for (let i = 0; i < labTemplate.length; i++) {
+            const x = prov.x + labTemplate[i].x;
+            const y = prov.y + labTemplate[i].y;
+            if (!tileOk(x, y)) { ok = false; break; }
+            packed.push(x + y * 50);
+        }
+        if (!ok) packed = [];
     }
+    if (packed.length < 10) {
+        const variants = planLabs.variantsForBoost(prov.x, prov.y, tileOk);
+        if (!variants.length) return false;
+        packed = [];
+        const tiles = variants[0].tiles;
+        for (let i = 0; i < tiles.length; i++) packed.push(tiles[i].x + tiles[i].y * 50);
+        role = 'boost';
+    }
+    const key = labPlanKey(room);
     room.memory.labClusterCache = {
         key: key, x: prov.x, y: prov.y, rot: 0, tiles: packed,
         partial: false, phase: 'direct', accepted: 1, pending: 0, built: 1, loose: 1,
+        labCap: packed.length, labRole: role,
     };
-    return commitFoundLabHub(room, {x: prov.x, y: prov.y, score: 0}, false);
+    return commitFoundLabHub(room, {x: prov.x, y: prov.y, score: 0}, false, {
+        cap: packed.length, role: role, tiles: packed,
+    });
 }
 
 /**
@@ -3596,7 +4299,7 @@ function labEmptyRoomRetry(room, key) {
     return true;
 }
 
-function findLabHub(room) {
+function findLabHub(room, opts) {
     if (!room.memory) room.memory = {};
     labVerifyAccepted(room);
     // A cluster that is already built is the plan. Do not score it away.
@@ -3637,11 +4340,17 @@ function findLabHub(room) {
     // while three hubs stayed blocked. Three seated towers is enough to search.
     if (towerHubs.length && builtTowers < Math.min(towerHubs.length, 3)) return false;
     if (cache && cache.accepted && cache.x != null) {
-        return commitFoundLabHub(room, cache, !!cache.partial);
+        const n = (cache.tiles && cache.tiles.length) || labCapFromRoom(room);
+        return commitFoundLabHub(room, cache, !!cache.partial, {
+            cap: n, role: labRoleFromTiles(n), tiles: cache.tiles,
+        });
     }
 
-    // A finished 10 can be recovered. Nine labs are a stalled stamp, not a hub.
-    if (!(cache && cache.skipSeed) && (room.labs || []).length >= 10 && recoverLabHubFromLabs(room)) return true;
+    // A finished cook 10 can be recovered. Boost rooms recover via seedBuilt
+    // (3+ labs). Nine labs of a 10-stamp are stalled, not a hub.
+    // A dynamic rebuild moves the base: live labs belong to the old layout.
+    if (!(cache && cache.skipSeed) && !dynamicRebuildOn(room)
+        && (room.labs || []).length >= 10 && recoverLabHubFromLabs(room)) return true;
     if (room._labScanTick === Game.time) return false;
 
     // Skinny rooms may never pack a haul net. Still search so reserved
@@ -3669,6 +4378,7 @@ function findLabHub(room) {
     room._labScanTick = Game.time;
     reserveCoreCorridor(room);
     const same = cache && cache.key === key;
+    const need = (opts && opts.need) || (same && cache.need) || 10;
     const phase = same && cache.phase ? cache.phase : 'stamp';
     if (!same || room._labMaskKey !== key) {
         room._labJob = null;
@@ -3683,7 +4393,7 @@ function findLabHub(room) {
     }
     if (labSearchOver(started)) {
         room.memory.labClusterCache = {
-            key: key, phase: phase,
+            key: key, phase: phase, need: need,
             cursor: same && cache.cursor ? cache.cursor : 0,
             at: same && cache.at != null ? cache.at : 0,
             cands: same && cache.cands || [],
@@ -3693,23 +4403,27 @@ function findLabHub(room) {
     }
     let scanned;
     if (phase === 'stamp') {
-        scanned = stepLabStamp(room, hub, started, same && cache.cursor ? cache.cursor : {stampAt: 0, cands: same && cache.cands || []});
+        scanned = stepLabStamp(room, hub, started, same && cache.cursor ? cache.cursor : {stampAt: 0, cands: same && cache.cands || []}, need);
         if (scanned.waiting) return false;
         if (scanned.more) {
             room.memory.labClusterCache = {
-                key: key, phase: 'stamp', cursor: scanned.cursor,
+                key: key, phase: 'stamp', need: need, cursor: scanned.cursor,
                 cands: scanned.cands || (scanned.cursor && scanned.cursor.cands) || [],
             };
             return false;
         }
         room.memory.labClusterCache = {
-            key: key, phase: 'direct', at: 0,
+            key: key, phase: 'direct', need: need, at: 0,
             cands: scanned.cands || [],
         };
-        scanned = stepLabScan(room, hub, started, {at: 0, cands: scanned.cands || []});
+        scanned = stepLabScan(room, hub, started, {at: 0, cands: scanned.cands || []}, {need: need});
     } else if (cache && cache.candsReady) {
         if (!labPendingFromCand(cache, cache.candAt || 0)) {
-            room.memory.labClusterCache = {key: key, none: 1, phase: 'direct'};
+            if (need >= 10) {
+                room.memory.labClusterCache = {key: key, phase: 'stamp', need: 4, cands: [], at: 0};
+                return false;
+            }
+            room.memory.labClusterCache = {key: key, none: 1, phase: 'direct', need: need};
             room.memory.labHubSearchFailed = Game.time + LAB_HUB_SEARCH_COOLDOWN;
         }
         return false;
@@ -3717,12 +4431,12 @@ function findLabHub(room) {
         scanned = stepLabScan(room, hub, started, {
             at: same && cache.at != null ? cache.at : 0,
             cands: same && cache.cands || [],
-        }, cache && cache.loose ? {allowCorridor: true} : undefined);
+        }, {need: need, allowCorridor: !!(cache && cache.loose)});
     }
     if (!scanned || scanned.waiting) return false;
     if (scanned.more) {
         room.memory.labClusterCache = {
-            key: key, phase: 'direct',
+            key: key, phase: 'direct', need: need,
             loose: cache && cache.loose ? 1 : undefined,
             at: scanned.cursor && scanned.cursor.at != null ? scanned.cursor.at : 0,
             cands: scanned.cands || (scanned.cursor && scanned.cursor.cands) || [],
@@ -3731,10 +4445,10 @@ function findLabHub(room) {
     }
     let cands = scanned.cands || [];
     if (!cands.length && !(cache && cache.loose)) {
-        const loose = stepLabScan(room, hub, started, {at: 0, cands: []}, {allowCorridor: true});
+        const loose = stepLabScan(room, hub, started, {at: 0, cands: []}, {need: need, allowCorridor: true});
         if (loose && loose.more) {
             room.memory.labClusterCache = {
-                key: key, phase: 'direct', loose: 1,
+                key: key, phase: 'direct', need: need, loose: 1,
                 at: loose.cursor && loose.cursor.at != null ? loose.cursor.at : 0,
                 cands: loose.cands || [],
             };
@@ -3744,20 +4458,16 @@ function findLabHub(room) {
         if (cache) cache.loose = 1;
     }
     planLabs.sortCandidates(cands);
+    // 10-pack miss: try a 4-lab boost pack on the next visit. Same-tick
+    // stamp+scan doubled the lab budget and moved 10-pack selection.
+    if (!cands.length && need >= 10) {
+        room.memory.labClusterCache = {
+            key: key, phase: 'stamp', need: 4, cands: [], at: 0,
+        };
+        return false;
+    }
     if (!cands.length) {
-        const prov = provisionalLabCenter(room);
-        if (prov && labTemplate) {
-            const packed = [];
-            for (let i = 0; i < labTemplate.length; i++) {
-                packed.push((prov.x + labTemplate[i].x) + (prov.y + labTemplate[i].y) * 50);
-            }
-            room.memory.labClusterCache = {
-                key: key, x: prov.x, y: prov.y, rot: 0, tiles: packed,
-                partial: false, phase: 'direct', accepted: 1, pending: 0, built: 1,
-                candsReady: 1, loose: 1,
-            };
-            return commitFoundLabHub(room, {x: prov.x, y: prov.y, score: 0}, false);
-        }
+        if (tryCommitProvisionalLabHub(room)) return true;
         labDbgFlush(room);
         const d = room.memory && room.memory.labDbg;
         if (d && typeof console !== 'undefined' && console.log) {
@@ -3785,9 +4495,12 @@ function findLabHub(room) {
         rot: chosen.rot || 0,
         tiles: packed,
         partial: false,
+        labCap: packed.length,
+        labRole: labRoleFromTiles(packed.length),
         score: chosen.score,
         base: chosen.base ? 1 : 0,
         phase: 'direct',
+        need: packed.length < 10 ? 4 : 10,
         cands: cands,
         candAt: candAt,
         candsReady: 1,
@@ -4155,7 +4868,11 @@ function labTrialStep(room) {
     cache.wallN = (room.constructedWalls || room.walls || []).length;
     cache.cands = null;
     cache.candsReady = 0;
-    commitFoundLabHub(room, {x: cache.x, y: cache.y}, false);
+    commitFoundLabHub(room, {x: cache.x, y: cache.y}, false, {
+        cap: (cache.tiles && cache.tiles.length) || labCapFromRoom(room),
+        role: labRoleFromTiles((cache.tiles && cache.tiles.length) || 10),
+        tiles: cache.tiles,
+    });
     try { require('planEconomy').placeLabs(room); } catch (e) { /* place on the next visit */ }
     if (cache.base) rampartBaseLabs(room);
     return true;
@@ -4280,6 +4997,8 @@ function ensureLabHub(room) {
         ok: true,
         lab: lab.hub,
         partial: lab.partial,
+        cap: lab.cap,
+        role: lab.role,
         reason: 'search',
     };
 }
@@ -4325,6 +5044,8 @@ function labTowerReserveKeys(room) {
     }
     const lab = resolveLabHub(room);
     if (!lab || !lab.hub || !labTemplate) return keys;
+    const cap = lab.cap != null ? lab.cap | 0 : 10;
+    if (cap < 10) return keys;
     const hx = lab.hub.x;
     const hy = lab.hub.y;
     for (let i = 0; i < labTemplate.length; i++) {
@@ -5230,6 +5951,16 @@ function stampTowerLayout(room) {
     }
 }
 
+/**
+ * A staged rebuild ends with the towers it built on the plan. Record the seal
+ * as it stands then, or the cooldown running out afterwards reads the
+ * rebuild's own seal change as drift and reseats the towers without the gate.
+ */
+function restampTowerSealKey(room) {
+    if (!room || !room.memory || !room.memory.towerSealLocked) return;
+    if (hasCachedSealSpots(room)) room.memory.towerSealKey = currentSealKey(room);
+}
+
 function keepExistingTowerHubs(room, hubs, reason) {
     stampTowerLayoutMeta(room);
     if (hasCachedSealSpots(room) && !room.memory.towerSealLocked) {
@@ -5278,7 +6009,7 @@ function ensureTowerHubs(room, options) {
             }
             return keepExistingTowerHubs(room, existing, 'existing');
         }
-        const recovered = recoverTowerHubsFromWorld(room);
+        const recovered = dynamicRebuildOn(room) ? [] : recoverTowerHubsFromWorld(room);
         if (recovered.length && !towerHubsOnBlockedTiles(room, recovered)) {
             commitTowerHubs(room, recovered);
             refreshPerimeterAfterTowerHubs(room);
@@ -5346,7 +6077,8 @@ function ensureTowerHubs(room, options) {
 
     const selected = selectTowerHubs(room);
     // Built towers are the stamp. A lab cluster must not reseat them.
-    selected.hubs = withBuiltTowers(room, selected.hubs);
+    // A dynamic rebuild replans the towers on the new seal; the gate moves them.
+    if (!dynamicRebuildOn(room)) selected.hubs = withBuiltTowers(room, selected.hubs);
     const existing = resolveTowerHubs(room);
     if (!selected.hubs.length) {
         if (selected.reason === 'no_seal') {
@@ -6231,6 +6963,7 @@ function inspectAnchors(room) {
 }
 
 module.exports = {
+    restampTowerSealKey,
     rememberLiveTowers,
     TOWER_LAYOUT_VERSION,
     TOWER_HUB_MAX_DIST,
@@ -6258,6 +6991,9 @@ module.exports = {
     scoreHubTile,
     reseatHub,
     convertRoomToFastfill,
+    rebuildRoom,
+    searchDynamicHub,
+    hubCompactness,
     inferFastfillHubFromLive,
     // Lab
     findLabHub,

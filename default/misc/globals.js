@@ -406,15 +406,28 @@ let globals = function () {
             return _plannerMod().reseatHub(r.room, opts);
         },
         /**
-         * Staged rebuild onto the fastfill stamp. Sets room.memory.forceFastfill,
-         * replans, and keeps spawn/storage/terminal/controller container until
-         * their stamp replacements exist. No room-name special cases.
+         * Staged rebuild onto the fastfill stamp. Searches dual-square, then
+         * compact, then ring; refuses (structured error) when the stamp holds
+         * fewer than minExt extensions. Options:
+         *   {allowVariants:[0,1,2], minExt:40, newHub:false, dryRun:false}
+         * Spawn/storage/terminal/towers/ramparts stay until their stamp
+         * replacements are built. No room-name special cases.
          */
-        convertToFastfill(roomName) {
+        convertToFastfill(roomName, opts) {
             const r = _plannerRoom(roomName);
             if (r.error) return r;
-            if (r.room.memory) r.room.memory.forceFastfill = true;
-            return _plannerMod().convertToFastfill(r.room);
+            return _plannerMod().convertToFastfill(r.room, opts);
+        },
+        /** General staged rebuild: rebuildRoom(name, {mode:'fastfill', ...convert opts}). */
+        rebuildRoom(roomName, opts) {
+            const r = _plannerRoom(roomName);
+            if (r.error) return r;
+            return _plannerMod().rebuildRoom(r.room, opts);
+        },
+        rebuildStatus(roomName) {
+            const r = _plannerRoom(roomName);
+            if (r.error) return r;
+            return _plannerMod().rebuildStatus(r.room);
         },
 
         // ── Inspect ───────────────────────────────────────────────────────

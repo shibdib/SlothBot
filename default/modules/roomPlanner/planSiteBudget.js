@@ -159,6 +159,29 @@ function reservedForHigher(roomName, layer) {
     return n;
 }
 
+/** Staged rebuild: extension sites may not be starved by slow tower / core sites. */
+const REBUILD_EXT_SHARE = 2;
+
+function rebuildExtensionShare(roomName, layer) {
+    if (layer === 'extensions' || layer === 'spawn') return 0;
+    const mem = typeof Memory !== 'undefined' && Memory.rooms && Memory.rooms[roomName];
+    if (!(mem && mem.rebuild && mem.rebuild.on)) return 0;
+    const room = typeof Game !== 'undefined' && Game.rooms ? Game.rooms[roomName] : null;
+    if (!room) return 0;
+    const sites = room.constructionSites || [];
+    let ext = 0;
+    for (let i = 0; i < sites.length; i++) {
+        if (sites[i] && sites[i].structureType === 'extension') ext++;
+    }
+    if (ext >= REBUILD_EXT_SHARE) return 0;
+    try {
+        if (require('planGeomExtensions').getExtensionDeficit(room) <= 0) return 0;
+    } catch (e) {
+        return 0;
+    }
+    return REBUILD_EXT_SHARE - ext;
+}
+
 /**
  * Policy reserve applied to low-priority layers (roads / ramparts).
  *
@@ -167,6 +190,10 @@ function reservedForHigher(roomName, layer) {
  * LAYOUT_SITE_RESERVE on top of those holds.
  */
 function policyReserveForLayer(roomName, layer, options) {
+    return Math.max(policyReserveBase(roomName, layer, options), rebuildExtensionShare(roomName, layer));
+}
+
+function policyReserveBase(roomName, layer, options) {
     const policy = (options && options.layoutPending != null)
         ? {layoutPending: !!options.layoutPending}
         : (roomPolicies[roomName] || {});
@@ -660,6 +687,8 @@ module.exports = {
     MAX_ROAD_SITES_QUEUED,
     MAX_RAMPART_SITES_PER_TICK,
     getRawBudget,
+    rebuildExtensionShare,
+    REBUILD_EXT_SHARE,
     setRoomPolicy,
     reserve,
     release,
