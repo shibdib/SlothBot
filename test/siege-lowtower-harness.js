@@ -340,10 +340,36 @@ function testWiring() {
 
     const boostSrc = read('default/modules/highCommand/hcSiegeBoost.js');
     assert(boostSrc.indexOf("require('siegeLowTower').eligible(intel, intel.name)") !== -1, 'siegeAffordable skips the stock test for an eligible room');
+
+    const ops = read('default/modules/highCommand/hcMilitaryOps.js');
+    assert(ops.indexOf('lt.capOk(intel.name)') !== -1, 'canLaunchNewRoomDenial uses the low-tower cap');
+    assert(ops.indexOf('bestSiegeLow') !== -1 && ops.indexOf('(r.towers || 0) > 0') !== -1, 'the planner auto-picks only one-tower low-tower rooms');
+    assert(ops.indexOf("(r.towers || 0) !== 1") !== -1, 'a towerless room keeps the guard path');
+
+    const scout = read('default/operations/operation.scout.js');
+    assert(scout.indexOf('holdsAsDenial(Memory.targetRooms[room.name], room)') !== -1, 'a held low-tower op does not convert to guard');
+    assert(scout.indexOf('!towerCount && !lowTowerHolds(room)') !== -1, 'conversion checks the low-tower hold');
+
+    const spawn = read('default/modules/spawning/spawnGlobal.js');
+    assert(spawn.indexOf("require('siegeLowTower').applies(operation, rdIntel, key)") !== -1, 'the roomDenial case asks the low-tower module');
+    const start = spawn.indexOf('if (rdLow) {');
+    const end = spawn.indexOf('} else if (rdTowers) {');
+    assert(start !== -1 && end > start, 'the low-tower branch sits before the tower branch');
+    const branch = start !== -1 && end > start ? spawn.slice(start, end) : '';
+    assert(branch.indexOf('assignBoostTier(') === -1, 'the low-tower branch never calls assignBoostTier');
+    assert(branch.indexOf("operation.boostTier = 'none'") !== -1, 'the branch sets boostTier none');
+    assert(branch.indexOf('numberNeeded: 4,') !== -1 && branch.indexOf('misc: {waitFor: 4, boosts: []}') !== -1, 'the branch queues an unboosted quad');
+    assert(branch.indexOf("role: 'longbowSquad'") !== -1, 'the quad is ranged longbowSquad');
+    assert(branch.indexOf('militaryBudget.cappedWait(4, 4, ltGateOn)') !== -1 && branch.indexOf('ltCapped < 4') !== -1, 'a cap under four holds instead of shrinking');
+    assert(branch.indexOf('lastObservation') !== -1 && branch.indexOf('CREEP_LIFE_TIME') !== -1, 'an unseen destination is scouted, not sieged');
+    assert(branch.indexOf('siegeLaunchPlan(operation, key)') !== -1 && branch.indexOf("siegeWaveReady(key, 'roomDenial', 'ranged', 4)") !== -1, 'the branch keeps the launch plan and the wave check');
+    assert(branch.indexOf("mode: 'lowtower'") !== -1 && branch.indexOf('queueSiegeRemotePressure(key, priority)') !== -1, 'the branch notes the wave and keeps remote pressure');
+    assert(branch.indexOf("'lowtower '") !== -1, 'the branch stamps a queue reason');
 }
+
+// CPU: the cover verdict is cached per room for COVER_TTL ticks; a tower-count
 // change or the TTL refreshes it, so repeated planner/spawn asks cost one model call.
 function testCoverCache() {
-    reset();
     global.SIEGE_LOWTOWER_ENABLED = true;
     lt._resetCacheForTest();
     let calls = 0;
