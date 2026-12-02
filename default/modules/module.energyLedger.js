@@ -4,9 +4,11 @@
  * Per tracked room (owned rooms plus visible assigned remotes):
  *   stock(now) - stock(prev tick) = income - spend, residual ~ 0
  *
- * Sampling: only on Game.time % 20 === 19 (snapshot stock) and
- * Game.time % 20 === 0 (snapshot again, read the event log of the tick
- * between, accumulate). Skipped entirely when the bucket is under 3000.
+ * Sampling: only on Game.time % 20 === 6 (snapshot stock) and
+ * Game.time % 20 === 7 (snapshot again, read the event log of the tick
+ * between, accumulate). Both ticks sit off the stats tick (13) and off the
+ * % 5 / % 10 / % 20 === 0 gameplay cadences. Skipped entirely when the bucket
+ * is under 3000.
  *
  * Stock = energy in storage, terminal, containers, links, spawns, extensions,
  * towers, labs, nuker, power spawn, factory, plus creep stores in the room,
@@ -40,6 +42,10 @@
 
 const ENERGY = 'energy';
 const PERIOD = 20;
+// Close tick of the sample pair. The snapshot runs on LEDGER_PHASE - 1.
+// 7 is not a multiple of 5 and is not the stats phase (13).
+const LEDGER_PHASE = 7;
+const SNAP_PHASE = LEDGER_PHASE - 1;
 const WINDOW = 50;
 const MIN_BUCKET = 3000;
 const SIZE_LIMIT = 1200;
@@ -74,6 +80,8 @@ const NATIVE = {storage: true, terminal: true};
 
 const heap = {
     prev: null,
+    // Terminal send fees by sender room, accumulated since the last snapshot.
+    sendFee: Object.create(null),
     rooms: Object.create(null),
     samples: 0,
     skipped: 0,
@@ -89,6 +97,7 @@ function noteError(e) {
 
 function reset() {
     heap.prev = null;
+    heap.sendFee = Object.create(null);
     heap.rooms = Object.create(null);
     heap.samples = 0;
     heap.skipped = 0;
@@ -309,8 +318,9 @@ function marketFlows() {
             if (!t || !(t.time >= since) || !t.from) continue;
             let cost = 0;
             if (t.resourceType === ENERGY) cost += t.amount || 0;
-            // Someone dealt our order: they paid the fee.
-            if (!(t.order && ours(t.order)) && canCost && t.to) {
+            // A deal on someone else's order: we pay the fee. Plain terminal
+            // sends (no order) pay their fee through noteSendFee instead.
+            if (t.order && !ours(t.order) && canCost && t.to) {
                 cost += mk.calcTransactionCost(t.amount || 0, t.from, t.to) || 0;
             }
             if (cost) out.trm[t.from] = (out.trm[t.from] || 0) + cost;
@@ -465,7 +475,7 @@ function foreignTaken(prevE, nowE, spend, harv) {
     return (nowE - prevE) + spend - harv;
 }
 
-function roomFlow(room, before, cur, mkt, border, prev) {
+function roomFlow(room, before, cur, mkt, border, prev, fees) {
     const inc = {hv: 0, tr: 0, fa: 0, xin: 0, cor: 0, foreign: 0};
     const sp = {spn: 0, bld: 0, rpr: 0, upg: 0, twr: 0, lnk: 0, trm: 0, snk: 0, dec: 0, rnw: 0, xout: 0, foreign: 0};
     const name = room.name;
@@ -535,7 +545,8 @@ function roomFlow(room, before, cur, mkt, border, prev) {
     }
 
     inc.tr = mkt.tr[name] || 0;
-    sp.trm = mkt.trm[name] || 0;
+    // Deal fees from marketFlows, plus the fee of every terminal send this room made.
+    sp.trm = (mkt.trm[name] || 0) + ((fees && fees[name]) || 0);
     inc.xin = border.xin[name] || 0;
     sp.xout = border.xout[name] || 0;
     const tf = tombFlows(name, cur, prev, used);
@@ -623,7 +634,17 @@ function prune() {
     }
 }
 
+/**
+ * Called by termTransfers after a terminal.send succeeds. The fee is the
+ * sender's own cost; the payload is already counted from the transaction lists.
+ */
+function noteSendFee(roomName, fee) {
+    if (!roomName || !(fee > 0)) return;
+    heap.sendFee[roomName] = (heap.sendFee[roomName] || 0) + fee;
+}
+
 function takeSnapshots() {
+    heap.sendFee = Object.create(null);
     const creepMap = creepStockByRoom();
     const tracked = trackedRooms();
     const rooms = Object.create(null);
@@ -660,6 +681,8 @@ function takeSnapshots() {
 function closeSample() {
     const prev = heap.prev;
     heap.prev = null;
+    const fees = heap.sendFee;
+    heap.sendFee = Object.create(null);
     if (!prev || prev.tick !== Game.time - 1) {
         heap.skipped++;
         return false;
@@ -682,7 +705,7 @@ function closeSample() {
         if (!before) continue;
         try {
             const cur = snapRoom(t.room, creepMap[t.name] || 0, true);
-            const flow = roomFlow(t.room, before, cur, mkt, border, prev);
+            const flow = roomFlow(t.room, before, cur, mkt, border, prev, fees);
             record(t.name, t.owned, flow);
             if (!t.owned) remoteRows.push({name: t.name, flow});
             any = true;
@@ -707,9 +730,9 @@ function run() {
         const cpu = Game.cpu;
         if (cpu && cpu.bucket != null && cpu.bucket < MIN_BUCKET) return false;
         const phase = Game.time % PERIOD;
-        if (phase !== PERIOD - 1 && phase !== 0) return false;
+        if (phase !== SNAP_PHASE && phase !== LEDGER_PHASE) return false;
         const t0 = cpu && cpu.getUsed ? cpu.getUsed() : 0;
-        const did = phase === PERIOD - 1 ? takeSnapshots() : closeSample();
+        const did = phase === SNAP_PHASE ? takeSnapshots() : closeSample();
         if (cpu && cpu.getUsed) heap.lastCpu = cpu.getUsed() - t0;
         return did;
     } catch (e) {
@@ -870,6 +893,7 @@ module.exports = {
     graphite,
     reset,
     corpseEnergy,
+    noteSendFee,
     borderFlows,
     foreignTaken,
     PERIOD,

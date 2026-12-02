@@ -8,7 +8,6 @@
 
  */
 
-
 const {getEffectiveSupply} = require('termNetwork');
 const {
     recordMarketEnergyCost,
@@ -265,10 +264,6 @@ function syncOwnAllyRequests() {
     bucket.resource = rows;
 }
 
-function syncAllyBoostRequests() {
-    syncOwnAllyRequests();
-}
-
 Object.assign(TerminalControl.prototype, {
 
     placeBuyOrders(terminal, globalOrders, myOrders) {
@@ -354,7 +349,7 @@ Object.assign(TerminalControl.prototype, {
                 if (buyAmount >= 100 && canAffordCredits(dealCost, {emergency: extreme})) {
                     const txCost = Game.market.calcTransactionCost(buyAmount, terminal.room.name, sellOrder.roomName);
                     if (!canAffordSend(txCost)) continue;
-                    if (!mineralFeeAllowed(terminal.store[RESOURCE_ENERGY] || 0, txCost, {emergency: !!extreme})) continue;
+                    if (!mineralFeeAllowed(terminal.store[RESOURCE_ENERGY] || 0, txCost, {emergency: !!extreme, room: terminal.room})) continue;
                     if (Game.market.deal(sellOrder.id, buyAmount, terminal.room.name) === OK) {
                         recordMarketEnergyCost(terminal.room.name, txCost, {resource: mineral, amount: buyAmount, dir: 'buy'});
                         recordCreditSpend(dealCost);
@@ -432,4 +427,4 @@ Object.assign(TerminalControl.prototype, {
 
 });
 
-module.exports = {syncOwnAllyRequests, syncAllyBoostRequests, roomWantsMarketEnergy};
+module.exports = {syncOwnAllyRequests, roomWantsMarketEnergy};

@@ -108,9 +108,25 @@ function liveAdj(creep, ids) {
     return out;
 }
 
-function idleAdjacentSpawn(creep) {
+function hubLive(creep) {
+    if (creep._hubLiveTick === Game.time && creep._hubLive) return creep._hubLive;
     const adj = hubAdj(creep);
-    const spawns = liveAdj(creep, adj.hubSpawns);
+    const mem = creep.room && creep.room.memory;
+    creep._hubLive = {
+        spawns: liveAdj(creep, adj.hubSpawns),
+        exts: liveAdj(creep, adj.hubExts),
+        towers: liveAdj(creep, adj.hubTowers),
+        power: adj.hubPower ? Game.getObjectById(adj.hubPower) : null,
+        nuker: adj.hubNuker ? Game.getObjectById(adj.hubNuker) : null,
+        hubLink: mem && mem.hubLink ? Game.getObjectById(mem.hubLink) : null,
+        controllerLink: mem && mem.controllerLink ? Game.getObjectById(mem.controllerLink) : null,
+    };
+    creep._hubLiveTick = Game.time;
+    return creep._hubLive;
+}
+
+function idleAdjacentSpawn(creep) {
+    const spawns = hubLive(creep).spawns;
     for (let i = 0; i < spawns.length; i++) {
         const spawn = spawns[i];
         if (!spawn || spawn.spawning) continue;
@@ -140,7 +156,7 @@ class RoleHubManager {
         // Renew spends the tick. A dry controller link has to be staged first:
         // link transfers run after creeps, and they can only forward what is
         // still sitting in the hub link.
-        const hubLink = Game.getObjectById(this.room.memory.hubLink);
+        const hubLink = hubLive(this.creep).hubLink;
         const feedNow = this.shouldFeedControllerFromHub(hubLink) && this.controllerFeedStockOk();
         if (!feedNow && this.maybeRenew()) return;
         this.pickup();
@@ -192,15 +208,15 @@ class RoleHubManager {
 
     spawnNeed() {
         if (this._spawnNeedTick === Game.time) return this._spawnNeed;
-        const adj = hubAdj(this.creep);
+        const live = hubLive(this.creep);
         const need = [];
         const add = (s) => {
             if (!s || !s.store) return;
             if (s.store.getFreeCapacity(RESOURCE_ENERGY) > 0) need.push(s);
         };
-        const spawns = liveAdj(this.creep, adj.hubSpawns);
+        const spawns = live.spawns;
         for (let i = 0; i < spawns.length; i++) add(spawns[i]);
-        const exts = liveAdj(this.creep, adj.hubExts);
+        const exts = live.exts;
         for (let i = 0; i < exts.length; i++) add(exts[i]);
         this._spawnNeedTick = Game.time;
         this._spawnNeed = need;
@@ -208,14 +224,13 @@ class RoleHubManager {
     }
 
     surplusSink() {
-        const adj = hubAdj(this.creep);
-        const powerSpawn = adj.hubPower ? Game.getObjectById(adj.hubPower) : null;
+        const powerSpawn = hubLive(this.creep).power;
         if (powerSpawn && roomCanProcessPower(this.room)
             && powerSpawn.store.getFreeCapacity(RESOURCE_ENERGY) > 0) {
             return powerSpawn;
         }
         if (!roomCanFillNuker(this.room)) return null;
-        const nuker = adj.hubNuker ? Game.getObjectById(adj.hubNuker) : null;
+        const nuker = hubLive(this.creep).nuker;
         if (nuker) {
             const need = nuker.store.getFreeCapacity(RESOURCE_ENERGY);
             if (need > 0 && roomCanAffordNukerEnergy(this.room, need)) return nuker;
@@ -228,6 +243,14 @@ class RoleHubManager {
     // new request does not wait on the warehouse plan TTL.
     warehouseTask() {
         const cap = this.creep.store.getCapacity() || 0;
+        // Evacuating: storage goes onto the terminal, nothing comes back.
+        if (this.room.memory && this.room.memory.evacuate) {
+            const evac = require('module.evacuate').planHubTask(this.room, cap);
+            if (!evac) return null;
+            if (!adjacentTo(this.creep, Game.getObjectById(evac.withdrawTarget))
+                || !adjacentTo(this.creep, Game.getObjectById(evac.deliveryTarget))) return null;
+            return evac;
+        }
         const drain = RoleLabTech.planTerminalEnergyDrain(this.room, cap);
         if (drain
             && adjacentTo(this.creep, Game.getObjectById(drain.withdrawTarget))
@@ -290,8 +313,7 @@ class RoleHubManager {
         }
 
         if ((this.creep.store[RESOURCE_POWER] || 0) > 0) {
-            const adj = hubAdj(this.creep);
-            const powerSpawn = adj.hubPower ? Game.getObjectById(adj.hubPower) : null;
+            const powerSpawn = hubLive(this.creep).power;
             if (powerSpawn && roomCanProcessPower(this.room)
                 && powerSpawn.store.getFreeCapacity(RESOURCE_POWER) > 0) {
                 this.creep.transfer(powerSpawn, RESOURCE_POWER);
@@ -319,7 +341,7 @@ class RoleHubManager {
     shouldFeedControllerFromHub(hubLink) {
         if (!hubLink) return false;
         if (this.spawnNeed().length) return false;
-        const controllerLink = Game.getObjectById(this.room.memory.controllerLink);
+        const controllerLink = hubLive(this.creep).controllerLink;
         if (!controllerLink || !controllerLink.store) return false;
         const cEnergy = controllerLink.store[RESOURCE_ENERGY] || 0;
         const rcl = (this.room.controller && this.room.controller.level) || this.room.level || 0;
@@ -340,6 +362,12 @@ class RoleHubManager {
     // Harvest already in the hub may still drip. Do not pull warehouse energy
     // for upgrades once storage+terminal (above the terminal buffer) is at the floor.
     controllerFeedStockOk() {
+        // Evacuating: only the downgrade guard still draws from the warehouse.
+        if (this.room.memory && this.room.memory.evacuate) {
+            const ctrl = this.room.controller;
+            const max = typeof CONTROLLER_DOWNGRADE !== 'undefined' && ctrl ? CONTROLLER_DOWNGRADE[ctrl.level] : 0;
+            return !!(max && typeof ctrl.ticksToDowngrade === 'number' && ctrl.ticksToDowngrade < max * 0.25);
+        }
         const storage = this.room.storage;
         const terminal = this.room.terminal;
         const storageE = storage ? (storage.store[RESOURCE_ENERGY] || 0) : 0;
@@ -358,8 +386,7 @@ class RoleHubManager {
 
     adjacentLowTower() {
         const floor = towerFillFloor(this.room);
-        const adj = hubAdj(this.creep);
-        const towers = liveAdj(this.creep, adj.hubTowers);
+        const towers = hubLive(this.creep).towers;
         for (let i = 0; i < towers.length; i++) {
             const tower = towers[i];
             if (!tower || !tower.store) continue;
@@ -383,7 +410,7 @@ class RoleHubManager {
             return;
         }
 
-        const hubLink = Game.getObjectById(this.room.memory.hubLink);
+        const hubLink = hubLive(this.creep).hubLink;
         if (this.shouldFeedControllerFromHub(hubLink) && this.controllerFeedStockOk()
             && adjacentTo(this.creep, hubLink)
             && hubLink.store.getFreeCapacity(RESOURCE_ENERGY) > 0) {
@@ -414,7 +441,7 @@ class RoleHubManager {
     }
 
     pickup() {
-        const hubLink = Game.getObjectById(this.room.memory.hubLink);
+        const hubLink = hubLive(this.creep).hubLink;
         const feedController = this.shouldFeedControllerFromHub(hubLink);
         // Keep hub stocked while it is the controller pump (RCL<8 dump or
         // RCL8 maintenance). Drain it only when spawn needs energy or that
@@ -450,8 +477,7 @@ class RoleHubManager {
             return false;
         };
 
-        const adj = hubAdj(this.creep);
-        const powerSpawn = adj.hubPower ? Game.getObjectById(adj.hubPower) : null;
+        const powerSpawn = hubLive(this.creep).power;
         if (powerSpawn && roomCanProcessPower(this.room)
             && powerSpawn.store.getFreeCapacity(RESOURCE_POWER) > 0) {
             if (storage && (storage.store[RESOURCE_POWER] || 0) > 0 && adjacentTo(this.creep, storage)) {
@@ -495,3 +521,4 @@ class RoleHubManager {
 
 profiler.registerClass(RoleHubManager, 'HubManager');
 module.exports = RoleHubManager;
+module.exports.hubLive = hubLive;

@@ -27,6 +27,8 @@ const SK_REMOTE_SOURCE_WEIGHT = 0.6;
  * above this fraction of the limit. The spare feeds the room that is still climbing.
  */
 const UNFINISHED_CLAIM_CPU_RATIO = 0.8;
+/** Skinny rooms that cannot fit both fastfill squares still claim, but rank lower. */
+const FASTFILL_NO_DUAL_SQUARE_PENALTY = 1500;
 /** Drones that leave with the claimer. The rebuild op still wants 6 and counts these. */
 const CLAIM_PIONEER_COUNT = 2;
 
@@ -611,6 +613,21 @@ class ExpansionControl {
 
         score -= this.getSwampPenalty(room.name);
 
+        // Dual-square rooms rank above skinny rooms that fall back to dynamic.
+        // INTEL.fastfillFit (boolean) is the cheap plug-in; otherwise sample
+        // via planTemplates.fastfillFit(roomName).
+        let fitOk = room.fastfillFit;
+        if (fitOk == null) {
+            try {
+                const templates = require('planTemplates');
+                if (templates && typeof templates.fastfillFit === 'function') {
+                    const fit = templates.fastfillFit(room.name);
+                    if (fit) fitOk = fit.ok;
+                }
+            } catch (e) { /* planner not loaded in unit tests */ }
+        }
+        if (fitOk === false) score -= FASTFILL_NO_DUAL_SQUARE_PENALTY;
+
         // A duplicate mineral used to halve the whole score, so a far unique
         // mineral beat a border room. Only the mineral term moves.
         const mineralBonus = this.getMineralBonus(room.mineral);
@@ -942,4 +959,5 @@ ExpansionControl.claimSupportLive = claimSupportLive;
 ExpansionControl.CLAIM_PIONEER_COUNT = CLAIM_PIONEER_COUNT;
 ExpansionControl.UNFINISHED_CLAIM_CPU_RATIO = UNFINISHED_CLAIM_CPU_RATIO;
 ExpansionControl.SK_REMOTE_SOURCE_WEIGHT = SK_REMOTE_SOURCE_WEIGHT;
+ExpansionControl.FASTFILL_NO_DUAL_SQUARE_PENALTY = FASTFILL_NO_DUAL_SQUARE_PENALTY;
 module.exports = ExpansionControl;

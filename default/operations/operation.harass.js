@@ -98,7 +98,7 @@ Creep.prototype.harass = function () {
     highCommand.generateThreat(this);
 
     if (shouldRotateRemote(this, this.room)) {
-        if (hasArmedHostile(this.room)) noteHarassDrivenOut(harassOwnerOf(this.memory), this.room.name);
+        if (hasArmedHostile(this.room)) noteHarassDrivenOut(owner, this.room.name);
         const next = pickNextRemote(this);
         if (!next) {
             this.memory.targetRoom = undefined;

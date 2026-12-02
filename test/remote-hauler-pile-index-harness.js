@@ -71,6 +71,8 @@ const stubs = {
     },
     pathRoute: {travelRouteHops() { return false; }},
     pathPathCache: {tryFixedHaul() { return false; }},
+    // PATH_FIELDS_RH gate (#206). Production default: flag off.
+    pathState: {pathFlagOn() { return false; }},
     spawnFlow: {
         towerFillFloor() { return 0; },
         closestTowerUnder() { return null; },

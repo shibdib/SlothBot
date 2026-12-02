@@ -198,6 +198,24 @@ function incCountsIntact() {
 }
 
 
+// World already walked Game.creeps this tick. Reuse that array so count
+// rebuilds do not pay another special-object enumeration. Order matches
+// the original for-in (allCreeps is filled in that loop).
+function eachGameCreep(fn) {
+    const list = typeof global !== 'undefined' && global.world && global.world.allCreeps;
+    if (list) {
+        for (let i = 0; i < list.length; i++) {
+            const creep = list[i];
+            if (creep) fn(creep.name, creep, i);
+        }
+        return;
+    }
+    const creeps = typeof Game !== 'undefined' && Game.creeps;
+    if (!creeps) return;
+    let i = 0;
+    for (const name in creeps) fn(name, creeps[name], i++);
+}
+
 function cleanupCreepCountKeyCache(keyCache, gen) {
     if (gen % 100 === 0) {
         for (const name in keyCache) {
@@ -216,19 +234,16 @@ function fullRebuildCreepCountCache(currentTick, keyCache, gen, t0) {
     const fullDirty = {};
     const harvesterBySource = CREEP_COUNT_CACHE.harvesterBySource = {};
     const remoteScan = CREEP_COUNT_CACHE.remoteScan = {};
-    let order = 0;
-    for (const name in Game.creeps) {
-        const creepOrder = order++;
-        const creep = Game.creeps[name];
-        if (!creep || !creep.my) continue;
+    eachGameCreep((name, creep, creepOrder) => {
+        if (!creep || !creep.my) return;
         const mem = creep.memory;
-        if (mem.recycling || mem.idleMil) continue;
+        if (mem.recycling || mem.idleMil) return;
         const contrib = processCreepForCache(null, creep, keyCache, gen, creepOrder);
-        if (!contrib) continue;
+        if (!contrib) return;
         incAddContribution(name, contrib, fullDirty);
         indexRemoteCreep(remoteScan, creep);
         if (contrib.sourceId) harvesterBySource[contrib.sourceId] = creep;
-    }
+    });
     for (const key in fullDirty) incRecomputeKey(key);
     CREEP_COUNT_CACHE.incCounts = CREEP_COUNT_CACHE.counts;
     CREEP_COUNT_CACHE.tick = currentTick;
@@ -271,13 +286,10 @@ function updateCreepCountCache() {
     // filters as a full rebuild). Only the count buckets are incremental.
     const harvesterBySource = CREEP_COUNT_CACHE.harvesterBySource = {};
     const remoteScan = CREEP_COUNT_CACHE.remoteScan = {};
-    let order = 0;
     let lastPrevOrder = -1;
     let reordered = false;
 
-    for (const name in Game.creeps) {
-        const creepOrder = order++;
-        const creep = Game.creeps[name];
+    eachGameCreep((name, creep, creepOrder) => {
         let next = null;
         if (creep && creep.my) {
             const mem = creep.memory;
@@ -289,7 +301,7 @@ function updateCreepCountCache() {
         if (!next) {
             // Excluded (recycling, idleMil, waitFor squad) or not mine.
             if (prev) incRemoveContribution(name, dirtyKeys);
-            continue;
+            return;
         }
         indexRemoteCreep(remoteScan, creep);
         if (next.sourceId) harvesterBySource[next.sourceId] = creep;
@@ -297,14 +309,14 @@ function updateCreepCountCache() {
         if (!prev) {
             incAddContribution(name, next, dirtyKeys);
             next.seenGen = gen;
-            continue;
+            return;
         }
         if (prev.sourceId !== next.sourceId || !incSameKeys(prev.keys, next.keys)) {
             // Rekeyed: drop the old memberships and add the new ones.
             incRemoveContribution(name, dirtyKeys);
             incAddContribution(name, next, dirtyKeys);
             next.seenGen = gen;
-            continue;
+            return;
         }
 
         // Relative order of surviving creeps normally never changes, so a
@@ -326,7 +338,7 @@ function updateCreepCountCache() {
         prev.order = next.order;
         prev.keys = next.keys;
         prev.seenGen = gen;
-    }
+    });
 
     // Anything not seen this tick is gone from Game.creeps.
     for (const name in contribByName) {
@@ -668,6 +680,10 @@ function replacementHops(origin, destination) {
     return hops;
 }
 
+// Power relay replacements arrive as the incumbent dies: spawn + travel plus a
+// small on-site overlap, not the general 80-tick buffer.
+const POWER_REPLACE_OVERLAP = 20;
+
 function replacementLeadTime(role, bodyLen, origin, destination) {
     const spawnTime = 3 * (bodyLen || 1);
     // CLAIM TTL is 600. spawn+travel+80 was 250–320 live overlap (two walkers
@@ -676,6 +692,11 @@ function replacementLeadTime(role, bodyLen, origin, destination) {
     // Same-room 0-MOVE: spawn + tow to the pad while the incumbent still
     // harvests. 50 ticks missed the truck when it was across the bunker.
     if (role === 'stationaryHarvester') return spawnTime + 120;
+    // Power-bank relay: the same lead powerPlan's overlap calendar assumes.
+    if (role === 'powerAttacker' || role === 'powerHealer') {
+        const powerTravel = (replacementHops(origin, destination) + 1) * TICKS_PER_ROOM;
+        return spawnTime + powerTravel + POWER_REPLACE_OVERLAP;
+    }
     // Keeper guard and its ranged follower. Lead is spawn time plus the
     // walk, plus a small margin. A sample longer than that walk is ignored.
     if (role === 'SKAttacker' || role === 'invaderKillerSk') {
@@ -795,10 +816,12 @@ module.exports = {
     getColonyRemoteCreepScan,
     primeCreepCounts,
     creepExpiringSoon,
+    replacementLeadTime,
     getBodyAbilityPower,
     haulerCarryCapacity,
     invalidateCreepCountCache,
     notePendingSpawn,
+    eachGameCreep,
     // Harness only: the raw count cache.
     _cacheForTest: () => CREEP_COUNT_CACHE,
 };

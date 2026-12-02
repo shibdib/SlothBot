@@ -124,18 +124,34 @@ class RoleRemoteHarvester {
 
     performRoleActions() {
         const t0 = Game.cpu.getUsed();
+        // Armed for a few ticks after a spike/timeout only. Null (no getUsed) otherwise.
+        // mark() returns undefined, so `(fs && fs.mark(..)) || pred()` still runs pred().
+        const fs = typeof fineSampler === 'function' ? fineSampler(this.room.name) : null;
         let tag;
-        if (this.combatFlee()) tag = 'rm.fl';
-        else if (this.suspendedRemote()) tag = 'rm.hk';
-        else if (this.stationaryHarvest()) tag = 'rm.sh';
-        else if (this.housekeeping()) tag = 'rm.hk';
-        else {
+        let step;
+        if (this.combatFlee()) {
+            tag = 'rm.fl';
+            step = 'rm.fl';
+        } else if ((fs && fs.mark('rm.fl.chk')) || this.suspendedRemote()) {
+            tag = 'rm.hk';
+            step = 'rm.sus';
+        } else if ((fs && fs.mark('rm.sus.chk')) || this.stationaryHarvest()) {
+            tag = 'rm.sh';
+            step = 'rm.sh';
+        } else if ((fs && fs.mark('rm.sh.chk')) || this.housekeeping()) {
+            tag = 'rm.hk';
+            step = 'rm.hk';
+        } else {
+            if (fs) fs.mark('rm.hk.chk');
             this.harvestSource();
             tag = 'rm.hv';
+            step = 'rm.hv';
         }
-        if (tag && typeof noteHot === 'function') {
+        if (fs) fs.mark(step);
+        if (tag) {
             const spent = Game.cpu.getUsed() - t0;
-            if (spent >= 6) noteHot(tag, this.room.name, spent);
+            if (typeof noteSubStep === 'function') noteSubStep(tag, this.room.name, spent);
+            if (spent >= 6 && typeof noteHot === 'function') noteHot(tag, this.room.name, spent);
         }
     }
 
@@ -175,7 +191,7 @@ class RoleRemoteHarvester {
         }
         setHarvestLock(this.creep, true, true);
         if (!this.source.energy) {
-            this.handleContainer();
+            if (this.handleContainer()) return true;
             this.onSourceEmpty();
             return true;
         }
@@ -417,28 +433,34 @@ class RoleRemoteHarvester {
                 }
             }
         }
-        const container = this.container;
-        if (container && container.hits && container.hits < this.container.hitsMax) {
-            if (this.creep.store[RESOURCE_ENERGY]) this.creep.repair(container);
+        const carry = this.creep.store[RESOURCE_ENERGY];
+        const dropped = energyOnTile(this.creep.pos);
+        const road = decayingRoadInRange(this.creep, REPAIR_RANGE, PAD_REPAIR_RATIO);
+        const intent = pickPadIdleWork(carry, this.container, road, dropped);
+        if (intent === 'repair-container') {
+            this.creep.repair(this.container);
             return;
         }
-        if (container && container.progressTotal && !container.hits) {
-            if (this.creep.store[RESOURCE_ENERGY]) {
-                this.creep.build(container);
-                return;
-            }
-            const dropped = energyOnTile(this.creep.pos);
-            if (dropped) {
-                this.creep.pickup(dropped);
-                return;
-            }
+        if (intent === 'build-container') {
+            this.creep.build(this.container);
+            return;
+        }
+        if (intent === 'pickup') {
+            this.creep.pickup(dropped);
+            return;
+        }
+        if (intent === 'repair-road') {
+            this.creep.repair(road);
+            return;
+        }
+        if (intent === 'wait-energy') {
             const dest = this.creep.memory.destination;
             if (!(this.isSkRoom() || (dest && skGuardRoom(this.creep.memory.colony, dest)))) {
                 this.creep.idleFor(3);
             }
             return;
         }
-        if (!container || !container.progressTotal) {
+        if (intent === 'short-idle') {
             const dest = this.creep.memory.destination;
             // idle skips the role (and skSafety / combatFlee) until it expires.
             if (this.isSkRoom() || (dest && skGuardRoom(this.creep.memory.colony, dest))) return;
@@ -446,19 +468,20 @@ class RoleRemoteHarvester {
             this.creep.idleFor(Math.max(1, Math.min(5, regen || 1)));
             return;
         }
-        if (container.hits && container.hits >= container.hitsMax) this.sleepUntilRegen();
+        this.sleepUntilRegen();
     }
 
     handleContainer() {
         if (!this.container.hits) return false;
         const store = this.container.store;
         const containerStore = store ? store.getUsedCapacity() : 0;
-        const damaged = this.container.hits < this.container.hitsMax;
+        const damaged = hitsBelowRatio(this.container, PAD_REPAIR_RATIO);
         const sourceEmpty = !this.source || !this.source.energy;
         const full = store && !store.getFreeCapacity(RESOURCE_ENERGY);
         const carry = this.creep.store[RESOURCE_ENERGY];
         // Repair only on an empty source. Skipping harvest while the pad is
         // full left ~half the remote potential in the source until regen.
+        // Stop at PAD_REPAIR_RATIO so we do not over-repair to hitsMax.
         if (damaged && sourceEmpty) {
             if (carry) {
                 this.creep.repair(this.container);
@@ -691,6 +714,59 @@ function energyOnTile(pos) {
     return null;
 }
 
+// Repair the pad / nearby roads below this ratio; constructionWork uses the
+// same 0.75 stop. Topping a container to hitsMax spends haul energy for no yield.
+const PAD_REPAIR_RATIO = 0.75;
+const REPAIR_RANGE = 3;
+
+function hitsBelowRatio(structure, ratio) {
+    return !!(structure && structure.hits && structure.hitsMax
+        && structure.hits < structure.hitsMax * ratio);
+}
+
+/**
+ * What a parked remote harvester should do when the source is empty.
+ * Harvest remains the caller's job while the source has energy.
+ */
+function pickPadIdleWork(carry, container, nearbyRoad, dropped) {
+    // Built pad (hits) vs construction site (progressTotal, no hits).
+    if (container && container.hits) {
+        if (hitsBelowRatio(container, PAD_REPAIR_RATIO)) {
+            if (carry) return 'repair-container';
+            if (dropped) return 'pickup';
+        }
+        if (carry && nearbyRoad) return 'repair-road';
+        return 'sleep';
+    }
+    if (container && container.progressTotal) {
+        if (carry) return 'build-container';
+        if (dropped) return 'pickup';
+        return 'wait-energy';
+    }
+    if (carry && nearbyRoad) return 'repair-road';
+    return 'short-idle';
+}
+
+function decayingRoadInRange(creep, range, ratio) {
+    const roads = (creep.room && creep.room.roads) || [];
+    const pos = creep.pos;
+    if (!pos) return null;
+    let best = null;
+    let bestRatio = ratio;
+    for (let i = 0; i < roads.length; i++) {
+        const r = roads[i];
+        if (!hitsBelowRatio(r, ratio)) continue;
+        const target = r.pos || r;
+        if (pos.getRangeTo(target) > range) continue;
+        const rr = r.hits / r.hitsMax;
+        if (rr < bestRatio) {
+            best = r;
+            bestRatio = rr;
+        }
+    }
+    return best;
+}
+
 function padBuilderActive(room, siteId) {
     if (!room) return false;
     if (room._padBuilderTick === Game.time && room._padBuilderSite === siteId) return room._padBuilderActive;
@@ -771,4 +847,7 @@ function updateHaulingRequired(creep, sourceInfo, onlyIfChanged) {
 }
 
 profiler.registerClass(RoleRemoteHarvester, 'RemoteHarvester');
+RoleRemoteHarvester.PAD_REPAIR_RATIO = PAD_REPAIR_RATIO;
+RoleRemoteHarvester.pickPadIdleWork = pickPadIdleWork;
+RoleRemoteHarvester.decayingRoadInRange = decayingRoadInRange;
 module.exports = RoleRemoteHarvester;

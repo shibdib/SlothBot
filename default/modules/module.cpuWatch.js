@@ -124,6 +124,12 @@ function noteRoleCpu(role, spent, room) {
     const key = role || '?';
     roleCpu[key] = (roleCpu[key] || 0) + spent;
     roleCount[key] = (roleCount[key] || 0) + 1;
+    // remoteHauler / remoteHarvester report their own phase tags; everything
+    // else (upgrader, drone, ...) gets one role-level sub-step so a room's
+    // leftover still names it even when each call is under the 5 CPU cutoff.
+    if (room && role !== 'remoteHauler' && role !== 'remoteHarvester') {
+        noteSubStep(abbrRole(key), room, spent);
+    }
     if (room && spent >= 5) {
         const rk = key + '@' + room;
         roleRooms[rk] = (roleRooms[rk] || 0) + spent;
@@ -145,6 +151,153 @@ function noteHot(tag, room, spent) {
     if (spent >= HOT_SPIKE_MIN) {
         hotNotes.push({t: key, r: room || '?', c: Math.round(spent)});
     }
+}
+
+const SUB_ARM_TICKS = 3;
+const SUB_STASH_TICKS = 10;
+const SUB_TOP_ROOMS = 3;
+const SUB_TOP_TAGS = 3;
+const SUB_MIN_CPU = 1;
+const SUB_STASH_MIN = 2;
+
+// Heap-only. The fine-sample expiry is mirrored on Memory.cpuWatch so a
+// global reset right after a timeout does not drop the armed window.
+function subBag() {
+    let b = global._cpuWatchSub;
+    if (!b) {
+        const mem = Memory.cpuWatch;
+        b = global._cpuWatchSub = {
+            tick: -1,
+            total: 0,
+            rooms: Object.create(null),
+            fineTick: -1,
+            fine: Object.create(null),
+            fineUntil: (mem && mem.fineUntil) || 0,
+        };
+    }
+    return b;
+}
+
+/**
+ * Keeps a role-phase spent value that the caller already computed, including
+ * values below the noteHot / roleRooms cutoffs. No getUsed here.
+ */
+function noteSubStep(tag, room, spent) {
+    if (!tag || !(spent > 0)) return;
+    const b = subBag();
+    if (b.tick !== Game.time) {
+        b.tick = Game.time;
+        b.total = 0;
+        b.rooms = Object.create(null);
+    }
+    const r = room || '?';
+    const row = b.rooms[r] || (b.rooms[r] = Object.create(null));
+    row[tag] = (row[tag] || 0) + spent;
+    b.total += spent;
+}
+
+function topSubBits(rooms) {
+    const rows = [];
+    for (const r in rooms) {
+        let total = 0;
+        for (const t in rooms[r]) total += rooms[r][t];
+        rows.push({room: r, total: total, tags: rooms[r]});
+    }
+    rows.sort((a, b) => b.total - a.total);
+    const bits = [];
+    for (let i = 0; i < rows.length && bits.length < SUB_TOP_ROOMS; i++) {
+        const tags = [];
+        for (const t in rows[i].tags) tags.push({tag: t, cpu: rows[i].tags[t]});
+        tags.sort((a, b) => b.cpu - a.cpu);
+        const picks = [];
+        for (let j = 0; j < tags.length && j < SUB_TOP_TAGS; j++) {
+            if (tags[j].cpu < SUB_MIN_CPU) break;
+            picks.push(`${tags[j].tag}:${Math.round(tags[j].cpu)}`);
+        }
+        if (picks.length) bits.push(`${rows[i].room}:${picks.join(',')}`);
+    }
+    return bits.length ? `ss ${bits.join(' ')}` : '';
+}
+
+function subSummary() {
+    const b = global._cpuWatchSub;
+    if (!b || b.tick !== Game.time || b.total < SUB_STASH_MIN) return '';
+    return topSubBits(b.rooms);
+}
+
+function fineOn() {
+    return subBag().fineUntil >= Game.time;
+}
+
+function armFineSample() {
+    const until = Game.time + SUB_ARM_TICKS;
+    subBag().fineUntil = until;
+    watchMem().fineUntil = until;
+}
+
+function noteFine(room, label, spent) {
+    if (!(spent > 0)) return;
+    const b = subBag();
+    if (b.fineTick !== Game.time) {
+        b.fineTick = Game.time;
+        b.fine = Object.create(null);
+    }
+    const key = `${room || '?'}:${label}`;
+    b.fine[key] = (b.fine[key] || 0) + spent;
+}
+
+/**
+ * Armed-only sampler. Returns null (and calls getUsed zero times) while the
+ * flag is off, so role code can guard with `if (fs) fs.mark(...)`.
+ * mark() returns undefined so it can sit in an `||` chain.
+ */
+function fineSampler(room) {
+    if (!fineOn()) return null;
+    let last = Game.cpu.getUsed();
+    return {
+        mark(label) {
+            const now = Game.cpu.getUsed();
+            noteFine(room, label, now - last);
+            last = now;
+        },
+    };
+}
+
+function fineSummary() {
+    const b = global._cpuWatchSub;
+    if (!b || b.fineTick !== Game.time) return '';
+    const rows = [];
+    for (const k in b.fine) rows.push({key: k, cpu: b.fine[k]});
+    rows.sort((a, c) => c.cpu - a.cpu);
+    const bits = [];
+    for (let i = 0; i < rows.length && i < SUB_TOP_TAGS; i++) {
+        if (rows[i].cpu < SUB_MIN_CPU) break;
+        bits.push(`${rows[i].key}:${Math.round(rows[i].cpu)}`);
+    }
+    return bits.length ? `fn ${bits.join(',')}` : '';
+}
+
+function freshFine(watch) {
+    if (!watch.prevFine) return '';
+    if (Game.time - (watch.prevFineTick || 0) > SUB_STASH_TICKS) return '';
+    return watch.prevFine;
+}
+
+// A follow-up tick that is not itself a spike keeps its fine sample for the
+// next [NT]/[SP]/[TO] line (same idea as prevPf).
+function stashFine(watch) {
+    const f = fineSummary();
+    if (!f) return;
+    watch.prevFine = f;
+    watch.prevFineTick = Game.time;
+}
+
+function takeFine(watch) {
+    const live = fineSummary();
+    const old = freshFine(watch);
+    delete watch.prevFine;
+    delete watch.prevFineTick;
+    return live || old;
 }
 
 function noteMarketCpu(spent) {
@@ -169,7 +322,7 @@ function noteIntelCpu(room, spent, tag) {
     intelNotes.push({r: room, c: Math.round(spent), t: tag});
 }
 
-const KNOWN_PATH_TICKS = {tick: 1, cacheHits: 1, cacheMisses: 1, routeHits: 1, routeFinds: 1, stuckRepaths: 1, matrixClones: 1, arrived: 1, hauledPathHits: 1, hauledPathInvalidations: 1, suffixHits: 1, towerMatrix: 1, breachMatrix: 1};
+const KNOWN_PATH_TICKS = {tick: 1, cacheHits: 1, cacheMisses: 1, routeHits: 1, routeFinds: 1, stuckRepaths: 1, matrixClones: 1, matrixBuilds: 1, matrixReuses: 1, forcedRepaths: 1, repathBackoffSkips: 1, arrived: 1, hauledPathHits: 1, hauledPathInvalidations: 1, suffixHits: 1, towerMatrix: 1, breachMatrix: 1};
 function extraCounts(t) {
     const out = {};
     for (const k in t) {
@@ -194,6 +347,10 @@ function pathingSnapshot() {
         routeFinds: extra ? extra.routeFinds : 0,
         stuckRepaths: extra ? extra.stuckRepaths : 0,
         matrixClones: extra ? extra.matrixClones : 0,
+        matrixBuilds: extra ? extra.matrixBuilds : 0,
+        matrixReuses: extra ? extra.matrixReuses : 0,
+        forcedRepaths: extra ? extra.forcedRepaths : 0,
+        repathBackoffSkips: extra ? extra.repathBackoffSkips : 0,
         arrived: extra ? extra.arrived : 0,
         hauledPathHits: extra ? extra.hauledPathHits : 0,
         hauledPathInvalidations: extra ? extra.hauledPathInvalidations : 0,
@@ -606,6 +763,8 @@ function clearPendingTimeout(watch) {
     delete watch.pendingPrevRooms;
     delete watch.pendingPrevPhases;
     delete watch.pendingPrevPf;
+    delete watch.pendingPrevSub;
+    delete watch.pendingPrevFine;
     delete watch.pendingDied;
 }
 
@@ -619,6 +778,10 @@ function stashTimeout(watch, missed, phases, prevTick, lastPf) {
     watch.pendingPrevRooms = watch.prevRooms;
     watch.pendingPrevPhases = watch.prevPhases;
     watch.pendingPrevPf = watch.prevPf;
+    watch.pendingPrevSub = watch.prevSub;
+    watch.pendingPrevFine = freshFine(watch) || undefined;
+    // A timed-out tick cannot report itself; sample the next few ticks finely.
+    armFineSample();
     watch.pendingDied = diedLabel(phases, prevTick, missed, lastPf);
 }
 
@@ -644,6 +807,8 @@ function reportTimeout() {
         lastPfText ? `prevPf ${lastPfText}` : '',
         watch.pendingPrevHooks ? `prev ${watch.pendingPrevHooks}` : '',
         watch.pendingPrevPhases || '',
+        watch.pendingPrevSub || '',
+        watch.pendingPrevFine || '',
         watch.pendingPrevRooms || '',
         arm ? 'arm15' : '',
     ]));
@@ -657,11 +822,14 @@ function reportSpike(kind, used, limit, tickLimit, phases) {
     if (!canNotify()) return;
     const avg = sampleAvg();
     const tag = kind === 'near-timeout' ? 'NT' : 'SP';
+    const fine = takeFine(watchMem());
     send(pack([
         `[${tag}] t${Game.time} ${used.toFixed(0)}/${limit} a${avg ? avg.toFixed(0) : '?'} ${contextBits()}`,
         hookBits(),
         formatPhases(phases),
         plannerBits(),
+        subSummary(),
+        fine,
         topRooms(4),
         armProfiler(AUTO_PROFILE_TICKS) ? 'arm15' : '',
     ]));
@@ -1102,6 +1270,7 @@ function endTick() {
     watch.lastCpu = used;
     watch.lastBucket = Game.cpu.bucket;
     watch.prevHooks = hookBits();
+    watch.prevSub = subSummary() || undefined;
     watch.prevPhases = formatPhases(h.phases);
     watch.prevRooms = topRooms(4);
     if (h.lastPf && h.lastPf.r) {
@@ -1113,7 +1282,13 @@ function endTick() {
     const kind = classify(used, limit, tickLimit);
     noteSample(used);
     foldHour(used, limit, tickLimit, h.phases, kind);
-    if (kind) reportSpike(kind, used, limit, tickLimit, h.phases);
+    if (kind) {
+        reportSpike(kind, used, limit, tickLimit, h.phases);
+        // Cold ticks after a global reset spike by design; do not arm for those.
+        if (sinceResetNow() > 15) armFineSample();
+    } else {
+        stashFine(watch);
+    }
     maybeNotifyHourly(false);
 }
 
@@ -1168,6 +1343,8 @@ if (typeof global !== 'undefined') {
     global.noteIntelCpu = noteIntelCpu;
     global.noteMarketCpu = noteMarketCpu;
     global.noteHot = noteHot;
+    global.noteSubStep = noteSubStep;
+    global.fineSampler = fineSampler;
 }
 
 module.exports = {
@@ -1189,4 +1366,10 @@ module.exports = {
     noteIntelCpu,
     noteMarketCpu,
     noteHot,
+    noteSubStep,
+    subSummary,
+    fineSampler,
+    fineSummary,
+    fineOn,
+    armFineSample,
 };

@@ -405,6 +405,30 @@ let globals = function () {
             if (r.error) return r;
             return _plannerMod().reseatHub(r.room, opts);
         },
+        /**
+         * Staged rebuild onto the fastfill stamp. Searches dual-square, then
+         * compact, then ring; refuses (structured error) when the stamp holds
+         * fewer than minExt extensions. Options:
+         *   {allowVariants:[0,1,2], minExt:40, newHub:false, dryRun:false}
+         * Spawn/storage/terminal/towers/ramparts stay until their stamp
+         * replacements are built. No room-name special cases.
+         */
+        convertToFastfill(roomName, opts) {
+            const r = _plannerRoom(roomName);
+            if (r.error) return r;
+            return _plannerMod().convertToFastfill(r.room, opts);
+        },
+        /** General staged rebuild: rebuildRoom(name, {mode:'fastfill', ...convert opts}). */
+        rebuildRoom(roomName, opts) {
+            const r = _plannerRoom(roomName);
+            if (r.error) return r;
+            return _plannerMod().rebuildRoom(r.room, opts);
+        },
+        rebuildStatus(roomName) {
+            const r = _plannerRoom(roomName);
+            if (r.error) return r;
+            return _plannerMod().rebuildStatus(r.room);
+        },
 
         // ── Inspect ───────────────────────────────────────────────────────
         anchors(roomName) {
@@ -538,6 +562,20 @@ let globals = function () {
     };
     /** @deprecated same object as planner */
     global.plannerV2 = global.planner;
+
+    // Room evacuation (module.evacuate). evacuateRoom('E1N1') or
+    // evacuateRoom('E1N1', {reason: 'rebuild', keep: 0, ticks: 5000}) or
+    // evacuateRoom('E1N1', 30000) (energy to keep). cancelEvacuate('E1N1').
+    // evacStatus('E1N1') for one room, evacStatus() for every evacuating room.
+    global.evacuateRoom = function (roomName, opts) {
+        return require('module.evacuate').consoleBegin(roomName, opts);
+    };
+    global.cancelEvacuate = function (roomName) {
+        return require('module.evacuate').consoleCancel(roomName);
+    };
+    global.evacStatus = function (roomName) {
+        return require('module.evacuate').consoleStatus(roomName);
+    };
 
     global.inspectExtensions = function (roomName) {
         const room = Game.rooms[roomName];

@@ -41,10 +41,12 @@ class World {
         // wiped memory does not dump economy creeps into the military loop.
         this.militaryCreeps = [];
         this.colonyCreeps = {};
+        this.allCreeps = [];
         const rolesToLoad = {longbowSquad: true};
         militaryBudget.beginTick();
         for (const name in Game.creeps) {
             const creep = Game.creeps[name];
+            this.allCreeps.push(creep);
             if (creep.ensureCreepRole) creep.ensureCreepRole();
             const roleName = creep.memory && (creep.memory.role === 'roadBuilder' ? 'remoteBuilder' : creep.memory.role);
             if (roleName) rolesToLoad[roleName] = true;

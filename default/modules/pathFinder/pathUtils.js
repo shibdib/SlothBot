@@ -357,6 +357,14 @@ function creepTravelRoom(creep) {
         }
         if (remote && !carrying) return remote;
     }
+    // preHauler keeps the child room in destination for its whole life. Empty,
+    // it is walking back to the colony to refill; reading destination made
+    // borderCheck yank it inland on the child's exit and let it sit (and get
+    // carried back) on the neighbor's exit that faces the child.
+    if (mem.role === 'preHauler' && mem.colony) {
+        const carrying = !!(creep.store && creep.store.getUsedCapacity && creep.store.getUsedCapacity());
+        return carrying ? (mem.destination || mem.colony) : mem.colony;
+    }
     return mem.destination;
 }
 
@@ -368,10 +376,6 @@ function isParkedWorkTile(creep) {
     if (isOffAssignedRemote(creep)) return false;
     if (mem.onContainer || mem.inPlace || mem.role === 'hubManager') return true;
     return !!(mem.other && mem.other.stationary);
-}
-
-function canTowCreep(puller, trailer) {
-    return canMoveTrailer(puller, trailer);
 }
 
 function canPullCreep(puller, pullee) {
@@ -723,11 +727,6 @@ function applyLookObstaclesToMatrix(matrix, room, impassibleCost = 256) {
     }
 }
 
-function clearLookObstacleCache(roomName) {
-    if (roomName) delete lookObstacleCache[roomName];
-    else lookObstacleCache = {};
-}
-
 let structureHashTick = -1;
 const structureHashCache = Object.create(null);
 
@@ -904,6 +903,49 @@ function pathLeavesForSameRoomTarget(creep) {
     return directionExitsRoom(creep.pos, dir);
 }
 
+// Edge ping-pong detector (heap only). Called by borderCheck for creeps on an
+// exit tile. An arrival is an exit tick in a different room than the previous
+// exit tick within EXIT_BOUNCE_WINDOW. EXIT_BOUNCE_ARRIVALS arrivals in a row
+// flag the creep; the flag holds while it stays on the exit and for
+// EXIT_BOUNCE_HOLD ticks after.
+const EXIT_BOUNCE = Object.create(null);
+const EXIT_BOUNCE_ARRIVALS = 4;
+const EXIT_BOUNCE_WINDOW = 10;
+const EXIT_BOUNCE_HOLD = 25;
+let exitBounceSweep = 0;
+
+function noteExitArrival(creep) {
+    const name = creep && creep.name;
+    const pos = creep && creep.pos;
+    if (!name || !pos) return false;
+    const now = Game.time;
+    if (now - exitBounceSweep >= 500) {
+        exitBounceSweep = now;
+        for (const k in EXIT_BOUNCE) {
+            if (now - EXIT_BOUNCE[k].tick > EXIT_BOUNCE_HOLD + EXIT_BOUNCE_WINDOW) delete EXIT_BOUNCE[k];
+        }
+    }
+    let row = EXIT_BOUNCE[name];
+    if (!row || now - row.tick > EXIT_BOUNCE_WINDOW) {
+        row = EXIT_BOUNCE[name] = {tick: now, room: pos.roomName, n: 0, until: row ? row.until : 0};
+    }
+    if (row.room !== pos.roomName) {
+        row.n++;
+        row.room = pos.roomName;
+    }
+    row.tick = now;
+    if (row.n >= EXIT_BOUNCE_ARRIVALS || row.until >= now) {
+        row.n = 0;
+        row.until = now + EXIT_BOUNCE_HOLD;
+    }
+    return row.until >= now;
+}
+
+function exitBounceActive(creep) {
+    const row = creep && creep.name && EXIT_BOUNCE[creep.name];
+    return !!(row && row.until >= Game.time);
+}
+
 function pathIsSameRoomDetour(creep) {
     const move = getShibMove(creep);
     return !!(move && move.sameRoomDetour);
@@ -953,7 +995,6 @@ module.exports = {
     nextHaulRoom,
     isPullSwapBlocker,
     isImmobileBlocker,
-    canTowCreep,
     canActAsTowTruck,
     isCombatTowExempt,
     canPullCreep,
@@ -964,12 +1005,13 @@ module.exports = {
     inRangeSameRoom,
     pathLeavesForSameRoomTarget,
     pathIsSameRoomDetour,
+    noteExitArrival,
+    exitBounceActive,
     getPathKey,
     hashStructures,
     hashRoomStructures,
     lookObstacleHash,
     applyLookObstaclesToMatrix,
-    clearLookObstacleCache,
     getMoveWeight,
     findMultiHeadingPos,
     getPosKey,

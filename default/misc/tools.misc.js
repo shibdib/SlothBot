@@ -58,6 +58,33 @@ function empireLooksLive() {
     return false;
 }
 
+// Expiry + cap for the siege/longbow debug list. Writers still cap at 400;
+// cleanMemory is what drops a stale list once tracing stops, and what
+// trims a still-fresh list if it ever grew past the cap.
+const QUAD_TRACE_TTL = 1500;
+const QUAD_TRACE_CAP = 400;
+
+function pruneQuadMoveTrace() {
+    const trace = Memory._quadMoveTrace;
+    if (trace === undefined) return;
+    if (!Array.isArray(trace) || trace.length === 0) {
+        delete Memory._quadMoveTrace;
+        return;
+    }
+    const newest = trace[trace.length - 1];
+    const newestT = newest && newest.t;
+    if (typeof newestT !== 'number' || (Game.time - newestT) > QUAD_TRACE_TTL) {
+        delete Memory._quadMoveTrace;
+        return;
+    }
+    if (trace.length > QUAD_TRACE_CAP) {
+        trace.splice(0, trace.length - QUAD_TRACE_CAP);
+    }
+}
+
+module.exports.QUAD_TRACE_TTL = QUAD_TRACE_TTL;
+module.exports.QUAD_TRACE_CAP = QUAD_TRACE_CAP;
+
 module.exports.cleanMemory = function () {
     if (!memCleaned && !empireLooksLive()) {
         log.a('cleanMemory: wiping leftover Memory (no creeps and no established rooms)');
@@ -66,7 +93,9 @@ module.exports.cleanMemory = function () {
     }
     if (!Memory.spawnIn) Memory.spawnIn = Game.time - 5000;
     memCleaned = true;
+    pruneQuadMoveTrace();
 }
+
 
 // Flat share of the account limit. militaryBudget reads CPU_TASK_LIMITS.military.
 const MILITARY_CPU_SHARE = 0.15;

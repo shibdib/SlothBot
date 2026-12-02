@@ -43,47 +43,76 @@ function attackers(extra) {
     return plan.planPowerAttackers(Object.assign({}, LIFE, extra));
 }
 
-test('a full bank six rooms out needs two unboosted attackers (relay waves do not overlap)', () => {
-    // travel (6+1)*50 = 350; onSite 1500-250-350 = 900.
-    // n=1: mine 2667, lives 3, calendar 3*600+2667 = 4467, x1.2 = 5361 > 4500.
-    // n=2: mine 1334, lives 2, calendar 2*600+1334 = 2534, x1.2 = 3041 <= 4500.
-    assert.equal(attackers({hits: 2000000, ticksLeft: 4500, linear: 6}), 2);
+test('a full bank six rooms out needs one unboosted attacker (relay waves overlap)', () => {
+    // travel (6+1)*50 = 350; onSite 1500-250-350 = 900 >= 400.
+    // n=1: mine 2667, calendar 250+350+2667 = 3267, x1.2 = 3921 <= 4500.
+    assert.equal(attackers({hits: 2000000, ticksLeft: 4500, linear: 6}), 1);
+    const opts = Object.assign({}, LIFE, {hits: 2000000, linear: 6});
+    assert.equal(plan.powerCalendarTicks(opts, 1), 3921);
+});
+
+test('n=1 with a relay still finishes inside the decay under the overlap calendar', () => {
+    // onSite 900 < mine 2667, so one attacker needs relays, but the overlap
+    // calendar charges spawn + travel once: 3921 <= 4500.
+    const opts = Object.assign({}, LIFE, {hits: 2000000, linear: 6, ticksLeft: 4500});
+    assert.ok(opts.creepLife - opts.spawnTicks - (opts.linear + opts.exitHop) * opts.travelPerRoom < 2667);
+    assert.ok(plan.powerCalendarTicks(opts, 1) <= opts.ticksLeft);
+    assert.equal(plan.planPowerAttackers(opts), 1);
+});
+
+test('two or three attackers are hired only when one misses the decay', () => {
+    // linear 6: n=1 3921, n=2 (mine 1334) = ceil(1934*1.2) = 2321, n=3 (mine 889) = ceil(1489*1.2) = 1787.
+    const base = {hits: 2000000, linear: 6};
+    assert.equal(attackers(Object.assign({ticksLeft: 3921}, base)), 1);
+    assert.equal(attackers(Object.assign({ticksLeft: 3920}, base)), 2);
+    assert.equal(attackers(Object.assign({ticksLeft: 2321}, base)), 2);
+    assert.equal(attackers(Object.assign({ticksLeft: 2320}, base)), 3);
+    assert.equal(attackers(Object.assign({ticksLeft: 1787}, base)), 3);
+    assert.equal(attackers(Object.assign({ticksLeft: 1786}, base)), null);
 });
 
 test('a tight far bank steps up to two, then three, then refuses', () => {
     // linear 12: travel 650, onSite 600, spawn+travel 900.
-    // n=1: mine 2667, lives 5, calendar 7167, x1.2 = 8601.
-    // n=2: mine 1334, lives 3, calendar 4034, x1.2 = 4841.
-    // n=3: mine 889, lives 2, calendar 2689, x1.2 = 3227.
-    assert.equal(attackers({hits: 2000000, ticksLeft: 5000, linear: 12}), 2);
-    assert.equal(attackers({hits: 2000000, ticksLeft: 3500, linear: 12}), 3);
-    assert.equal(attackers({hits: 2000000, ticksLeft: 3000, linear: 12}), null);
+    // n=1: mine 2667, calendar 3567, x1.2 = 4281.
+    // n=2: mine 1334, calendar 2234, x1.2 = 2681.
+    // n=3: mine 889, calendar 1789, x1.2 = 2147.
+    assert.equal(attackers({hits: 2000000, ticksLeft: 5000, linear: 12}), 1);
+    assert.equal(attackers({hits: 2000000, ticksLeft: 4000, linear: 12}), 2);
+    assert.equal(attackers({hits: 2000000, ticksLeft: 2500, linear: 12}), 3);
+    assert.equal(attackers({hits: 2000000, ticksLeft: 2000, linear: 12}), null);
 });
 
-test('boosted DPS fits one attacker where unboosted cannot fit a squad', () => {
-    // dps 3000: mine 667, lives 2, calendar 2*900+667 = 2467, x1.2 = 2961.
+test('boosted DPS fits one attacker where unboosted needs three', () => {
+    // dps 3000: mine 667, calendar 900+667 = 1567, x1.2 = 1881 <= 2500.
     assert.equal(attackers({
-        hits: 2000000, ticksLeft: 3000, linear: 12, dpsEach: 3000,
+        hits: 2000000, ticksLeft: 2500, linear: 12, dpsEach: 3000,
     }), 1);
-    assert.equal(attackers({hits: 2000000, ticksLeft: 3000, linear: 12}), null);
+    assert.equal(attackers({hits: 2000000, ticksLeft: 2500, linear: 12}), 3);
 });
 
 test('open tiles cap the squad even when more bodies would finish', () => {
+    // linear 12: n=1 4281, n=2 2681, n=3 2147.
     assert.equal(attackers({
-        hits: 2000000, ticksLeft: 5000, linear: 12, space: 1,
+        hits: 2000000, ticksLeft: 4000, linear: 12, space: 1,
     }), null);
     assert.equal(attackers({
-        hits: 2000000, ticksLeft: 5000, linear: 12, space: 2,
+        hits: 2000000, ticksLeft: 4000, linear: 12, space: 2,
     }), 2);
+    assert.equal(attackers({
+        hits: 2000000, ticksLeft: 2500, linear: 12, space: 2,
+    }), null);
+    assert.equal(attackers({
+        hits: 2000000, ticksLeft: 2500, linear: 12, space: 3,
+    }), 3);
 });
 
-test('E32S20: three relay lives of one attacker miss the decay, so hire two', () => {
-    // linear 3: travel 200, onSite 1050. n=1: mine 2667, lives 3,
-    // calendar 3*450+2667 = 4017, x1.2 = 4821 > 4371.
-    // n=2: mine 1334, lives 2, calendar 2*450+1334 = 2234, x1.2 = 2681.
-    const opts = Object.assign({}, LIFE, {hits: 2000000, linear: 3, ticksLeft: 4371, dpsEach: 750});
-    assert.equal(plan.powerCalendarTicks(opts, 1), 4821);
-    assert.equal(plan.powerCalendarTicks(opts, 2), 2681);
+test('E32S20: one attacker misses a tight decay, so hire two', () => {
+    // linear 3: travel 200, onSite 1050. n=1: mine 2667,
+    // calendar 250+200+2667 = 3117, x1.2 = 3741 > 3500.
+    // n=2: mine 1334, calendar 250+200+1334 = 1784, x1.2 = 2141 <= 3500.
+    const opts = Object.assign({}, LIFE, {hits: 2000000, linear: 3, ticksLeft: 3500, dpsEach: 750});
+    assert.equal(plan.powerCalendarTicks(opts, 1), 3741);
+    assert.equal(plan.powerCalendarTicks(opts, 2), 2141);
     assert.equal(plan.planPowerAttackers(opts), 2);
 });
 
@@ -99,12 +128,12 @@ test('calendar is Infinity when a body would arrive under minOnSite or inputs ar
 
 test('margin 1 reproduces the unpadded calendar', () => {
     const opts = Object.assign({}, LIFE, {hits: 2000000, linear: 3, margin: 1});
-    assert.equal(plan.powerCalendarTicks(opts, 1), 4017);
-    assert.equal(plan.powerCalendarTicks(opts, 2), 2234);
+    assert.equal(plan.powerCalendarTicks(opts, 1), 3117);
+    assert.equal(plan.powerCalendarTicks(opts, 2), 1784);
     assert.equal(plan.POWER_PLAN_MARGIN, 1.2);
-    // Unpadded, one attacker just fits 4017 ticks; padded it does not.
-    assert.equal(plan.planPowerAttackers(Object.assign({}, opts, {ticksLeft: 4017})), 1);
-    assert.equal(plan.planPowerAttackers(Object.assign({}, opts, {ticksLeft: 4017, margin: undefined})), 2);
+    // Unpadded, one attacker just fits 3117 ticks; padded it does not.
+    assert.equal(plan.planPowerAttackers(Object.assign({}, opts, {ticksLeft: 3117})), 1);
+    assert.equal(plan.planPowerAttackers(Object.assign({}, opts, {ticksLeft: 3117, margin: undefined})), 2);
 });
 
 test('a body that arrives with under 400 ticks is not a squad', () => {
@@ -207,12 +236,12 @@ function allOpen() {
 test('one open tile around the bank is one seat, and it needs the relay calendar', () => {
     const isWalkable = grid(['25,24', '24,23', '25,23', '26,23']);
     assert.equal(plan.powerSeatCapacity(25, 25, isWalkable, 3, 2), 1);
-    // n=1 needs 4821 ticks (see the E32S20 test); 4500 is too few, 5000 fits.
+    // n=1 needs 3741 ticks (see the E32S20 test); 3500 is too few, 4000 fits.
     assert.equal(plan.planPowerAttackers(Object.assign({}, LIFE, {
-        space: 1, hits: 2000000, linear: 3, ticksLeft: 4500,
+        space: 1, hits: 2000000, linear: 3, ticksLeft: 3500,
     })), null);
     assert.equal(plan.planPowerAttackers(Object.assign({}, LIFE, {
-        space: 1, hits: 2000000, linear: 3, ticksLeft: 5000,
+        space: 1, hits: 2000000, linear: 3, ticksLeft: 4000,
     })), 1);
 });
 
@@ -226,8 +255,9 @@ test('two seats cap a bank at two attackers, so a 3-attacker calendar is refused
     for (let x = 22; x <= 28; x++) open.push(`${x},23`);
     const isWalkable = grid(open);
     assert.equal(plan.powerSeatCapacity(25, 25, isWalkable, 3, 2), 2);
+    // linear 12: n=2 needs 2681 > 2500 and a third seat is not available.
     assert.equal(plan.planPowerAttackers(Object.assign({}, LIFE, {
-        space: 2, hits: 2000000, linear: 12, ticksLeft: 3500,
+        space: 2, hits: 2000000, linear: 12, ticksLeft: 2500,
     })), null);
 });
 

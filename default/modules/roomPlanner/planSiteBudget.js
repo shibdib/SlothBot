@@ -300,8 +300,7 @@ function request(roomOrName, layer, want, options) {
         logDenial(name, layer, code, need, 0);
     }
 
-    const snap = snapshot(roomOrName, options);
-    return {
+    const result = {
         ok: allowed > 0 || need === 0,
         allowed,
         want: need,
@@ -311,8 +310,18 @@ function request(roomOrName, layer, want, options) {
         reservedHigher: higher,
         policyReserve: policy,
         available: avail,
-        snapshot: snap,
     };
+    // Diagnostic only. tryPlace / roadLimit / rampartLimit never read this.
+    // Building it here walked every layer's available() on each placement attempt.
+    Object.defineProperty(result, 'snapshot', {
+        enumerable: true,
+        configurable: true,
+        get() {
+            if (!this._snapshotCache) this._snapshotCache = snapshot(roomOrName, options);
+            return this._snapshotCache;
+        },
+    });
+    return result;
 }
 
 function logDenial(roomName, layer, code, want, allowed) {
@@ -488,6 +497,25 @@ function terrainBlocksStructure(pos) {
     return !!(pos.checkForWall && pos.checkForWall());
 }
 
+/**
+ * Bootstrap rooms hold at most 5 sites. Old container/road sites with no
+ * progress must not block the spawn or an extension. Removes one.
+ */
+function freeBootstrapDeferredSite(room) {
+    const bootstrap = require('bodyHelpers');
+    const sites = room.constructionSites || [];
+    for (let i = 0; i < sites.length; i++) {
+        const s = sites[i];
+        if (!s || !s.my || s.progress > 0) continue;
+        if (!bootstrap.bootstrapDefersStructure(room, s.structureType)) continue;
+        if (s.remove() === OK) {
+            invalidateRoomConstructionSiteCache(room.name);
+            return true;
+        }
+    }
+    return false;
+}
+
 function tryPlace(room, layer, pos, structureType, options) {
     // Nothing is buildable on a terrain wall, including a factory offset the
     // stamp still lists. The extractor is the exception: it has to sit on the
@@ -500,7 +528,25 @@ function tryPlace(room, layer, pos, structureType, options) {
             request: null,
         };
     }
+    // Bootstrap: no containers/roads/links/labs until the room can staff
+    // them. See bodyHelpers roomBootstrapping.
+    const bootstrap = require('bodyHelpers');
+    const liveRoom = resolveRoom(room);
+    if (liveRoom && bootstrap.bootstrapDefersStructure(liveRoom, structureType)) {
+        return {
+            ok: false,
+            result: typeof ERR_RCL_NOT_ENOUGH === 'number' ? ERR_RCL_NOT_ENOUGH : -14,
+            code: FailureCodes.BOOTSTRAP_GATE,
+            request: null,
+        };
+    }
     let req = request(room, layer, 1, options);
+    if (req.allowed < 1 && liveRoom
+        && (req.code === FailureCodes.SITE_BUDGET_ROOM || req.code === FailureCodes.BUDGET_RESERVED_FOR_HIGHER)
+        && bootstrap.roomBootstrapping(liveRoom)
+        && freeBootstrapDeferredSite(liveRoom)) {
+        req = request(room, layer, 1, options);
+    }
     if (req.allowed < 1
         && layer !== 'roads'
         && structureType !== STRUCTURE_ROAD

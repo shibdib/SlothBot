@@ -112,6 +112,20 @@ function resetWorld() {
     global.MY_MINERALS = {};
 }
 
+test('rooms that cannot fit dual-square fastfill rank lower', () => {
+    resetWorld();
+    global.__exits = {W1N1: {N: 'W1N2'}, W2N1: {N: 'W2N2'}};
+    global.INTEL.W1N2 = {sources: 2};
+    global.INTEL.W2N2 = {sources: 2};
+    const exp = new Expansion();
+    const friends = [{name: 'W0N0', owner: 'me', level: 8}];
+    const open = exp.calculateRoomScore({name: 'W1N1', sources: 2, mineral: 'H'}, friends, []);
+    const skinny = exp.calculateRoomScore(
+        {name: 'W2N1', sources: 2, mineral: 'H', fastfillFit: false}, friends, []);
+    assert.ok(open.claimValue > 0);
+    assert.equal(open.claimValue - skinny.claimValue, Expansion.FASTFILL_NO_DUAL_SQUARE_PENALTY);
+});
+
 test('duplicate mineral adjusts only the mineral term', () => {
     resetWorld();
     global.MY_MINERALS = {H: true};

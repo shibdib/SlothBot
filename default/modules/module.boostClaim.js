@@ -145,6 +145,12 @@ function writeClaim(mem, next, cap) {
 
 function release(mem, creepId, creepName, amount, abandon) {
     if (!mem) return false;
+    // dropBoostReservations calls this for every lab in the room on every
+    // recycle tick. A lab with no claim on it has nothing to release; the
+    // writes below would leave it exactly as it is. Skipping them also keeps
+    // claimVersion (and the isLocked memo) from churning on no-op calls.
+    if (mem.neededBoost === undefined && mem.amount === undefined && mem.requestors === undefined
+        && mem.preReservedFor === undefined && !claimResidue(mem)) return true;
     noteClaimWrite();
     mem.amount = Math.max(0, (mem.amount || 0) - (amount || 0));
     if (mem.requestors) {
@@ -163,13 +169,21 @@ function release(mem, creepId, creepName, amount, abandon) {
         mem.preReservedFor = keep.length ? keep : undefined;
     }
     if (mem.requestors || mem.preReservedFor) return false;
-    // A wave may still need the pooled mineral after this body is done.
-    if (!abandon && (mem.amount || 0) > 0 && mem.neededBoost) {
-        mem.paused = true;
-        return false;
-    }
+    // No owners left. Leftover pooled mineral used to keep the claim
+    // paused, so the last body of a waitFor wave never dropped XZH2O
+    // (dojo r11). Remaining bodies are rewritten onto preReservedFor
+    // before this returns; an empty owner list means everyone boosted
+    // or gave up.
     clearClaim(mem);
     return true;
+}
+
+// Fields clearClaim() resets besides neededBoost/amount/requestors/preReservedFor.
+// All undefined means clearClaim() would not change the record.
+function claimResidue(mem) {
+    return mem.paused !== undefined || mem.requested !== undefined || mem.combat !== undefined
+        || mem.boostUntil !== undefined || mem.forceFill !== undefined || mem.boostEscalated !== undefined
+        || mem.boostReject !== undefined || mem.boostForceLog !== undefined;
 }
 
 function refreshUntil(mem, now) {
@@ -329,22 +343,134 @@ function forgetCreeps(names) {
     return cleared;
 }
 
-function rank(mem) {
-    if (!mem || !mem.neededBoost) return 99;
-    if (mem.forceFill) return -1;
+function bodyPartCount(creep, part) {
+    if (!creep || !part) return 0;
+    const body = creep.body;
+    if (!body || !body.length) return 0;
+    let n = 0;
+    for (let i = 0; i < body.length; i++) {
+        const p = body[i];
+        const type = p && (p.type || p);
+        if (type === part) n++;
+    }
+    return n;
+}
+
+function ownerDose(creep, resource) {
+    const mem = (creep && creep.memory) || {};
+    const req = mem.boosts && mem.boosts.requestedBoosts;
+    if (req) {
+        const row = req[resource];
+        if (row && row.amount > 0) return row.amount;
+        for (const key in req) {
+            const other = req[key];
+            if (other && other.boost === resource && other.amount > 0) return other.amount;
+        }
+    }
+    const part = PART_OF[resource];
+    const n = bodyPartCount(creep, part);
+    if (n > 0) return n * ((typeof LAB_BOOST_MINERAL === 'number' && LAB_BOOST_MINERAL) || 30);
+    const nb = mem.neededBoosts;
+    if (nb && nb.boost === resource && nb.amount > 0) return nb.amount;
+    return 0;
+}
+
+function ownerStillNeeds(creep, resource) {
+    if (!creep || creep.egg) return false;
+    const mem = creep.memory || {};
+    const has = mem.hasBoosted;
+    if (has && has.indexOf(resource) >= 0) return false;
+    const part = PART_OF[resource];
+    if (part && creep.body && creep.body.length && bodyPartCount(creep, part) === 0) return false;
+    return true;
+}
+
+function ownerAge(creep, mem) {
+    const m = (creep && creep.memory) || {};
+    if (m._eb > 0) return m._eb;
+    if (creep && creep.ticksToLive > 0) {
+        const life = (typeof CREEP_LIFE_TIME === 'number' && CREEP_LIFE_TIME) || 1500;
+        return nowTick() - (life - creep.ticksToLive);
+    }
+    if (mem && mem.requested > 0) return mem.requested;
+    return nowTick();
+}
+
+function ownerPri(creep, resource) {
+    if (!creep) return 2;
+    if (creep.egg) return 2;
+    if (!ownerStillNeeds(creep, resource)) return 2;
+    if (creep.spawning) return 1;
+    return 0;
+}
+
+function visitClaimOwners(mem, fn) {
+    const seen = {};
     const names = mem.preReservedFor;
-    if (names && typeof Game !== 'undefined' && Game.creeps) {
+    if (names) {
         for (let i = 0; i < names.length; i++) {
-            if (names[i] && Game.creeps[names[i]]) return 0;
+            const name = names[i];
+            if (!name || seen['n:' + name]) continue;
+            seen['n:' + name] = 1;
+            fn(creepByName(name), name);
         }
     }
     const ids = mem.requestors;
     if (ids) {
         for (let i = 0; i < ids.length; i++) {
-            if (creepById(ids[i])) return 1;
+            const id = ids[i];
+            if (!id || seen['i:' + id]) continue;
+            const creep = creepById(id);
+            const name = creep && creep.name;
+            if (name && seen['n:' + name]) continue;
+            seen['i:' + id] = 1;
+            if (name) seen['n:' + name] = 1;
+            fn(creep, name || id);
         }
     }
-    return 2;
+}
+
+// 0: a spawned body still owes this mineral. 1: still spawning. 2: egg or
+// already boosted. forceFill stays -1 only while a live body still needs it,
+// so a leftover fill flag cannot beat a waiting claim. Age is the oldest
+// live (then spawning) owner's spawn tick.
+function claimHaulState(mem) {
+    if (!mem || !mem.neededBoost) return {pri: 99, age: Infinity, cap: 0};
+    const resource = mem.neededBoost;
+    let pri = 2;
+    let age = Infinity;
+    let liveNeed = 0;
+    let spawnNeed = 0;
+    let liveKnown = true;
+    let spawnKnown = true;
+    visitClaimOwners(mem, (creep) => {
+        const ownerPriNow = ownerPri(creep, resource);
+        if (ownerPriNow > pri) return;
+        const dose = ownerDose(creep, resource);
+        const born = ownerAge(creep, mem);
+        if (ownerPriNow < pri) {
+            pri = ownerPriNow;
+            age = born;
+        } else if (born < age) age = born;
+        if (ownerPriNow === 0) {
+            if (dose > 0) liveNeed += dose;
+            else liveKnown = false;
+        } else if (ownerPriNow === 1) {
+            if (dose > 0) spawnNeed += dose;
+            else spawnKnown = false;
+        }
+    });
+    if (age === Infinity && mem.requested > 0) age = mem.requested;
+    if (mem.forceFill && pri === 0) pri = -1;
+    const filled = fillAmount(mem);
+    let cap = filled;
+    if (pri <= 0) cap = liveKnown && liveNeed > 0 ? liveNeed : filled;
+    else if (pri === 1) cap = spawnKnown && spawnNeed > 0 ? spawnNeed : filled;
+    return {pri: pri, age: age, cap: cap};
+}
+
+function rank(mem) {
+    return claimHaulState(mem).pri;
 }
 
 function fillAmount(mem) {
@@ -352,18 +478,26 @@ function fillAmount(mem) {
     return (typeof LAB_BOOST_MINERAL === 'number' && LAB_BOOST_MINERAL) || 30;
 }
 
-// One walk. Wrong mineral first, then the shortest live claim, then energy.
+// One walk. Wrong mineral first, then the oldest live claim (a spawned body
+// that still needs this mineral). Unspawned or already-boosted owners do not
+// outrank that, and the haul is capped at what those live owners still need.
+// Same age still prefers the larger shortfall. Then energy.
+// Largest-shortfall-first used to fill a 1250 pre-reserve for a body that had
+// not spawned yet while a 300 dose sat empty (dojo SB-24 r15 s3/s8).
 // A lab the engine already refused (boostReject) is not hauled again while
 // its capacity is only assumed.
 function planHaul(labs, roomName) {
     const list = labs || [];
     let empty = null;
     let emptyPri = 99;
+    let emptyAge = Infinity;
     let mineral = null;
     let mineralPri = 99;
+    let mineralAge = Infinity;
     let mineralShort = 0;
     let energy = null;
     let energyPri = 99;
+    let energyAge = Infinity;
     for (let i = 0; i < list.length; i++) {
         const lab = list[i];
         if (!lab) continue;
@@ -371,11 +505,14 @@ function planHaul(labs, roomName) {
         if (!mem || !mem.neededBoost) continue;
         sweep(mem, roomName, {dropMissing: false});
         if (!mem.neededBoost) continue;
-        const pri = rank(mem);
+        const state = claimHaulState(mem);
+        const pri = state.pri;
+        const age = state.age;
         if (lab.mineralType && lab.mineralType !== mem.neededBoost) {
             const amount = (lab.store && lab.store[lab.mineralType]) || 0;
-            if (amount > 0 && pri < emptyPri) {
+            if (amount > 0 && (pri < emptyPri || (pri === emptyPri && age < emptyAge))) {
                 emptyPri = pri;
+                emptyAge = age;
                 empty = {kind: 'empty', id: lab.id, resource: lab.mineralType, amount: amount};
             }
             continue;
@@ -387,24 +524,28 @@ function planHaul(labs, roomName) {
             const rejected = mem.boostReject && slot.assumed;
             if (!rejected && slot.free > 0) {
                 const short = need - have;
-                if (pri < mineralPri || (pri === mineralPri && short > mineralShort)) {
+                if (pri < mineralPri || (pri === mineralPri && (age < mineralAge
+                    || (age === mineralAge && short > mineralShort)))) {
                     mineralPri = pri;
+                    mineralAge = age;
                     mineralShort = short;
+                    const want = state.cap > 0 ? Math.min(short, state.cap) : short;
                     mineral = {
                         kind: 'mineral',
                         id: lab.id,
                         resource: mem.neededBoost,
-                        amount: Math.min(short, slot.free),
+                        amount: Math.min(want, slot.free),
                     };
                 }
             }
         }
         const energyHave = (lab.store && lab.store[energyName()]) || 0;
         const energyGoal = energyNeed(lab, mem);
-        if (energyHave < energyGoal && pri < energyPri) {
+        if (energyHave < energyGoal && (pri < energyPri || (pri === energyPri && age < energyAge))) {
             const energyFree = lab.store && lab.store.getFreeCapacity && lab.store.getFreeCapacity(energyName());
             if (energyFree > 0) {
                 energyPri = pri;
+                energyAge = age;
                 energy = {
                     kind: 'energy',
                     id: lab.id,
@@ -432,8 +573,13 @@ function boostQueueWait(view) {
 }
 
 // Finished booster standing on a pad a squadmate still has to use.
+// The wait ring is Chebyshev 2, not only the adjacent stand — a body
+// parked there still walls in the next dose (dojo SB-24 r15/r16).
 function shouldVacatePad(view) {
-    return !!(view && view.done && view.adjacent && view.mateNeeds);
+    if (!view || !view.done) return false;
+    if (!view.mateNeeds && !view.incoming) return false;
+    if (view.range != null) return view.range > 0 && view.range <= 2;
+    return !!view.adjacent;
 }
 
 // Required boost still in the room: extend the stall once. Recycle only
@@ -639,25 +785,148 @@ function claimRejectsResource(mem, resource) {
     return resource !== mem.neededBoost;
 }
 
-// Ready lab first. Otherwise the claim that is next, not a second
-// destination in the same tick.
-function boostMoveTarget(view) {
-    const req = (view && view.requested) || [];
-    const has = (view && view.has) || [];
-    let next = null;
-    for (let i = 0; i < req.length; i++) {
-        const row = req[i];
-        if (!row || has.indexOf(row.boost) >= 0) continue;
-        if (row.ready) return row.labId || null;
-        if (!next) next = row.labId || null;
-    }
-    return next;
+function visitRange(from, row) {
+    if (!from || row.x == null || row.y == null) return 0;
+    return Math.max(Math.abs(from.x - row.x), Math.abs(from.y - row.y));
 }
 
-function pinCovered(mem, resource) {
+// One short tour: every reserved lab that already holds its mineral is a
+// stop; the nearest of those is next. A lab whose mineral is not there is
+// not visited while any ready lab is pending (dojo SB-24 r15 s8: XZH2O was
+// in 37,31 from t400 but the body waited on other claims and applied it
+// 26 ticks after XGHO2/XZHO2). Untaken ready beats a mate already on a
+// ready lab. No positions keeps the old first-ready order.
+function pickBoostVisit(view) {
+    const req = (view && view.requested) || [];
+    const has = (view && view.has) || [];
+    const from = view && view.from;
+    let best = null;
+    let bestTaken = 2;
+    let bestRange = Infinity;
+    let fallback = null;
+    for (let i = 0; i < req.length; i++) {
+        const row = req[i];
+        if (!row || (row.boost && has.indexOf(row.boost) >= 0)) continue;
+        if (row.ready) {
+            const taken = row.taken ? 1 : 0;
+            const range = visitRange(from, row);
+            if (taken < bestTaken || (taken === bestTaken && range < bestRange)) {
+                bestTaken = taken;
+                bestRange = range;
+                best = row;
+            }
+            continue;
+        }
+        if (!fallback) fallback = row;
+    }
+    return best || fallback;
+}
+
+function boostMoveTarget(view) {
+    const row = pickBoostVisit(view);
+    if (!row) return null;
+    return row.labId || row.key || null;
+}
+
+function familyTiers(partOrResource) {
+    const use = typeof BOOST_USE !== 'undefined' ? BOOST_USE : null;
+    if (!use || !partOrResource) return null;
+    if (use[partOrResource]) return use[partOrResource];
+    for (const key in use) {
+        const tiers = use[key];
+        if (tiers && tiers.indexOf(partOrResource) >= 0) return tiers;
+    }
+    return null;
+}
+
+const PART_OF = {
+    XZH2O: 'work', ZH2O: 'work', ZH: 'work',
+    XGHO2: 'tough', GHO2: 'tough', GO: 'tough',
+    XLHO2: 'heal', LHO2: 'heal', LO: 'heal',
+    XZHO2: 'move', ZHO2: 'move', ZO: 'move',
+    XKHO2: 'ranged_attack', KHO2: 'ranged_attack', KO: 'ranged_attack',
+    XUH2O: 'attack', UH2O: 'attack', UH: 'attack',
+};
+
+// True while this body still owes `resource`. A healer with no WORK does
+// not keep an XZH2O claim, and a dismantler that already landed the boost
+// (hasBoosted, or the part is boosted on the body) does not either.
+function stillNeedsBoost(view) {
+    if (!view || !view.resource) return false;
+    const resource = view.resource;
+    const part = view.part || PART_OF[resource];
+    const demoted = view.demoted || [];
+    if (part && demoted.indexOf(part) >= 0) return false;
+    const has = view.hasBoosted || [];
+    if (has.indexOf(resource) >= 0) return false;
+    const tiers = familyTiers(part) || familyTiers(resource);
+    if (tiers) {
+        for (let i = 0; i < tiers.length; i++) if (has.indexOf(tiers[i]) >= 0) return false;
+    }
+    if (part && view.boostedParts && view.boostedParts[part]) return false;
+    if (view.optionalReleased && optionalBoostPart(part)) return false;
+    const counts = view.counts;
+    if (part && counts && (counts[part] || 0) === 0) return false;
+    const body = view.body;
+    if (part && body && body.length) {
+        let unboosted = 0;
+        for (let i = 0; i < body.length; i++) {
+            const p = body[i];
+            if (!p) continue;
+            const type = p.type || p;
+            if (type !== part) continue;
+            if (!p.boost) unboosted++;
+        }
+        if (!unboosted) return false;
+        return true;
+    }
+    const req = view.requested;
+    if (req) {
+        for (const key in req) {
+            const row = req[key];
+            if ((row && row.boost) === resource || key === resource) {
+                if (part && counts && (counts[part] || 0) === 0) return false;
+                return true;
+            }
+        }
+    }
+    if (part && counts && (counts[part] || 0) > 0) return true;
+    return false;
+}
+
+// After a body boosts or gives up: keep the claim only for names that
+// still need this mineral. remain 0 (or no such names) clears it, even
+// when pooled amount or healer names are still on the record.
+function settleClaim(mem, view) {
+    if (!mem) return false;
+    const remain = (view && view.remain) || 0;
+    const next = (view && view.nextNames) || [];
+    if (remain > 0 && next.length) {
+        noteClaimWrite();
+        if (view.resource) mem.neededBoost = view.resource;
+        if (view.amount != null) mem.amount = view.amount;
+        mem.paused = true;
+        mem.forceFill = true;
+        mem.preReservedFor = next.slice();
+        return true;
+    }
+    // Eggs still incoming need the pooled mineral. remain 0 with only
+    // live names used to empty the lab before the last WORK body spawned (r12).
+    if (view && view.incoming) return true;
+    clearClaim(mem);
+    return false;
+}
+
+function pinCovered(mem, resource, part, boosted) {
     if (!resource) return true;
+    if (part && boosted && boosted[part]) return true;
     const has = mem && mem.hasBoosted;
-    return !!(has && has.indexOf(resource) >= 0);
+    if (has && has.indexOf(resource) >= 0) return true;
+    const tiers = familyTiers(part) || familyTiers(resource);
+    if (has && tiers) {
+        for (let i = 0; i < tiers.length; i++) if (has.indexOf(tiers[i]) >= 0) return true;
+    }
+    return false;
 }
 
 function partCount(counts, part) {
@@ -665,9 +934,30 @@ function partCount(counts, part) {
     return counts[part] || 0;
 }
 
+const BOOSTABLE_PARTS = ['heal', 'tough', 'move', 'work', 'ranged_attack', 'attack', 'carry'];
+
+// Live body: every boostable part type this creep carries already has a boost.
+function allBoostableBoosted(counts, boosted) {
+    if (!counts || !boosted) return false;
+    for (let i = 0; i < BOOSTABLE_PARTS.length; i++) {
+        const part = BOOSTABLE_PARTS[i];
+        if ((counts[part] || 0) > 0 && !boosted[part]) return false;
+    }
+    return true;
+}
+
+// MOVE/RA/ATTACK are opportunistic on a siege. Heal, tough, and work are not.
+function optionalBoostPart(part) {
+    return part === 'move' || part === 'ranged_attack' || part === 'attack';
+}
+
 // Pins for parts this body does not carry are not its plan. A resource
-// already in hasBoosted is done. optionalBoostReleased closes pinned MOVE.
-function boostGaps(mem, counts) {
+// already in hasBoosted is done. A lower-tier compound of the same family,
+// or the part already boosted on the live body, also closes the pin.
+// optionalBoostReleased closes pinned MOVE. requiredOnly skips opportunistic
+// MOVE/RA so a forming squad is not recycled for a missing optional boost
+// (dojo SB-24 seeds 7-9).
+function boostGaps(mem, counts, requiredOnly, boosted) {
     const missing = [];
     if (!mem) return missing;
     const nb = mem.neededBoosts;
@@ -680,17 +970,19 @@ function boostGaps(mem, counts) {
     };
     const chainOpen = (part, tiers, label) => {
         if (skip(part) || partCount(counts, part) <= 0) return;
+        if (boosted && boosted[part]) return;
         const has = mem.hasBoosted || [];
         for (let i = 0; i < tiers.length; i++) if (has.indexOf(tiers[i]) >= 0) return;
         if (missing.indexOf(label) < 0) missing.push(label);
     };
     if (nb) {
         if (nb.boost && nb.boostPart !== 'ranged_attack' && nb.boostPart !== 'move' && nb.boostPart !== 'attack'
-            && !skip(nb.boostPart) && !pinCovered(mem, nb.boost)) {
+            && !skip(nb.boostPart) && !pinCovered(mem, nb.boost, nb.boostPart, boosted)) {
             missing.push(nb.boost);
         }
-        if (nb.toughBoost && !skip('tough') && !pinCovered(mem, nb.toughBoost)) missing.push(nb.toughBoost);
-        if (nb.moveBoost && !mem.optionalBoostReleased && !skip('move') && !pinCovered(mem, nb.moveBoost)) {
+        if (nb.toughBoost && !skip('tough') && !pinCovered(mem, nb.toughBoost, 'tough', boosted)) missing.push(nb.toughBoost);
+        if (nb.moveBoost && !requiredOnly && !mem.optionalBoostReleased && !skip('move')
+            && !pinCovered(mem, nb.moveBoost, 'move', boosted)) {
             missing.push(nb.moveBoost);
         }
     }
@@ -700,9 +992,9 @@ function boostGaps(mem, counts) {
             const row = req[key];
             const compound = (row && row.boost) || key;
             const part = row && row.type;
-            if (part === 'ranged_attack' || part === 'move' || part === 'attack') continue;
+            if (optionalBoostPart(part)) continue;
             if (skip(part)) continue;
-            if (!pinCovered(mem, compound) && missing.indexOf(compound) < 0) missing.push(compound);
+            if (!pinCovered(mem, compound, part, boosted) && missing.indexOf(compound) < 0) missing.push(compound);
         }
     }
     chainOpen('heal', ['XLHO2', 'LHO2', 'LO'], 'XLHO2');
@@ -713,33 +1005,131 @@ function boostGaps(mem, counts) {
 
 // One answer for this creep and for a mate read on another tick.
 // Satisfied pins are dropped so a leftover neededBoosts record cannot
-// keep a finished body looking incomplete.
-function reconcileBoosts(mem, counts) {
+// keep a finished body looking incomplete. boosted is an optional map of
+// part types that already have a boost on the live body.
+function reconcileBoosts(mem, counts, boosted) {
     if (!mem || !mem.neededBoosts) return;
     const nb = mem.neededBoosts;
-    const has = mem.hasBoosted || [];
     const gone = (part) => partCount(counts, part) === 0;
-    if (nb.boost && (has.indexOf(nb.boost) >= 0 || gone(nb.boostPart))) {
+    const covered = (resource, part) => pinCovered(mem, resource, part, boosted) || gone(part);
+    if (nb.boost && covered(nb.boost, nb.boostPart)) {
         delete nb.boost;
         delete nb.boostPart;
         delete nb.boostTier;
         delete nb.amount;
     }
-    if (nb.toughBoost && (has.indexOf(nb.toughBoost) >= 0 || gone('tough'))) {
+    if (nb.toughBoost && covered(nb.toughBoost, 'tough')) {
         delete nb.toughBoost;
         delete nb.toughCount;
     }
-    if (nb.moveBoost && (has.indexOf(nb.moveBoost) >= 0 || mem.optionalBoostReleased || gone('move'))) {
+    if (nb.moveBoost && (covered(nb.moveBoost, 'move') || mem.optionalBoostReleased)) {
         delete nb.moveBoost;
         delete nb.moveFactor;
     }
-    if (!nb.boost && !nb.toughBoost && !nb.moveBoost) mem.neededBoosts = undefined;
+    if (!nb.boost && !nb.toughBoost && !nb.moveBoost) {
+        // Siege pins are heal/tough/move. A dismantler carries WORK, and
+        // dropping the empty pin while XZH2O is still open is the dojo
+        // needed-boosts miss (r15 s8: neededBoosts=null, claim still set).
+        if (counts && (counts.work || 0) > 0 && !covered('XZH2O', 'work')) {
+            nb.boost = 'XZH2O';
+            nb.boostPart = 'work';
+            return;
+        }
+        mem.neededBoosts = undefined;
+    } else if (allBoostableBoosted(counts, boosted)) mem.neededBoosts = undefined;
 }
 
-function boostComplete(mem, counts) {
+// Optional give-up or a recycle: close pinned MOVE so a leftover
+// neededBoosts record cannot keep the squad waiting or recycle it.
+function giveUpOptional(mem, counts, boosted) {
+    if (!mem) return;
+    mem.optionalBoostReleased = 1;
+    reconcileBoosts(mem, counts, boosted);
+}
+
+function boostComplete(mem, counts, boosted) {
     if (!mem) return false;
-    reconcileBoosts(mem, counts);
-    return boostGaps(mem, counts).length === 0;
+    reconcileBoosts(mem, counts, boosted);
+    return boostGaps(mem, counts, false, boosted).length === 0;
+}
+
+// Pins gone is not an exit. r12 finished the plan after reconcile dropped
+// a heal pin the dismantler never carried, then left with 0 boosted parts.
+function shouldFinishBoosting(mem, counts, boosted) {
+    if (!mem) return false;
+    if (mem.boostAttempt) return true;
+    if (allBoostableBoosted(counts, boosted)) return true;
+    if (mem.optionalBoostReleased && counts && requiredComplete(mem, counts, boosted)) return true;
+    return false;
+}
+
+function hasLabMap(mem) {
+    const labs = mem && mem.boosts && mem.boosts.labs;
+    if (!labs) return false;
+    for (const key in labs) if (labs[key]) return true;
+    return false;
+}
+
+function hasRequestedBoosts(mem) {
+    const req = mem && mem.boosts && mem.boosts.requestedBoosts;
+    if (!req) return false;
+    for (const key in req) if (req[key]) return true;
+    return false;
+}
+
+// Dojo needed-boosts is !!boosts.labs, including {}. Rows already in
+// hasBoosted are leftover bookkeeping, not an open walk.
+function leftoverBoostRecord(mem) {
+    if (!mem || !mem.boosts) return false;
+    if (mem.boosts.labs) return true;
+    return hasLabMap(mem) || hasRequestedBoosts(mem);
+}
+
+// Leftover boosts.labs after the body is done (boosted, same-family, given
+// up). Not stale while a required part is still unboosted — that claim still
+// has to land. Recycle is the wrong answer for a stale map.
+// Empty labs {} used to bail out before the body-done checks, so r17 kept
+// claim=true 21 ticks after neededBoosts was already cleared.
+function staleBoostClaim(mem, counts, boosted) {
+    if (!mem || !mem.boosts) return false;
+    if (mem.boostAttempt) return true;
+    // Body-done first so leftover labs {} is stale, not an empty-map bail-out.
+    if (allBoostableBoosted(counts, boosted)) return leftoverBoostRecord(mem);
+    const has = mem.hasBoosted || [];
+    if (has.length && shouldFinishBoosting(mem, counts, boosted)) return leftoverBoostRecord(mem);
+    if (!hasLabMap(mem) && !hasRequestedBoosts(mem)) return false;
+    const labs = mem.boosts.labs || {};
+    const req = mem.boosts.requestedBoosts || {};
+    let any = false;
+    for (const key in labs) {
+        if (!labs[key]) continue;
+        any = true;
+        const row = req[key];
+        const boost = (row && row.boost) || key;
+        const part = row && row.type;
+        if (has.indexOf(boost) >= 0) continue;
+        if (part && boosted && boosted[part]) continue;
+        return false;
+    }
+    return any;
+}
+
+function skipBoostRecycle(mem, counts, boosted) {
+    if (!mem) return false;
+    if (staleBoostClaim(mem, counts, boosted)) return true;
+    let hasParts = !!(mem.hasBoosted && mem.hasBoosted.length);
+    if (!hasParts && boosted) {
+        for (const part in boosted) if (boosted[part]) { hasParts = true; break; }
+    }
+    if (!hasParts) return false;
+    if (shouldFinishBoosting(mem, counts, boosted)) return true;
+    return requiredComplete(mem, counts, boosted);
+}
+
+function requiredComplete(mem, counts, boosted) {
+    if (!mem) return false;
+    reconcileBoosts(mem, counts, boosted);
+    return boostGaps(mem, counts, true, boosted).length === 0;
 }
 
 // complete + the wave is fully spawned + paired → commit now.
@@ -752,14 +1142,47 @@ function formCommit(view) {
     return 'wait';
 }
 
-function boostStillOpen(mem) {
-    if (!mem || !mem.boosts || !mem.boosts.requestedBoosts) return false;
+// counts (part -> n on the live body) is optional. A requested or lab-mapped
+// row for a part this body does not carry (healer with a leftover XZH2O row)
+// is not open. Without counts the memory alone cannot tell.
+function boostStillOpen(mem, counts, boostedParts) {
+    if (!mem || !mem.boosts) return false;
     const has = mem.hasBoosted || [];
-    const req = mem.boosts.requestedBoosts;
+    const req = mem.boosts.requestedBoosts || {};
     for (const key in req) {
         const row = req[key];
         const boost = (row && (row.boost || key)) || key;
-        if (has.indexOf(boost) < 0) return true;
+        if (has.indexOf(boost) >= 0) continue;
+        const part = row && row.type;
+        if (mem.optionalBoostReleased && optionalBoostPart(part)) continue;
+        if (!stillNeedsBoost({
+            resource: boost,
+            part: part,
+            hasBoosted: has,
+            requested: req,
+            optionalReleased: mem.optionalBoostReleased,
+            counts: counts,
+            boostedParts: boostedParts,
+        })) continue;
+        return true;
+    }
+    const labs = mem.boosts.labs;
+    if (labs) {
+        for (const key in labs) {
+            if (!labs[key]) continue;
+            const row = req[key];
+            const boost = (row && row.boost) || key;
+            if (!stillNeedsBoost({
+                resource: boost,
+                part: row && row.type,
+                hasBoosted: has,
+                requested: req,
+                optionalReleased: mem.optionalBoostReleased,
+                counts: counts,
+                boostedParts: boostedParts,
+            })) continue;
+            return true;
+        }
     }
     return false;
 }
@@ -828,11 +1251,21 @@ module.exports = {
     shouldWalkToLab,
     abortFormingTarget,
     boostStillOpen,
+    stillNeedsBoost,
+    settleClaim,
     boostGaps,
     boostComplete,
+    shouldFinishBoosting,
+    leftoverBoostRecord,
+    staleBoostClaim,
+    skipBoostRecycle,
+    requiredComplete,
+    giveUpOptional,
     reconcileBoosts,
+    allBoostableBoosted,
     formCommit,
     claimRejectsResource,
+    pickBoostVisit,
     boostMoveTarget,
     countsAsForming,
     adoptClaim,

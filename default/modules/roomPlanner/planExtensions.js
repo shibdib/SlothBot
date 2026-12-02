@@ -7,7 +7,7 @@
  * These helpers remain for console / wipe recovery.
  */
 
-const {ensurePlan, getPlan, pushFailure, FailureCodes, packTiles, getPlanMode} = require('planDoc');
+const {ensurePlan, getPlan, pushFailure, FailureCodes, packTiles, getPlanMode, rebuildActive, getLayerPacked} = require('planDoc');
 const siteBudget = require('planSiteBudget');
 const {isPlannerShadow} = require('planFlag');
 const {hasSpawnOrSpawnSite} = require('planActors');
@@ -50,6 +50,7 @@ const {
     invalidateRoomConstructionSiteCache,
     resolveSourceContainer,
     hasSourceContainerSite,
+    sourceNeedsHarvestPad,
     resolveControllerContainer,
     hasControllerContainerSite,
     shouldSkipControllerContainer,
@@ -622,6 +623,7 @@ function economySiteReserve(room) {
         const sources = room.sources || [];
         for (let i = 0; i < sources.length; i++) {
             const s = sources[i];
+            if (!sourceNeedsHarvestPad(s, room)) continue;
             if (!resolveSourceContainer(s, room, false) && !hasSourceContainerSite(s)) {
                 need++;
                 // One shared hold is enough to break monopoly; avoid starving
@@ -681,7 +683,42 @@ function fastfillTileOpen(room, x, y) {
     if (x < 1 || x > 48 || y < 1 || y > 48) return false;
     const terrain = Game.map.getRoomTerrain(room.name);
     if (terrain.get(x, y) === TERRAIN_MASK_WALL) return false;
+    try {
+        if (geom.fastfillPlannedExtension(room, x, y)) return true;
+    } catch (e) { /* optional */
+    }
+    try {
+        const roads = geom.extensionRoadAvoid(room);
+        if (roads && roads.has(x + ',' + y)) return false;
+    } catch (e) { /* roads optional */
+    }
+    try {
+        if (require('planGeomRamparts').getExitOwnerCorridorKeys(room).has(x + ',' + y)) return false;
+    } catch (e) { /* optional during hub search */ }
     return true;
+}
+
+function dropLabCollarExtensions(room, tiles) {
+    const cache = room && room.memory && room.memory.labClusterCache;
+    const labs = (cache && cache.tiles) || [];
+    if (!labs.length || !tiles || !tiles.length) return tiles;
+    const block = new Set();
+    for (let i = 0; i < labs.length; i++) {
+        const t = labs[i] | 0;
+        const lx = t % 50;
+        const ly = (t / 50) | 0;
+        for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                block.add((lx + dx) + ',' + (ly + dy));
+            }
+        }
+    }
+    const out = [];
+    for (let i = 0; i < tiles.length; i++) {
+        if (block.has(tiles[i].x + ',' + tiles[i].y)) continue;
+        out.push(tiles[i]);
+    }
+    return out;
 }
 
 function computeExtensionPlan(room) {
@@ -696,7 +733,13 @@ function computeExtensionPlan(room) {
                 return null;
             }
         })();
-        const planned = hub ? fastfillExtensionTiles(hub.x, hub.y, (x, y) => fastfillTileOpen(room, x, y)) : [];
+        const rot = hub ? require('planTemplates').fastfillRotationOf(room) : 0;
+        const variant = hub ? require('planTemplates').fastfillVariantOf(room) : 0;
+        const terrain = hub ? Game.map.getRoomTerrain(room.name) : null;
+        let planned = hub ? fastfillExtensionTiles(hub.x, hub.y, null, rot, terrain, variant) : [];
+        // Stamp extras stay even when a lab pack overlaps. Dropping them
+        // punched a 1-wide hub-ring hole that followed whichever lab
+        // cluster the CPU slice committed.
         const filled = topUpExtensionTiles(room, planned);
         return {
             mode,
@@ -1129,6 +1172,48 @@ function repairDynamicExtensionAccess(room) {
     };
 }
 
+function retireOffPlanFastfillExtensions(room) {
+    if (!room || !room.memory) return {destroyed: 0};
+    if (room.memory.keepLiveLayout) return {destroyed: 0};
+    const fastfill = getPlanMode(room) === 'fastfill';
+    const rb = rebuildActive(room);
+    if (!rb && !(fastfill && room.memory.forceFastfill)) return {destroyed: 0};
+    const hub = room.hub;
+    if (!hub || hub.x == null) return {destroyed: 0};
+    const keep = Object.create(null);
+    if (fastfill) {
+        const rot = require('planTemplates').fastfillRotationOf(room);
+        const variant = require('planTemplates').fastfillVariantOf(room);
+        const terrain = Game.map.getRoomTerrain(room.name);
+        const tiles = fastfillExtensionTiles(hub.x, hub.y, null, rot, terrain, variant);
+        for (let i = 0; i < tiles.length; i++) {
+            keep[tiles[i].x + ',' + tiles[i].y] = 1;
+        }
+    } else {
+        // Dynamic/bunker rebuild: the committed extension layer is the plan.
+        // Nothing retires until it has been computed.
+        const packed = getLayerPacked(room, 'extensions');
+        if (!packed || !packed.length) return {destroyed: 0, reason: 'plan-pending'};
+        for (let i = 0; i < packed.length; i++) {
+            keep[(packed[i] % 50) + ',' + Math.floor(packed[i] / 50)] = 1;
+        }
+    }
+    let destroyed = 0;
+    const MAX = 2;
+    const exts = room.extensions || [];
+    for (let i = 0; i < exts.length && destroyed < MAX; i++) {
+        const ext = exts[i];
+        if (!ext || !ext.pos) continue;
+        if (keep[ext.pos.x + ',' + ext.pos.y]) continue;
+        try {
+            if (!require('planRoads').mayRemoveBuilt(room, ext, 'fastfill-replace')) continue;
+            if (ext.destroy() === OK) destroyed++;
+        } catch (e) { /* ignore */ }
+    }
+    if (destroyed && room._invalidateStructureCaches) room._invalidateStructureCaches();
+    return {destroyed};
+}
+
 function placeExtensions(room, options) {
     const opts = options || {};
 
@@ -1149,6 +1234,9 @@ function placeExtensions(room, options) {
     }
 
     const shadow = isPlannerShadow(room);
+    const convertRetire = (!shadow && room.memory && (room.memory.forceFastfill || rebuildActive(room)))
+        ? retireOffPlanFastfillExtensions(room)
+        : undefined;
     // Clearance can destroy wrong-type sites/structures — skip in shadow.
     const clearance = shadow ? {skipped: 'shadow'} : ensureExtensionClearance(room);
     const accessRepair = (!shadow && room.memory.dynamicLayout)
@@ -1168,6 +1256,7 @@ function placeExtensions(room, options) {
             reason: 'none-needed',
             clearance,
             accessRepair,
+            convertRetire,
             shadow: shadow || undefined,
         };
     }
@@ -1459,4 +1548,5 @@ module.exports = Object.assign({}, geom, {
     ensureExtensionClearance,
     ensureDynamicSpecialStructures,
     freeSiteSlotsForExtensions,
+    retireOffPlanFastfillExtensions,
 });

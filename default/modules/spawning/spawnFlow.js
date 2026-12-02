@@ -209,13 +209,33 @@ function rampartHitsMax(rcl) {
 }
 
 /**
- * Minimum rampart pump target for an RCL8 room that is not spending from a
- * surplus. Below this, wallers drip at 2 WORK and the seal never climbs.
+ * RCL8 baseline rampart pump target (10M) for a room that is not spending
+ * from a surplus. Below this, wallers drip at 2 WORK and the seal never
+ * climbs. A peaceful room at or above it keeps one pumping waller.
  */
-const RCL8_BARRIER_FLOOR = 2000000;
+const RCL8_BARRIER_FLOOR = 10000000;
+
+/** Rampart hits for each threat band (module.rampartThreat). Band 0 is the peaceful baseline. */
+const RAMPART_THREAT_TARGET = [0, 30000000, 100000000];
+
+/**
+ * Threat floor for an RCL8 room. Reads the cached band only; the INTEL walk
+ * runs on the waller cadence, not here.
+ */
+function threatBarrierFloor(room, exclude) {
+    try {
+        const rt = require('module.rampartThreat');
+        const level = exclude
+            ? rt.rampartThreatLevelExcluding(room, exclude)
+            : rt.rampartThreatLevel(room);
+        return RAMPART_THREAT_TARGET[level] || 0;
+    } catch (e) {
+        return 0;
+    }
+}
 
 /** Pump cap for wallers/drones. Maintenance goes to hitsMax separately. */
-function barrierHitsTarget(room, maintenance) {
+function barrierHitsTarget(room, maintenance, options) {
     const rcl = (room && room.controller && room.controller.level != null)
         ? room.controller.level
         : ((room && room.level) || 0);
@@ -228,8 +248,12 @@ function barrierHitsTarget(room, maintenance) {
             if (stock >= 2000000) target = 50000000;
             else if (stock >= 1000000) target = 20000000;
             else target = 10000000;
-        } else if (energyState >= 2) target = 2000000;
+        } else if (energyState >= 2) target = RCL8_BARRIER_FLOOR;
         else target = RCL8_BARRIER_FLOOR;
+        // Threat band lifts the peaceful 10M baseline to 30M or 100M. Stock caps stay if higher.
+        // The offensive gate may exclude the attack dest; wallers still use the cached band.
+        const threatFloor = threatBarrierFloor(room, options && options.excludeThreatDests);
+        if (threatFloor > target) target = threatFloor;
     } else {
         target = 100000;
         if (rcl >= 6) target = 5000000;
@@ -940,6 +964,7 @@ function rawEnergyNow(room) {
  */
 function roomCanFillNuker(room) {
     if (!room || !room.nuker) return false;
+    if (room.memory && room.memory.evacuate) return false;
     try {
         if (require('module.energyGovernor').roomInEnergyRecovery(room)) return false;
     } catch (e) { /* governor optional */
@@ -1187,6 +1212,7 @@ function powerSinkKeepAmount(room) {
 
 function roomCanProcessPower(room) {
     if (!room || !room.name) return false;
+    if (room.memory && room.memory.evacuate) return false;
     refreshPowerSinks();
     return powerProcessNames.has(room.name);
 }
@@ -1212,10 +1238,39 @@ function notePowerStats(stock, harvestOpen) {
     s.harvestOpen = harvestOpen ? 1 : 0;
 }
 
+let powerHarvestRestored = false;
+
+/**
+ * The pause/resume flag lives on the heap and is lost on a global reset. Take
+ * it back from Memory once. Memory._ed is rebuilt every tick by other modules,
+ * so Memory._powerHarvestOpen is the durable copy. With no saved flag, stock
+ * inside the hysteresis band defaults to paused (never to open).
+ */
+function restorePowerHarvest(stock) {
+    if (powerHarvestRestored) return;
+    powerHarvestRestored = true;
+    const mem = typeof Memory !== 'undefined' ? Memory : null;
+    const ed = mem && mem._ed;
+    if (ed && (ed.harvestOpen === 0 || ed.harvestOpen === 1)) {
+        powerHarvestOpen = ed.harvestOpen === 1;
+        return;
+    }
+    if (mem && (mem._powerHarvestOpen === 0 || mem._powerHarvestOpen === 1)) {
+        powerHarvestOpen = mem._powerHarvestOpen === 1;
+        return;
+    }
+    powerHarvestOpen = stock < POWER_STOCK_RESUME;
+}
+
 function empireNeedsPower() {
     const stock = empirePowerStock();
+    restorePowerHarvest(stock);
     if (stock >= POWER_STOCK_TARGET) powerHarvestOpen = false;
     else if (stock < POWER_STOCK_RESUME) powerHarvestOpen = true;
+    const flag = powerHarvestOpen ? 1 : 0;
+    if (typeof Memory !== 'undefined' && Memory && Memory._powerHarvestOpen !== flag) {
+        Memory._powerHarvestOpen = flag;
+    }
     notePowerStats(stock, powerHarvestOpen);
     return powerHarvestOpen;
 }
@@ -1459,6 +1514,7 @@ module.exports = {
     barrierHitsTarget,
     barrierHitsFor,
     RCL8_BARRIER_FLOOR,
+    RAMPART_THREAT_TARGET,
     nukeHitsAt,
     nukeGap,
     nukeDefenseStatus,

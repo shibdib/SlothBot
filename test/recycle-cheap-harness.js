@@ -205,6 +205,24 @@ assert(ret === true, 'a5: empty creep recycle returns true');
 assert(spawn.recycled === 1, 'a5: empty creep is recycled at spawn');
 assert(creep.transferCalls.length === 0, 'a5: no transfer for empty store');
 
+// (a6) Labs are released on the first recycle tick only (or when a claim
+// record comes back), not every tick for every recycling creep.
+nextTick();
+spawn = makeSpawn(10, 10, false);
+room = makeRoom('W1N1r', [spawn]);
+creep = makeCreep({room: room, memory: {role: 'upgrader', colony: 'W1N1r'}});
+creep.cleared = 0;
+creep.clearBoostLabs = function () { this.cleared++; this.memory.boostAttempt = true; };
+P.recycleCreep.call(creep);
+assert(creep.cleared === 1, 'a6: first recycle tick releases labs');
+nextTick();
+P.recycleCreep.call(creep);
+assert(creep.cleared === 1, 'a6: later recycle ticks skip the lab walk');
+creep.memory.boosts = {labs: {}};
+nextTick();
+P.recycleCreep.call(creep);
+assert(creep.cleared === 2, 'a6: a claim record that came back is released');
+
 // (b) same spawn as the old closest-own-spawn choice.
 nextTick();
 const spA = makeSpawn(10, 10, true);

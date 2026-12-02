@@ -7,6 +7,16 @@
 const {getRoute, nativeFindRoute} = require('pathRoute');
 const {ENERGY_ACCRUAL_FLOOR, usableEnergyState} = require('spawnFlow');
 
+function eachLiveCreep(fn) {
+    const list = typeof global !== 'undefined' && global.world && global.world.allCreeps;
+    if (list) {
+        for (let i = 0; i < list.length; i++) fn(list[i]);
+        return;
+    }
+    if (typeof Game === 'undefined' || !Game.creeps) return;
+    for (const name in Game.creeps) fn(Game.creeps[name]);
+}
+
 const MINING_ROUTE_TTL = 1500;
 const DEFAULT_ROUTE_MAX = 3;
 const DEFAULT_PROBE_MAX = 8;
@@ -310,12 +320,21 @@ function haulWalkTicks(colonyName, destName, score, opts) {
     return Math.max(effectiveHaulScore(colonyName, destName, score) || 0, floor);
 }
 
+/** A colony counts as having its own storage only when that storage is ours. */
+function colonyHasOwnStorage(colonyRoom) {
+    return !!(colonyRoom && colonyRoom.storage && colonyRoom.storage.my);
+}
+
+/**
+ * A colony with no storage of its own yet keeps one remote room (REMOTE_MAX_ROOMS_LOW).
+ * Exit neighbors do not bypass this cap; the cap lifts when its storage exists.
+ */
 function maxRemoteRoomsForColony(colonyRoom) {
     const level = colonyRoom.level || 0;
     let max;
     if (level >= 8) max = cfg('REMOTE_MAX_ROOMS_RCL8', 5);
     else if (level >= 7) max = cfg('REMOTE_MAX_ROOMS_RCL7', 4);
-    else if (level >= 6 || colonyRoom.storage) max = cfg('REMOTE_MAX_ROOMS_RCL6', 2);
+    else if (level >= 6 || colonyHasOwnStorage(colonyRoom)) max = cfg('REMOTE_MAX_ROOMS_RCL6', 2);
     else max = cfg('REMOTE_MAX_ROOMS_LOW', 1);
     return applyCpuOverageCap(colonyRoom, max);
 }
@@ -409,6 +428,45 @@ function reserverClaimFloor(colonyName, remoteName) {
     return controllerReserveSlots(remoteName) >= 2 ? 1 : 2;
 }
 
+const RESERVE_DECAY_PER_TICK = 1;
+const RESERVE_HOLD_TICKS = 1000;
+
+/** Enemy or foreign drain per tick on our reservation, from intel. */
+function reserverDrainPerTick(remoteName) {
+    const intel = typeof INTEL !== 'undefined' && INTEL[remoteName];
+    if (!intel) return 0;
+    if (intel.reserveDrainPerTick > 0) return intel.reserveDrainPerTick;
+    return intel.attackReservationParts > 0 ? intel.attackReservationParts * 2 : 0;
+}
+
+/**
+ * True when one reserver body cannot keep this reservation up, so a second
+ * concurrent CLAIM body is justified. Requires cap >= 2: never stack two CLAIM
+ * creeps on a 1-tile controller. Net gain = CLAIM parts minus the controller's
+ * 1/tick decay minus drain. Without drain a single body keeps climbing, so it
+ * is not given a second body.
+ */
+function reserverNeedsSecondBody(remoteName, claimPerBody) {
+    if (controllerReserveSlots(remoteName) < 2) return false;
+    const claim = claimPerBody > 1 ? claimPerBody : 2;
+    const life = typeof CREEP_CLAIM_LIFE_TIME === 'number' ? CREEP_CLAIM_LIFE_TIME : 600;
+    const drain = reserverDrainPerTick(remoteName);
+    const net = claim - RESERVE_DECAY_PER_TICK - drain;
+    if (net <= 0) return true;
+    if (drain <= 0) return false;
+    const ticks = reservationTicksLeft(remoteName);
+    if (ticks >= RESERVE_HOLD_TICKS) return false;
+    // Time to reach the hold floor is longer than one CLAIM life of one body.
+    return ticks + net * life < RESERVE_HOLD_TICKS;
+}
+
+/** Reserver bodies this destination should hold: one by default, two only when one cannot keep up. */
+function reserverBodiesWanted(remoteName, claimPerBody) {
+    const cap = controllerReserveSlots(remoteName);
+    if (cap < 1) return 0;
+    return reserverNeedsSecondBody(remoteName, claimPerBody) ? Math.min(2, cap) : 1;
+}
+
 const RESERVER_CAP_TTL = 200;
 const reserverCapCache = Object.create(null);
 
@@ -427,9 +485,9 @@ function controllerReserveSlots(roomName) {
         reserverCapCache[roomName] = {tick: Game.time, cap};
         return cap;
     }
-    const cap = (intel && intel.reserverCap > 0) ? intel.reserverCap : 1;
-    reserverCapCache[roomName] = {tick: Game.time, cap};
-    return cap;
+    // No vision: intel is a plain read and can change between calls, so it is
+    // not cached. A stale cache let a 1-tile controller look like a 2-tile one.
+    return (intel && intel.reserverCap > 0) ? intel.reserverCap : 1;
 }
 
 function colonyNeedsRemoteIncome(room) {
@@ -681,10 +739,9 @@ function haulBalanceFor(roomName) {
     if (!roomName || typeof Game === 'undefined' || !Game.creeps) return out;
     const carryPart = typeof CARRY !== 'undefined' ? CARRY : 'carry';
     const packet = typeof CARRY_CAPACITY === 'number' ? CARRY_CAPACITY : 50;
-    for (const name in Game.creeps) {
-        const creep = Game.creeps[name];
+    eachLiveCreep((creep) => {
         const mem = creep && creep.memory;
-        if (!mem) continue;
+        if (!mem) return;
         if (mem.role === 'remoteHarvester' && mem.destination === roomName && mem.other) {
             if (mem.other.haulingRequired > 0) out.need += mem.other.haulingRequired;
         } else if (mem.role === 'remoteHauler' && mem.other && mem.other.remoteRoom === roomName) {
@@ -699,7 +756,7 @@ function haulBalanceFor(roomName) {
             }
             out.have += parts * packet;
         }
-    }
+    });
     return out;
 }
 
@@ -711,14 +768,39 @@ function sourceNetEnergyPerTick(colonyRoom, sourceEntry, haulers) {
     return rate - HARVESTER_E_PER_TICK - haulers * HAULER_E_PER_TICK - reserverShare;
 }
 
+/**
+ * Pre-harvest energy per CPU for a remote not yet mined. Uses the
+ * remoteEstimate heap cache (gross regen, amortized spawn, roads,
+ * containers, invader/keeper loss, role CPU + pathing).
+ */
+function preHarvestEpc(colonyRoom, sourceEntry) {
+    try {
+        const est = require('remoteEstimate').forRemote(colonyRoom, sourceEntry && sourceEntry.room, {
+            score: sourceEntry && sourceEntry.score,
+        });
+        if (est && est.bEpc != null) return est.bEpc;
+        if (est) return est.epc;
+    } catch (e) { /* estimator optional until the module loads */
+    }
+    const budget = require('remoteBudget');
+    const haulers = Math.min(sourceHaulersNeeded(colonyRoom, sourceEntry), 2);
+    const net = sourceNetEnergyPerTick(colonyRoom, sourceEntry, haulers);
+    return net / budget.DEFAULT_CPU;
+}
+
 function isRemoteSourceWorthMining(colonyRoom, sourceEntry, options = {}) {
     if (!sourceEntry || !colonyRoom) return false;
+    // A NEW remote must clear the energy-per-CPU floor before its first
+    // harvester. Assigned remotes stay on the measured window and
+    // hysteresis path in remoteBudget. Exit neighbors and keeper rooms
+    // use the same estimate as every other remote.
+    if (!options.assigned) {
+        const budget = require('remoteBudget');
+        if (preHarvestEpc(colonyRoom, sourceEntry) < budget.ENERGY_PER_CPU_FLOOR) return false;
+    }
     // SK rooms compete on keeper net value, including an exit neighbor.
     // A weak adjacent room must be able to lose to a stronger 2-hop room.
     if (isSkRoomName(sourceEntry.room)) return skRoomPickable(colonyRoom, sourceEntry.room);
-    // Next-door remotes are always worth a harvester. Energy state, haul math,
-    // and score caps must not unassign an exit neighbor.
-    if (isExitNeighbor(colonyRoom.name, sourceEntry.room)) return true;
     const keeper = isKeeperYieldRoom(sourceEntry.room);
     // Keeper 4000-energy sources are a package with the SKAttacker. Inflated
     // walk scores (keeper blankets) used to fail the estimate*mult check and
@@ -870,26 +952,25 @@ function ensureClaimIndex() {
     roomOwnersIndex = {};
     sourceOwnersIndex = {};
 
-    // Live creeps — single pass over Game.creeps
-    for (const name in Game.creeps) {
-        const c = Game.creeps[name];
-        if (!c.my) continue;
+    // Live creeps — single pass over the tick census (Game.creeps once)
+    eachLiveCreep((c) => {
+        if (!c.my) return;
         const mem = c.memory;
         const colony = mem.colony;
-        if (!colony) continue;
+        if (!colony) return;
         const role = mem.role;
         if (role === 'remoteHauler') {
             if (mem.other && mem.other.remoteRoom) {
                 markLiveWork(colony, mem.other.remoteRoom);
                 markLiveStaff(colony, mem.other.remoteRoom);
             }
-            continue;
+            return;
         }
         if (LIVE_REMOTE_ROLES[role] && mem.destination) {
             markLiveWork(colony, mem.destination);
             if (LIVE_REMOTE_STAFF_ROLES[role]) markLiveStaff(colony, mem.destination);
         }
-    }
+    });
 
     // Spawn queues
     for (const colony in CREEP_QUEUES) {
@@ -1074,6 +1155,10 @@ function stripRemoteFromOtherColonies(remoteName, keepColony) {
     }
 }
 
+function bumpEstimate(remoteName) {
+    try { require('remoteEstimate').invalidate(remoteName); } catch (e) { /* estimator optional */ }
+}
+
 /** Assign remoteSourceData ownership and strip other colonies' targets for this room. */
 function claimRemoteForColony(colonyName, remoteName) {
     const intel = INTEL[remoteName];
@@ -1099,6 +1184,35 @@ function claimRemoteForColony(colonyName, remoteName) {
         if (claimed.remoteRoom.indexOf(colonyName) === -1) claimed.remoteRoom.push(colonyName);
         noteRemoteParent(remoteName, colonyName);
     }
+    bumpEstimate(remoteName);
+}
+
+/**
+ * Parked by a floor hold (Memory._netPark floor): the energy-per-CPU floor, a
+ * pre-harvest estimate under it, or a dead / long-blocked keeper remote.
+ * Not re-kept by the prune. The flag only parks while the hold is live
+ * (probe window not open yet, or a CPU drop active). A stale flag left
+ * after the probe must not keep a returning room out.
+ */
+function remoteFloorParked(roomName) {
+    const park = typeof Memory !== 'undefined' && Memory._netPark ? Memory._netPark[roomName] : null;
+    if (!(park && park.floor)) return false;
+    try {
+        return !!require('remoteBudget').netHeld(roomName);
+    } catch (e) {
+        return true;
+    }
+}
+
+function remoteBlendedEpc(colonyRoom, roomName) {
+    try {
+        const row = require('remoteEstimate').cached(roomName)
+            || require('remoteEstimate').forRemote(colonyRoom, roomName);
+        if (row && row.bEpc != null) return row.bEpc;
+        if (row) return row.epc;
+    } catch (e) { /* estimator optional */
+    }
+    return null;
 }
 
 function pruneRemoteRoomCount(colonyName, colonyRoom) {
@@ -1113,17 +1227,31 @@ function pruneRemoteRoomCount(colonyName, colonyRoom) {
 
     // Sector-center rooms ride along with an adjacent SK remote and do not consume a slot.
     const rooms = Object.keys(byRoom).filter(r => !isSectorCenterRoomName(r));
-    const maxRooms = maxRemoteRoomsForColony(colonyRoom);
+    // A colony with no storage of its own keeps one remote room, exit
+    // neighbors and SK rooms included, until its storage is built.
+    const maxRooms = colonyHasOwnStorage(colonyRoom) ? maxRemoteRoomsForColony(colonyRoom) : 1;
     if (rooms.length <= maxRooms) return;
 
-    // Prefer live work, then best (lowest) haul scores. Higher scores are worse.
-    // SK rooms stay assigned across a guard TTL gap — dropping them stranded
-    // the room with no attacker, no harvesters, and no way to re-queue.
+    // Rank by blended energy per CPU, then live work, then haul score.
+    // Floor-parked rooms sort last so they are the ones dropped. Exit
+    // neighbors and keeper rooms compete in the same order. Park flags
+    // and estimates are computed once; the sort must not call forRemote
+    // or netHeld per comparison.
     ensureClaimIndex();
+    const park = Object.create(null);
+    const epc = Object.create(null);
+    for (let i = 0; i < rooms.length; i++) {
+        const name = rooms[i];
+        park[name] = remoteFloorParked(name) ? 1 : 0;
+        epc[name] = remoteBlendedEpc(colonyRoom, name);
+    }
     rooms.sort((a, b) => {
-        const skA = isSkRoomName(a) ? 0 : 1;
-        const skB = isSkRoomName(b) ? 0 : 1;
-        if (skA !== skB) return skA - skB;
+        if (park[a] !== park[b]) return park[a] - park[b];
+        const epcA = epc[a];
+        const epcB = epc[b];
+        if (epcA != null && epcB != null && epcA !== epcB) return epcB - epcA;
+        if (epcA != null && epcB == null) return -1;
+        if (epcA == null && epcB != null) return 1;
         const liveA = !!(liveWorkIndex[colonyName] && liveWorkIndex[colonyName][a]);
         const liveB = !!(liveWorkIndex[colonyName] && liveWorkIndex[colonyName][b]);
         if (liveA !== liveB) return liveA ? -1 : 1;
@@ -1133,30 +1261,21 @@ function pruneRemoteRoomCount(colonyName, colonyRoom) {
     });
 
     const keep = new Set();
-    for (let i = 0; i < rooms.length; i++) {
-        if (isExitNeighbor(colonyName, rooms[i])) keep.add(rooms[i]);
-    }
     for (let i = 0; i < rooms.length && keep.size < maxRooms; i++) {
-        keep.add(rooms[i]);
+        if (!remoteFloorParked(rooms[i])) keep.add(rooms[i]);
     }
     for (const remoteName in byRoom) {
         if (isSectorCenterRoomName(remoteName)) keep.add(remoteName);
     }
-    const next = [];
-    const removedByRoom = {};
+    const drop = [];
+    const seenDrop = Object.create(null);
     for (let i = 0; i < targets.length; i++) {
-        const s = targets[i];
-        if (keep.has(s.room)) {
-            next.push(s);
-        } else {
-            if (!removedByRoom[s.room]) removedByRoom[s.room] = [];
-            if (s.source) removedByRoom[s.room].push(s.source);
-        }
+        const name = targets[i] && targets[i].room;
+        if (!name || keep.has(name) || seenDrop[name]) continue;
+        seenDrop[name] = 1;
+        drop.push(name);
     }
-    ROOM_REMOTE_TARGETS[colonyName] = next;
-    for (const remoteName in removedByRoom) {
-        unindexColonyRemote(colonyName, remoteName, removedByRoom[remoteName]);
-    }
+    for (let i = 0; i < drop.length; i++) dropRemoteFromColony(colonyName, drop[i]);
 }
 
 function getColonySkRooms(colonyName) {
@@ -1313,6 +1432,8 @@ function colonyRemoteHardBlocked(colonyName) {
     if (!room) return true;
     if (room.memory && room.memory.noRemote) return true;
     if (room.memory && room.memory.remotePenalty) return true;
+    // Bootstrap rooms cannot staff remotes (bodyHelpers roomBootstrapping).
+    if (require('bodyHelpers').roomBootstrapping(room)) return true;
     return false;
 }
 
@@ -1559,6 +1680,7 @@ function dropRemoteFromColony(colonyName, remoteName) {
     if (!removed.length && next.length === targets.length) return;
     ROOM_REMOTE_TARGETS[colonyName] = next;
     unindexColonyRemote(colonyName, remoteName, removed);
+    bumpEstimate(remoteName);
 }
 
 function skSourceCount(remoteName) {
@@ -2141,8 +2263,9 @@ function visHasInvaderCore(room) {
 }
 
 /**
- * A level-0 invader core has no towers and no owner, so a regular attacker can
- * kill it before it levels up. Prune keeps the claim while it is clearable.
+ * A level-0 or level-1 invader core has no towers, so a regular attacker can
+ * kill it. Level 2+ (or any core with towers) is skipped and the remote
+ * suspends. Prune keeps the claim while it is clearable.
  */
 function clearableInvaderCore(remoteName) {
     if (!remoteName || typeof INTEL === 'undefined') return false;
@@ -2153,10 +2276,12 @@ function clearableInvaderCore(remoteName) {
     const vis = Game.rooms[remoteName];
     if (vis) {
         if (visHasHostileTower(vis)) return false;
-        if (vis.invaderCore && (vis.invaderCore.level || 0) !== 0) return false;
-        return true;
+        const level = vis.invaderCore ? (vis.invaderCore.level || 0) : (intel.invaderCoreLevel || 0);
+        return level <= 1;
     }
-    return intel.invaderCoreLevel === 0;
+    const level = intel.invaderCoreLevel;
+    if (level == null) return true;
+    return level <= 1;
 }
 
 /** Towers/cores are not a short invader wave — paper claims sit in [Er] until dropped. */
@@ -2511,9 +2636,8 @@ function seedTargetsFromLiveWorkers(colonyName) {
     for (let i = 0; i < targets.length; i++) {
         if (targets[i] && targets[i].source) have.add(targets[i].source);
     }
-    for (const name in Game.creeps) {
-        const c = Game.creeps[name];
-        if (!c.my || !c.memory || c.memory.colony !== colonyName || c.memory.recycling) continue;
+    eachLiveCreep((c) => {
+        if (!c.my || !c.memory || c.memory.colony !== colonyName || c.memory.recycling) return;
         const role = c.memory.role;
         let source;
         let remote;
@@ -2523,8 +2647,8 @@ function seedTargetsFromLiveWorkers(colonyName) {
         } else if (role === 'remoteHarvester') {
             source = (c.memory.other && c.memory.other.source) || c.memory.assignment;
             remote = c.memory.destination;
-        } else continue;
-        if (!source || !remote || have.has(source)) continue;
+        } else return;
+        if (!source || !remote || have.has(source)) return;
         let score = 99;
         const data = INTEL[remote] && INTEL[remote].remoteSourceData;
         if (data) {
@@ -2537,7 +2661,7 @@ function seedTargetsFromLiveWorkers(colonyName) {
         }
         targets.push({room: remote, source, score});
         have.add(source);
-    }
+    });
 }
 
 function pruneRoomRemoteTargets(colonyName, colonyRoom) {
@@ -2639,9 +2763,9 @@ function countAssignedRemoteRooms(colonyName, exceptRoom) {
 }
 
 /**
- * New far remotes must beat the current worst assignment by SCORE_BORDERLINE_MARGIN
- * when the colony is at room or staff cap. Adjacent / SK ingest unless home pads
- * are already backing up.
+ * New remotes must beat the current worst assignment by SCORE_BORDERLINE_MARGIN
+ * when the colony is at room or staff cap. Adjacent / SK rooms use the same
+ * pre-harvest energy-per-CPU floor as every other remote.
  */
 function canIngestRemoteSource(colonyRoom, sourceEntry) {
     if (!colonyRoom || !sourceEntry || !sourceEntry.room) return false;
@@ -2651,14 +2775,20 @@ function canIngestRemoteSource(colonyRoom, sourceEntry) {
     for (let i = 0; i < targets.length; i++) {
         if (targets[i] && targets[i].source === sourceEntry.source) return true;
     }
-    if (colonyHomeHaulBacklogged(colonyRoom)) return false;
-    if (!(isExitNeighbor(colonyName, remoteName) && !isKeeperYieldRoom(remoteName))) {
-        try {
-            if (!require('remoteBudget').admit(remoteName)) return false;
-        } catch (e) { /* budget is optional until the module loads */
-        }
+    // A colony with no storage of its own keeps one remote room. A second
+    // room is refused here; more sources in the kept room still ingest.
+    if (!colonyHasOwnStorage(colonyRoom) && countAssignedRemoteRooms(colonyName, remoteName) >= 1) {
+        return false;
     }
-    if (isExitNeighbor(colonyName, remoteName) || isKeeperYieldRoom(remoteName)) return true;
+    if (colonyHomeHaulBacklogged(colonyRoom)) return false;
+    // Net or floor park holds the remote. Exit neighbors and keeper rooms
+    // go through admit like every other remote.
+    try {
+        const budget = require('remoteBudget');
+        if (budget.netHeld(remoteName) || !budget.admit(remoteName)) return false;
+        if (preHarvestEpc(colonyRoom, sourceEntry) < budget.ENERGY_PER_CPU_FLOOR) return false;
+    } catch (e) { /* budget is optional until the module loads */
+    }
     for (let i = 0; i < targets.length; i++) {
         if (targets[i] && targets[i].room === remoteName) return true;
     }
@@ -3104,17 +3234,16 @@ function refreshLiveSkAttackers() {
     for (const key in onSiteSkByDest) delete onSiteSkByDest[key];
     // Only spawned creeps. A queued SKAttacker used to count as coverage, so
     // cheap harvesters/haulers spawned while the guard body never did.
-    for (const name in Game.creeps) {
-        const creep = Game.creeps[name];
-        if (!creep.my || creep.memory.role !== 'SKAttacker') continue;
-        if (creep.memory.recycling) continue;
+    eachLiveCreep((creep) => {
+        if (!creep.my || creep.memory.role !== 'SKAttacker') return;
+        if (creep.memory.recycling) return;
         const dest = creep.memory.destination || creep.room.name;
-        if (!dest) continue;
+        if (!dest) return;
         liveSkByDest[dest] = true;
         if (!creep.spawning && creep.room.name === dest && creep.memory.arrived) {
             onSiteSkByDest[dest] = true;
         }
-    }
+    });
 }
 
 function hasLiveSkAttacker(remoteName) {
@@ -3326,8 +3455,10 @@ function noteRemoteIdle(name, signals, now) {
     } else {
         row.lostSince = 0;
     }
+    const wasHostile = row.hostileSince > 0;
     stampIdle(row, !!sig.hostile, 'hostileSince', t);
     stampIdle(row, !!sig.denied, 'deniedSince', t);
+    if (sig.hostile && !wasHostile) bumpEstimate(name);
     const age = (since) => (since > 0 ? t - since : 0);
     return {
         incomeKnown: !!sig.incomeKnown,
@@ -3809,6 +3940,8 @@ module.exports = {
     colonyNeedsRemoteIncome,
     reservationTicksLeft,
     reserverClaimFloor,
+    reserverNeedsSecondBody,
+    reserverBodiesWanted,
     controllerReserveSlots,
     estimateHaulingRequired,
     haulWalkTicks,
@@ -3833,6 +3966,8 @@ module.exports = {
     cpuOverageThrottle,
     sourceHaulUrgent,
     pruneRoomRemoteTargets,
+    pruneRemoteRoomCount,
+    colonyHasOwnStorage,
     getCandidateRemotesForProbe,
     bootstrapRemoteRoomOnVision,
     maybeRefreshRemoteIntel,

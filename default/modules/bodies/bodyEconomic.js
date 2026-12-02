@@ -95,7 +95,7 @@ function minRampartHits(room) {
 
 /**
  * Once-per-tick waller body stats on Memory._ed: drip vs full bodies, and the
- * min rampart hits for RCL8 rooms still under the 2M floor.
+ * min rampart hits for RCL8 rooms still under the 10M floor.
  */
 function noteWallerBody(room, work, dripped) {
     if (typeof Memory === 'undefined' || !Memory || !room) return;
@@ -117,6 +117,8 @@ function buildRoadDroneWaller(gen) {
     const leanColony = gen.room.level >= 7 && !gen.creepInfo.destination;
     const isDrone = gen.role === 'drone';
     const earlyBootstrap = isDrone && isColonyEarlyRush(gen.room);
+    // Support drones are sized for the job, not the origin's spare income.
+    const supportDrone = isDrone && !!gen.creepInfo.destination && gen.creepInfo.destination !== gen.room.name;
     const halfMove = !gen.creepInfo.destination
         && !['remoteBuilder', 'roadBuilder', 'waller'].includes(gen.role)
         && colonyRoadsBuilt(gen.room.name);
@@ -140,7 +142,7 @@ function buildRoadDroneWaller(gen) {
 
     // EVENT_BUILD is expense, so spareIncome is often <= 0 while extensions go
     // up. Skip flowScale for bootstrap drones or it shrinks the builders.
-    if (!earlyBootstrap) {
+    if (!earlyBootstrap && !supportDrone) {
         const building = isDrone && droneHasBuildWork(gen.room);
         if (building) {
             // flowScale(0.3) → 0.1 when spare is negative, which is the whole
@@ -972,8 +974,16 @@ const builders = {
         let carry = Math.floor(gen.energyAmount / (BODYPART_COST[CARRY] + BODYPART_COST[MOVE])) || 1;
         const cap = gen.room.level >= 8 ? 32 : 20;
         carry = Math.min(carry, cap);
-        const halfMove = colonyRoadsBuilt(gen.room.name) || undefined;
-        return {carry, halfMove};
+        // Roads: 1 MOVE per 2 CARRY. Never 0 MOVE — fatigue does not decay
+        // without a working MOVE part, and a 0-MOVE tech is towed (needsTow).
+        // If that tow breaks, fatigue sticks (dojo SB-24 seed 5: 200 at 35,29).
+        const roads = colonyRoadsBuilt(gen.room.name);
+        if (roads) {
+            const move = Math.max(1, Math.ceil(carry / 2));
+            if (carry + move > 50) carry = Math.max(1, 50 - move);
+            return {carry, move};
+        }
+        return {carry};
     },
     hauler: buildHauler,
     preHauler: buildPreHauler,

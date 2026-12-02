@@ -463,6 +463,7 @@ function setRampartsPublic(room, ramparts, wantPublic) {
 
 profiler.registerClass(DefenseManager, 'DefenseManager');
 module.exports = DefenseManager;
+module.exports.ramboAlreadySent = ramboAlreadySent;
 
 const RAMBO_STAMP = 50;
 const PICKET_ORDER_TTL = 12;
@@ -668,14 +669,29 @@ function neighborViews(room) {
     return out;
 }
 
-function ramboAlreadySent(room) {
-    if (typeof Game === 'undefined' || !Game.creeps) return false;
-    for (const name in Game.creeps) {
-        const creep = Game.creeps[name];
-        if (!creep || !creep.memory || creep.memory.operation !== 'rambo') continue;
-        if (creep.memory.destination === room.name) return true;
+let ramboDestTick = -1;
+let ramboDestinations = null;
+
+function ramboDestinationSet() {
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (ramboDestTick === now && ramboDestinations) return ramboDestinations;
+    const dest = Object.create(null);
+    const creeps = typeof Game !== 'undefined' && Game.creeps;
+    if (creeps) {
+        for (const name in creeps) {
+            const creep = creeps[name];
+            if (!creep || !creep.memory || creep.memory.operation !== 'rambo') continue;
+            if (creep.memory.destination) dest[creep.memory.destination] = 1;
+        }
     }
-    return false;
+    ramboDestTick = now;
+    ramboDestinations = dest;
+    return dest;
+}
+
+function ramboAlreadySent(room) {
+    if (!room || !room.name) return false;
+    return !!ramboDestinationSet()[room.name];
 }
 
 function spawnQueue() {

@@ -26,6 +26,7 @@ const {
     isExtraClaimRoom,
 } = require('planUtils');
 const {getMiningRouteRooms, skGuardBlocksWork, remoteCombatBlocksMining} = require('remoteMining');
+const planAccess = require('planAccess');
 
 const COSTS = {
     // Swamp matches plain: a paved swamp tile is the same move cost as a paved
@@ -45,10 +46,24 @@ const MATRIX_HEAP = {owned: Object.create(null), remote: Object.create(null)};
 const TERRAIN_MATRIX = Object.create(null);
 const FAILED_PATH_RETRY = 50;
 /** Bump when desired-set geometry changes (lab collar, walkway, extension spurs, …) so packed plans rebuild. */
-const OWNED_ROAD_PLAN_REV = 6;
+const OWNED_ROAD_PLAN_REV = 18;
 const ROAD_CARDINALS = [[0, -1], [0, 1], [-1, 0], [1, 0]];
+const ROAD_OCT = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]];
+/** PathFinder surcharge on a tile whose removal disconnects the haul trunk. */
+const TRUNK_CHOKE_PENALTY = 55;
+/** Keep the 0-MOVE filler off the search so the trunk takes a bypass. */
+const TRUNK_SEAT_PENALTY = 70;
+/** Hub-to-harvest 2-wide keys, keyed room:origin:mode. Lives across ticks. */
+const TRUNK_TWO_WIDE_CACHE = Object.create(null);
+const emptyTrunkCuts = new Set();
 /** One-shot: recompute packed without adopting leftover live roads, then prune extras. */
 const OWNED_ROAD_CLEANUP_REV = 1;
+/**
+ * Bump when the connector solve changes but the persisted net must stay the
+ * seed (OWNED_ROAD_PLAN_REV would drop the seed and redraw every corridor).
+ * 1: anchors and extension spurs only count roads that reach the origin.
+ */
+const OWNED_ROAD_LINK_REV = 1;
 
 const TARGET_ORDER = {controller: 0, source: 1, thorium: 2, mineral: 3, exit: 4};
 
@@ -221,13 +236,29 @@ function collectPlannedExtensionKeys(room) {
     if (mode === 'fastfill') {
         let tiles = [];
         try {
-            tiles = require('planTemplates').fastfillExtensionTiles(hub.x, hub.y) || [];
+            const t = require('planTemplates');
+            const rot = t.fastfillRotationOf(room);
+            const terrain = (typeof Game !== 'undefined' && Game.map && Game.map.getRoomTerrain)
+                ? Game.map.getRoomTerrain(room.name) : null;
+            tiles = t.fastfillExtensionTiles(hub.x, hub.y, null, rot, terrain, t.fastfillVariantOf(room)) || [];
+            try {
+                const geom = require('planGeomExtensions');
+                const filled = geom.topUpExtensionTiles(room, tiles);
+                if (filled && filled.tiles) tiles = filled.tiles;
+            } catch (e) { /* keep stamp tiles */
+            }
         } catch (e) { /* ignore */
         }
         for (let i = 0; i < tiles.length; i++) keys.add(getPosKey(tiles[i]));
         return keys;
     }
-    if (mode === 'dynamic') return keys;
+    if (mode === 'dynamic') {
+        try {
+            const tiles = require('planGeomExtensions').getExtensionPositions(room) || [];
+            for (let i = 0; i < tiles.length; i++) keys.add(getPosKey(tiles[i]));
+        } catch (e) { /* ignore */ }
+        return keys;
+    }
     const entry = bunkerTemplate.find(s => s.structureType === STRUCTURE_EXTENSION);
     const pos = (entry && entry.pos) || [];
     for (let i = 0; i < pos.length; i++) {
@@ -236,12 +267,11 @@ function collectPlannedExtensionKeys(room) {
     return keys;
 }
 
-/** Hub stand and fastfill seats are where a 0-MOVE creep sits, not a road. */
-function collectStandRoadKeys(room) {
+/** Fastfill 0-MOVE filler seats. Reserved before any haul-lane flood. */
+function collectFillerSeatKeys(room) {
     const keys = new Set();
     const hub = room && room.hub;
     if (!hub) return keys;
-    keys.add(getPosKey(hub));
     let mode = 'bunker';
     try {
         mode = roomLayoutMode(room);
@@ -250,12 +280,55 @@ function collectStandRoadKeys(room) {
     if (mode !== 'fastfill') return keys;
     let seats = [];
     try {
-        seats = require('planTemplates').FASTFILL_SEAT_OFFSETS || [];
+        const templates = require('planTemplates');
+        const stored = templates.fastfillSeatsFromRoom(room);
+        if (stored && stored.length) {
+            for (let i = 0; i < stored.length; i++) keys.add(getPosKey(stored[i]));
+            return keys;
+        }
+        seats = templates.geomForRoom(room).seats || templates.FASTFILL_SEAT_OFFSETS || [];
     } catch (e) { /* ignore */
     }
     for (let i = 0; i < seats.length; i++) {
         keys.add(getPosKey({x: hub.x + seats[i].x, y: hub.y + seats[i].y}));
     }
+    return keys;
+}
+
+/** Hub stand and fastfill seats are where a 0-MOVE creep sits, not a road. */
+function collectStandRoadKeys(room) {
+    const keys = collectFillerSeatKeys(room);
+    const hub = room && room.hub;
+    if (hub) keys.add(getPosKey(hub));
+    return keys;
+}
+
+/**
+ * 8-adjacent stands of sources / controller / mineral / thorium.
+ * Containers sit on those tiles; blocking them in the trunk flood hides the
+ * whole haul path, so the 2-wide reservation never claims the corridor.
+ */
+function collectHarvestAdjKeys(room) {
+    const keys = new Set();
+    const take = (pos) => {
+        if (!pos || pos.x == null) return;
+        for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                if (!dx && !dy) continue;
+                const x = pos.x + dx;
+                const y = pos.y + dy;
+                if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+                keys.add(x + 'x' + y);
+            }
+        }
+    };
+    const sources = (room && room.sources) || [];
+    for (let i = 0; i < sources.length; i++) {
+        take(sources[i] && (sources[i].pos || sources[i]));
+    }
+    if (room && room.controller && room.controller.pos) take(room.controller.pos);
+    if (room && room.mineral && room.mineral.pos) take(room.mineral.pos);
+    if (room && room.thorium && room.thorium.pos) take(room.thorium.pos);
     return keys;
 }
 
@@ -268,6 +341,580 @@ function collectAvoidRoadKeys(room) {
     const stands = collectStandRoadKeys(room);
     for (const key of stands) avoid.add(key);
     return avoid;
+}
+
+function collectCoreStampBlockKeys(room) {
+    const keys = new Set();
+    const hub = room && room.hub;
+    if (!hub) return keys;
+    let tmpl;
+    try {
+        tmpl = stampForRoom(room);
+    } catch (e) {
+        return keys;
+    }
+    if (!tmpl) return keys;
+    let mode = 'bunker';
+    try {
+        mode = roomLayoutMode(room);
+    } catch (e) { /* bunker */
+    }
+    for (let e = 0; e < tmpl.length; e++) {
+        const entry = tmpl[e];
+        if (!entry || !isBlockingRoadStructureType(entry.structureType)) continue;
+        // Fastfill cluster/outer tiles may yield to a 2-wide trunk. A bunker
+        // stamp is the plan; punching roads through it scatters the field.
+        if (entry.structureType === STRUCTURE_EXTENSION && mode === 'fastfill') continue;
+        const pos = entry.pos || [];
+        for (let i = 0; i < pos.length; i++) {
+            keys.add(getPosKey({x: hub.x + pos[i].x, y: hub.y + pos[i].y}));
+        }
+    }
+    return keys;
+}
+
+function addTrunkShoulder(keys, x, y, px, py, blocked, terrain, seats, origin, layoutRoads, allowSeatTouch) {
+    let dx = 0;
+    let dy = 0;
+    if (px != null) {
+        dx = x === px ? 0 : (x > px ? 1 : -1);
+        dy = y === py ? 0 : (y > py ? 1 : -1);
+    }
+    const perps = (dx && dy) ? [[dx, 0], [0, dy]] : (dx ? [[0, 1], [0, -1]] : [[1, 0], [-1, 0]]);
+    const onLayout = !!(layoutRoads && layoutRoads.has(x + 'x' + y)
+        && origin
+        && Math.max(Math.abs(x - origin.x), Math.abs(y - origin.y)) <= 3);
+    const tryPerp = (skipLayout, addAll) => {
+        let added = false;
+        for (let i = 0; i < perps.length; i++) {
+            const sx = x + perps[i][0];
+            const sy = y + perps[i][1];
+            if (sx < 1 || sx > 48 || sy < 1 || sy > 48) continue;
+            const key = sx + 'x' + sy;
+            if (blocked.has(key) || seats.has(key)) continue;
+            // A shoulder that 8-touches a seat is a shortcut through the
+            // 0-MOVE stand. Never treat the seat as the second lane.
+            const nearHub = origin
+                && Math.max(Math.abs(x - origin.x), Math.abs(y - origin.y)) <= 4;
+            if (tileNearSeats(sx, sy, seats, nearHub ? 2 : 1) && !allowSeatTouch) continue;
+            if (terrain.get(sx, sy) === TERRAIN_MASK_WALL) continue;
+            if (origin && sx === origin.x && sy === origin.y) continue;
+            if (skipLayout && layoutRoads && layoutRoads.has(key)) continue;
+            keys.add(key);
+            if (!addAll) return true;
+            added = true;
+        }
+        return added;
+    };
+    // The stamp road column is 1-wide against packed cluster. Take both
+    // perpendiculars there so the hub-side neighbour stays a bypass.
+    // Elsewhere prefer a plains/cluster shoulder over that same column.
+    if (onLayout) {
+        if (tryPerp(true, true) || tryPerp(false, true)) return true;
+        return false;
+    }
+    if (tryPerp(true, false)) return true;
+    return tryPerp(false, false);
+}
+
+function floodReach(origin, blocked, terrain) {
+    const seen = new Set();
+    const parent = Object.create(null);
+    if (!origin) return {seen, parent};
+    const originKey = origin.x + 'x' + origin.y;
+    seen.add(originKey);
+    const q = [origin.x, origin.y];
+    let qi = 0;
+    while (qi < q.length) {
+        const x = q[qi++];
+        const y = q[qi++];
+        for (let d = 0; d < ROAD_OCT.length; d++) {
+            const nx = x + ROAD_OCT[d][0];
+            const ny = y + ROAD_OCT[d][1];
+            if (nx < 1 || nx > 48 || ny < 1 || ny > 48) continue;
+            const key = nx + 'x' + ny;
+            if (seen.has(key) || blocked.has(key)) continue;
+            if (terrain.get(nx, ny) === TERRAIN_MASK_WALL) continue;
+            seen.add(key);
+            parent[key] = x + 'x' + y;
+            q.push(nx, ny);
+        }
+    }
+    return {seen, parent};
+}
+
+function trunkGoalFingerprint(room) {
+    let s = '';
+    const sources = (room && room.sources) || [];
+    for (let i = 0; i < sources.length; i++) {
+        const p = sources[i] && (sources[i].pos || sources[i]);
+        if (p && p.x != null) s += 's' + p.x + 'x' + p.y;
+    }
+    if (room && room.controller && room.controller.pos) {
+        s += 'c' + room.controller.pos.x + 'x' + room.controller.pos.y;
+    }
+    if (room && room.mineral && room.mineral.pos) {
+        s += 'm' + room.mineral.pos.x + 'x' + room.mineral.pos.y;
+    }
+    if (room && room.thorium && room.thorium.pos) {
+        s += 't' + room.thorium.pos.x + 'x' + room.thorium.pos.y;
+    }
+    // Lengths only. Walking every structure to classify blockers was
+    // thousands of extra visits per call even on a cache hit.
+    const structN = (room && room.structures && room.structures.length) || 0;
+    const siteN = (room && room.constructionSites && room.constructionSites.length) || 0;
+    return s + ':' + structN + 'x' + siteN;
+}
+
+function floodTrunkTo(origin, blocked, terrain, extraBlock, goalSet) {
+    if (!origin || !goalSet || !goalSet.size) return null;
+    const extraKey = extraBlock || '';
+    const seen = new Set();
+    const parent = Object.create(null);
+    const originKey = origin.x + 'x' + origin.y;
+    seen.add(originKey);
+    const q = [origin.x, origin.y];
+    let qi = 0;
+    let hit = null;
+    while (qi < q.length) {
+        const x = q[qi++];
+        const y = q[qi++];
+        const here = x + 'x' + y;
+        if (goalSet.has(here)) {
+            hit = here;
+            break;
+        }
+        for (let d = 0; d < ROAD_OCT.length; d++) {
+            const nx = x + ROAD_OCT[d][0];
+            const ny = y + ROAD_OCT[d][1];
+            if (nx < 1 || nx > 48 || ny < 1 || ny > 48) continue;
+            const key = nx + 'x' + ny;
+            if (key === extraKey || seen.has(key) || blocked.has(key)) continue;
+            if (terrain.get(nx, ny) === TERRAIN_MASK_WALL) continue;
+            seen.add(key);
+            parent[key] = here;
+            q.push(nx, ny);
+        }
+    }
+    if (!hit) return null;
+    const stack = [];
+    let k = hit;
+    let guard = 0;
+    while (k && k !== originKey && guard++ < 3000) {
+        stack.push(k);
+        k = parent[k];
+    }
+    stack.reverse();
+    return stack;
+}
+
+/**
+ * True when extraKey is a cut of the hub-to-goal walk with seats already
+ * in `blocked` (non-walkable). A seat must not count as the second lane.
+ */
+function isUniqueTrunkCut(origin, blocked, terrain, extraKey, goalSet) {
+    if (!extraKey || !goalSet || !goalSet.size) return false;
+    return !floodTrunkTo(origin, blocked, terrain, extraKey, goalSet);
+}
+
+function tileNearSeats(x, y, seats, range) {
+    if (!seats || !seats.size) return false;
+    for (const key of seats) {
+        const parts = key.split('x');
+        if (Math.max(Math.abs(x - Number(parts[0])), Math.abs(y - Number(parts[1]))) <= range) return true;
+    }
+    return false;
+}
+
+/**
+ * Keep the tile east of the stamp road column open at the hub apron so
+ * that column is not a unique cut once the cluster packs around it.
+ */
+function addFastfillSeatBypass(keys, origin, blocked, terrain, seats) {
+    if (!origin) return;
+    let seatOff = [];
+    try {
+        seatOff = require('planTemplates').FASTFILL_SEAT_OFFSETS || [];
+    } catch (e) {
+        return;
+    }
+    if (!seatOff.length) return;
+    let sharedX = seatOff[0].x;
+    for (let i = 1; i < seatOff.length; i++) {
+        if (seatOff[i].x !== sharedX) return;
+    }
+    const seatX = origin.x + seatOff[0].x;
+    const roadX = seatX - 1;
+    const tryAdd = (x, y) => {
+        if (x < 1 || x > 48 || y < 1 || y > 48) return;
+        const key = x + 'x' + y;
+        if (seats.has(key) || blocked.has(key)) return;
+        if (terrain.get(x, y) === TERRAIN_MASK_WALL) return;
+        if (x === origin.x && y === origin.y) return;
+        if (tileNearSeats(x, y, seats, 2)) return;
+        keys.add(key);
+    };
+    // East of the stamp road column at the hub apron: the packed cluster
+    // otherwise makes that road a unique cut (hub+2, hub+1).
+    for (let dy = -1; dy <= 1; dy++) tryAdd(roadX, origin.y + dy);
+}
+
+function rememberTrunkLanes(room, originKey, cacheKey, keys, cuts) {
+    TRUNK_TWO_WIDE_CACHE[cacheKey] = {keys, cuts};
+    room._trunkLanes = keys;
+    room._trunkLanesTick = Game.time;
+    room._trunkLanesOrigin = originKey;
+    room._trunkLanesCuts = cuts;
+    room._trunkLanesKey = cacheKey;
+}
+
+/**
+ * Hub-to-source/controller/mineral tiles plus a walkable shoulder.
+ * Filler seats are reserved first and treated as walls for uniqueness:
+ * punching a stamp tile beside a seat opens a shortcut the checker walks
+ * through the 0-MOVE stand. Cached per room/origin/mode/goals.
+ *
+ * Reusable helper for later access-guard work: returns the reserved
+ * walkable lane set (seats themselves are not in the set).
+ */
+function reserveTrunkLanes(room) {
+    const empty = new Set();
+    if (!room) return empty;
+    const origin = getRoadOrigin(room);
+    // No origin yet: do not write a miss that would hide a later spawn/hub
+    // this tick. That path does not flood.
+    if (!origin) return empty;
+    const sources = room.sources || [];
+    if (!sources.length) return empty;
+    let mode = 'bunker';
+    try {
+        mode = roomLayoutMode(room);
+    } catch (e) { /* bunker */
+    }
+    const laneOriginKey = origin.x + 'x' + origin.y + ':' + mode;
+    // Tick-scoped: later calls skip the fingerprint and the flood. A timeout
+    // mid-function never stores the module cache; this is the only miss then.
+    if (room._trunkLanesTick === Game.time
+        && room._trunkLanesOrigin === laneOriginKey
+        && room._trunkLanes) {
+        return room._trunkLanes;
+    }
+    const cacheKey = room.name + ':' + laneOriginKey + ':' + trunkGoalFingerprint(room);
+    const cached = TRUNK_TWO_WIDE_CACHE[cacheKey];
+    if (cached && cached.keys) {
+        rememberTrunkLanes(room, laneOriginKey, cacheKey, cached.keys, cached.cuts || emptyTrunkCuts);
+        return cached.keys;
+    }
+    const keys = new Set();
+    const cuts = new Set();
+    const terrain = Game.map.getRoomTerrain(room.name);
+    const seats = collectFillerSeatKeys(room);
+    const blocked = collectBlockedRoadKeys(room);
+    for (const key of seats) blocked.add(key);
+    const harvestAdj = collectHarvestAdjKeys(room);
+    const containers = collectContainerRoadKeys(room);
+    for (const key of containers) {
+        if (!harvestAdj.has(key)) blocked.add(key);
+    }
+    const core = collectCoreStampBlockKeys(room);
+    for (const key of core) blocked.add(key);
+    const hubKey = getPosKey(origin);
+
+    const stampExt = new Set();
+    if (mode === 'fastfill') {
+        try {
+            const stampAt = room.hub || origin;
+            const t = require('planTemplates');
+            const rot = t.fastfillRotationOf(room);
+            const terrain = (typeof Game !== 'undefined' && Game.map && Game.map.getRoomTerrain)
+                ? Game.map.getRoomTerrain(room.name) : null;
+            const tiles = t.fastfillExtensionTiles(stampAt.x, stampAt.y, null, rot, terrain, t.fastfillVariantOf(room)) || [];
+            for (let i = 0; i < tiles.length; i++) stampExt.add(getPosKey(tiles[i]));
+        } catch (e) { /* optional */
+        }
+    }
+    const originKey = hubKey;
+    const reach = floodReach(origin, blocked, terrain);
+    const seen = reach.seen;
+    const parent = reach.parent;
+    const layoutRoads = getLayoutRoadTiles(room);
+
+    const takeTile = (cur) => {
+        if (!cur || seats.has(cur)) return;
+        const parts = cur.split('x');
+        const x = Number(parts[0]);
+        const y = Number(parts[1]);
+        if (Math.max(Math.abs(x - origin.x), Math.abs(y - origin.y)) <= 1) return;
+        keys.add(cur);
+    };
+
+    const stackHasNarrow = (stack) => {
+        if (!stack || !stack.length) return false;
+        const probe = new Set();
+        let prevX = origin.x;
+        let prevY = origin.y;
+        for (let i = 0; i < stack.length; i++) {
+            const cur = stack[i];
+            const parts = cur.split('x');
+            const x = Number(parts[0]);
+            const y = Number(parts[1]);
+            const wide = addTrunkShoulder(
+                probe, x, y, prevX, prevY, blocked, terrain, seats, origin, layoutRoads, false);
+            // A 1-wide against the packed stamp is expected. A 1-wide
+            // far from seats is a terrain cut the through-stamp path
+            // should replace.
+            if (!wide && !tileNearSeats(x, y, seats, 4)) return true;
+            prevX = x;
+            prevY = y;
+        }
+        return false;
+    };
+
+    const pathStack = (endKey, parentMap) => {
+        if (!endKey) return [];
+        let k = endKey;
+        let guard = 0;
+        const stack = [];
+        while (k && k !== originKey && guard++ < 3000) {
+            stack.push(k);
+            k = parentMap[k];
+        }
+        stack.reverse();
+        return stack;
+    };
+
+    // Packed around (stamp as walls) is 1-wide on a terrain cut: punch
+    // the through-stamp path for that goal unless that path 8-touches a
+    // seat. Otherwise keep the cheby-3 seat ring packed.
+    const punchGoals = new Set();
+    let reach2 = null;
+    let blocked2 = null;
+    if (mode === 'fastfill' && stampExt.size) {
+        blocked2 = new Set(blocked);
+        for (const key of stampExt) blocked2.add(key);
+        reach2 = floodReach(origin, blocked2, terrain);
+        const nearestAdj = (pos, seenMap) => {
+            if (!pos) return null;
+            let best = null;
+            let bestRange = Infinity;
+            for (let dy = -1; dy <= 1; dy++) {
+                for (let dx = -1; dx <= 1; dx++) {
+                    if (!dx && !dy) continue;
+                    const x = pos.x + dx;
+                    const y = pos.y + dy;
+                    if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+                    const key = x + 'x' + y;
+                    if (!seenMap.has(key)) continue;
+                    const range = Math.max(Math.abs(x - origin.x), Math.abs(y - origin.y));
+                    if (range < bestRange) {
+                        bestRange = range;
+                        best = key;
+                    }
+                }
+            }
+            return best;
+        };
+        const stackTouchesSeats = (stack) => {
+            for (let i = 0; i < stack.length; i++) {
+                const parts = stack[i].split('x');
+                if (tileNearSeats(Number(parts[0]), Number(parts[1]), seats, 1)) return true;
+            }
+            return false;
+        };
+        const probeGoal = (pos) => {
+            const around = nearestAdj(pos, reach2.seen);
+            if (!around || !stackHasNarrow(pathStack(around, reach2.parent))) return;
+            const through = nearestAdj(pos, seen);
+            const throughStack = pathStack(through, parent);
+            if (throughStack.length && !stackTouchesSeats(throughStack)) {
+                punchGoals.add(pos.x + 'x' + pos.y);
+            }
+        };
+        for (let i = 0; i < sources.length; i++) {
+            probeGoal(sources[i] && (sources[i].pos || sources[i]));
+        }
+        if (room.controller && room.controller.pos) probeGoal(room.controller.pos);
+        if (room.mineral && room.mineral.pos) probeGoal(room.mineral.pos);
+        if (room.thorium && room.thorium.pos) probeGoal(room.thorium.pos);
+    }
+
+    const markStack = (stack, packSeatRing) => {
+        if (!stack || !stack.length) return [];
+        let prevX = origin.x;
+        let prevY = origin.y;
+        const needBypass = [];
+        for (let i = 0; i < stack.length; i++) {
+            const cur = stack[i];
+            const parts = cur.split('x');
+            const x = Number(parts[0]);
+            const y = Number(parts[1]);
+            // Stamp extensions stay packed. The square stamp already has
+            // its own roads; a haul trunk through an extension tile drops
+            // that extension (55/60) and pulls traffic through filler seats.
+            if (stampExt.has(cur)) {
+                prevX = x;
+                prevY = y;
+                continue;
+            }
+            takeTile(cur);
+            // Width-2 on the haul path; a later stamp/backfill fill of the
+            // shoulder is what turns an open corridor into a cut.
+            const wide = addTrunkShoulder(
+                keys, x, y, prevX, prevY, blocked, terrain, seats, origin, layoutRoads, false);
+            if (!wide) {
+                needBypass.push(cur);
+                cuts.add(cur);
+            }
+            prevX = x;
+            prevY = y;
+        }
+        return needBypass;
+    };
+
+    const markPath = (endKey, seenMap, parentMap, extraBlocked, goalSet, allowBypass, packSeatRing) => {
+        if (!endKey || !seenMap.has(endKey)) return;
+        let k = endKey;
+        let guard = 0;
+        const stack = [];
+        while (k && k !== originKey && guard++ < 3000) {
+            stack.push(k);
+            k = parentMap[k];
+        }
+        stack.reverse();
+        const wall = extraBlocked || blocked;
+        const needBypass = markStack(stack, packSeatRing);
+        if (!allowBypass) return;
+        const bypassN = needBypass.length < 2 ? needBypass.length : 2;
+        for (let i = 0; i < bypassN; i++) {
+            const alt = floodTrunkTo(origin, wall, terrain, needBypass[i], goalSet);
+            if (alt) markStack(alt, packSeatRing);
+        }
+    };
+
+    const addAdjGoals = (pos, seenMap, parentMap, extraBlocked, allowBypass) => {
+        if (!pos) return;
+        const packSeatRing = !punchGoals.has(pos.x + 'x' + pos.y);
+        const goalSet = new Set();
+        let best = null;
+        let bestRange = Infinity;
+        for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                if (!dx && !dy) continue;
+                const x = pos.x + dx;
+                const y = pos.y + dy;
+                if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+                const key = x + 'x' + y;
+                if (!seenMap.has(key)) continue;
+                goalSet.add(key);
+                const range = Math.max(Math.abs(x - origin.x), Math.abs(y - origin.y));
+                if (range < bestRange) {
+                    bestRange = range;
+                    best = key;
+                }
+            }
+        }
+        markPath(best, seenMap, parentMap, extraBlocked, goalSet, allowBypass, packSeatRing);
+    };
+
+    for (let i = 0; i < sources.length; i++) {
+        const s = sources[i] && (sources[i].pos || sources[i]);
+        addAdjGoals(s, seen, parent, blocked, true);
+    }
+    if (room.controller && room.controller.pos) {
+        addAdjGoals(room.controller.pos, seen, parent, blocked, true);
+    }
+    if (room.mineral && room.mineral.pos) {
+        addAdjGoals(room.mineral.pos, seen, parent, blocked, true);
+    }
+    if (room.thorium && room.thorium.pos) {
+        addAdjGoals(room.thorium.pos, seen, parent, blocked, true);
+    }
+
+    // Second flood: stamp extensions will be built, so also 2-wide the
+    // corridor that remains after they land.
+    if (reach2 && blocked2) {
+        for (let i = 0; i < sources.length; i++) {
+            const s = sources[i] && (sources[i].pos || sources[i]);
+            addAdjGoals(s, reach2.seen, reach2.parent, blocked2, false);
+        }
+        if (room.controller && room.controller.pos) {
+            addAdjGoals(room.controller.pos, reach2.seen, reach2.parent, blocked2, false);
+        }
+        if (room.mineral && room.mineral.pos) {
+            addAdjGoals(room.mineral.pos, reach2.seen, reach2.parent, blocked2, false);
+        }
+        if (room.thorium && room.thorium.pos) {
+            addAdjGoals(room.thorium.pos, reach2.seen, reach2.parent, blocked2, false);
+        }
+    }
+
+    if (mode === 'fastfill') {
+        addFastfillSeatBypass(keys, origin, blocked, terrain, seats);
+    } // seat-column gaps: eastbound BFS otherwise uses 0-MOVE stands.
+
+    // Store empty floods too. A 2-wide that takeTile'd nothing past cheby-1
+    // of the spawn used to recompute on every classify during hub search.
+    rememberTrunkLanes(room, laneOriginKey, cacheKey, keys, cuts);
+    return keys;
+}
+
+function getTrunkRoadTiles(room) {
+    return reserveTrunkLanes(room);
+}
+
+/**
+ * Cost-matrix penalty on tiles whose removal disconnects the hub-to-source /
+ * controller / mineral trunk. PathFinder then prefers a 2-wide bypass when
+ * one exists. Filler seats get the same surcharge so the search does not
+ * step through the 0-MOVE stand.
+ */
+function applyTrunkTrafficBias(matrix, room, origin) {
+    if (!matrix) return;
+    const stands = collectStandRoadKeys(room);
+    const hub = room && room.hub;
+    const hubKey = hub ? getPosKey(hub) : null;
+    for (const key of stands) {
+        if (key === hubKey) continue;
+        const parts = key.split('x');
+        const x = Number(parts[0]);
+        const y = Number(parts[1]);
+        const cur = matrix.get(x, y);
+        if (cur >= 255) continue;
+        matrix.set(x, y, Math.min(254, cur + TRUNK_SEAT_PENALTY));
+    }
+    if (!origin || !room) return;
+    // Penalize the 1-wide cuts, not the whole 2-wide corridor: adding cost
+    // on the corridor made PathFinder abandon it. Re-flooding the matrix
+    // per tile was a second room walk on every buildRoom.
+    reserveTrunkLanes(room);
+    const cuts = (room._trunkLanesTick === Game.time && room._trunkLanesCuts)
+        || emptyTrunkCuts;
+    for (const key of cuts) {
+        const parts = key.split('x');
+        const x = Number(parts[0]);
+        const y = Number(parts[1]);
+        const cur = matrix.get(x, y);
+        if (cur >= 255 || cur <= COSTS.owned.road) continue;
+        matrix.set(x, y, Math.min(254, cur + TRUNK_CHOKE_PENALTY));
+    }
+}
+
+function stepIsStructureDense(matrix, x, y, avoid) {
+    let blocked = 0;
+    for (let i = 0; i < ROAD_CARDINALS.length; i++) {
+        const nx = x + ROAD_CARDINALS[i][0];
+        const ny = y + ROAD_CARDINALS[i][1];
+        if (nx < 1 || nx > 48 || ny < 1 || ny > 48) {
+            blocked++;
+            continue;
+        }
+        if (avoid && avoid.has(nx + 'x' + ny)) {
+            blocked++;
+            continue;
+        }
+        if (matrix.get(nx, ny) >= 255) blocked++;
+    }
+    return blocked >= 2;
 }
 
 function clonePlannerTerrain(roomName, profile) {
@@ -688,6 +1335,41 @@ function inwardFromExit(pos) {
 }
 
 /**
+ * One inward tile per exit side the hub can already reach on open terrain.
+ * Same flood as keyPathsStayOpen, so the paved lane is the scored key path.
+ */
+function collectExitKeyPathGoals(room) {
+    const hub = (room && room.hub) || getRoadOrigin(room);
+    const out = [];
+    if (!hub || !room) return out;
+    if (room._exitKeyPathTick === Game.time && room._exitKeyPaths) return room._exitKeyPaths;
+    let terrain = null;
+    try {
+        terrain = Game.map.getRoomTerrain(room.name);
+    } catch (e) {
+        return out;
+    }
+    if (!terrain) return out;
+    const wall = typeof TERRAIN_MASK_WALL === 'number' ? TERRAIN_MASK_WALL : 1;
+    const exits = {};
+    for (let i = 0; i < 50; i++) {
+        if (terrain.get(i, 0) !== wall) exits[1] = true;
+        if (terrain.get(i, 49) !== wall) exits[5] = true;
+        if (terrain.get(0, i) !== wall) exits[7] = true;
+        if (terrain.get(49, i) !== wall) exits[3] = true;
+    }
+    if (!Object.keys(exits).length) return out;
+    try {
+        const paths = planAccess.exitKeyPaths(terrain, hub, {sources: [], minerals: [], controller: null, exits});
+        room._exitKeyPathTick = Game.time;
+        room._exitKeyPaths = paths;
+        return paths;
+    } catch (e) {
+        return out;
+    }
+}
+
+/**
  * Interior tile just inside the chosen exit. PathFinder targeting the edge
  * itself often goes incomplete under maxRooms:1 (it wants to step into the
  * next room). Range 0 on this tile places the last road against the exit.
@@ -753,6 +1435,17 @@ function getRoadTargets(room) {
         // is the PathFinder maxRooms:1 incomplete-path case.
         if (!(goal.isExit && goal.isExit())) goal._exitRoadGoal = true;
         add(goal);
+    }
+
+    // Every exit side with a key path gets a storage-net road, even when no
+    // remote/owned neighbor exists (construction-direct and early claims).
+    const keyExits = collectExitKeyPathGoals(room);
+    for (let i = 0; i < keyExits.length; i++) {
+        const g = keyExits[i] && keyExits[i].goal;
+        if (!g || g.x == null) continue;
+        const pos = new RoomPosition(g.x, g.y, room.name);
+        pos._exitRoadGoal = true;
+        add(pos);
     }
 
     if (!spineOnly) {
@@ -866,20 +1559,107 @@ function collectDynamicExtensionRoadGoals(room) {
     return out;
 }
 
-function extensionHasNetworkRoad(x, y, network) {
-    for (let i = 0; i < ROAD_CARDINALS.length; i++) {
-        const nx = x + ROAD_CARDINALS[i][0];
-        const ny = y + ROAD_CARDINALS[i][1];
+/** Chebyshev range from the origin that counts as the core (hub ring + its doors). */
+const CORE_LINK_RANGE = 2;
+
+/**
+ * Network tiles joined to the core through other network tiles (8-way).
+ * The core is the origin (hub stand or spawn) and the structure ring around
+ * it, so every net tile within CORE_LINK_RANGE of the origin is a root: a
+ * dynamic core puts spawns, storage and terminal on ring 1 and its roads on
+ * ring 2. Seeded tiles (persisted packed, kept live roads) that do not join
+ * a root are fragments: an extension or wall landed on the corridor between
+ * them and the core. Anchoring to a fragment is how a room kept "complete"
+ * roads that do not connect (E43S22: 16 pieces, 6 of 136 tiles on the core).
+ */
+function createLinkedNet(network, origin) {
+    const linked = new Set();
+    const absorb = (startKey) => {
+        if (!network.has(startKey) || linked.has(startKey)) return;
+        linked.add(startKey);
+        const stack = [startKey];
+        while (stack.length) {
+            const key = stack.pop();
+            const split = key.indexOf('x');
+            const x = Number(key.slice(0, split));
+            const y = Number(key.slice(split + 1));
+            for (let dx = -1; dx <= 1; dx++) {
+                for (let dy = -1; dy <= 1; dy++) {
+                    if (!dx && !dy) continue;
+                    const n = (x + dx) + 'x' + (y + dy);
+                    if (network.has(n) && !linked.has(n)) {
+                        linked.add(n);
+                        stack.push(n);
+                    }
+                }
+            }
+        }
+    };
+    if (origin) {
+        for (let dx = -CORE_LINK_RANGE; dx <= CORE_LINK_RANGE; dx++) {
+            for (let dy = -CORE_LINK_RANGE; dy <= CORE_LINK_RANGE; dy++) {
+                absorb((origin.x + dx) + 'x' + (origin.y + dy));
+            }
+        }
+    }
+    return {
+        set: linked,
+        absorb,
+        /** After a path is painted: pull in its tiles and any fragment they touch. */
+        absorbPath(path, roomName) {
+            for (let i = 0; i < path.length; i++) {
+                const step = path[i];
+                if ((step.roomName || roomName) !== roomName) continue;
+                absorb(step.x + 'x' + step.y);
+            }
+        },
+    };
+}
+
+/**
+ * Walkable tile on the core ring nearest to target: where a path leaves the
+ * core when no linked road exists yet. Starting at the origin itself fails
+ * when the ring is all structures (a dynamic core), and the old fallback then
+ * read that as "walled off" and painted nothing.
+ */
+function nearestCoreDoor(target, origin, matrix, avoid) {
+    if (!origin) return null;
+    let best = null;
+    let bestRange = Infinity;
+    for (let dx = -CORE_LINK_RANGE; dx <= CORE_LINK_RANGE; dx++) {
+        for (let dy = -CORE_LINK_RANGE; dy <= CORE_LINK_RANGE; dy++) {
+            if (!dx && !dy) continue;
+            const x = origin.x + dx;
+            const y = origin.y + dy;
+            if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+            if (avoid && avoid.has(x + 'x' + y)) continue;
+            if (matrix.get(x, y) >= 255) continue;
+            const range = Math.max(Math.abs(x - target.x), Math.abs(y - target.y));
+            if (range < bestRange) {
+                bestRange = range;
+                best = new RoomPosition(x, y, origin.roomName);
+            }
+        }
+    }
+    return best;
+}
+
+function extensionHasNetworkRoad(x, y, network, oct) {
+    const dirs = oct ? ROAD_OCT : ROAD_CARDINALS;
+    for (let i = 0; i < dirs.length; i++) {
+        const nx = x + dirs[i][0];
+        const ny = y + dirs[i][1];
         if (network.has(nx + 'x' + ny)) return true;
     }
     return false;
 }
 
-function extensionSpurStandTiles(room, x, y, avoid) {
+function extensionSpurStandTiles(room, x, y, avoid, oct) {
     const goals = [];
-    for (let i = 0; i < ROAD_CARDINALS.length; i++) {
-        const nx = x + ROAD_CARDINALS[i][0];
-        const ny = y + ROAD_CARDINALS[i][1];
+    const dirs = oct ? ROAD_OCT : ROAD_CARDINALS;
+    for (let i = 0; i < dirs.length; i++) {
+        const nx = x + dirs[i][0];
+        const ny = y + dirs[i][1];
         if (nx < 1 || nx > 48 || ny < 1 || ny > 48) continue;
         const key = nx + 'x' + ny;
         if (avoid.has(key)) continue;
@@ -890,6 +1670,113 @@ function extensionSpurStandTiles(room, x, y, avoid) {
         goals.push({pos, range: 0});
     }
     return goals;
+}
+
+function adjToFillerSeat(x, y, seats) {
+    for (let i = 0; i < seats.length; i++) {
+        if (Math.max(Math.abs(seats[i].x - x), Math.abs(seats[i].y - y)) <= 1) return true;
+    }
+    return false;
+}
+
+/**
+ * Unfilled fastfill extras and extra hub spawns. Filled (seat-adjacent)
+ * tiles are served by sitters. Each goal gets a spur onto the storage net.
+ */
+function collectFastfillUnfilledRoadGoals(room) {
+    const out = [];
+    if (!room || !room.hub) return out;
+    let mode = 'bunker';
+    try {
+        mode = roomLayoutMode(room);
+    } catch (e) {
+        return out;
+    }
+    if (mode !== 'fastfill' && mode !== 'dynamic') return out;
+    const hub = room.hub;
+    const seen = new Set();
+    const add = (x, y) => {
+        if (x < 2 || x > 47 || y < 2 || y > 47) return;
+        const key = x + 'x' + y;
+        if (seen.has(key)) return;
+        seen.add(key);
+        out.push({x, y});
+    };
+    const seats = [{x: hub.x, y: hub.y}];
+    if (mode === 'fastfill') {
+        try {
+            const stored = require('planTemplates').fastfillSeatsFromRoom(room);
+            if (stored && stored.length) {
+                for (let i = 0; i < stored.length; i++) seats.push(stored[i]);
+            } else {
+                const geom = require('planTemplates').geomForRoom(room);
+                const offs = (geom && geom.seats) || [];
+                for (let i = 0; i < offs.length; i++) {
+                    seats.push({x: hub.x + offs[i].x, y: hub.y + offs[i].y});
+                }
+            }
+        } catch (e) { /* optional */
+        }
+    }
+    const keys = collectPlannedExtensionKeys(room);
+    keys.forEach(function (key) {
+        const parts = key.split('x');
+        const x = Number(parts[0]);
+        const y = Number(parts[1]);
+        if (adjToFillerSeat(x, y, seats)) return;
+        add(x, y);
+    });
+    if (mode === 'fastfill') {
+        try {
+            const geom = require('planTemplates').geomForRoom(room);
+            const core = (geom && geom.core) || [];
+            for (let i = 0; i < core.length; i++) {
+                if (core[i].structureType !== STRUCTURE_SPAWN) continue;
+                const x = hub.x + core[i].x;
+                const y = hub.y + core[i].y;
+                if (adjToFillerSeat(x, y, seats)) continue;
+                add(x, y);
+            }
+        } catch (e) { /* optional */
+        }
+    }
+    return out;
+}
+
+function addFastfillUnfilledSpurs(room, network, connector, layout, matrix, avoid, origin, linkedNet) {
+    if (ownedRoadNetIsSpineOnly(room)) return;
+    let mode = 'bunker';
+    try {
+        mode = roomLayoutMode(room);
+    } catch (e) {
+        return;
+    }
+    if (mode !== 'fastfill' && mode !== 'dynamic') return;
+    const goals = collectFastfillUnfilledRoadGoals(room);
+    if (!goals.length) return;
+    const anchorPos = origin || (room.spawns[0] && room.spawns[0].pos);
+    if (!anchorPos) return;
+    goals.sort((a, b) =>
+        Math.max(Math.abs(a.x - anchorPos.x), Math.abs(a.y - anchorPos.y))
+        - Math.max(Math.abs(b.x - anchorPos.x), Math.abs(b.y - anchorPos.y))
+        || a.y - b.y || a.x - b.x);
+    const reach = linkedNet ? linkedNet.set : network;
+    const cap = Math.min(goals.length, 28);
+    for (let i = 0; i < cap; i++) {
+        const g = goals[i];
+        if (extensionHasNetworkRoad(g.x, g.y, reach, true)) continue;
+        const stands = extensionSpurStandTiles(room, g.x, g.y, avoid, true);
+        if (!stands.length) continue;
+        const target = new RoomPosition(g.x, g.y, room.name);
+        const anchor = nearestNetworkPos(target, reach, room.name, avoid)
+            || (linkedNet ? nearestCoreDoor(target, anchorPos, matrix, avoid) : null)
+            || origin || anchorPos;
+        if (!anchor) continue;
+        const path = searchOnMatrix(anchor, target, matrix, {goals: stands});
+        if (!path) continue;
+        commitOwnedRoadPath(room, path, network, connector, layout, matrix, avoid);
+        if (linkedNet) linkedNet.absorbPath(path, room.name);
+    }
 }
 
 function paintOwnedRoad(room, x, y, network, connector, layout, matrix, avoid) {
@@ -954,26 +1841,37 @@ function widenRoadStep(room, x, y, px, py, network, connector, layout, matrix, a
     }
 }
 
-function commitOwnedRoadPath(room, path, network, connector, layout, matrix, avoid) {
+function commitOwnedRoadPath(room, path, network, connector, layout, matrix, avoid, widen) {
     let prevX = null;
     let prevY = null;
     for (let i = 0; i < path.length; i++) {
         const step = path[i];
         if ((step.roomName || room.name) !== room.name) continue;
         const key = getPosKey(step);
-        if (avoid.has(key)) continue;
+        if (avoid.has(key)) {
+            prevX = step.x;
+            prevY = step.y;
+            continue;
+        }
         const pos = new RoomPosition(step.x, step.y, room.name);
-        if (pos.isExit() || tileHasRoadAvoid(pos)) continue;
+        if (pos.isExit() || tileHasRoadAvoid(pos)) {
+            prevX = step.x;
+            prevY = step.y;
+            continue;
+        }
         paintOwnedRoad(room, step.x, step.y, network, connector, layout, matrix, avoid);
         // A second lane on every step doubled W5N2's road net (204 vs 113) and
-        // the global road placer. Single-tile chokes are still rejected by
-        // keeping filler seats and planned extensions out of the path.
+        // the global road placer. Widen only the haul trunk, and only where
+        // two cardinal neighbours are already blocked (structure-dense).
+        if (widen && stepIsStructureDense(matrix, step.x, step.y, avoid)) {
+            widenRoadStep(room, step.x, step.y, prevX, prevY, network, connector, layout, matrix, avoid);
+        }
         prevX = step.x;
         prevY = step.y;
     }
 }
 
-function addDynamicExtensionSpurs(room, network, connector, layout, matrix, avoid, origin) {
+function addDynamicExtensionSpurs(room, network, connector, layout, matrix, avoid, origin, linkedNet) {
     if (ownedRoadNetIsSpineOnly(room)) return;
     if (!room.memory || !room.memory.dynamicLayout) return;
     const goals = collectDynamicExtensionRoadGoals(room);
@@ -985,17 +1883,23 @@ function addDynamicExtensionSpurs(room, network, connector, layout, matrix, avoi
         - Math.max(Math.abs(b.x - anchorPos.x), Math.abs(b.y - anchorPos.y))
         || a.y - b.y || a.x - b.x);
 
+    // A spur counts only if its road reaches the origin. A road beside the
+    // extension that is a cut-off fragment does not let a filler in.
+    const reach = linkedNet ? linkedNet.set : network;
     for (let i = 0; i < goals.length; i++) {
         const g = goals[i];
-        if (extensionHasNetworkRoad(g.x, g.y, network)) continue;
+        if (extensionHasNetworkRoad(g.x, g.y, reach)) continue;
         const stands = extensionSpurStandTiles(room, g.x, g.y, avoid);
         if (!stands.length) continue;
         const target = new RoomPosition(g.x, g.y, room.name);
-        const anchor = nearestNetworkPos(target, network, room.name, avoid) || origin || anchorPos;
+        const anchor = nearestNetworkPos(target, reach, room.name, avoid)
+            || (linkedNet ? nearestCoreDoor(target, anchorPos, matrix, avoid) : null)
+            || origin || anchorPos;
         if (!anchor) continue;
         const path = searchOnMatrix(anchor, target, matrix, {goals: stands});
         if (!path) continue;
         commitOwnedRoadPath(room, path, network, connector, layout, matrix, avoid);
+        if (linkedNet) linkedNet.absorbPath(path, room.name);
     }
 }
 
@@ -1038,13 +1942,27 @@ function buildConnectorTilesInner(room, layout) {
     }
 
     if (room.memory && room.memory.dynamicLayout) applyCorridorBias(matrix, room);
+    applyTrunkTrafficBias(matrix, room, origin);
 
     const anchorPos = origin || (room.spawns[0] && room.spawns[0].pos);
     if (!anchorPos) return {connector, pathFailures: 1, pathsAttempted: 1};
 
+    // Paths start from roads that reach the origin, never from a seeded
+    // fragment. Fragments still lower path cost (they are painted on the
+    // matrix), so a corridor that is only broken in one place is mended
+    // through that gap instead of being redrawn.
+    const linkedNet = createLinkedNet(network, anchorPos);
+    const exitGoals = collectExitKeyPathGoals(room);
+    for (let i = 0; i < exitGoals.length; i++) {
+        const g = exitGoals[i] && exitGoals[i].goal;
+        if (g) clearExtensionForRoad(room, g.x, g.y);
+    }
+
     for (const target of sortTargets(room, anchorPos, getRoadTargets(room))) {
         const goalRange = roadGoalRange(target);
-        const anchor = nearestNetworkPos(target, network, room.name, avoid) || origin || anchorPos;
+        const anchor = nearestNetworkPos(target, linkedNet.set, room.name, avoid)
+            || nearestCoreDoor(target, anchorPos, matrix, avoid)
+            || origin || anchorPos;
         if (!anchor) {
             pathsAttempted++;
             pathFailures++;
@@ -1095,10 +2013,15 @@ function buildConnectorTilesInner(room, layout) {
             continue;
         }
 
-        commitOwnedRoadPath(room, path, network, connector, layout, matrix, avoid);
+        const kind = classifyTarget(room, target);
+        const widen = kind === 'source' || kind === 'controller'
+            || kind === 'mineral' || kind === 'thorium';
+        commitOwnedRoadPath(room, path, network, connector, layout, matrix, avoid, widen);
+        linkedNet.absorbPath(path, room.name);
     }
 
-    addDynamicExtensionSpurs(room, network, connector, layout, matrix, avoid, origin);
+    addDynamicExtensionSpurs(room, network, connector, layout, matrix, avoid, origin, linkedNet);
+    addFastfillUnfilledSpurs(room, network, connector, layout, matrix, avoid, origin, linkedNet);
 
     // The search may step on the hub or a filler seat. Those tiles stay out
     // of the published net so a 0-MOVE creep is not standing on the road.
@@ -1157,6 +2080,18 @@ function dynamicExtRoadFingerprint(room) {
     return String(collectDynamicExtensionRoadGoals(room).length);
 }
 
+function fastfillExtRoadFingerprint(room) {
+    if (!room) return '0';
+    let mode = 'bunker';
+    try {
+        mode = roomLayoutMode(room);
+    } catch (e) {
+        return '0';
+    }
+    if (mode !== 'fastfill') return '0';
+    return String(collectFastfillUnfilledRoadGoals(room).length);
+}
+
 /**
  * Stable identity of the owned desired-set inputs. Existing roads are excluded
  * so placing a site does not force a PathFinder recompute.
@@ -1165,13 +2100,14 @@ function ownedRoadFingerprint(room) {
     if (room && room._roadFpTick === Game.time) return room._roadFp;
     const origin = getRoadOrigin(room);
     const parts = [
-        'r' + OWNED_ROAD_PLAN_REV,
+        'r' + OWNED_ROAD_PLAN_REV + (OWNED_ROAD_LINK_REV ? 'l' + OWNED_ROAD_LINK_REV : ''),
         origin ? `${origin.x},${origin.y}` : 'no',
         room.memory && room.memory.dynamicLayout ? 'd' : 'b',
         ownedRoadNetIsSpineOnly(room) ? 'sp' : 'full',
         room.controller && room.controller.level >= 8 ? 'w8' : 'w0',
         'ww' + walkwayRoadFingerprint(room),
         'ex' + dynamicExtRoadFingerprint(room),
+        'ff' + fastfillExtRoadFingerprint(room),
     ];
     const targets = getRoadTargets(room);
     const targetKeys = [];
@@ -1312,8 +2248,20 @@ function persistOwnedRoadPlan(room, plan, extraMeta) {
         const doc = ensurePlan(room, {resync: false}) || getPlan(room);
         if (!doc || !doc.layers || !doc.layers.roads) return null;
         const tiles = desiredTilesForPack(room, plan.desired);
-        const packed = require('planRoads').keepLiveRoadsInPacked(room, packTiles(tiles))
+        let packed = require('planRoads').keepLiveRoadsInPacked(room, packTiles(tiles))
             .sort((a, b) => a - b);
+        const packedSet = new Set();
+        const unpacked = unpackTiles(packed);
+        for (let i = 0; i < unpacked.length; i++) packedSet.add(getPosKey(unpacked[i]));
+        if (pruneEnclosedOwnedRoads(room, packedSet, plan.connector)) {
+            const kept = [];
+            packedSet.forEach(function (k) {
+                const parts = k.split('x');
+                kept.push({x: +parts[0], y: +parts[1]});
+            });
+            packed = packTiles(kept).sort((a, b) => a - b);
+            plan.desired = packedSet;
+        }
         const packedChanged = !packedNumsSame(doc.layers.roads.packed, packed);
         doc.layers.roads.packed = packed.length ? packed : [];
         if (packedChanged) doc.layers.roads.rev = (doc.layers.roads.rev || 0) + 1;
@@ -1478,7 +2426,125 @@ function getRoadPlan(room, options) {
     return rememberRoadPlan(room, plan);
 }
 
+/**
+ * Drop planned roads the storage flood cannot reach once constructedWalls
+ * close the seal. Harvest spurs that punched through an exit notch used to
+ * sit behind the wall ring (no-enclosed-roads fails). Matches the checker:
+ * owner-walk (ramparts ok, walls and obstacle structs not).
+ */
+function pruneEnclosedOwnedRoads(room, desired, connector) {
+    if (!room || !desired || !desired.size) return 0;
+    const storage = room.storage && room.storage.pos;
+    if (!storage) return 0;
+    const terrain = Game.map.getRoomTerrain(room.name);
+    const wallBit = typeof TERRAIN_MASK_WALL === 'number' ? TERRAIN_MASK_WALL : 1;
+    const blocked = new Set();
+    const liveRoad = new Set();
+    const structs = room.structures || [];
+    for (let i = 0; i < structs.length; i++) {
+        const s = structs[i];
+        if (!s || !s.pos) continue;
+        const t = s.structureType;
+        const k = getPosKey(s.pos);
+        if (t === STRUCTURE_ROAD) {
+            liveRoad.add(k);
+            continue;
+        }
+        if (t === STRUCTURE_RAMPART || t === STRUCTURE_CONTAINER) continue;
+        blocked.add(k);
+    }
+    const walk = (x, y) => {
+        if (x < 0 || y < 0 || x > 49 || y > 49) return false;
+        const k = getPosKey({x, y});
+        if (blocked.has(k)) return false;
+        if ((terrain.get(x, y) & wallBit) !== 0 && !desired.has(k) && !liveRoad.has(k)) {
+            return false;
+        }
+        return true;
+    };
+    const seen = new Set();
+    const q = [];
+    for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+            if (!dx && !dy) continue;
+            const x = storage.x + dx;
+            const y = storage.y + dy;
+            if (!walk(x, y)) continue;
+            const k = getPosKey({x, y});
+            if (seen.has(k)) continue;
+            seen.add(k);
+            q.push(x, y);
+        }
+    }
+    let qi = 0;
+    while (qi < q.length) {
+        const x = q[qi++];
+        const y = q[qi++];
+        for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                if (!dx && !dy) continue;
+                const nx = x + dx;
+                const ny = y + dy;
+                if (!walk(nx, ny)) continue;
+                const nk = getPosKey({x: nx, y: ny});
+                if (seen.has(nk)) continue;
+                seen.add(nk);
+                q.push(nx, ny);
+            }
+        }
+    }
+    const drop = [];
+    desired.forEach(function (k) {
+        if (!seen.has(k)) drop.push(k);
+    });
+    const dropSet = new Set(drop);
+    for (let i = 0; i < drop.length; i++) {
+        desired.delete(drop[i]);
+        if (connector) connector.delete(drop[i]);
+    }
+    const blockedAnchor = new Set();
+    const markAnchor = (pos) => {
+        if (pos && pos.x != null) blockedAnchor.add(getPosKey(pos));
+    };
+    const sources = room.sources || [];
+    for (let i = 0; i < sources.length; i++) {
+        const s = sources[i] && (sources[i].pos || sources[i]);
+        markAnchor(s);
+    }
+    if (room.mineral && room.mineral.pos) markAnchor(room.mineral.pos);
+    if (room.controller && room.controller.pos) markAnchor(room.controller.pos);
+
+    let destroyed = 0;
+    for (let i = 0; i < structs.length; i++) {
+        const s = structs[i];
+        if (!s || !s.pos || s.structureType !== STRUCTURE_ROAD) continue;
+        const k = getPosKey(s.pos);
+        if (seen.has(k) && !blockedAnchor.has(k)) continue;
+        desired.delete(k);
+        if (connector) connector.delete(k);
+        dropSet.add(k);
+        try {
+            if (!require('planRoads').mayRemoveBuilt(room, s, 'enclosed-road')) continue;
+            if (s.destroy() === OK) destroyed++;
+        } catch (e) { /* already gone */ }
+    }
+    const sites = room.constructionSites || [];
+    for (let i = 0; i < sites.length; i++) {
+        const s = sites[i];
+        if (!s || !s.pos || s.structureType !== STRUCTURE_ROAD) continue;
+        const k = getPosKey(s.pos);
+        if (seen.has(k) && !blockedAnchor.has(k)) continue;
+        try { s.remove(); } catch (e) { /* already gone */ }
+    }
+    if (destroyed && room._invalidateStructureCaches) room._invalidateStructureCaches();
+    return dropSet.size || destroyed;
+}
+
 function rememberRoadPlan(room, plan) {
+    if (plan && plan.desired && pruneEnclosedOwnedRoads(room, plan.desired, plan.connector)) {
+        refreshRoadPlanMissing(room, plan);
+        persistOwnedRoadPlan(room, plan);
+    }
     if (room) {
         room._roadPlanTick = Game.time;
         room._roadPlanFrozen = plan;
@@ -1990,7 +3056,20 @@ function roomNeedsRoadWorkByName(roomName, colony) {
     if (!context) return false;
     const room = Game.rooms[roomName];
     if (room) return remoteRoomNeedsRoadWork(room, colony, context);
-    return !intel.roadsBuilt;
+    // Built rooms cannot show decay without vision. Open a short verify window
+    // once per creep life so a builder goes in, sees the room, and repairs it.
+    // The window is a sweep, not a whole creep life: it closes after
+    // ROAD_SWEEP_WINDOW ticks and the next one opens after ROAD_SWEEP_PERIOD.
+    const ROAD_SWEEP_WINDOW = 200;
+    const ROAD_SWEEP_PERIOD = CREEP_LIFE_TIME;
+    if (!intel.roadsBuilt) return true;
+    if (intel.roadSweepUntil && Game.time < intel.roadSweepUntil) return true;
+    if (!intel.roadSweepNext || Game.time >= intel.roadSweepNext) {
+        intel.roadSweepUntil = Game.time + ROAD_SWEEP_WINDOW;
+        intel.roadSweepNext = Game.time + ROAD_SWEEP_PERIOD;
+        return true;
+    }
+    return false;
 }
 
 function getColonyRoadWorkRooms(colony) {
@@ -2107,6 +3186,16 @@ function remoteRoomNeedsRoadWork(room, colony, context = {}) {
     if (!needsWork) {
         for (const road of room.roads) {
             if (road.hits < road.hitsMax * 0.75) {
+                needsWork = true;
+                break;
+            }
+        }
+    }
+    if (!needsWork) {
+        // Containers decay too. Haulers no longer repair, so the crew must see them.
+        const containers = room.containers || [];
+        for (const c of containers) {
+            if (c.hits < c.hitsMax * 0.75) {
                 needsWork = true;
                 break;
             }
@@ -2383,6 +3472,7 @@ module.exports = {
     packedOwnedRoadsNeedPlacement,
     hasOffPlanOwnedRoads,
     getOwnedRoadKeepSet,
+    createLinkedNet,
     OWNED_ROAD_PLAN_REV,
     OWNED_ROAD_CLEANUP_REV,
     countRoadConstructionSites,
@@ -2414,4 +3504,8 @@ module.exports = {
     plannedTileBlocked,
     clearOwnedMatrixHeap,
     pruneOwnedPlannedBlocked,
+    getTrunkRoadTiles,
+    reserveTrunkLanes,
+    collectFillerSeatKeys,
+    isUniqueTrunkCut,
 };

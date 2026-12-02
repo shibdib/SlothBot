@@ -13,6 +13,11 @@
 //   does not need the segment to be active, but loaded + written-but-not-loaded must be <= 10
 //   or the whole tick's result is thrown away.
 // So the broker loads only what a reader needs next tick, and write() checks the save cap.
+// Heap-authoritative caches (intel 0-3, path 69, routes 70) stay off the active set after
+// the first read. The engine copies every loaded segment into JS and saves every key at
+// tick end; leaving those caches loaded rewrote ~100-200KB every tick for no reader.
+// They are requested again the tick a store is due so the write overwrites a loaded key.
+const memoryPersist = require('module.memoryPersist');
 const INTEL_SEGMENTS = [0, 1, 2, 3];
 const RESERVED_SEGMENTS = [...INTEL_SEGMENTS, 69, 70, 90];
 const publicSegments = [90];
@@ -29,7 +34,6 @@ const P_ALWAYS = 80;
 const P_DIRTY = 70;
 const P_ROTATE = 20;
 const INTEL_EVERY = 500;
-const INTEL_PHASE = 250;
 const ALLY_EVERY = 15;
 const ALLY_PHASE = 7;
 
@@ -124,20 +128,34 @@ function wantedOn(r, tick) {
     return true;
 }
 
+function intelStoreDue(tick) {
+    if (!intelSegmentChecked) return false;
+    if (!lastIntelStore) return true;
+    return lastIntelStore + INTEL_EVERY < tick;
+}
+
+function pathingStoreDue(tick) {
+    if (!pathingSegmentChecked) return false;
+    const life = typeof CREEP_LIFE_TIME === 'number' ? CREEP_LIFE_TIME : 1500;
+    if (!lastPathStore || lastPathStore + life < tick) return true;
+    if (!lastRouteStore || lastRouteStore + life < tick) return true;
+    return false;
+}
+
 // Static rules: what the bot's own readers need on `tick`.
 function staticWants(tick) {
     const st = state();
     const out = [];
     for (const id of INTEL_SEGMENTS) {
         if (!st.intelRead) out.push([id, P_UNREAD]);
-        else if (tick % INTEL_EVERY === INTEL_PHASE) out.push([id, P_ROTATE]);
+        else if (intelStoreDue(tick)) out.push([id, P_DIRTY]);
     }
     if (!st.pathRead) {
         out.push([69, P_UNREAD]);
         out.push([70, P_UNREAD]);
-    } else {
-        out.push([69, P_ALWAYS]);
-        out.push([70, P_ALWAYS]);
+    } else if (pathingStoreDue(tick)) {
+        out.push([69, P_DIRTY]);
+        out.push([70, P_DIRTY]);
     }
     if (tick % ALLY_EVERY === ALLY_PHASE) out.push([90, P_ROTATE]);
     // Room plan shards (40-49) that are not on the heap yet. Just under intel/paths.
@@ -157,9 +175,11 @@ function staticWants(tick) {
         out.push([rep, P_DIRTY]);
         if (!st.reportParsed) st.reportAsked = tick;
     }
-    // Grafana writes 30/31/32 only on tick % interval === 0 and only when the segment is
-    // loaded; 31 is also read back into the heap the first time it is loaded.
-    if (statsOn() && tick % grafanaInterval() === 0) {
+    // Grafana writes 30/31/32 only on tick % interval === statsPhase() and only when the
+    // segment is loaded; 31 is also read back into the heap the first time it is loaded.
+    // The phase is off the shared % 20 === 0 gameplay tick (see module.memoryPersist).
+    const gi = grafanaInterval();
+    if (statsOn() && tick % gi === memoryPersist.statsPhase(gi)) {
         const g = grafanaSegmentId();
         const t = transferSegmentId();
         const m = monitorSegmentId();
@@ -456,6 +476,9 @@ module.exports.writeMany = writeMany;
 module.exports.canWrite = canWrite;
 module.exports.stats = stats;
 module.exports.plan = plan;
+module.exports.staticWants = staticWants;
+module.exports.intelStoreDue = intelStoreDue;
+module.exports.pathingStoreDue = pathingStoreDue;
 module.exports.activeSegmentList = activeSegmentList;
 module.exports.observe = observe;
 module.exports.PRIORITY = {UNREAD: P_UNREAD, STATS: P_STATS, ALWAYS: P_ALWAYS, DIRTY: P_DIRTY, ROTATE: P_ROTATE};

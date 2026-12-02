@@ -3,14 +3,15 @@
  *
  * Stationary extension filler for fastfill rooms.
  *
- * One creep per reserved seat. The body is 1 MOVE plus CARRY so it can walk
+ * One creep per reserved seat. The body is 1 MOVE + 2 CARRY so it can walk
  * onto the seat once; after that it does not leave. It withdraws from the
- * adjacent container, battery link, or storage and transfers into adjacent
- * spawns and extensions. Walking haulers do not tour those tiles.
+ * adjacent square-center link, then container, then storage, and transfers
+ * into adjacent spawns, extensions and towers. Idle energy refills the
+ * container from the link. Walking haulers do not tour those tiles.
  */
 
 const FILLER_ADJ_TTL = 50;
-const FILLER_CARRY_CAP = 8;
+const FILLER_CARRY_CAP = 2;
 
 function fastFillerBody(energy) {
     const budget = energy > 0 ? energy : 300;
@@ -43,9 +44,11 @@ function planFastFillerAction(state) {
         if (ext) return {act: 'transfer', id: ext.id, resource: 'energy'};
         const tower = pickSink(adjacent, 'tower');
         if (tower) return {act: 'transfer', id: tower.id, resource: 'energy'};
+        const box = pickSink(adjacent, 'container');
+        if (box) return {act: 'transfer', id: box.id, resource: 'energy'};
     }
     if (free > 0) {
-        const order = ['container', 'link', 'storage'];
+        const order = ['link', 'container', 'storage'];
         for (let i = 0; i < order.length; i++) {
             const src = pickSource(adjacent, order[i]);
             if (src) return {act: 'withdraw', id: src.id, resource: 'energy'};
@@ -194,7 +197,14 @@ class RoleFastFiller {
             return;
         }
         if (action.act === 'transfer' || action.act === 'withdraw') {
-            const target = Game.getObjectById(action.id);
+            let target = null;
+            for (let i = 0; i < adjacent.length; i++) {
+                if (adjacent[i] && adjacent[i].id === action.id) {
+                    target = adjacent[i].obj || null;
+                    break;
+                }
+            }
+            if (!target) target = Game.getObjectById(action.id);
             if (!target) {
                 creep.memory.other.ffAdj = 0;
                 return;

@@ -586,6 +586,10 @@ function testNukerFloor() {
     Game.time += 60;
     gov.clearReactionCache();
     room.storage.store.G = 8000;
+    room.storage.store.X = 5000;
+    room.storage.store.H = 5000;
+    room.storage.store.O = 5000;
+    room.storage.store.GH2O = 2000;
     room.nuker.store._free.G = 0;
     delete room._whBag;
     delete room._whBagTick;
@@ -599,6 +603,8 @@ function testNukerFloor() {
     room.storage.store.XGH2O = 120000;
     room.storage.store.XLHO2 = 0;
     room.storage.store.G = 0;
+    room.storage.store.X = 5000;
+    room.storage.store.LHO2 = 5000;
     room.nuker.store._free.G = 5000;
     delete room._whBag;
     delete room._whBagTick;

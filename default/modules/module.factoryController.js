@@ -335,17 +335,6 @@ class FactoryControl {
         return roomUsableEnergyState(room);
     }
 
-    static unpackEnergyState(room) {
-        if (room && room._usableEnergyTick === Game.time) return room._usableEnergyState;
-        const energy = warehouseAmount(room, RESOURCE_ENERGY);
-        const target = FactoryControl.rawEnergyTarget(room);
-        if (!(target > 0)) return 2;
-        if (energy > target * 1.5) return 3;
-        if (energy >= target) return 2;
-        if (energy > target * 0.5) return 1;
-        return 0;
-    }
-
     static roomInEnergyRecovery(room) {
         if (!room) return false;
         // Named latch (Memory._energyRecovery). Stays on through a rescue
@@ -526,17 +515,6 @@ class FactoryControl {
         return true;
     }
 
-    static factoryNeedsBatteryFeed(room, factory) {
-        if (!factory) return false;
-        try {
-            if (!factory.isActive()) return false;
-        } catch (e) {
-            return false;
-        }
-        if (!FactoryControl.needsBatteryUnpack(room)) return false;
-        return (factory.store[RESOURCE_BATTERY] || 0) < BATTERY_FEED_STOCK;
-    }
-
     static factoryBatteryInboundNeed(room) {
         if (!room) return 0;
         if (room._batInNeedTick === Game.time) return room._batInNeed;
@@ -596,6 +574,11 @@ class FactoryControl {
     run(room) {
         const factory = room.factory;
         if (!factory || !this._factoryIsActive(factory) || room.nukes.length) return;
+        // Spread: an idle factory's recipe decision runs on its slot only, so it
+        // does not stack with the planner or observer heavy ticks. A producing
+        // factory always runs, so produce() and cooldown handling are unaffected.
+        const spread = require('cpuSpread');
+        if (!factory.memory.producing && !spread.spreadDue(spread.SPREAD_KIND.FACTORY, Game.time)) return;
         const t0 = Game.cpu.getUsed();
         try {
             this._runFactory(room, factory);
@@ -638,7 +621,7 @@ class FactoryControl {
         }
 
         // Under attack: stop consuming inputs; do not start new production
-        if (room.memory.dangerousAttack) {
+        if (room.memory.dangerousAttack || room.memory.evacuate) {
             if (factory.memory.producing) this.clearProduction(factory);
             return;
         }
@@ -756,7 +739,7 @@ class FactoryControl {
     }
 
     shouldStopProduction(room, factory) {
-        if (room.memory.dangerousAttack) return true;
+        if (room.memory.dangerousAttack || room.memory.evacuate) return true;
 
         const producing = factory.memory.producing;
         if (empireOpsPaused() && producing && !this.isEmergencyProduction(producing)) {
