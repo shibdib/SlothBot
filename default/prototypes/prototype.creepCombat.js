@@ -1,6 +1,5 @@
 const {stepInlandOffExit} = require('pathFormation');
 const {skInShot, skStepOut} = require('pathMatrix');
-const {getShibMove} = require('pathUtils');
 const {remoteIsHeld, remoteOriginStillHot} = require('remoteMining');
 
 const UNCONTROLLED_RECYCLE = 200;
@@ -275,12 +274,6 @@ Creep.prototype.handleMilitaryCreep = function (barrier = false, rampart = true,
     // range 7 fought the path and pingponged one tile each way.
     if (this.memory.role !== 'SKAttacker' && this.memory.role !== 'test' && skInShot(this)) {
         skStepOut(this);
-        const move = getShibMove(this);
-        if (move) {
-            delete move.path;
-            delete move.pathPos;
-            move.pathPosTime = 0;
-        }
         return true;
     }
 
