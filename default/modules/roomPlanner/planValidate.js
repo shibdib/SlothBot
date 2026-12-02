@@ -105,6 +105,15 @@ function snapshot(room) {
         if (have[k]) continue;
         pack.objects.push(labs[i]);
     }
+    const plan = getPlan(room);
+    if (plan && plan.anchors) {
+        pack.plan = pack.plan || {anchors: {hub: {x: hub.x, y: hub.y}}};
+        pack.plan.anchors = pack.plan.anchors || {};
+        pack.plan.anchors.labCap = plan.anchors.labCap;
+        pack.plan.anchors.labRole = plan.anchors.labRole;
+        pack.plan.anchors.lab = plan.anchors.lab;
+        pack.plan.mode = plan.mode;
+    }
     return pack;
 }
 
@@ -114,7 +123,12 @@ function planReady(room) {
     const labs = labTiles(room);
     const cache = room.memory && room.memory.labClusterCache;
     const labMiss = !!(cache && cache.none);
-    if (labs.length < 10 && !labMiss && Game.time < 120) return false;
+    let labCap = 10;
+    try {
+        const plan = getPlan(room);
+        if (plan && plan.anchors && plan.anchors.labCap != null) labCap = plan.anchors.labCap | 0;
+    } catch (e) { /* optional */ }
+    if (labs.length < labCap && !labMiss && Game.time < 120) return false;
     return true;
 }
 
@@ -375,15 +389,63 @@ function failLabs(pack) {
     for (let i = 0; i < objects.length; i++) {
         if (objects[i] && objects[i].type === 'lab') labs.push(objects[i]);
     }
-    if (labs.length < 10) {
-        fails.push({
-            name: 'labs',
-            reason: 'labs ' + labs.length + '/10',
-            x: labs[0] && labs[0].x, y: labs[0] && labs[0].y,
-        });
-        return fails;
+    const anchors = pack.plan && pack.plan.anchors;
+    const cap = anchors && anchors.labCap != null ? (anchors.labCap | 0) : 10;
+    const role = (anchors && anchors.labRole) || (cap < 10 ? 'boost' : 'cook');
+    if (labs.length !== cap && !(role === 'boost' && labs.length >= 4 && labs.length <= cap)) {
+        if (labs.length !== cap) {
+            fails.push({
+                name: 'labs',
+                reason: 'labs ' + labs.length + '/' + cap,
+                x: labs[0] && labs[0].x, y: labs[0] && labs[0].y,
+            });
+            if (role === 'cook' || labs.length < 4) return fails;
+        }
     }
     const n = labs.length;
+    if (!n) return fails;
+    if (role === 'boost') {
+        const terrain = pack.layout && pack.layout.terrain;
+        const tiles = tileMap(pack.objects);
+        const hub = pack.plan && pack.plan.anchors && pack.plan.anchors.hub;
+        const walk = (x, y) => ownerWalkable(terrain, tiles, x, y, null);
+        const starts = [];
+        if (hub) {
+            for (let i = 0; i < DIRS8.length; i++) {
+                const x = hub.x + DIRS8[i][0];
+                const y = hub.y + DIRS8[i][1];
+                if (walk(x, y)) starts.push({x: x, y: y});
+            }
+            if (walk(hub.x, hub.y)) starts.unshift({x: hub.x, y: hub.y});
+        }
+        const dist = starts.length ? flood(starts, walk) : {};
+        for (let i = 0; i < n; i++) {
+            const lab = labs[i];
+            let stand = false;
+            let reach = false;
+            for (let d = 0; d < DIRS8.length; d++) {
+                const x = lab.x + DIRS8[d][0];
+                const y = lab.y + DIRS8[d][1];
+                if (!walk(x, y)) continue;
+                stand = true;
+                if (dist[x + ',' + y] != null) reach = true;
+            }
+            if (!stand) {
+                fails.push({
+                    name: 'labs',
+                    reason: 'boost lab has no walkable stand tile',
+                    x: lab.x, y: lab.y,
+                });
+            } else if (starts.length && !reach) {
+                fails.push({
+                    name: 'labs',
+                    reason: 'boost lab is not reachable from the core',
+                    x: lab.x, y: lab.y,
+                });
+            }
+        }
+        return fails;
+    }
     const adj = [];
     for (let i = 0; i < n; i++) adj.push([]);
     for (let i = 0; i < n; i++) {
@@ -609,6 +671,15 @@ function validateRoomPlan(room) {
     const key = planFingerprint(room);
     const cached = room.memory.planCheck;
     if (cached && cached.key === key) return cached;
+    // CPU gate (heap-only, no memory write). Skipping is safe: the next pass re-scores.
+    const cpu = Game.cpu;
+    if (cpu && typeof cpu.getUsed === 'function') {
+        if (cpu.getUsed() >= 0.35 * (cpu.tickLimit || 500)) return null;
+    }
+    // One fresh scoring per tick across rooms (heap only).
+    const scored = global._pvScored;
+    if (scored && scored.t === Game.time && scored.room !== room.name) return null;
+    global._pvScored = {t: Game.time, room: room.name};
     const pack = snapshot(room);
     if (!pack) return null;
     const fails = [];

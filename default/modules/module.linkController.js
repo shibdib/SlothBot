@@ -38,6 +38,17 @@ function linkSendWorth(amount, urgent) {
     return !!(urgent && amount >= CONTROLLER_DRIP_MIN);
 }
 
+/**
+ * Active source links with nowhere to send. Any hub, controller, or battery
+ * receiver in the room covers them. With none, the link count is the need,
+ * so the planner sees a real missing structure instead of "nothing missing".
+ */
+function sourceReceiverGap(sourceLinks, hubLink, controllerLink, batteryLink) {
+    if (!sourceLinks || !sourceLinks.length) return 0;
+    if (hubLink || controllerLink || batteryLink) return 0;
+    return sourceLinks.length;
+}
+
 function getUpgradeWork(room) {
     const diag = room.energyDiag;
     if (diag && diag.upgradeExpense > 0) return diag.upgradeExpense;
@@ -91,6 +102,7 @@ function buildLinkPolicy(room, hubLink, controllerLink) {
     const downgradeRisk = rcl === 8 && downgradeTicks
         && typeof CONTROLLER_DOWNGRADE !== 'undefined'
         && downgradeTicks < CONTROLLER_DOWNGRADE[8] * 0.25;
+    const rebuildOn = !!(room.memory && room.memory.rebuild && room.memory.rebuild.on);
     const funnel = isFunnelRoom(room);
     const dumpToController = rcl < 8 && energyState >= 2;
     const spendingGpl = rcl >= 8 && rcl8SurplusUpgradeWork(room) > 1;
@@ -108,6 +120,7 @@ function buildLinkPolicy(room, hubLink, controllerLink) {
         needsControllerDrip,
         dumpToController,
         spendingGpl,
+        rebuildOn,
         // RCL8 maintenance is downgrade prevention and is not gated on spare
         // income. Surplus spend is a separate flag, off while a funnel room exists.
         maintainController: rcl >= 8,
@@ -231,6 +244,18 @@ class LinkControl {
         for (let i = 0; i < receivers.length; i++) {
             if (receivers[i] && receivers[i].id) squareIds[receivers[i].id] = 1;
         }
+        // Gap and missing-hub need are computed before source routing so the
+        // fallback below and the room memory flags agree on this tick.
+        const unroutedSources = allLinks.filter(l =>
+            l.id !== room.memory.hubLink &&
+            l.id !== room.memory.controllerLink &&
+            !squareIds[l.id]);
+        const receiverGap = sourceReceiverGap(unroutedSources, hubLink, controllerLink, batteryLink);
+        policy.receiverGap = receiverGap;
+        policy.rebuildNoHub = !!(policy.rebuildOn && !hubLink);
+        room.memory.linkReceiverGap = receiverGap > 0 ? receiverGap : undefined;
+        room.memory.linkHubMissing = policy.rebuildNoHub ? 1 : undefined;
+
         const sourceLinks = allLinks.filter(l =>
             l.id !== room.memory.hubLink &&
             l.id !== room.memory.controllerLink &&
@@ -312,6 +337,12 @@ class LinkControl {
 
         const rcl = (room.controller && room.controller.level) || room.level || 0;
         const energyState = policy.energyState != null ? policy.energyState : (room.energyState || 0);
+        // No hub bound during a rebuild: source links must still drain. The
+        // controller link, then the battery, take the energy until the hub exists.
+        if (policy.rebuildNoHub) {
+            if (canSendToController) return controllerLink;
+            if (canSendToBattery) return batteryLink;
+        }
         // Harvested energy goes straight to the controller while the standing
         // buffer is low. A hop through the hub arrives a tick later, and once
         // the buffer is full that hop is warehouse stock.
@@ -431,3 +462,4 @@ class LinkControl {
 profiler.registerClass(LinkControl, 'LinkControl');
 module.exports = LinkControl;
 module.exports.BATTERY_LINK_TARGET = BATTERY_LINK_TARGET;
+module.exports.sourceReceiverGap = sourceReceiverGap;

@@ -92,7 +92,9 @@ function assignClaim(creep, room, queued) {
     mem.military = true;
     mem.operation = queued.operation;
     mem.misc = misc;
-    mem.neededBoosts = queued.neededBoosts;
+    if (queued.neededBoosts) {
+        require('module.boostLifecycle').open(creep, {neededBoosts: queued.neededBoosts});
+    }
     mem.assignment = queued.assignment;
     if (queued.other && queued.other.harassOwner) mem.harassOwner = queued.other.harassOwner;
     else delete mem.harassOwner;

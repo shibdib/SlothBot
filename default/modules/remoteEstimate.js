@@ -21,6 +21,13 @@
  * restore line (2.0) live on remoteCpu; this module only produces the
  * number those gates read.
  *
+ * A parked remote (Memory._netPark hold that is not an armed probe) keeps
+ * accumulating a residual window: tiny CPU, leftover decay, huge negative
+ * epc. That residual is not evidence, so forRemote ignores any stat passed
+ * for a parked room and leaves bNet / bCpu / bEpc on the pre-harvest
+ * estimate. The decayed actual/estimate correction that re-admits such a
+ * room is applied by remoteBudget on top of this unblended estimate.
+ *
  * The cache key is derived from the estimator's inputs: every field that
  * inputsOf returns and the role-CPU values staffScore reads. Any change to
  * that key is a miss, even inside EST_TTL, so the heavy path runs. The live
@@ -363,6 +370,20 @@ function cachePut(remoteName, row) {
     return row;
 }
 
+/**
+ * True while the remote holds a Memory._netPark hold that is not an armed
+ * probe. An armed probe (reset set, probe due) is staffed on trial and its
+ * live window counts again.
+ */
+function residualParked(remoteName) {
+    if (!remoteName || typeof Memory === 'undefined' || !Memory._netPark) return false;
+    const hold = Memory._netPark[remoteName];
+    if (!hold) return false;
+    if (typeof hold !== 'object') return true;
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    return !(hold.reset && hold.probe <= now);
+}
+
 /** The four window fields blend() reads. Nothing else in the window is keyed. */
 const WINDOW_FIELDS = ['energyTicks', 'ticks', 'net', 'cpu'];
 
@@ -434,7 +455,20 @@ function forRemote(colonyRoom, remoteName, opts) {
     const o = opts || {};
     const now = (typeof Game !== 'undefined' && Game.time) || 0;
     const prev = bag().rooms[remoteName];
-    const wkey = windowKey(o.stat);
+    // A parked room's residual window is not blended in.
+    const parked = residualParked(remoteName);
+    const stat = parked ? null : o.stat;
+    const wkey = windowKey(stat);
+    // A parked room that already holds a fresh row reuses it. Gathering every
+    // estimator input (route hops, walk ticks, road flags, reserver slots) and
+    // building the key string on each call was the cost the parked loop paid
+    // every remote pass. force, invalidate and the EST_TTL refresh still
+    // rebuild the row; the parked residual window stays unblended.
+    if (parked && prev && !o.force && now >= prev.tick && now - prev.tick < EST_TTL) {
+        if (prev.wkey === wkey) return prev;
+        prev.wkey = wkey;
+        return clearBlend(prev);
+    }
     const input = inputsOf(colonyRoom, remoteName, o);
     const key = estimateKey(input);
     // A row stamped after `now` (clock rewind, harness reset, or a reused heap)
@@ -443,7 +477,7 @@ function forRemote(colonyRoom, remoteName, opts) {
     if (!due && prev.key === key) {
         if (prev.wkey === wkey) return prev;
         prev.wkey = wkey;
-        return o.stat ? blendInto(prev, o.stat) : clearBlend(prev);
+        return stat ? blendInto(prev, stat) : clearBlend(prev);
     }
     bag().heavy = (bag().heavy || 0) + 1;
     const est = estimate(input);
@@ -451,7 +485,7 @@ function forRemote(colonyRoom, remoteName, opts) {
     est.wkey = wkey;
     est.tick = now;
     est.room = remoteName;
-    const b = blend(est, o.stat);
+    const b = blend(est, stat);
     est.bNet = b.net;
     est.bCpu = b.cpu;
     est.bEpc = b.epc;
@@ -497,6 +531,7 @@ module.exports = {
     statsFor: statsFor,
     invalidate: invalidate,
     heavyCount: heavyCount,
+    residualParked: residualParked,
     roleCpu: roleCpu,
     noteRoleCpu: noteRoleCpu,
     coverHaulers: coverHaulers,
