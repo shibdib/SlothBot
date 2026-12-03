@@ -3478,8 +3478,23 @@ function compactPackEnabled(room) {
     return !!room.memory.compactPack || freshDynamicRebuild(room);
 }
 
+/**
+ * #338 pattern (planGeomRamparts seal): a long pass checks the tick CPU
+ * budget every 128 iterations. cpuBudgetExhausted is a no-op on
+ * construction-direct runs (constructionLayoutRun), so harness layouts stay
+ * deterministic.
+ */
+function compactCpuTripped() {
+    const ps = require('planState');
+    return ps.cpuBudgetExhausted(ps.CPU_RESERVE_BFS);
+}
+
 function selectCompactExtensions(room, hub, seeds, groups, blocked, excluded, keep) {
     if (!hub) return [];
+    // Returns null when the tick CPU budget cut the pass short. The caller
+    // keeps the previous complete layout; nothing partial is cached or persisted.
+    let work = 0;
+    let deferred = false;
     const activeGroups = filterCurrentlyReachableGroups(seeds, blocked, groups);
     const fresh = freshDynamicRebuild(room);
     // Haul roads and reserved hub/source/controller walks keep their veto;
@@ -3513,6 +3528,7 @@ function selectCompactExtensions(room, hub, seeds, groups, blocked, excluded, ke
     dist.set(k0, 0);
     const q = [{x: hub.x, y: hub.y, key: k0}];
     for (let qi = 0; qi < q.length; qi++) {
+        if ((++work & 127) === 0 && compactCpuTripped()) return null;
         const c = q[qi];
         const d = dist.get(c.key);
         for (const [dx, dy] of OCTALS) {
@@ -3532,7 +3548,7 @@ function selectCompactExtensions(room, hub, seeds, groups, blocked, excluded, ke
     }
     const validCache = new Map();
     const valid = (t) => {
-        if (!t) return false;
+        if (!t || deferred) return false;
         if (validCache.has(t.key)) return validCache.get(t.key);
         let ok = t.x >= 2 && t.x <= 47 && t.y >= 2 && t.y <= 47 && !excluded.has(t.key)
             && !(trunkKeys && trunkKeys.has(t.key));
@@ -3588,6 +3604,8 @@ function selectCompactExtensions(room, hub, seeds, groups, blocked, excluded, ke
     })();
     let reached = floodWalkReached(seeds, blocked, chosenSet);
     const tryAdd = (tiles) => {
+        if (!deferred && (++work & 127) === 0 && compactCpuTripped()) deferred = true;
+        if (deferred) return false;
         for (let i = 0; i < tiles.length; i++) chosenSet.add(tiles[i].key);
         let ok = true;
         for (let i = 0; i < tiles.length && ok; i++) {
@@ -3732,6 +3750,7 @@ function selectCompactExtensions(room, hub, seeds, groups, blocked, excluded, ke
             tryAdd([t]);
         }
     }
+    if (deferred) return null;
     return chosen;
 }
 
@@ -3752,6 +3771,11 @@ function compactTopUp(room, extensions) {
     const groups = collectCriticalAccessGroups(room, terrain, blocked);
     const seeds = collectLayoutPathSeeds(room, terrain, blocked);
     const out = selectCompactExtensions(room, hub, seeds, groups, blocked, excluded, extensions);
+    if (out === null) {
+        // Deferred on tick CPU: retry on a later tick, not under this key.
+        room.memory.compactTopUp = undefined;
+        return null;
+    }
     return out.length > extensions.length ? out : extensions;
 }
 
@@ -4139,6 +4163,29 @@ function persistDynamicExtensionPacks(room, extPacked, corrPacked, access) {
     return false;
 }
 
+/**
+ * A pass cut short by the tick CPU budget keeps the last complete layout
+ * (the #338 pattern). Nothing is persisted and nothing is cached this tick,
+ * so the next tick retries the full pass.
+ */
+function deferredLayout(room) {
+    room._extensionDeferred = Game.time;
+    const prev = dynamicLayoutCache[room.name];
+    if (prev && prev.extensions) return prev;
+    const stored = resolveStoredDynamicPacks(room);
+    if (stored) {
+        return {
+            extensions: unpackPackedTiles(stored.extPacked),
+            corridors: unpackPackedTiles(stored.corrPacked),
+            access: stored.access,
+            tick: Game.time,
+            packSource: stored.source,
+            deferred: true,
+        };
+    }
+    return {extensions: [], corridors: [], access: null, tick: Game.time, deferred: true};
+}
+
 function computeDynamicLayoutTiles(room) {
     // Same-tick only — never reuse a filtered free-tile list across ticks (tiles free up).
     const heapHit = dynamicLayoutCache[room.name];
@@ -4172,7 +4219,9 @@ function computeDynamicLayoutTiles(room) {
                 // The lab pack landed on some of the compact tiles. Keep the
                 // rest of the plan (so the seal does not move) and pack the
                 // missing ones from the hub outward, once per lab hub.
-                extensions = compactTopUp(room, extensions);
+                const topped = compactTopUp(room, extensions);
+                if (topped === null) return deferredLayout(room);
+                extensions = topped;
             }
             if (extensions.length < DYNAMIC_EXTENSION_TARGET) {
                 const excludedFill = buildLayoutExcluded(room);
@@ -4230,7 +4279,10 @@ function computeDynamicLayoutTiles(room) {
     let extensions = null;
     let compact = false;
     if (compactPackEnabled(room)) {
-        extensions = selectCompactExtensions(room, hub, seeds, groups, blocked, excluded);
+        const picked = selectCompactExtensions(room, hub, seeds, groups, blocked, excluded);
+        // null = deferred on tick CPU: keep the previous layout, persist nothing.
+        if (picked === null) return deferredLayout(room);
+        extensions = picked;
         compact = extensions.length >= DYNAMIC_EXTENSION_TARGET;
         if (!compact) extensions = null;
     }

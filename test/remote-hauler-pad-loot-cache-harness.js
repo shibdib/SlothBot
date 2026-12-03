@@ -96,6 +96,7 @@ const stubs = {
     pathFormation: {stepInlandOffExit() { return false; }},
     lootValue: {ASSIGNED_RANGE: 3},
     remoteCpu: {measureHaulerDelivery() {}},
+    skThreat: {noteSkRoleCpu() {}, trySkIdle() { return false; }, skRoomThreat() { return {isSk: false}; }},
 };
 
 // Loads the real role file. Nothing in it is edited for the test.
