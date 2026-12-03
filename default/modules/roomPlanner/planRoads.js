@@ -55,6 +55,10 @@ const {
 // Round-robin cursor for cross-room road placement (heap — fine if reset).
 let ownedRoadEnsureCursor = 0;
 const VERIFY_EVERY = 200;
+// Owned-road planning is skipped when less than this much CPU remains this tick.
+const ROAD_PLAN_CPU_RESERVE = 5;
+// Last tick the road planner was deferred for CPU; used to resume on a later tick.
+let ownedRoadPlanDeferredTick = -1;
 
 function syncRemoteRoadBuiltFlag(room, colony, context = {}) {
     const intel = INTEL[room.name];
@@ -756,6 +760,14 @@ function placeOwnedRoadsProgress(room, verify) {
  */
 function ensureOwnedRoadsProgress() {
     if (Memory.pauseOwnedRoads && Memory.pauseOwnedRoads > Game.time) return 0;
+    if (Game.cpu && typeof Game.cpu.getUsed === 'function' && Game.cpu.limit) {
+        const remaining = Game.cpu.limit - Game.cpu.getUsed();
+        if (remaining < ROAD_PLAN_CPU_RESERVE) {
+            // Not done this tick: record the deferral and let a later tick resume planning.
+            ownedRoadPlanDeferredTick = Game.time;
+            return 0;
+        }
+    }
     const bucket = Game.cpu && Game.cpu.bucket != null ? Game.cpu.bucket : 10000;
     if (bucket < 2000 && Game.time % 5 !== 0) return 0;
     if (bucket < 5000 && Game.time % 3 !== 0) return 0;
