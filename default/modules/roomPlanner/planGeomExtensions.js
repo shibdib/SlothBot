@@ -16,6 +16,7 @@
 
 const {extensionPositionCache, dynamicLayoutCache} = require('planState');
 const planAccess = require('planAccess');
+const planStateMod = require('planState');
 
 const {
     bunkerTemplate,
@@ -45,7 +46,69 @@ const {
     isNearAnyMineral,
 } = require('planUtils');
 
-const EXTENSION_BATCH_MAX = 3;
+/**
+ * Per-tick CPU budget for the road fill (the #379 mid-abort budget). Thrown from
+ * inside the road scan and caught by fillRoadAdjacentExtras, which returns the
+ * input untouched and flags room._fillYieldTick so callers defer.
+ */
+const FILL_YIELD = {fillYield: true};
+/** Budget is sampled every N scan iterations so the check itself stays cheap. */
+const FILL_YIELD_CHECK_EVERY = 16;
+
+function fillBudgetTick(o) {
+    const b = o && o._budget;
+    if (!b) return;
+    b.n++;
+    if (b.n % FILL_YIELD_CHECK_EVERY) return;
+    if (planStateMod.cpuBudgetExhausted(planStateMod.CPU_RESERVE_BFS)) throw FILL_YIELD;
+}
+
+/**
+ * Storage-net road list sorted by hub distance. Cached on the room and reused
+ * while the road set is unchanged, so resumed scans do not re-sort.
+ */
+function roadScanList(room, hub, roadSet, skipRoads) {
+    let sig = hub.x + ',' + hub.y + '|';
+    roadSet.forEach(function (k) { sig += k + ';'; });
+    sig += '|';
+    skipRoads.forEach(function (k) { sig += k + ';'; });
+    const cache = room._roadScanCache;
+    if (cache && cache.sig === sig) return cache.list;
+    const list = [];
+    roadSet.forEach(function (k) {
+        if (skipRoads.has(k)) return;
+        const comma = k.indexOf(',');
+        list.push({x: +k.slice(0, comma), y: +k.slice(comma + 1)});
+    });
+    list.sort((a, b) => Math.max(Math.abs(a.x - hub.x), Math.abs(a.y - hub.y))
+        - Math.max(Math.abs(b.x - hub.x), Math.abs(b.y - hub.y))
+        || a.y - b.y || a.x - b.x);
+    room._roadScanCache = {sig, list};
+    return list;
+}
+
+/** Inputs that fully determine the first road scan; equal sig means equal scan state. */
+function fillScanSignature(hub, tiles, roadSet, blocked, skipRoads) {
+    let sig = hub.x + ',' + hub.y + '|';
+    for (let i = 0; i < tiles.length; i++) sig += tiles[i].x + ',' + tiles[i].y + ';';
+    sig += '|';
+    roadSet.forEach(function (k) { sig += k + ';'; });
+    sig += '|';
+    blocked.forEach(function (k) { sig += k + ';'; });
+    sig += '|';
+    skipRoads.forEach(function (k) { sig += k + ';'; });
+    return sig;
+}
+
+function saveFillScan(room, sig, next, tiles, haveSet, blocked) {
+    room._fillResume = {
+        sig,
+        next,
+        tiles: tiles.slice(),
+        haveSet: Array.from(haveSet),
+        blocked: Array.from(blocked),
+    };
+}
 const EXTENSION_BATCH_RUSH = 5;
 // Dynamic extension clearances (Chebyshev / getRangeTo).
 const EXTENSION_EXIT_CLEARANCE = 5;
@@ -791,6 +854,8 @@ function getExtensionDeficit(room) {
     return n;
 }
 
+const EXTENSION_BATCH_MAX = 3;
+
 function getExtensionBatchMax(room) {
     if (!room || !room.controller) return EXTENSION_BATCH_MAX;
     // RCL 2–4: site the whole remaining cap so drones do not idle on other
@@ -1460,7 +1525,23 @@ function extraTouchesHopRoad(x, y, hopDist, maxHops) {
  * with open road shoulders still empty. Spur roads extend the net when
  * the current roads are packed.
  */
+/**
+ * Budget-aware wrapper. When the tick CPU budget trips mid-scan it returns the
+ * input tiles untouched and sets room._fillYieldTick; the scan checkpoint is
+ * kept so the next tick resumes at the same road.
+ */
 function fillRoadAdjacentExtras(room, tiles, opts) {
+    const o = Object.assign({}, opts || {}, {_budget: {n: 0}});
+    try {
+        return fillRoadAdjacentExtrasCore(room, tiles, o);
+    } catch (e) {
+        if (e !== FILL_YIELD) throw e;
+        room._fillYieldTick = Game.time;
+        return tiles || [];
+    }
+}
+
+function fillRoadAdjacentExtrasCore(room, tiles, opts) {
     const o = opts || {};
     const hub = o.hub || resolveHubXY(room);
     if (!hub || !tiles) return tiles || [];
@@ -1673,22 +1754,35 @@ function fillRoadAdjacentExtras(room, tiles, opts) {
         return n;
     };
 
-    const scanRoads = () => {
-        const list = [];
-        roadSet.forEach(function (k) {
-            if (skipRoads.has(k)) return;
-            const comma = k.indexOf(',');
-            list.push({x: +k.slice(0, comma), y: +k.slice(comma + 1)});
-        });
-        list.sort((a, b) => Math.max(Math.abs(a.x - hub.x), Math.abs(a.y - hub.y))
-            - Math.max(Math.abs(b.x - hub.x), Math.abs(b.y - hub.y))
-            || a.y - b.y || a.x - b.x);
-        for (let i = 0; i < list.length && tiles.length < DYNAMIC_EXTENSION_TARGET; i++) {
-            takeAround(list[i].x, list[i].y, 6);
+    // Checkpointed scan: a yield inside the scan saves (next road, tiles, sets).
+    // A later tick with identical inputs restores that state and continues from
+    // the same road, so the final layout matches an unbudgeted run.
+    const scanRoads = (sig, from) => {
+        const list = roadScanList(room, hub, roadSet, skipRoads);
+        let i = from || 0;
+        try {
+            for (; i < list.length && tiles.length < DYNAMIC_EXTENSION_TARGET; i++) {
+                fillBudgetTick(o);
+                takeAround(list[i].x, list[i].y, 6);
+            }
+        } catch (e) {
+            if (e === FILL_YIELD && sig) saveFillScan(room, sig, i, tiles, haveSet, blocked);
+            throw e;
         }
+        if (sig) saveFillScan(room, sig, i, tiles, haveSet, blocked);
     };
 
-    scanRoads();
+    const scanSig = fillScanSignature(hub, tiles, roadSet, blocked, skipRoads);
+    let scanFrom = 0;
+    const resume = room._fillResume;
+    if (resume && resume.sig === scanSig) {
+        tiles.length = 0;
+        for (let i = 0; i < resume.tiles.length; i++) tiles.push(resume.tiles[i]);
+        for (let i = 0; i < resume.haveSet.length; i++) haveSet.add(resume.haveSet[i]);
+        for (let i = 0; i < resume.blocked.length; i++) blocked.add(resume.blocked[i]);
+        scanFrom = resume.next;
+    }
+    scanRoads(scanSig, scanFrom);
 
     const CARD = [[0, -1], [0, 1], [-1, 0], [1, 0]];
     let spurGuard = 0;
@@ -4226,6 +4320,7 @@ function computeDynamicLayoutTiles(room) {
             if (extensions.length < DYNAMIC_EXTENSION_TARGET) {
                 const excludedFill = buildLayoutExcluded(room);
                 extensions = applyRoadAdjacentFill(room, extensions, hub, excludedFill);
+                if (room._fillYieldTick === Game.time) return deferredLayout(room);
             } else {
                 extensions = keepDynamicKeyPaths(room, extensions);
             }
@@ -4307,6 +4402,7 @@ function computeDynamicLayoutTiles(room) {
         const blockedFill = new Set(blocked);
         excluded.forEach(function (k) { blockedFill.add(k); });
         extensions = applyRoadAdjacentFill(room, extensions, hub, blockedFill);
+        if (room._fillYieldTick === Game.time) return deferredLayout(room);
     }
     const extensionSet = new Set(extensions.map(p => tileKey(p.x, p.y)));
 
@@ -4522,6 +4618,7 @@ module.exports = {
 
     getExtensionPositions,
     getCorridorPositions,
+    fillRoadAdjacentExtras,
     getExtensionDeficit,
     getExtensionBatchMax,
     getExtensionPlacementLimit,
