@@ -1022,7 +1022,7 @@ function ensureClaimIndex() {
     for (let i = 0; i < MY_ROOMS.length; i++) {
         const colony = MY_ROOMS[i];
         const room = Game.rooms[colony];
-        if (room && room.memory.noRemote) continue;
+        if (room && room.memory && room.memory.noRemote) continue;
         const targets = ROOM_REMOTE_TARGETS[colony];
         if (!targets || !targets.length) continue;
         for (let j = 0; j < targets.length; j++) {
@@ -3283,6 +3283,8 @@ function refreshLiveSkAttackers() {
     for (const key in onSiteSkByDest) delete onSiteSkByDest[key];
     // Only spawned creeps. A queued SKAttacker used to count as coverage, so
     // cheap harvesters/haulers spawned while the guard body never did.
+    let budget = null;
+    try { budget = require('remoteBudget'); } catch (e) { budget = null; }
     eachLiveCreep((creep) => {
         if (!creep.my || creep.memory.role !== 'SKAttacker') return;
         if (creep.memory.recycling) return;
@@ -3292,6 +3294,7 @@ function refreshLiveSkAttackers() {
         if (!creep.spawning && creep.room.name === dest && creep.memory.arrived) {
             onSiteSkByDest[dest] = true;
         }
+        if (budget && budget.setSkGuardName) budget.setSkGuardName(dest, creep.name);
     });
 }
 
@@ -3354,7 +3357,11 @@ function skGuardAssignment(creep) {
 function shouldRecycleExcessSkCreep(creep) {
     if (!creep || !creep.memory) return false;
     const role = creep.memory.role;
-    if (role !== 'SKAttacker' && !SK_GUARD_DEPENDENT_ROLES.has(role)) return false;
+    // SKAttacker leftover is the role's reassign / finish-kill / recycle
+    // path. Recycling it here sent ska8301-style bodies home from a parked
+    // room the tick the paper dropped.
+    if (role === 'SKAttacker') return false;
+    if (!SK_GUARD_DEPENDENT_ROLES.has(role)) return false;
     const dest = creepRemoteDest(creep);
     const guard = skGuardAssignment(creep);
     if (dest && isSectorCenterRoomName(dest) && !guard) return true;
@@ -3365,6 +3372,70 @@ function shouldRecycleExcessSkCreep(creep) {
     const assigned = getColonySkRooms(colony);
     if (!assigned.length) return false;
     return assigned.indexOf(guard) === -1;
+}
+
+/**
+ * True when this SK remote is admitted for economic staffing: not net-held
+ * and in the budget set (or the set is open). A parked or unchosen room
+ * does not get a guard of its own.
+ */
+function skDestinationAdmitted(dest, colony) {
+    if (!dest) return false;
+    try {
+        const budget = require('remoteBudget');
+        if (budget.netHeld(dest)) return false;
+        if (!budget.admit(dest)) return false;
+    } catch (e) { /* budget optional */
+    }
+    if (colony) {
+        const assigned = getColonySkRooms(colony);
+        if (assigned.length && assigned.indexOf(dest) === -1) return false;
+    }
+    return true;
+}
+
+function pickSkReassignDest(creep) {
+    const colony = creep && creep.memory && creep.memory.colony;
+    if (!colony) return null;
+    const assigned = getColonySkRooms(colony);
+    const current = creep.memory.destination;
+    for (let i = 0; i < assigned.length; i++) {
+        const name = assigned[i];
+        if (!name || name === current) continue;
+        if (!skWithinHopRange(colony, name)) continue;
+        if (!skDestinationAdmitted(name, colony)) continue;
+        if (hasLiveSkAttacker(name) || hasQueuedSkAttacker(name)) continue;
+        return name;
+    }
+    return null;
+}
+
+function skGuardHasUsefulTask(creep) {
+    if (!creep || !creep.memory) return false;
+    if (creep.memory.skDoneTask || creep.memory.arrived) return true;
+    if (creep.memory.keeper) return true;
+    return false;
+}
+
+/**
+ * What a live SKAttacker should do when its dest is no longer admitted.
+ * Reassign to another admitted unguarded SK room of the same colony.
+ * Else finish the current keeper, then recycle at home — never immediately
+ * at home before the first useful task (arrival or a kill).
+ */
+function skGuardAdmissionAction(creep) {
+    if (!creep || !creep.memory) return {action: 'recycle'};
+    const dest = creep.memory.destination;
+    const colony = creep.memory.colony;
+    const roomName = creep.room && creep.room.name;
+    if (!dest) return {action: 'recycle'};
+    if (skDestinationAdmitted(dest, colony)) return {action: 'keep'};
+    if (creep.memory.keeper && roomName === dest) return {action: 'finish'};
+    const next = pickSkReassignDest(creep);
+    if (next) return {action: 'reassign', dest: next};
+    if (!skGuardHasUsefulTask(creep)) return {action: 'task'};
+    if (colony && roomName !== colony) return {action: 'home'};
+    return {action: 'recycle'};
 }
 
 function shouldRecycleUnguardedSkCreep(creep) {
@@ -3890,6 +3961,10 @@ function skReplacementInFlight(role, destination) {
 /** True when this TTL should start the single pre-spawn, and nothing is in flight. */
 function skShouldPrespawn(role, destination, ttl, bodyLen, hopTravel) {
     if (!(ttl > 0) || ttl === Infinity) return false;
+    // No successor for a room that is not admitted. The live body finishes
+    // its kill and is reassigned or recycled; a 4410-energy replacement is
+    // not paid for a parked remote.
+    if (destination && !skDestinationAdmitted(destination)) return false;
     const lead = skGuardReplaceLead(bodyLen, skMeasuredTravel(destination), hopTravel);
     if (ttl > lead) return false;
     return !skReplacementInFlight(role, destination);
@@ -4076,6 +4151,10 @@ module.exports = {
     noteSkArrival,
     skReplacementInFlight,
     skShouldPrespawn,
+    skDestinationAdmitted,
+    pickSkReassignDest,
+    skGuardAdmissionAction,
+    skGuardHasUsefulTask,
     SK_TRAVEL_MAX,
     SK_REPLACE_MARGIN,
     civilianSkSpook,

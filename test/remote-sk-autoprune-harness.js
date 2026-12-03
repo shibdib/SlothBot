@@ -3,9 +3,10 @@
 /*
  * skap1 harness: source-keeper remotes that are dead, held, or money-losing
  * drop automatically in the budget pass.
- *   - a keeper remote with no staffed harvester and a full window that is
- *     empty (under DEAD_DELIVERED e/t) with net < 0 is judged like a measured
- *     window, parked with floor:1, and dropped by dropUnchosen;
+ *   - a keeper remote with no first harvest and a full empty negative
+ *     window is a staffing failure (reason `staff`, not floor). Paper stays
+ *     for one probe trial; dropUnchosen does not drop it. After first
+ *     harvest, a dead window is still floor-parked and dropped;
  *   - a keeper remote CPU-drop-blocked with no staffed harvester for
  *     IDLE_BLOCKED_PASSES consecutive passes is parked with floor:1 and dropped;
  *   - a staffed keeper remote under the energy-per-CPU floor is parked and dropped;
@@ -114,7 +115,9 @@ try {
     assert(rb.deadWindow({delivered: 3, net: -1}, true, false, true) === false, 'deadWindow: delivering room is not dead');
     assert(rb.deadWindow({delivered: 0, net: 0}, true, false, true) === false, 'deadWindow: flat net is not dead');
 
-    // (a) dead keeper remote: full window, unstaffed, ~0 delivered, net < 0.
+    // (a) never-harvested keeper: full empty negative window is a staffing
+    // failure, not a floor park on the guard-only ramp. Paper stays for the
+    // one fair probe trial; dropUnchosen does not drop it.
     keeperRooms = {E2S1: true};
     neighborRooms = {};
     miningImpl = fakeMining;
@@ -122,23 +125,27 @@ try {
     stat = {ticks: 1500, energyTicks: 1500, cpu: 0.6, energyPerCpu: -8, net: -4.8, delivered: 0};
     let saved = rb.refresh();
     let park = global.Memory._netPark && global.Memory._netPark.E2S1;
-    assert(park && park.floor === 1, '(a) a dead keeper remote gets a floor hold');
-    assert(saved.rooms.indexOf('E2S1') === -1, '(a) the dead keeper remote is not in the budget set');
+    assert(park && park.reason === 'staff' && !park.floor, '(a) a never-harvested keeper parks with reason staff, not floor');
+    assert(saved.rooms.indexOf('E2S1') === -1, '(a) the unstaffed keeper remote is not in the budget set');
     rb.dropUnchosen('E1S1');
-    assert(dropped.indexOf('E1S1:E2S1') !== -1, '(a) dropUnchosen drops the dead keeper remote');
-    assert(global.ROOM_REMOTE_TARGETS.E1S1.length === 0, '(a) the dead keeper remote leaves ROOM_REMOTE_TARGETS');
+    assert(dropped.length === 0, '(a) dropUnchosen keeps staff-parked paper for the probe trial');
+    assert(global.ROOM_REMOTE_TARGETS.E1S1.length === 1, '(a) the staff-parked keeper stays in ROOM_REMOTE_TARGETS');
     park = global.Memory._netPark && global.Memory._netPark.E2S1;
-    assert(park && park.floor === 1 && park.probe === 20000 + MIN, '(a) the drop holds for one MIN_SAMPLE before a probe');
+    assert(park && park.reason === 'staff' && park.probe === 20000 + MIN, '(a) the staff hold waits one MIN_SAMPLE for a probe');
+    const life = global.Memory._skLife && global.Memory._skLife.E2S1;
+    assert(life && life.state === 'parked' && life.parkReason === 'staff', '(a) _skLife records the staff park');
 
-    // (a2) a dead keeper window with ~0 CPU (no epc) is still parked with floor.
+    // (a2) a dead keeper window with ~0 CPU (no epc) is still a staff park.
     world({time: 20000, staffed: false});
     stat = {ticks: 1500, energyTicks: 1500, cpu: 0, energyPerCpu: 0, net: -1, delivered: 0};
     rb.refresh();
     park = global.Memory._netPark && global.Memory._netPark.E2S1;
-    assert(park && park.floor === 1, '(a2) a dead keeper window with no epc still gets floor:1');
+    assert(park && park.reason === 'staff' && !park.floor, '(a2) a never-harvested keeper with no epc still parks with reason staff');
 
-    // (a3) unstaffed but delivering is not dead. A flat-net full window is
-    // not dead either, but blended epc 0 is under the floor, so it parks.
+    // (a3) unstaffed but delivering is not a staffing failure (energy arrived).
+    // A flat-net empty window is not idleFull either (net is not < 0); without
+    // first harvest the live window is not blended into the estimate, so a
+    // 1-hop keeper stays a candidate instead of floor-parking on guard upkeep.
     world({time: 20000, staffed: false});
     stat = {ticks: 1500, energyTicks: 1500, cpu: 0.6, energyPerCpu: 5, net: 3, delivered: 3};
     rb.refresh();
@@ -146,11 +153,11 @@ try {
     world({time: 20000, staffed: false});
     stat = {ticks: 1500, energyTicks: 1500, cpu: 0.6, energyPerCpu: 0, net: 0, delivered: 0};
     rb.refresh();
-    park = global.Memory._netPark && global.Memory._netPark.E2S1;
-    assert(park && park.floor === 1, '(a3) an unstaffed keeper with blended epc 0 is floor-parked');
+    assert(!global.Memory._netPark, '(a3) a flat-net empty window without first harvest is not judged');
 
-    // (b) staffed keeper remote, epc 0.8: floor hold and drop.
+    // (b) staffed keeper remote after first harvest, epc 0.8: floor hold and drop.
     world({time: 20000, staffed: true});
+    global.Memory._skLife = {E2S1: {state: 'measured', firstHarvestTick: 20000 - MIN, windowStart: 20000 - MIN}};
     stat = {ticks: 1500, energyTicks: 1500, cpu: 2, energyPerCpu: 0.8, net: 1.6, delivered: 6};
     rb.refresh();
     park = global.Memory._netPark && global.Memory._netPark.E2S1;
@@ -158,8 +165,9 @@ try {
     rb.dropUnchosen('E1S1');
     assert(dropped.indexOf('E1S1:E2S1') !== -1, '(b) the money-losing keeper remote is dropped');
 
-    // (c) staffed keeper remote, epc 2.5, net > 0: kept.
+    // (c) staffed keeper remote after first harvest, epc 2.5, net > 0: kept.
     world({time: 20000, staffed: true});
+    global.Memory._skLife = {E2S1: {state: 'measured', firstHarvestTick: 20000 - MIN, windowStart: 20000 - MIN}};
     stat = {ticks: 1500, energyTicks: 1500, cpu: 2, energyPerCpu: 2.5, net: 5, delivered: 9};
     saved = rb.refresh();
     assert(holdsOf().length === 0, '(c) a healthy keeper remote is not parked');
@@ -233,13 +241,26 @@ try {
     park = global.Memory._netPark && global.Memory._netPark.E2S1;
     assert(park && park.floor === 0 && park.reset === 1, '(e) a keeper at its probe is not floor-parked from the stale window');
     assert(resets.indexOf('E2S1') !== -1, '(e) the probe clears the remoteCpu window');
+    const trial = global.Memory._skLife && global.Memory._skLife.E2S1;
+    assert(trial && trial.state === 'staffing' && trial.staffingSince === 20000,
+        '(e) a due probe starts a staffing trial, not a measured window');
     world({time: 20000, staffed: false});
     stat = {ticks: 100, energyTicks: 100, cpu: 0.6, energyPerCpu: -8, net: -4.8, delivered: 0};
     rb.refresh();
-    // A 100-tick window weights 100/1500, so blend stays on the pre-harvest
-    // estimate. This 1-hop keeper is above the floor (~3.6 epc); parking
-    // here would re-evict a probe that has not produced a sample.
+    // Staffing: the window has not reached first harvest, so a 100-tick
+    // guard-only sample is not judged. This is the same rule as a full
+    // sample — not a short-window special case.
     assert(!global.Memory._netPark, '(e) a short window after a reset is not judged');
+
+    // (e2) after first harvest, a full empty negative window is still a floor park.
+    world({time: 20000, staffed: false});
+    global.Memory._skLife = {E2S1: {state: 'measured', firstHarvestTick: 18000, windowStart: 18000}};
+    stat = {ticks: 1500, energyTicks: 1500, cpu: 0.6, energyPerCpu: -8, net: -4.8, delivered: 0};
+    rb.refresh();
+    park = global.Memory._netPark && global.Memory._netPark.E2S1;
+    assert(park && park.floor === 1, '(e2) a harvested-then-dead keeper still floor-parks');
+    rb.dropUnchosen('E1S1');
+    assert(dropped.indexOf('E1S1:E2S1') !== -1, '(e2) dropUnchosen drops the floor-parked harvested keeper');
 
     // (g) probe return only at epc >= ENERGY_PER_CPU_RESTORE.
     const parked = {probe: 1000, reset: 1, floor: 1};
@@ -332,6 +353,19 @@ try {
     global.Game.time = 21500;
     assert(realMining.canIngestRemoteSource(colonyRoom, {room: 'E24N24', source: 's1', score: 32}) === true,
         '(g) the keeper room may be ingested again once its probe window opens');
+
+    // (i) dropUnchosen does not extend an existing floor hold over 5 passes.
+    global.ROOM_REMOTE_TARGETS = {E23N24: [{room: 'E24N24', source: 's1', score: 32}]};
+    global.Memory._netPark = {E24N24: {probe: 30000, reset: 0, floor: 1, reason: 'floor'}};
+    global.Memory._remoteBudget = {rooms: [], closed: 0, tick: 20000};
+    dropped.length = 0;
+    for (let p = 0; p < 5; p++) {
+        global.Game.time = 20000 + p * 100;
+        rb.dropUnchosen('E23N24');
+    }
+    assert(global.Memory._netPark.E24N24.probe === 30000,
+        '(i) dropUnchosen does not push an existing floor probe over 5 passes');
+    assert(global.Memory._netPark.E24N24.floor === 1, '(i) the floor flag stays');
 } finally {
     Module._load = origLoad;
     if (prev.Game === undefined) delete global.Game; else global.Game = prev.Game;

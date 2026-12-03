@@ -30,11 +30,19 @@
  * it is harvest minus ground decay minus those costs. A full sample under
  * 0 drops the remote.
  * It comes back only when a later full sample is at or above NET_RESTORE.
- * A parked keeper room still queues its SKAttacker until the probe.
- * Memory._netPark[room] = {probe, reset, floor} while the veto holds.
+ * A parked keeper room queues no SKAttacker: the guard is admission of
+ * an economic remote, not a combat decision. Defense of owned rooms is
+ * untouched. Memory._netPark[room] = {probe, reset, floor, reason}.
+ * Memory._skLife[room] = {state, staffingSince, firstHarvestTick,
+ * windowStart, parkReason, guard} is the keeper remote state machine:
+ * candidate -> staffing (guard + miners + haulers together) -> measured
+ * -> kept | parked. The budget window starts at firstHarvestTick, the
+ * first tick a harvester works a source with the guard on site. Before
+ * that the room is staffing and is not judged. A staffing timeout parks
+ * with reason `staff` (not floor) so the next probe is one fair trial.
  *
- * A keeper remote with no staffed harvester and a full empty negative
- * window is judged like a measured one (dead, not merely unmeasured).
+ * A keeper remote that has harvested, then lost its harvester, with a
+ * full empty negative window is judged like a measured one (dead).
  * One blocked for IDLE_BLOCKED_PASSES consecutive budget passes with no
  * harvester is parked with the floor flag so dropUnchosen removes it.
  *
@@ -258,6 +266,12 @@ const DEAD_DELIVERED = 0.5;
 // Budget passes (about INTERVAL ticks each) a keeper remote may stay blocked
 // by a CPU drop with no staffed harvester before it is parked and dropped.
 const IDLE_BLOCKED_PASSES = 3;
+// SKAttacker is 50 parts. Staffing timeout is 2 * (that spawn + the walk)
+// so a room that never reaches first harvest is a staffing failure, not a
+// floor park on the guard-only ramp.
+const SK_GUARD_SPAWN = 150;
+const SK_STAFF_TRAVEL_DEFAULT = 150;
+const SK_STATES = {candidate: 'candidate', staffing: 'staffing', measured: 'measured', kept: 'kept', parked: 'parked'};
 
 function netStaff(wasOut, net, opts) {
     const o = opts || {};
@@ -277,6 +291,12 @@ function netStaff(wasOut, net, opts) {
  * drop blocks the room, row.keeper && row.unstaffed counts consecutive passes
  * (row.heldPasses in, result.passes out); after IDLE_BLOCKED_PASSES the room
  * is parked with the floor flag so dropUnchosen removes it.
+ *
+ * row.staffing is a keeper that has not yet reached firstHarvestTick. That
+ * ramp is not judged. A full empty negative window, or staffingSince plus
+ * staffTimeout with no harvest, parks with reason `staff` (not floor) so
+ * the next probe is one fair staffed sample. Direct callers that omit
+ * staffing keep the previous dead/floor behaviour.
  */
 function applyNetDecision(held, row, now) {
     const o = row || {};
@@ -295,7 +315,10 @@ function applyNetDecision(held, row, now) {
         const dead = passes >= IDLE_BLOCKED_PASSES;
         if (!held && !dead) return {veto: false, hold: null, resetWindow: true, passes: passes};
         const deferred = {probe: dead ? now + MIN_SAMPLE : now + 1, reset: 0};
-        if ((held && held.floor) || dead) deferred.floor = 1;
+        if ((held && held.floor) || dead) {
+            deferred.floor = 1;
+            deferred.reason = 'floor';
+        }
         return {veto: true, hold: deferred, resetWindow: true, passes: dead ? 0 : passes};
     }
     // A parked room's residual window is ignored entirely (o.net / o.epc /
@@ -316,6 +339,28 @@ function applyNetDecision(held, row, now) {
     if (probing && !reset) {
         resetWindow = true;
         reset = 1;
+    }
+    if (o.staffing) {
+        // Guard-only / pre-harvest ramp. A due probe starts a new trial and
+        // does not time out on the same tick. A full empty negative window,
+        // or the measured spawn+walk bound, is a staffing failure.
+        const since = o.staffingSince > 0 ? o.staffingSince : now;
+        const timeout = o.staffTimeout > 0 ? o.staffTimeout : 0;
+        const waited = now - since;
+        const idleNet = o.windowNet != null ? o.windowNet : o.net;
+        const idleFull = (o.windowTicks >= MIN_SAMPLE)
+            && (+o.delivered || 0) < DEAD_DELIVERED && (+idleNet || 0) < 0;
+        const timedOut = timeout && waited >= timeout;
+        if ((idleFull || timedOut) && !probing) {
+            return {
+                veto: true,
+                hold: {probe: now + MIN_SAMPLE, reset: 0, reason: 'staff'},
+                resetWindow: true,
+                parkReason: 'staff',
+            };
+        }
+        const next = held ? {probe: probe, reset: reset} : null;
+        return {veto: false, hold: next, resetWindow: resetWindow};
     }
     const measured = !!(o.measured && !resetWindow);
     const net = +o.net || 0;
@@ -339,7 +384,10 @@ function applyNetDecision(held, row, now) {
         const next = renew ? {probe: now + MIN_SAMPLE, reset: 0} : {probe: probe, reset: reset};
         // A dead keeper window (measured here only after a probe reset has
         // been ruled out above) is parked with the floor flag too.
-        if (low || (o.dead && measured) || (!renew && held && held.floor)) next.floor = 1;
+        if (low || (o.dead && measured) || (!renew && held && held.floor)) {
+            next.floor = 1;
+            next.reason = 'floor';
+        }
         return {veto: true, hold: next, resetWindow: false};
     }
     if (held && measured && !netVeto(true, net, {measured: true, restore: o.restore})) {
@@ -546,10 +594,156 @@ function yieldPerCpu() {
  * A keeper remote nobody is mining: no live remoteHarvester, a full window,
  * almost nothing delivered home and a negative net (the SKAttacker upkeep).
  * Without this it is never "measured", so no veto ever runs on it.
+ * Only a room that has already harvested is judged this way; a staffing
+ * ramp uses applyNetDecision's staffing path instead.
  */
 function deadWindow(stat, full, staffed, keeper) {
     if (!keeper || staffed || !full || !stat) return false;
     return (+stat.delivered || 0) < DEAD_DELIVERED && (+stat.net || 0) < 0;
+}
+
+/**
+ * True when a keeper's measured window, which starts at firstHarvestTick,
+ * has a full MIN_SAMPLE. Guard-only ticks before harvest do not count.
+ */
+function skWindowReady(firstHarvestTick, now, ticks) {
+    if (!(firstHarvestTick > 0)) return false;
+    if (!(now - firstHarvestTick >= MIN_SAMPLE)) return false;
+    if (ticks != null && ticks < MIN_SAMPLE) return false;
+    return true;
+}
+
+function skLifeOf(roomName) {
+    if (!roomName || typeof Memory === 'undefined' || !Memory._skLife) return null;
+    return Memory._skLife[roomName] || null;
+}
+
+function writeSkLife(roomName, life) {
+    if (!roomName || typeof Memory === 'undefined') return;
+    if (!life) {
+        if (Memory._skLife) delete Memory._skLife[roomName];
+        if (Memory._skLife && !Object.keys(Memory._skLife).length) delete Memory._skLife;
+        return;
+    }
+    if (!Memory._skLife) Memory._skLife = {};
+    const row = {};
+    if (life.state) row.state = life.state;
+    if (life.staffingSince > 0) row.staffingSince = life.staffingSince;
+    if (life.firstHarvestTick > 0) row.firstHarvestTick = life.firstHarvestTick;
+    if (life.windowStart > 0) row.windowStart = life.windowStart;
+    if (life.parkReason) row.parkReason = life.parkReason;
+    if (life.guard) row.guard = life.guard;
+    Memory._skLife[roomName] = row;
+}
+
+function skState(roomName) {
+    const life = skLifeOf(roomName);
+    if (life && life.state) return life.state;
+    if (netHeld(roomName)) return SK_STATES.parked;
+    return SK_STATES.candidate;
+}
+
+/** 2 * (SKAttacker spawn + walk). Measured travel wins; else hops or default. */
+function skStaffTimeout(remoteName, colonyName) {
+    let travel = SK_STAFF_TRAVEL_DEFAULT;
+    try {
+        const mining = require('remoteMining');
+        const measured = mining.skMeasuredTravel && mining.skMeasuredTravel(remoteName);
+        if (measured > 0) travel = measured;
+        else if (mining.skRouteHops && colonyName) {
+            const hops = mining.skRouteHops(colonyName, remoteName);
+            if (hops > 0) travel = hops * 50 + 50;
+        }
+    } catch (e) { /* harnesses may omit remoteMining */
+    }
+    return 2 * (SK_GUARD_SPAWN + travel);
+}
+
+function beginStaffing(roomName, now) {
+    if (!roomName) return null;
+    const at = now || ((typeof Game !== 'undefined' && Game.time) || 0);
+    const life = skLifeOf(roomName) || {};
+    if (life.firstHarvestTick) return life;
+    if (life.staffingSince) return life;
+    life.state = SK_STATES.staffing;
+    life.staffingSince = at;
+    delete life.parkReason;
+    writeSkLife(roomName, life);
+    return life;
+}
+
+function startProbeTrial(roomName, now) {
+    if (!roomName) return;
+    const at = now || ((typeof Game !== 'undefined' && Game.time) || 0);
+    writeSkLife(roomName, {state: SK_STATES.staffing, staffingSince: at, guard: (skLifeOf(roomName) || {}).guard});
+}
+
+/**
+ * First tick a harvester works a source with the guard on site. Resets the
+ * remoteCpu window so the judge never scores a guard-only ramp as dead.
+ */
+function noteSkHarvest(roomName, now) {
+    if (!roomName) return 0;
+    const at = now || ((typeof Game !== 'undefined' && Game.time) || 0);
+    const life = skLifeOf(roomName) || {};
+    if (life.firstHarvestTick > 0) return life.firstHarvestTick;
+    life.firstHarvestTick = at;
+    life.windowStart = at;
+    life.state = SK_STATES.measured;
+    if (!life.staffingSince) life.staffingSince = at;
+    writeSkLife(roomName, life);
+    try {
+        const cpuMod = require('remoteCpu');
+        if (cpuMod && cpuMod.resetWindow) cpuMod.resetWindow(roomName);
+    } catch (e) { /* optional */
+    }
+    return at;
+}
+
+function setSkGuardName(roomName, guardName) {
+    if (!roomName) return;
+    const life = skLifeOf(roomName) || {};
+    if (life.guard === guardName) return;
+    if (!guardName) {
+        if (!life.guard) return;
+        delete life.guard;
+        writeSkLife(roomName, life);
+        return;
+    }
+    life.guard = guardName;
+    if (!life.state) life.state = SK_STATES.staffing;
+    writeSkLife(roomName, life);
+}
+
+function markSkParked(roomName, reason, now) {
+    if (!roomName) return;
+    const life = skLifeOf(roomName) || {};
+    life.state = SK_STATES.parked;
+    if (reason) life.parkReason = reason;
+    writeSkLife(roomName, life);
+}
+
+function markSkKept(roomName) {
+    if (!roomName) return;
+    const life = skLifeOf(roomName) || {};
+    life.state = SK_STATES.kept;
+    delete life.parkReason;
+    writeSkLife(roomName, life);
+}
+
+/** Compact SK lifecycle fields for seg30/seg33. */
+function skLifePublish(roomName) {
+    const life = skLifeOf(roomName);
+    const out = {};
+    if (!life) return out;
+    const hold = holdOf(roomName);
+    if (life.state) out.state = life.state;
+    if (life.staffingSince > 0) out.staffingSince = life.staffingSince;
+    if (life.firstHarvestTick > 0) out.firstHarvestTick = life.firstHarvestTick;
+    const reason = (hold && hold.reason) || life.parkReason;
+    if (reason) out.parkReason = reason;
+    if (life.guard) out.guard = life.guard;
+    return out;
 }
 
 /**
@@ -702,37 +896,41 @@ function collectRows(prev) {
         const now = (typeof Game !== 'undefined' && Game.time) || 0;
         const hold = holdOf(name);
         const parked = holdParked(hold, now);
-        const rawStat = cpuMod ? cpuMod.windowStats(name) : null;
-        // A parked room keeps accumulating a residual window (tiny CPU,
-        // leftover decay, huge negative epc). It is not evidence for or
-        // against re-admission, so it is not read at all.
-        const stat = parked ? null : rawStat;
-        const measured = !!(stat && stat.ticks >= MIN_SAMPLE && stat.energyTicks >= MIN_SAMPLE);
+        const life = skLifeOf(name);
+        let firstHarvest = life && life.firstHarvestTick;
         const keeper = o.keeper != null ? !!o.keeper : !!(mining && mining.isKeeperYieldRoom(name));
         const isStaffed = !!staffed[name];
         const blocked = cpuDropHeld(name);
-        // A dead keeper remote is never staffed, so it was never measured
-        // and never judged. A full empty negative window counts as measured.
-        const dead = deadWindow(stat, measured, isStaffed, keeper);
+        const rawStat = cpuMod ? cpuMod.windowStats(name) : null;
+        // A parked residual (tiny CPU, leftover decay) is not evidence.
+        // Guard-only ticks before firstHarvestTick are not either: the
+        // measured window starts when a harvester works with the guard on site.
+        const ignoreLive = parked || !!(keeper && !firstHarvest);
+        const stat = ignoreLive ? null : rawStat;
         const mix = blendedRow(homeRoom, name, stat);
+        const harvestReady = !keeper || skWindowReady(firstHarvest, now, rawStat && rawStat.ticks);
+        const measured = !!(stat && stat.ticks >= MIN_SAMPLE && stat.energyTicks >= MIN_SAMPLE);
+        const keeperMeasured = !keeper || harvestReady;
+        const dead = !!(keeper && firstHarvest && deadWindow(stat, measured && keeperMeasured, isStaffed, keeper));
+        const staffing = !!(keeper && !firstHarvest && !blocked && !parked);
         // Only a full staffed window outside a park or a CPU drop is an
         // actual. It feeds the decayed actual/estimate correction.
-        if (!o.unheld && measured && isStaffed && !blocked) noteActive(name, stat, mix, now);
+        if (!o.unheld && measured && keeperMeasured && isStaffed && !blocked) noteActive(name, stat, mix, now);
         const basis = (mix && mix.estEpc != null)
             ? {net: mix.estNet, cpu: mix.estCpu, epc: mix.estEpc}
             : null;
         const corr = (basis && hold) ? correctedEstimate(basis, snapOf(name), now) : null;
-        const estimateOnly = !!(hold && corr && !(measured && isStaffed));
+        const estimateOnly = !!(hold && corr && !(measured && keeperMeasured && isStaffed));
         const decision = applyNetDecision(hold, {
             net: mix ? mix.net : (stat ? stat.net : 0),
-            measured: (measured && isStaffed) || dead,
+            measured: ((measured && keeperMeasured && isStaffed) || dead),
             // A full measured window is judged on the blended figure. A
             // short window (for example right after a probe reset) is not
             // evidence: the room is judged on the unblended pre-harvest
             // estimate, or not at all when no estimate exists.
             epc: mix
-                ? (measured ? mix.epc : (mix.estEpc != null ? mix.estEpc : null))
-                : (measured && stat.cpu > 0.01 ? stat.energyPerCpu : null),
+                ? (measured && keeperMeasured ? mix.epc : (mix.estEpc != null ? mix.estEpc : null))
+                : (measured && keeperMeasured && stat && stat.cpu > 0.01 ? stat.energyPerCpu : null),
             blocked: blocked,
             keeper: keeper,
             unstaffed: !isStaffed,
@@ -740,25 +938,45 @@ function collectRows(prev) {
             heldPasses: idlePassesOf(name, now),
             parked: parked,
             corrected: parked ? corr : null,
+            staffing: staffing,
+            staffingSince: life && life.staffingSince,
+            staffTimeout: keeper ? skStaffTimeout(name, colony) : 0,
+            windowTicks: rawStat ? rawStat.ticks : 0,
+            windowNet: rawStat ? rawStat.net : 0,
+            delivered: rawStat ? rawStat.delivered : 0,
+            firstHarvestTick: firstHarvest,
         }, now);
         if (decision.resetWindow && cpuMod && cpuMod.resetWindow) cpuMod.resetWindow(name);
+        if (keeper && decision.resetWindow && !decision.parkReason) startProbeTrial(name, now);
+        if (keeper && decision.parkReason) {
+            markSkParked(name, decision.parkReason, now);
+            if (typeof log !== 'undefined' && log && log.a) {
+                const link = typeof roomLink === 'function' ? roomLink : function (n) { return n; };
+                log.a(link(name) + ' SK park ' + decision.parkReason, 'REMOTE');
+            }
+        } else if (keeper && decision.veto && decision.hold) {
+            markSkParked(name, (decision.hold.reason || (decision.hold.floor ? 'floor' : 'net')), now);
+        } else if (keeper && !decision.veto && !decision.hold && firstHarvest) {
+            markSkKept(name);
+        }
         if (!o.unheld) {
             writeHold(name, decision.hold);
             writeIdlePasses(name, decision.passes, now);
         }
         const safety = o.safety || null;
+        const skipReason = safety || (decision.veto ? (decision.parkReason || (decision.hold && decision.hold.reason) || 'floor') : undefined);
         // A held room with no full staffed window ranks on the corrected
         // estimate, never on the residual.
         const pick = estimateOnly ? corr : mix;
         rows.push({
             room: name,
             colony: colony,
-            cpu: pick && pick.cpu > 0 ? pick.cpu : (measured && stat.cpu > 0 ? stat.cpu : 0),
-            energyPerCpu: pick ? pick.epc : (measured ? stat.energyPerCpu : 0),
-            measured: measured,
+            cpu: pick && pick.cpu > 0 ? pick.cpu : (measured && keeperMeasured && stat && stat.cpu > 0 ? stat.cpu : 0),
+            energyPerCpu: pick ? pick.epc : (measured && keeperMeasured && stat ? stat.energyPerCpu : 0),
+            measured: measured && keeperMeasured,
             held: !!held[name] || !!o.held,
             veto: !!safety || decision.veto,
-            vetoReason: safety || (decision.veto ? 'floor' : undefined),
+            vetoReason: skipReason,
             keeper: keeper,
             sources: mix && mix.sources > 0 ? mix.sources : 0,
             addon: !!o.addon,
@@ -953,7 +1171,10 @@ function writeHold(roomName, hold) {
         return;
     }
     if (!Memory._netPark) Memory._netPark = {};
-    Memory._netPark[roomName] = {probe: hold.probe, reset: hold.reset ? 1 : 0, floor: hold.floor ? 1 : 0};
+    const row = {probe: hold.probe, reset: hold.reset ? 1 : 0, floor: hold.floor ? 1 : 0};
+    if (hold.reason) row.reason = hold.reason;
+    else if (hold.floor) row.reason = 'floor';
+    Memory._netPark[roomName] = row;
 }
 
 /** True while the room is under a CPU drop (Memory._cpuDrop) and the drop has not expired. */
@@ -974,13 +1195,14 @@ function netHeld(roomName) {
 }
 
 /**
- * Parked remotes skip civilian staff. SKAttacker and its wave follower
- * still spawn so a parked keeper room can restaff and the next probe
- * sample is fair. Commodity miners and haulers stay parked.
+ * Parked remotes skip civilian staff and the SKAttacker. The guard is
+ * admission of an economic remote, not a combat decision: a parked room
+ * never pays 4410 energy for a body that will have no miners. Defense
+ * roles for owned rooms are not this function. Commodity miners and
+ * haulers stay parked too.
  */
 function netHeldBlocksRole(role, roomName) {
     if (!netHeld(roomName)) return false;
-    if (role === 'SKAttacker' || role === 'invaderKillerSk') return false;
     return true;
 }
 
@@ -1018,9 +1240,14 @@ function dropUnchosen(colonyName) {
         // drops, exit neighbors and keeper rooms included.
         if (!floorLow && (park || !saved.closed)) continue;
         if (floorLow) {
-            // Hold the drop until the probe window opens, so it is not re-added at once.
-            const now = (typeof Game !== 'undefined' && Game.time) || 0;
-            writeHold(name, {probe: now + MIN_SAMPLE, reset: 0, floor: true});
+            // Write the hold once. An existing floor hold is the probe; pushing
+            // it every refresh (ingest re-adds the neighbour, drop runs again)
+            // is how a parked keeper never got a full staffed sample.
+            const existing = holdOf(name);
+            if (!existing || !existing.floor) {
+                const now = (typeof Game !== 'undefined' && Game.time) || 0;
+                writeHold(name, {probe: now + MIN_SAMPLE, reset: 0, floor: true, reason: 'floor'});
+            }
         }
         drop.push(name);
     }
@@ -1063,6 +1290,9 @@ module.exports = {
     NET_RESTORE: NET_RESTORE,
     ENERGY_PER_CPU_FLOOR: ENERGY_PER_CPU_FLOOR,
     ENERGY_PER_CPU_RESTORE: ENERGY_PER_CPU_RESTORE,
+    SK_GUARD_SPAWN: SK_GUARD_SPAWN,
+    SK_STAFF_TRAVEL_DEFAULT: SK_STAFF_TRAVEL_DEFAULT,
+    SK_STATES: SK_STATES,
     floorBelow: floorBelow,
     CORRECTION_HALF_LIFE: CORRECTION_HALF_LIFE,
     correctedEstimate: correctedEstimate,
@@ -1086,4 +1316,16 @@ module.exports = {
     collectRows: collectRows,
     selectRows: selectRows,
     nearbyRoomNames: nearbyRoomNames,
+    skWindowReady: skWindowReady,
+    skLifeOf: skLifeOf,
+    writeSkLife: writeSkLife,
+    skState: skState,
+    skStaffTimeout: skStaffTimeout,
+    beginStaffing: beginStaffing,
+    startProbeTrial: startProbeTrial,
+    noteSkHarvest: noteSkHarvest,
+    setSkGuardName: setSkGuardName,
+    markSkParked: markSkParked,
+    markSkKept: markSkKept,
+    skLifePublish: skLifePublish,
 };

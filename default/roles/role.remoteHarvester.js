@@ -20,6 +20,19 @@ const {
     obstaclesBlockMining,
 } = require('remoteMining');
 const {travelRouteHops} = require('pathRoute');
+
+function noteKeeperHarvest(creep) {
+    const dest = creep && creep.memory && creep.memory.destination;
+    if (!dest) return;
+    try {
+        const mining = require('remoteMining');
+        if (!mining.isKeeperYieldRoom || !mining.isKeeperYieldRoom(dest)) return;
+        const guard = mining.skGuardRoom(creep.memory.colony, dest) || dest;
+        if (!mining.hasSkAttackerOnSite(guard)) return;
+        require('remoteBudget').noteSkHarvest(dest);
+    } catch (e) { /* optional */
+    }
+}
 const {
     findBestContainerPos,
     ensureSourceContainerSite,
@@ -352,6 +365,7 @@ class RoleRemoteHarvester {
 
         const result = this.creep.harvest(this.source);
         if (result === OK) {
+            noteKeeperHarvest(this.creep);
             if (!this.creep.memory.other.haulingRequired) {
                 const sourceInfo = _.find(ROOM_REMOTE_TARGETS[this.creep.memory.colony], (s) => s.source === this.creep.memory.other.source);
                 if (sourceInfo) updateHaulingRequired(this.creep, sourceInfo);
@@ -567,6 +581,7 @@ class RoleRemoteHarvester {
 
         const result = this.creep.harvest(this.source);
         if (result === OK) {
+            noteKeeperHarvest(this.creep);
             this.handleDroppedResources();
             if (!this.creep.memory.other.haulingRequired) {
                 const sourceInfo = _.find(ROOM_REMOTE_TARGETS[this.creep.memory.colony], (s) => s.source === this.creep.memory.other.source);

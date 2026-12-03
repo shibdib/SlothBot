@@ -1178,6 +1178,8 @@ function roleBagLine(bag, ticks, prefix) {
  *   nss - a stronghold on the mining route suspends staffing (derived from
  *         remoteMining exports, excluding Invader-owned controllers and ledger drops)
  *   skip - ranking skip reason (floor / allowance / hysteresis / safety)
+ *   SK lifecycle: state, ss<staffingSince>, fh<firstHarvestTick>,
+ *   park reason, g<guard>
  */
 function expectedSuspendBits(name) {
     const out = [];
@@ -1210,6 +1212,17 @@ function expectedSuspendBits(name) {
         const saved = typeof Memory !== 'undefined' && Memory._remoteBudget;
         if (saved && saved.skip && saved.skip[name]) out.push(saved.skip[name]);
         if (saved && saved.estEpc && saved.estEpc[name] != null) out.push('epc' + saved.estEpc[name]);
+    } catch (e) { /* optional */
+    }
+    try {
+        const sk = require('remoteBudget').skLifePublish(name);
+        if (sk) {
+            if (sk.state) out.push(sk.state);
+            if (sk.staffingSince) out.push('ss' + sk.staffingSince);
+            if (sk.firstHarvestTick) out.push('fh' + sk.firstHarvestTick);
+            if (sk.parkReason) out.push(sk.parkReason);
+            if (sk.guard) out.push('g' + sk.guard);
+        }
     } catch (e) { /* optional */
     }
     return out;
