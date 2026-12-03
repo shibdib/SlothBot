@@ -223,6 +223,7 @@ function nearSpawnApron(room, x, y) {
 }
 
 // Below this much headroom a full tile rebuild is not started or continued.
+// The check is re-run while scanning ramparts, so one park cannot time out the tick.
 const SHELTER_BUILD_MIN_CPU = 40;
 
 function shelterCpuTight() {
