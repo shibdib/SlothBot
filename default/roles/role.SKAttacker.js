@@ -185,6 +185,9 @@ class RoleSKAttacker {
     SKAttackerTasks() {
         this.noteTravel();
         this.creep.memory.arrived = true;
+        // First vision stamps INTEL.sources even when the light slot is busy.
+        const intel = typeof INTEL !== 'undefined' && INTEL[this.room.name];
+        if (!intel || !(intel.sources > 0)) this.room.cacheRoomIntel(false);
         const decision = remoteMining.guardCombatDecision(
             this.threatParts(), this.creep.hits, this.creep.hitsMax);
         if (decision === 'leave') {

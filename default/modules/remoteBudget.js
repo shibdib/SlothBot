@@ -15,8 +15,15 @@
  * Every remote uses the same math: exit neighbors and source-keeper rooms
  * included. A candidate is admitted only when expected net energy per CPU
  * is at least ENERGY_PER_CPU_FLOOR (1.5). It is dropped below that floor
- * and re-admitted at ENERGY_PER_CPU_RESTORE (2.0). Memory._cpuDrop and
- * room cpuOverage stay in place as the reactive backstop.
+ * and re-admitted at ENERGY_PER_CPU_RESTORE (2.0). Memory._cpuDrop stays
+ * the reactive backstop. room cpuOverage is not an admission gate; it is
+ * only the emergency kill switch (40/80 with a low bucket).
+ *
+ * Ranking is per colony. Eligible remotes (held, exit neighbors, SK out to
+ * 2 hops, sector centre as an add-on of its SK parent) sort by blended epc.
+ * A held room keeps a HOLD_SLACK / HYSTERESIS boost so the set does not
+ * flip-flop. The colony allowance is the empire budget split across owned
+ * rooms, plus spawn-time and room caps — not a per-room cpuOverage share.
  *
  * A second veto uses the same 1500-tick sample. Net energy is energy
  * delivered home minus spawn, haul, and defense. With no delivery sample
@@ -351,12 +358,27 @@ function empireBudget(limit, bucket) {
     return Math.round(lim * share * 10) / 10;
 }
 
+function skipKind(item, have, rest, boost) {
+    let worst = null;
+    for (let i = 0; i < rest.length; i++) {
+        const row = rest[i];
+        if (!have[row.room] || row.addon) continue;
+        if (!worst || row.epc < worst.epc) worst = row;
+    }
+    if (worst && item.epc > worst.epc && item.epc <= worst.epc * boost) return 'hysteresis';
+    return 'allowance';
+}
+
 /**
  * Greedy fill. `rows` are {room, cpu, energyPerCpu, measured, held}.
  * Held rooms outrank a new room inside the hysteresis band. Unmeasured held
  * rooms stay while the set is inside holdSlack. Estimated (not yet measured)
  * rooms compete on their estimate. yieldPerCPU is the best room that did
  * not fit, or 0 when every scored room fit.
+ *
+ * Optional roomCap / sourceCap are the colony allowance. A sector-centre
+ * add-on (row.addon, parent = SK room) rides with its parent and does not
+ * take a room slot. Skip reasons: floor / allowance / hysteresis / safety.
  */
 function selectRows(rows, budget, opts) {
     const o = opts || {};
@@ -364,20 +386,32 @@ function selectRows(rows, budget, opts) {
     const boost = 1 + hyst;
     const slack = (o.holdSlack > 0 ? o.holdSlack : HOLD_SLACK) * budget;
     const defaultCpu = o.defaultCpu > 0 ? o.defaultCpu : DEFAULT_CPU;
+    const roomCap = o.roomCap > 0 ? o.roomCap : 0;
+    const sourceCap = o.sourceCap > 0 ? o.sourceCap : 0;
+    const skip = Object.create(null);
+    const estEpc = Object.create(null);
     const rest = [];
     const list = rows || [];
     for (let i = 0; i < list.length; i++) {
         const row = list[i];
-        if (!row || !row.room || row.veto) continue;
-        const measured = !!row.measured && row.cpu > 0;
+        if (!row || !row.room) continue;
         const epc = +row.energyPerCpu || 0;
+        estEpc[row.room] = epc;
+        if (row.veto) {
+            skip[row.room] = row.vetoReason || 'floor';
+            continue;
+        }
+        const measured = !!row.measured && row.cpu > 0;
         const cpu = row.cpu > 0 ? row.cpu : defaultCpu;
         rest.push({
             room: row.room,
             cpu: cpu,
             epc: epc,
+            sources: row.sources > 0 ? row.sources : 1,
             measured: measured,
             held: !!row.held,
+            addon: !!row.addon,
+            parent: row.parent || null,
             rank: epc * (row.held && epc > 0 ? boost : 1),
         });
     }
@@ -385,36 +419,102 @@ function selectRows(rows, budget, opts) {
     const chosen = [];
     const have = Object.create(null);
     let used = 0;
+    let usedRooms = 0;
+    let usedSources = 0;
     let marginal = 0;
     let closed = false;
+
+    function fits(item, cpuCeil) {
+        if (item.addon) {
+            if (!item.parent || !have[item.parent]) return false;
+            return used + item.cpu <= cpuCeil;
+        }
+        if (used + item.cpu > cpuCeil) return false;
+        if (roomCap && usedRooms >= roomCap) return false;
+        if (sourceCap && usedSources + item.sources > sourceCap) return false;
+        return true;
+    }
+
+    function take(item) {
+        have[item.room] = 1;
+        chosen.push(item.room);
+        used += item.cpu;
+        if (!item.addon) usedRooms++;
+        usedSources += item.sources;
+    }
+
+    // Swaps follow the greedy decision. A held room that fails fits() is
+    // displaced at that moment and paired only with an admitted non-held room
+    // that outranks it by the hysteresis (candidate.epc > drop.epc * (1 + hyst)).
+    // Each room appears in at most one swap. Add-ons never take part.
+    const swaps = [];
+    const admitted = [];
+    const pairedAdd = Object.create(null);
+
+    function reasonOf(item) {
+        if (roomCap && usedRooms >= roomCap) return 'roomCap';
+        if (sourceCap && usedSources + item.sources > sourceCap) return 'sourceCap';
+        return 'allowance';
+    }
+
+    function pairDisplaced(drop) {
+        if (!o.colony) return;
+        for (let i = 0; i < admitted.length; i++) {
+            const add = admitted[i];
+            if (pairedAdd[add.room]) continue;
+            if (!(add.epc > drop.epc * (1 + hyst))) continue;
+            pairedAdd[add.room] = 1;
+            swaps.push({
+                colony: o.colony,
+                drop: drop.room,
+                add: add.room,
+                dropEpc: drop.epc,
+                addEpc: add.epc,
+            });
+            return;
+        }
+    }
+
+    const addons = [];
     for (let i = 0; i < rest.length; i++) {
         const item = rest[i];
         if (have[item.room]) continue;
-        if (!item.measured && item.held) {
-            if (used + item.cpu <= slack) {
-                have[item.room] = 1;
-                chosen.push(item.room);
-                used += item.cpu;
-            } else {
-                closed = true;
-            }
+        if (item.addon) {
+            addons.push(item);
             continue;
         }
-        if (used + item.cpu <= budget) {
-            have[item.room] = 1;
-            chosen.push(item.room);
-            used += item.cpu;
-        } else {
-            closed = true;
-            if (item.epc > marginal) marginal = item.epc;
+        const ceil = (!item.measured && item.held) ? slack : budget;
+        if (fits(item, ceil)) {
+            take(item);
+            if (!item.held) admitted.push(item);
+            continue;
+        }
+        closed = true;
+        skip[item.room] = skipKind(item, have, rest, boost);
+        if (item.epc > marginal) marginal = item.epc;
+        if (item.held) {
+            pairDisplaced({room: item.room, epc: item.epc, reason: reasonOf(item), cpu: item.cpu});
         }
     }
+    for (let i = 0; i < addons.length; i++) {
+        const item = addons[i];
+        if (have[item.room]) continue;
+        if (fits(item, budget)) {
+            take(item);
+            continue;
+        }
+        skip[item.room] = item.parent && have[item.parent] ? 'allowance' : 'allowance';
+    }
+
     return {
         rooms: chosen,
         used: used,
         budget: budget,
         yieldPerCPU: closed && marginal > 0 ? marginal : 0,
         closed: closed,
+        skip: skip,
+        estEpc: estEpc,
+        swaps: swaps,
     };
 }
 
@@ -490,16 +590,87 @@ function blendedRow(colonyRoom, name, stat) {
             epc: est.bEpc != null ? est.bEpc : est.epc,
             cpu: est.bCpu > 0 ? est.bCpu : est.cpu,
             net: est.bNet != null ? est.bNet : est.net,
+            sources: est.sources > 0 ? est.sources : 0,
             // Unblended pre-harvest figures: the base of the corrected re-admit rule.
             estEpc: est.epc,
             estCpu: est.cpu,
             estNet: est.net,
         };
     }
-    // Without the estimator, only a full window is evidence. A short window
-    // after a reset or probe must not park the remote on its raw numbers.
+    // A short window is not a substitute for the estimate. Judging it
+    // parks a probe that has not produced a sample (skap1 (e)).
     if (stat && stat.cpu > 0.01 && stat.ticks >= MIN_SAMPLE && stat.energyTicks >= MIN_SAMPLE) {
-        return {epc: stat.energyPerCpu, cpu: stat.cpu, net: stat.net, estEpc: null, estCpu: null, estNet: null};
+        return {epc: stat.energyPerCpu, cpu: stat.cpu, net: stat.net, sources: 0, estEpc: null, estCpu: null, estNet: null};
+    }
+    return null;
+}
+
+function describeRoomExits(name) {
+    if (!name) return null;
+    if (typeof roomExits === 'function') return roomExits(name);
+    if (typeof Game !== 'undefined' && Game.map && Game.map.describeExits) {
+        return Game.map.describeExits(name);
+    }
+    return null;
+}
+
+function isOwnedName(name) {
+    if (!name) return false;
+    if (typeof MY_ROOM_SET !== 'undefined' && MY_ROOM_SET && typeof MY_ROOM_SET.has === 'function') {
+        return MY_ROOM_SET.has(name);
+    }
+    return typeof MY_ROOMS !== 'undefined' && MY_ROOMS && MY_ROOMS.indexOf(name) !== -1;
+}
+
+/** Rooms within `maxHops` cardinal exits of home. SK ranking uses 2. */
+function nearbyRoomNames(home, maxHops) {
+    const out = [];
+    if (!home || !(maxHops > 0)) return out;
+    const seen = Object.create(null);
+    seen[home] = 1;
+    let frontier = [home];
+    for (let hop = 1; hop <= maxHops; hop++) {
+        const next = [];
+        for (let i = 0; i < frontier.length; i++) {
+            const exits = describeRoomExits(frontier[i]);
+            if (!exits) continue;
+            for (const dir in exits) {
+                const n = exits[dir];
+                if (!n || seen[n]) continue;
+                seen[n] = 1;
+                next.push(n);
+                out.push({room: n, hops: hop});
+            }
+        }
+        frontier = next;
+    }
+    return out;
+}
+
+function safetySkip(mining, colonyRoom, remoteName) {
+    if (!remoteName) return 'safety';
+    const intel = typeof INTEL !== 'undefined' && INTEL[remoteName];
+    if (intel && intel.owner && typeof MY_USERNAME !== 'undefined' && intel.owner !== MY_USERNAME) {
+        return 'safety';
+    }
+    if (!mining) return null;
+    const colony = colonyRoom && colonyRoom.name;
+    try {
+        if (mining.allyHoldsRemote && mining.allyHoldsRemote(remoteName)) return 'safety';
+        if (mining.remotePersistentBlock && mining.remotePersistentBlock(remoteName)) return 'safety';
+        if (mining.remoteEconomySuspended && mining.remoteEconomySuspended(remoteName)) return 'safety';
+        const sk = mining.isSkRoomName ? mining.isSkRoomName(remoteName)
+            : (mining.isKeeperYieldRoom && mining.isKeeperYieldRoom(remoteName));
+        if (sk) {
+            if (mining.skWithinHopRange && colony && !mining.skWithinHopRange(colony, remoteName)) {
+                return 'safety';
+            }
+            if (mining.skRoomPickable && colonyRoom && !mining.skRoomPickable(colonyRoom, remoteName)) {
+                return 'safety';
+            }
+        }
+    } catch (e) {
+        return null;
     }
     return null;
 }
@@ -512,8 +683,8 @@ function collectRows(prev) {
     const rows = [];
     const seen = Object.create(null);
     const homes = (typeof MY_ROOMS !== 'undefined' && MY_ROOMS) || [];
-    const targets = typeof ROOM_REMOTE_TARGETS !== 'undefined' ? ROOM_REMOTE_TARGETS : null;
-    if (!targets) return rows;
+    const targets = typeof ROOM_REMOTE_TARGETS !== 'undefined' && ROOM_REMOTE_TARGETS
+        ? ROOM_REMOTE_TARGETS : Object.create(null);
     const staffed = Object.create(null);
     if (typeof Game !== 'undefined' && Game.creeps) {
         for (const cname in Game.creeps) {
@@ -525,9 +696,94 @@ function collectRows(prev) {
     let mining = null;
     try { cpuMod = require('remoteCpu'); } catch (e) { cpuMod = null; }
     try { mining = require('remoteMining'); } catch (e) { mining = null; }
+
+    function judgeRow(homeRoom, colony, name, opts) {
+        const o = opts || {};
+        const now = (typeof Game !== 'undefined' && Game.time) || 0;
+        const hold = holdOf(name);
+        const parked = holdParked(hold, now);
+        const rawStat = cpuMod ? cpuMod.windowStats(name) : null;
+        // A parked room keeps accumulating a residual window (tiny CPU,
+        // leftover decay, huge negative epc). It is not evidence for or
+        // against re-admission, so it is not read at all.
+        const stat = parked ? null : rawStat;
+        const measured = !!(stat && stat.ticks >= MIN_SAMPLE && stat.energyTicks >= MIN_SAMPLE);
+        const keeper = o.keeper != null ? !!o.keeper : !!(mining && mining.isKeeperYieldRoom(name));
+        const isStaffed = !!staffed[name];
+        const blocked = cpuDropHeld(name);
+        // A dead keeper remote is never staffed, so it was never measured
+        // and never judged. A full empty negative window counts as measured.
+        const dead = deadWindow(stat, measured, isStaffed, keeper);
+        const mix = blendedRow(homeRoom, name, stat);
+        // Only a full staffed window outside a park or a CPU drop is an
+        // actual. It feeds the decayed actual/estimate correction.
+        if (!o.unheld && measured && isStaffed && !blocked) noteActive(name, stat, mix, now);
+        const basis = (mix && mix.estEpc != null)
+            ? {net: mix.estNet, cpu: mix.estCpu, epc: mix.estEpc}
+            : null;
+        const corr = (basis && hold) ? correctedEstimate(basis, snapOf(name), now) : null;
+        const estimateOnly = !!(hold && corr && !(measured && isStaffed));
+        const decision = applyNetDecision(hold, {
+            net: mix ? mix.net : (stat ? stat.net : 0),
+            measured: (measured && isStaffed) || dead,
+            // A full measured window is judged on the blended figure. A
+            // short window (for example right after a probe reset) is not
+            // evidence: the room is judged on the unblended pre-harvest
+            // estimate, or not at all when no estimate exists.
+            epc: mix
+                ? (measured ? mix.epc : (mix.estEpc != null ? mix.estEpc : null))
+                : (measured && stat.cpu > 0.01 ? stat.energyPerCpu : null),
+            blocked: blocked,
+            keeper: keeper,
+            unstaffed: !isStaffed,
+            dead: dead,
+            heldPasses: idlePassesOf(name, now),
+            parked: parked,
+            corrected: parked ? corr : null,
+        }, now);
+        if (decision.resetWindow && cpuMod && cpuMod.resetWindow) cpuMod.resetWindow(name);
+        if (!o.unheld) {
+            writeHold(name, decision.hold);
+            writeIdlePasses(name, decision.passes, now);
+        }
+        const safety = o.safety || null;
+        // A held room with no full staffed window ranks on the corrected
+        // estimate, never on the residual.
+        const pick = estimateOnly ? corr : mix;
+        rows.push({
+            room: name,
+            colony: colony,
+            cpu: pick && pick.cpu > 0 ? pick.cpu : (measured && stat.cpu > 0 ? stat.cpu : 0),
+            energyPerCpu: pick ? pick.epc : (measured ? stat.energyPerCpu : 0),
+            measured: measured,
+            held: !!held[name] || !!o.held,
+            veto: !!safety || decision.veto,
+            vetoReason: safety || (decision.veto ? 'floor' : undefined),
+            keeper: keeper,
+            sources: mix && mix.sources > 0 ? mix.sources : 0,
+            addon: !!o.addon,
+            parent: o.parent || null,
+        });
+    }
+
+    function maybeAddon(homeRoom, colony, skName) {
+        if (!mining || !mining.getAdjacentSectorCenter) return;
+        let center = null;
+        try { center = mining.getAdjacentSectorCenter(skName); } catch (e) { center = null; }
+        if (!center || seen[center]) return;
+        seen[center] = 1;
+        const safety = safetySkip(mining, homeRoom, center);
+        judgeRow(homeRoom, colony, center, {
+            addon: true,
+            parent: skName,
+            keeper: true,
+            safety: safety,
+            unheld: !held[center],
+        });
+    }
+
     for (let i = 0; i < homes.length; i++) {
-        const list = targets[homes[i]];
-        if (!list) continue;
+        const list = targets[homes[i]] || [];
         let homeRecovery = false;
         try {
             const home = typeof Game !== 'undefined' && Game.rooms && Game.rooms[homes[i]];
@@ -543,66 +799,54 @@ function collectRows(prev) {
             // A recovering colony does not take a new remote into the set.
             // One it already holds stays, so the next pass does not forget it.
             if (homeRecovery && !held[name]) continue;
-            const now = (typeof Game !== 'undefined' && Game.time) || 0;
-            const hold = holdOf(name);
-            const parked = holdParked(hold, now);
-            const rawStat = cpuMod ? cpuMod.windowStats(name) : null;
-            // A parked room keeps accumulating a residual window (tiny CPU,
-            // leftover decay, huge negative epc). It is not evidence for or
-            // against re-admission, so it is not read at all.
-            const stat = parked ? null : rawStat;
-            const measured = !!(stat && stat.ticks >= MIN_SAMPLE && stat.energyTicks >= MIN_SAMPLE);
             const keeper = !!(mining && mining.isKeeperYieldRoom(name));
-            const isStaffed = !!staffed[name];
-            const blocked = cpuDropHeld(name);
-            // A dead keeper remote is never staffed, so it was never measured
-            // and never judged. A full empty negative window counts as measured.
-            const dead = deadWindow(stat, measured, isStaffed, keeper);
-            const mix = blendedRow(homeRoom, name, stat);
-            // Only a full staffed window outside a park or a CPU drop is an
-            // actual. It feeds the decayed actual/estimate correction.
-            if (measured && isStaffed && !blocked) noteActive(name, stat, mix, now);
-            const basis = (mix && mix.estEpc != null)
-                ? {net: mix.estNet, cpu: mix.estCpu, epc: mix.estEpc}
-                : null;
-            const corr = (basis && hold) ? correctedEstimate(basis, snapOf(name), now) : null;
-            const estimateOnly = !!(hold && corr && !(measured && isStaffed));
-            const decision = applyNetDecision(hold, {
-                net: mix ? mix.net : (stat ? stat.net : 0),
-                measured: (measured && isStaffed) || dead,
-                // A full measured window is judged on the blended figure. A
-                // short window (for example right after a probe reset) is not
-                // evidence: the room is judged on the unblended pre-harvest
-                // estimate, or not at all when no estimate exists.
-                epc: mix
-                    ? (measured ? mix.epc : (mix.estEpc != null ? mix.estEpc : null))
-                    : (measured && stat.cpu > 0.01 ? stat.energyPerCpu : null),
-                blocked: blocked,
-                keeper: keeper,
-                unstaffed: !isStaffed,
-                dead: dead,
-                heldPasses: idlePassesOf(name, now),
-                parked: parked,
-                corrected: parked ? corr : null,
-            }, now);
-            if (decision.resetWindow && cpuMod && cpuMod.resetWindow) cpuMod.resetWindow(name);
-            writeHold(name, decision.hold);
-            writeIdlePasses(name, decision.passes, now);
-            // A held room with no full staffed window ranks on the corrected
-            // estimate, never on the residual.
-            const pick = estimateOnly ? corr : mix;
-            rows.push({
-                room: name,
-                cpu: pick && pick.cpu > 0 ? pick.cpu : (measured && stat.cpu > 0 ? stat.cpu : 0),
-                energyPerCpu: pick ? pick.epc : (measured ? stat.energyPerCpu : 0),
-                measured: measured,
-                held: !!held[name],
-                veto: decision.veto,
-                keeper: keeper,
+            judgeRow(homeRoom, homes[i], name, {keeper: keeper});
+            if (keeper) maybeAddon(homeRoom, homes[i], name);
+        }
+        if (homeRecovery) continue;
+        // Unheld exit neighbors and SK rooms out to 2 hops compete on epc.
+        const nearby = nearbyRoomNames(homes[i], 2);
+        for (let k = 0; k < nearby.length; k++) {
+            const name = nearby[k].room;
+            const hops = nearby[k].hops;
+            if (!name || seen[name] || isOwnedName(name)) continue;
+            const keeper = !!(mining && (mining.isKeeperYieldRoom
+                ? mining.isKeeperYieldRoom(name)
+                : (mining.isSkRoomName && mining.isSkRoomName(name))));
+            if (hops > 1 && !keeper) continue;
+            if (typeof isHighwayRoomName === 'function' && isHighwayRoomName(name)) continue;
+            const intel = typeof INTEL !== 'undefined' && INTEL[name];
+            if (intel && intel.sources === 0 && !keeper) continue;
+            seen[name] = 1;
+            const safety = safetySkip(mining, homeRoom, name);
+            judgeRow(homeRoom, homes[i], name, {
+                keeper: keeper, safety: safety, held: false, unheld: true,
             });
+            if (keeper && !safety) maybeAddon(homeRoom, homes[i], name);
         }
     }
     return rows;
+}
+
+function colonyCap(mining, homeRoom) {
+    const out = {roomCap: 0, sourceCap: 0};
+    if (!mining || !homeRoom) return out;
+    try {
+        if (mining.maxRemoteRoomsForColony) {
+            const storage = mining.colonyHasOwnStorage ? mining.colonyHasOwnStorage(homeRoom) : true;
+            out.roomCap = storage ? mining.maxRemoteRoomsForColony(homeRoom) : 1;
+        }
+        if (mining.remoteSourceStaffCap) out.sourceCap = mining.remoteSourceStaffCap(homeRoom);
+    } catch (e) { /* caps optional in harnesses */
+    }
+    return out;
+}
+
+function logSwap(swap) {
+    if (!swap || typeof log === 'undefined' || !log || !log.a) return;
+    const link = typeof roomLink === 'function' ? roomLink : function (n) { return n; };
+    log.a(link(swap.colony) + ' remote swap ' + link(swap.drop) + ' -> ' + link(swap.add)
+        + ' epc ' + round1(swap.addEpc) + '/' + round1(swap.dropEpc), 'REMOTE');
 }
 
 function refresh() {
@@ -615,21 +859,79 @@ function refresh() {
     }
     const limit = (Game.cpu && Game.cpu.limit) || 0;
     const budget = empireBudget(limit, bucket);
-    const decision = selectRows(collectRows(prev), budget, {
-        hysteresis: HYSTERESIS,
-        holdSlack: HOLD_SLACK,
-        defaultCpu: DEFAULT_CPU,
-    });
-    let yieldValue = decision.yieldPerCPU;
+    const homes = (typeof MY_ROOMS !== 'undefined' && MY_ROOMS) || [];
+    const nHomes = Math.max(1, homes.length);
+    const share = Math.round(budget / nHomes * 10) / 10;
+    const allRows = collectRows(prev);
+    const byColony = Object.create(null);
+    for (let i = 0; i < allRows.length; i++) {
+        const row = allRows[i];
+        const col = row.colony || homes[0] || '';
+        if (!byColony[col]) byColony[col] = [];
+        byColony[col].push(row);
+    }
+    let mining = null;
+    try { mining = require('remoteMining'); } catch (e) { mining = null; }
+    const chosen = [];
+    const colonies = Object.create(null);
+    const skip = Object.create(null);
+    const estEpc = Object.create(null);
+    let used = 0;
+    let closed = false;
+    let marginal = 0;
+    for (let i = 0; i < homes.length; i++) {
+        const home = homes[i];
+        const homeRoom = Game.rooms ? Game.rooms[home] : null;
+        const cap = colonyCap(mining, homeRoom);
+        const decision = selectRows(byColony[home] || [], share, {
+            hysteresis: HYSTERESIS,
+            holdSlack: HOLD_SLACK,
+            defaultCpu: DEFAULT_CPU,
+            roomCap: cap.roomCap,
+            sourceCap: cap.sourceCap,
+            colony: home,
+        });
+        colonies[home] = {
+            rooms: decision.rooms,
+            skip: decision.skip || {},
+            estEpc: decision.estEpc || {},
+        };
+        for (const room in decision.skip) skip[room] = decision.skip[room];
+        for (const room in decision.estEpc) estEpc[room] = round1(decision.estEpc[room]);
+        for (let j = 0; j < decision.rooms.length; j++) chosen.push(decision.rooms[j]);
+        used += decision.used;
+        if (decision.closed) closed = true;
+        if (decision.yieldPerCPU > marginal) marginal = decision.yieldPerCPU;
+        const swaps = decision.swaps || [];
+        for (let s = 0; s < swaps.length; s++) logSwap(swaps[s]);
+    }
+    // Harnesses with no MY_ROOMS still rank the collected rows as one colony.
+    if (!homes.length && allRows.length) {
+        const decision = selectRows(allRows, budget, {
+            hysteresis: HYSTERESIS,
+            holdSlack: HOLD_SLACK,
+            defaultCpu: DEFAULT_CPU,
+        });
+        for (let j = 0; j < decision.rooms.length; j++) chosen.push(decision.rooms[j]);
+        used = decision.used;
+        closed = decision.closed;
+        marginal = decision.yieldPerCPU;
+        for (const room in decision.skip) skip[room] = decision.skip[room];
+        for (const room in decision.estEpc) estEpc[room] = round1(decision.estEpc[room]);
+    }
+    let yieldValue = marginal;
     if (!(yieldValue > 0) && accountHot()) yieldValue = SIZING_YIELD_SEED;
     const saved = {
         tick: Game.time,
-        budget: round1(decision.budget),
-        used: round1(decision.used),
+        budget: round1(budget),
+        used: round1(used),
         yieldPerCPU: round1(yieldValue),
-        rooms: decision.rooms,
-        closed: decision.closed ? 1 : 0,
+        rooms: chosen,
+        closed: closed ? 1 : 0,
         low: low ? 1 : 0,
+        colonies: colonies,
+        skip: skip,
+        estEpc: estEpc,
     };
     if (typeof Memory !== 'undefined') Memory._remoteBudget = saved;
     return saved;
@@ -739,6 +1041,9 @@ function stats() {
         used: saved.used || 0,
         yieldPerCPU: saved.yieldPerCPU || 0,
         recovery: recovery,
+        skip: saved.skip || {},
+        estEpc: saved.estEpc || {},
+        colonies: saved.colonies || {},
     };
 }
 
@@ -780,4 +1085,5 @@ module.exports = {
     stats: stats,
     collectRows: collectRows,
     selectRows: selectRows,
+    nearbyRoomNames: nearbyRoomNames,
 };

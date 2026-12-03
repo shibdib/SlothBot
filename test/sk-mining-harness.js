@@ -1,5 +1,6 @@
 /*
- * Source-keeper picker, guard decisions, and civilian lair flee.
+ * Source-keeper picker, guard decisions, civilian lair flee, and SK-1 epc ranking
+ * (SK and normal remotes share one ranked list via remoteEstimate / remoteBudget).
  * Run: node test/sk-mining-harness.js
  */
 
@@ -170,6 +171,9 @@ function assert(cond, msg) {
 }
 
 const remote = localRequire('remoteMining');
+const estimate = localRequire('remoteEstimate');
+const budget = localRequire('remoteBudget');
+
 const skThreat = localRequire('skThreat');
 
 function colony(name, level) {
@@ -229,25 +233,25 @@ const expectedCarry = expectedHaulRate * walk * 2 * 1.55;
 assert(Math.abs(haul - expectedCarry) < 1, 'haulers include tombstone energy, got ' + haul + ' want ' + expectedCarry);
 
 global.Game.time = 30010;
-const weak = remote.skRoomNetValue(home, 'E24N24');
-const strong = remote.skRoomNetValue(home, 'E25N24');
-assert(strong > weak && weak > 0, '3-source 2-hop outscores a 1-source neighbor (' + strong + ' > ' + weak + ')');
-const sticky = remote.skPickScore(home, 'E25N24', true);
-const fresh = remote.skPickScore(home, 'E25N24', false);
-assert(Math.abs(sticky / fresh - remote.SK_STICKY_MULT) < 1e-9, 'assigned SK rooms get the 1.1 stickiness bonus');
+const weakEst = estimate.forRemote(home, 'E24N24', {force: true, keeper: true, sources: 1, hops: 1, walk: 50});
+const strongEst = estimate.forRemote(home, 'E25N24', {force: true, keeper: true, sources: 3, hops: 2, walk: 100});
+assert(strongEst && weakEst && strongEst.epc > 0 && weakEst.epc > 0,
+    'SK rooms rank on remoteEstimate epc, got ' + (strongEst && strongEst.epc) + ' / ' + (weakEst && weakEst.epc));
 
 global.ROOM_REMOTE_TARGETS.E23N24 = [
     {room: 'E24N24', source: 'weak', score: 32},
     {room: 'E25N24', source: 'strong', score: 52},
 ];
-assert(remote.maxSkRoomsPerColony('E23N24') === 1, 'RCL7 cap stays 1');
+// SK count cap is gone; both pickable rooms stay. Ranking drops one only when
+// the colony allowance binds (see SK-1 cases below).
 remote.pruneExcessSkRooms('E23N24');
 const kept = roomsOf('E23N24');
-assert(kept.length === 1 && kept[0] === 'E25N24', 'cap keeps the stronger 2-hop room, got ' + kept.join(','));
+assert(kept.indexOf('E24N24') !== -1 && kept.indexOf('E25N24') !== -1,
+    'no SK-only room cap: both pickable keeper rooms stay, got ' + kept.join(','));
 
 global.Game.time = 30015;
 global.ROOM_REMOTE_TARGETS.E23N24 = [{room: 'E24N24', source: 'weak', score: 32}];
-assert(remote.isAllowedSkRoom('E23N24', 'E25N24') === true, 'a stronger 2-hop room can displace the weak neighbor');
+assert(remote.isAllowedSkRoom('E23N24', 'E25N24') === true, 'a pickable 2-hop SK is allowed when the budget is open');
 assert(remote.isAllowedSkRoom('E23N24', 'E26N24') === false, 'a 3-hop room stays out of the candidate list');
 
 // Core above level 0 is not a candidate. Level 0 still is.
@@ -442,28 +446,28 @@ assert(remote.skRoomPickable(home, 'E24N24') === false, 'an ally room is skipped
 delete global.INTEL.E24N24.owner;
 global.Game.time = 30031;
 global.INTEL.E24N25 = {invaderCore: global.Game.time + 50000, towers: 2, sk: true};
-assert(remote.neighborStrongholdSuspends('E24N24') === true, 'E24N25 stronghold is a neighbor of E24N24');
-assert(remote.skRoomPickable(home, 'E24N24') === false, 'a neighbor stronghold suspends the SK room');
+assert(remote.neighborStrongholdSuspends('E24N24') === false,
+    'a neighbor stronghold does not suspend when the mining route does not cross it');
+assert(remote.skRoomPickable(home, 'E24N24') === true, 'SK neighbour of a stronghold stays pickable off-route');
+remote.storeMiningRoute('E24N24', 'E23N24', ['E24N25', 'E24N24'], true);
+global.Game.time = 30032;
+assert(remote.neighborStrongholdSuspends('E24N24') === true, 'a route through the stronghold room suspends the SK remote');
+delete global.INTEL.E24N24.miningRoutes;
 delete global.INTEL.E24N25;
 
-// RCL and bucket gates stay.
+// RCL still gates SK. The SK room-count cap is gone; ranking is the limit.
 const low = colony('E23N14', 6);
 skIntel('E24N14', 3);
 assert(remote.skRoomPickable(low, 'E24N14') === false, 'RCL6 does not mine SK');
 const rich = colony('E23N34', 8);
 skIntel('E24N34', 3);
-assert(remote.maxSkRoomsPerColony('E23N34') === 2, 'RCL8 with bucket and energy allows 2');
-global.Game.cpu.bucket = 1000;
-global.Game.time = 30040;
-assert(remote.maxSkRoomsPerColony('E23N34') === 1, 'a low bucket keeps the cap at 1');
+assert(remote.maxSkRoomsPerColony('E23N34') >= 2, 'RCL8 uses the colony room cap, not an SK count');
 global.Game.cpu.bucket = 10000;
 rich.memory.cpuOverage = 40;
 global.Game.time = 30041;
-assert(remote.maxSkRoomsPerColony('E23N34') === 1, 'CPU overage keeps the cap at 1');
+assert(remote.skRoomPickable(rich, 'E24N34') === true, 'cpuOverage 40 with bucket 10000 does not block SK pickable');
+assert(remote.isAllowedSkRoom('E23N34', 'E24N34') === true, 'cpuOverage 40 with bucket 10000 does not block SK admission');
 rich.memory.cpuOverage = 0;
-rich.energyState = 0;
-global.Game.time = 30042;
-assert(remote.maxSkRoomsPerColony('E23N34') === 1, 'energy state below 2 keeps the cap at 1');
 
 // Guard: retreat only under 1/3, hold a small invader pack, leave a player or a pack it cannot beat.
 const keeper = [{owner: 'Source Keeper', attack: 19, ranged: 2, heal: 7}];
@@ -557,6 +561,9 @@ const still = remote.civilianSkSpook(spooked);
 assert(still && still.fleeHome === true, 'the flee continues after the lair timer moves out');
 assert(still.drop === false, 'ongoing flee still does not drop unless under fire');
 assert(remote.skCoreCivilianAction() === 'flee', 'an invader core sends civilians home');
+
+// Unknown source count: rank on the default (3 for ring names). Same estimate
+// decides guard and civilians — pickable is no longer a separate -1 score.
 
 function cheb(a, b) {
     return Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
@@ -742,7 +749,68 @@ assert(safetySrc.indexOf('delete move.path') === -1, 'skSafety no longer wipes t
 // The guard is what fills source ids. An adjacent SK with no source count yet stays eligible.
 global.Game.time = 30200;
 global.INTEL.E24N24 = {name: 'E24N24', sk: true};
-assert(remote.skRoomPickable(home, 'E24N24') === true, 'an unscored adjacent SK can still take the first guard');
+assert(estimate.sourceCount('E24N24') === 3, 'keeper rooms default to 3 sources until vision stamps INTEL.sources');
+// One lair is the mineral, so 3 lairs is 2 energy sources, not 3.
+global.INTEL.E24N25 = {name: 'E24N25', sk: true, skLairs: 3};
+assert(estimate.sourceCount('E24N25') === 2, '3 keeper lairs default to 2 sources (mineral lair excluded)');
+assert(estimate.defaultKeeperSources('E24N25') === 2, 'defaultKeeperSources is lairs minus 1');
+global.INTEL.E24N26 = {name: 'E24N26', sk: true, skLairs: 4};
+assert(estimate.sourceCount('E24N26') === 3, '4 keeper lairs default to 3 sources');
+const twoSrcEst = estimate.forRemote(home, 'E24N25', {force: true, keeper: true, hops: 1, walk: 50});
+assert(twoSrcEst && twoSrcEst.sources === 2,
+    'a 3-lair keeper room ranks on 2 sources, got ' + (twoSrcEst && twoSrcEst.sources));
+assert(remote.skRoomPickable(home, 'E24N24') === true, 'an unscored adjacent SK stays pickable on hard filters');
+const unknownEst = estimate.forRemote(home, 'E24N24', {force: true, keeper: true, hops: 1, walk: 50});
+assert(unknownEst && unknownEst.sources === 3 && unknownEst.epc >= budget.ENERGY_PER_CPU_FLOOR,
+    'unknown keeper rooms rank on the default count, epc ' + (unknownEst && unknownEst.epc));
+assert(unknownEst.defense > 0 && unknownEst.harvesters === 3,
+    'the same estimate covers the guard and civilians; no guard-only admit');
+
+// SK-1 ranking: one list, SK vs normal on blended epc, hysteresis, allowance.
+(function skSelectionEpc() {
+    const normal = {
+        room: 'E35S18', cpu: 3.1, energyPerCpu: 3.4, measured: false, held: true, sources: 2,
+    };
+    const skHigh = {
+        room: 'E35S16', cpu: 4.1, energyPerCpu: 4.5, measured: false, held: false, keeper: true, sources: 3,
+    };
+    const one = budget.selectRows([normal, skHigh], 20, {
+        hysteresis: 0.15, holdSlack: 1.15, defaultCpu: 1.2, roomCap: 1, colony: 'E35S17',
+    });
+    assert(one.rooms.indexOf('E35S16') !== -1 && one.rooms.indexOf('E35S18') === -1,
+        '(1) SK replaces the normal remote when the allowance fits one');
+    assert(one.swaps && one.swaps.length === 1 && one.swaps[0].add === 'E35S16',
+        '(1) the swap is recorded');
+    const both = budget.selectRows([normal, skHigh], 20, {
+        hysteresis: 0.15, holdSlack: 1.15, defaultCpu: 1.2, roomCap: 2,
+    });
+    assert(both.rooms.indexOf('E35S16') !== -1 && both.rooms.indexOf('E35S18') !== -1,
+        '(1) both are held when the allowance fits both');
+
+    const skLow = {
+        room: 'E35S16', cpu: 4.1, energyPerCpu: 3.0, measured: false, held: false, keeper: true, sources: 3,
+    };
+    const noSwap = budget.selectRows([normal, skLow], 20, {
+        hysteresis: 0.15, holdSlack: 1.15, defaultCpu: 1.2, roomCap: 1,
+    });
+    assert(noSwap.rooms.indexOf('E35S18') !== -1 && noSwap.rooms.indexOf('E35S16') === -1,
+        '(2) SK below the held epc does not swap');
+    const why = noSwap.skip && noSwap.skip.E35S16;
+    assert(why === 'hysteresis' || why === 'allowance',
+        '(2) the skipped SK is marked hysteresis or allowance, got ' + why);
+
+    let heldName = 'E35S18';
+    for (let p = 0; p < 10; p++) {
+        const nEpc = 3.8 + (p % 2 ? 0.1 : -0.1);
+        const sEpc = 3.9 + (p % 2 ? -0.1 : 0.1);
+        const pick = budget.selectRows([
+            {room: 'E35S18', cpu: 3.1, energyPerCpu: nEpc, measured: false, held: heldName === 'E35S18', sources: 2},
+            {room: 'E35S16', cpu: 4.1, energyPerCpu: sEpc, measured: false, held: heldName === 'E35S16', sources: 3, keeper: true},
+        ], 20, {hysteresis: 0.15, holdSlack: 1.15, defaultCpu: 1.2, roomCap: 1});
+        assert(pick.rooms.length === 1, '(3) noisy epc keeps a single remote, pass ' + p);
+        assert(pick.rooms[0] === heldName, '(3) hysteresis does not flip-flop, pass ' + p + ' held ' + pick.rooms[0]);
+    }
+})();
 
 // E34S16 is the live miss: a camped guard with ~550 TTL must not look expired,
 // a spawning or queued body is the one replacement, and one normal pre-spawn still happens.

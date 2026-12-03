@@ -1440,6 +1440,20 @@ function heapUsedMb() {
     }
 }
 
+// One creep pass per collect() instead of one per remote.
+let remoteHaulMap = null;
+
+function remoteHaul(roomName) {
+    if (!remoteHaulMap) {
+        try {
+            remoteHaulMap = require('remoteMining').haulBalanceMap();
+        } catch (e) {
+            remoteHaulMap = Object.create(null);
+        }
+    }
+    return remoteHaulMap[roomName] || {need: 0, have: 0};
+}
+
 function collectRemote(roomName) {
     const snap = energyTracker.snapshot(roomName);
     const intel = (typeof INTEL !== 'undefined' && INTEL[roomName]) || {};
@@ -1450,11 +1464,7 @@ function collectRemote(roomName) {
         cpuStat = require('remoteCpu').statsFor(roomName);
     } catch (e) { /* boot */
     }
-    let haul = null;
-    try {
-        haul = require('remoteMining').haulBalanceFor(roomName);
-    } catch (e) { /* boot */
-    }
+    const haul = remoteHaul(roomName);
     let est = null;
     try {
         // Heap cache only. collectRemote runs on GRAFANA_INTERVAL (20 ticks);
@@ -1484,6 +1494,15 @@ function collectRemote(roomName) {
         out.estNet = est.estNet;
         out.estCpu = est.estCpu;
         out.estEpc = est.estEpc;
+    }
+    try {
+        const saved = typeof Memory !== 'undefined' && Memory._remoteBudget;
+        if (saved && saved.estEpc && saved.estEpc[roomName] != null && out.estEpc == null) {
+            out.estEpc = saved.estEpc[roomName];
+        }
+        if (saved && saved.skip && saved.skip[roomName]) out.skip = saved.skip[roomName];
+        if (saved && saved.rooms && saved.rooms.indexOf(roomName) !== -1) out.held = 1;
+    } catch (e) { /* optional */
     }
     return out;
 }
@@ -1814,6 +1833,7 @@ function snapshotPrev(stats) {
 }
 
 function collect() {
+    remoteHaulMap = null;
     const rooms = Object.create(null);
     const remotes = Object.create(null);
     const owned = global.MY_ROOMS || [];
@@ -1876,6 +1896,21 @@ function collect() {
             remoteCount++;
             remotes[rName] = collectRemote(rName);
         }
+    }
+    try {
+        const saved = typeof Memory !== 'undefined' && Memory._remoteBudget;
+        const extra = saved && (saved.estEpc || saved.skip);
+        if (extra) {
+            const names = Object.keys(saved.estEpc || {}).concat(Object.keys(saved.skip || {}));
+            for (let i = 0; i < names.length && remoteCount < MAX_REMOTES; i++) {
+                const rName = names[i];
+                if (!rName || seenRemote[rName] || rooms[rName]) continue;
+                seenRemote[rName] = 1;
+                remoteCount++;
+                remotes[rName] = collectRemote(rName);
+            }
+        }
+    } catch (e) { /* optional */
     }
 
     let readiness = {};

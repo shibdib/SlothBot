@@ -1175,8 +1175,9 @@ function roleBagLine(bag, ticks, prefix) {
  * Expected suspensions for the digest only. These are not dead remotes:
  *   cd  - Memory._cpuDrop still active for this room
  *   ld  - remoteLedger has dropped the room after a long net-negative window
- *   nss - a neighbor stronghold suspends staffing (derived from remoteMining exports,
- *         excluding Invader-owned controllers and ledger drops)
+ *   nss - a stronghold on the mining route suspends staffing (derived from
+ *         remoteMining exports, excluding Invader-owned controllers and ledger drops)
+ *   skip - ranking skip reason (floor / allowance / hysteresis / safety)
  */
 function expectedSuspendBits(name) {
     const out = [];
@@ -1204,6 +1205,12 @@ function expectedSuspendBits(name) {
         const suspended = !!rm.remoteEconomySuspended(name);
         const invader = !!rm.invaderOwnsController(name);
         if (suspended && !invader && !ledger) out.push('nss');
+    }
+    try {
+        const saved = typeof Memory !== 'undefined' && Memory._remoteBudget;
+        if (saved && saved.skip && saved.skip[name]) out.push(saved.skip[name]);
+        if (saved && saved.estEpc && saved.estEpc[name] != null) out.push('epc' + saved.estEpc[name]);
+    } catch (e) { /* optional */
     }
     return out;
 }

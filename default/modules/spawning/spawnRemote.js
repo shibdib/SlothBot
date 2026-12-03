@@ -366,7 +366,6 @@ function queuedSkRoom(entry) {
 /** Pick up an SK room that shares an exit, even if a diagonal SK is already assigned. */
 function ingestAdjacentSkRooms(room) {
     if (!skMiningAllowed(room)) return;
-    const throttled = remoteMining.cpuOverageThrottle(room);
     const neighbors = roomExitValues(room.name);
     for (const neighbor of neighbors) {
         if (!isSkRoom(neighbor)) continue;
@@ -377,7 +376,6 @@ function ingestAdjacentSkRooms(room) {
             continue;
         }
         if (skTowersOrCombatBlock(neighbor)) continue;
-        if (throttled && !colonyAlreadyIngestedRemote(room.name, neighbor)) continue;
         ensureSkIntel(neighbor);
         const have = remoteMining.getMiningRouteRecord(neighbor, room.name);
         if (!have) remoteMining.probeMiningRoute(room.name, neighbor, {allowLive: true});
@@ -472,7 +470,18 @@ function ingestColonyRemoteSources(colonyRoom, rName, options = {}) {
             remoteIntel.remoteSourceData = data;
         }
     }
-    if (!data || !data.length) return false;
+    if (!data || !data.length) {
+        // Ranked SK room: paper the room so the guard queues with civilians.
+        // Source ids fill on first vision. Never admit the guard alone.
+        if (isSkRoom(rName)) {
+            if (!targets.some(s => s.room === rName)) {
+                targets.push({room: rName, score: rec.estimateScore || 32});
+            }
+            remoteMining.claimRemoteForColony(colonyRoom.name, rName);
+            return true;
+        }
+        return false;
+    }
 
     let added = false;
     let claimed = false;
@@ -1133,7 +1142,6 @@ function attachSectorCenter(room, skRoomName) {
     const rec = remoteMining.probeMiningRoute(room.name, center, {allowLive: false});
     if (!hasSkAttackerCoverage(skRoomName)) return;
     if (rec && rec.safe && !colonyAlreadyIngestedRemote(room.name, center)) {
-        if (remoteMining.cpuOverageThrottle(room)) return;
         ingestColonyRemoteSources(room, center);
     }
 }
@@ -1882,14 +1890,20 @@ function remoteCreepQueue(room) {
             if (!remoteMining.getMiningRouteRecord(name, room.name)) {
                 remoteMining.probeMiningRoute(room.name, name, {allowLive: false});
             }
-            if (!colonyAlreadyIngestedRemote(room.name, name)
-                && !remoteMining.cpuOverageThrottle(room)) {
+            if (!colonyAlreadyIngestedRemote(room.name, name)) {
                 ingestColonyRemoteSources(room, name);
             }
         };
         const assignedSk = remoteMining.getColonySkGuardRooms(room.name);
         for (let i = 0; i < assignedSk.length; i++) queueGuard(assignedSk[i]);
         for (let i = 0; i < activeRemotes.length; i++) queueGuard(activeRemotes[i]);
+        try {
+            const saved = typeof Memory !== 'undefined' && Memory._remoteBudget;
+            const ranked = saved && saved.colonies && saved.colonies[room.name]
+                ? saved.colonies[room.name].rooms : (saved && saved.rooms);
+            if (ranked) for (let i = 0; i < ranked.length; i++) queueGuard(ranked[i]);
+        } catch (e) { /* budget optional */
+        }
     }
     noteSpent('rq.gd', room, t);
 

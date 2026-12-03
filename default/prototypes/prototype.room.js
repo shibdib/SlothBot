@@ -1177,6 +1177,11 @@ Room.prototype.cacheRoomIntel = function (force = false) {
     const coreIntelChanged = collectInvaderCoreIntel(this, roomIntel);
 
     const owned = !!(this.controller && this.controller.my);
+    // First vision always stamps source count. Light/heavy cadence must not
+    // delay remote ranking (keeper rooms default to 3 until this lands).
+    if (!(roomIntel.sources > 0) && this.sources) {
+        roomIntel.sources = this.sources.length;
+    }
     if (!force) {
         const lightDue = !roomIntel.microUpdate || roomIntel.microUpdate + 150 < currentTime;
         const heavyTTL = owned ? CREEP_LIFE_TIME : siegeIntelTicks(this.name);
