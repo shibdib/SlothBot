@@ -393,8 +393,16 @@ function finishMemory() {
         let sinceReset = null;
         if (global.ticksSinceLastGlobalReset) sinceReset = global.ticksSinceLastGlobalReset();
         const cpu = Game.cpu || {};
+        // Spawning eggs carry fresh Memory.creeps entries. finishTick forces a
+        // save until each egg has been persisted once.
+        const eggs = [];
+        for (const spawnName in Game.spawns) {
+            const sp = Game.spawns[spawnName];
+            if (sp && sp.spawning && sp.spawning.name) eggs.push(sp.spawning.name);
+        }
         memoryPersist.finishTick({
             time: Game.time,
+            eggs: eggs,
             used: cpu.getUsed ? cpu.getUsed() : 0,
             limit: cpu.limit || 292,
             tickLimit: cpu.tickLimit || 500,
@@ -428,7 +436,9 @@ global.resetMemory = function () {
 global.lastMemoryTick = undefined;
 
 function tryInitSameMemory() {
-    if (lastMemoryTick && global.LastMemory && Game.time === (lastMemoryTick + 1)) {
+    // A tick gap with the same global keeps the heap copy, including writes
+    // the skipped save never stored. Only a new global parses RawMemory.
+    if (memoryPersist.memorySourceFor(global.LastMemory, lastMemoryTick, Game.time) === 'heap') {
         delete global.Memory
         global.Memory = global.LastMemory
         RawMemory._parsed = global.LastMemory

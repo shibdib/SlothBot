@@ -4333,7 +4333,8 @@ Creep.prototype.ensureCreepRole = function () {
     if (!role) return undefined;
     mem.role = role;
     if (!mem.colony && this.room) mem.colony = this.room.name;
-    log.e(`${this.name} lost memory.role; restored '${role}' from name`, 'MEMORY:');
+    const since = global.ticksSinceLastGlobalReset ? global.ticksSinceLastGlobalReset() : 'n/a';
+    log.e(`${this.name} lost memory.role; restored '${role}' from name (ticksSinceLastGlobalReset=${since})`, 'MEMORY:');
     return role;
 };
 

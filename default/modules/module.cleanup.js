@@ -38,7 +38,7 @@ module.exports.cleanup = function () {
         pruneRoomMemoryFat();
         const deadBoostNames = [];
         for (let name in Memory.creeps) {
-            if (!Game.creeps[name]) {
+            if (!Game.creeps[name] && !creepIsSpawningEgg(name)) {
                 const deadMem = Memory.creeps[name];
                 if (deadMem) {
                     try {
@@ -140,6 +140,16 @@ module.exports.cleanup = function () {
         }
     }
 };
+
+/** True when a spawn is currently hatching this name. Its creep is not in Game.creeps until the next tick. */
+function creepIsSpawningEgg(name) {
+    const spawns = Game.spawns || {};
+    for (const s in spawns) {
+        const spawn = spawns[s];
+        if (spawn && spawn.spawning && spawn.spawning.name === name) return true;
+    }
+    return false;
+}
 
 function pruneDeadEmpireKeys() {
     if (Memory._siegeCancelLog && Memory._siegeCancelLog.length
@@ -279,18 +289,20 @@ function isActiveRemoteRoom(roomName) {
 
 // Sites the planner (or remote builders) immediately re-queue on the same tile.
 // Randomly deleting these just flickers the same construction site forever.
+// Literal structure names: this file loads under node in the test harness,
+// where the Screeps STRUCTURE_* globals are not defined.
 const STICKY_SITE_TYPES = {
-    [STRUCTURE_RAMPART]: true,
-    [STRUCTURE_WALL]: true,
-    [STRUCTURE_SPAWN]: true,
-    [STRUCTURE_TOWER]: true,
-    [STRUCTURE_EXTENSION]: true,
-    [STRUCTURE_CONTAINER]: true,
-    [STRUCTURE_LINK]: true,
-    [STRUCTURE_STORAGE]: true,
-    [STRUCTURE_TERMINAL]: true,
-    [STRUCTURE_EXTRACTOR]: true,
-    [STRUCTURE_LAB]: true,
+    rampart: true,
+    wall: true,
+    spawn: true,
+    tower: true,
+    extension: true,
+    container: true,
+    link: true,
+    storage: true,
+    terminal: true,
+    extractor: true,
+    lab: true,
 };
 
 function cleanConstructionSites() {
