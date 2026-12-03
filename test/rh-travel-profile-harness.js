@@ -318,6 +318,11 @@ const STUBS = {
     spawnCounts: {
         getCreepCount: () => 0,
     },
+    skThreat: {
+        // STUB: SK threat tracking is off for these non-SK scenarios.
+        noteSkRoleCpu() {},
+        trySkIdle: () => false,
+    },
 };
 
 const ROUTES = {[COLONY + '|' + DEST]: [COLONY, HOP, DEST]};
