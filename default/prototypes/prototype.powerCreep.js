@@ -234,6 +234,7 @@ function shelterCpuTight() {
 // Room objects are rebuilt every tick, so the tile cache lives in this
 // module-level map (global heap) keyed by room name. That is what lets the
 // TTL and the tight-tick fallback work across ticks.
+// Only complete scans are stored here; a tight tick never publishes a partial list.
 const shelterCache = Object.create(null);
 
 /**
