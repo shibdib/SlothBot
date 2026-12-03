@@ -330,6 +330,9 @@ class RoleLabTech {
     // - no live claim in the room: planHaul has nothing to return.
     // - a non-lab task only yields to a forceFill claim (haulPreempts).
     // - a task already filling or emptying a claim lab finishes first.
+    // Bug bug-dev-qbf-s1-boost-slow (inv-bug-dev-qbf-s1-boost-slow-1): no code
+    // change was justified by the evidence. Verify with the seed 1 boost
+    // latency check (<= 200) before attributing any change to this path.
     preemptLiveBoostHaul() {
         const labs = this.room && this.room.labs;
         if (!labs || !labs.length || !this.creep || !this.creep.memory) return false;
