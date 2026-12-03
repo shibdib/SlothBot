@@ -1125,7 +1125,20 @@ function getRoadOrigin(room) {
     return null;
 }
 
+/** Per-tick cache: this set is read from trunk, extension, hydrate and plan paths. */
 function getLayoutRoadTiles(room) {
+    const hubKey = room && room.hub ? room.hub.x + ',' + room.hub.y : '';
+    if (room._layoutRoadTick === Game.time && room._layoutRoadHub === hubKey && room._layoutRoadTiles) {
+        return room._layoutRoadTiles;
+    }
+    const built = computeLayoutRoadTiles(room);
+    room._layoutRoadTiles = built;
+    room._layoutRoadTick = Game.time;
+    room._layoutRoadHub = hubKey;
+    return built;
+}
+
+function computeLayoutRoadTiles(room) {
     const tiles = new Set();
     if (ownedRoadNetIsSpineOnly(room)) return tiles;
     const mode = roomLayoutMode(room);

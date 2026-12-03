@@ -429,8 +429,28 @@ function chebyshevRange(ax, ay, bx, by) {
     return dx > dy ? dx : dy;
 }
 
-function minRangeToKeep(x, y, keep) {
+/** Flat [x0, y0, x1, y1, ...] for a key set, so range scans do not re-parse strings. */
+function parseKeepCoords(keep) {
+    const out = [];
+    for (const key of keep) {
+        const split = key.indexOf('x');
+        out.push(Number(key.slice(0, split)), Number(key.slice(split + 1)));
+    }
+    return out;
+}
+
+function minRangeToKeep(x, y, keep, coords) {
     let best = Infinity;
+    if (coords) {
+        for (let i = 0; i < coords.length; i += 2) {
+            const range = chebyshevRange(x, y, coords[i], coords[i + 1]);
+            if (range < best) {
+                best = range;
+                if (best === 0) return 0;
+            }
+        }
+        return best;
+    }
     for (const key of keep) {
         const split = key.indexOf('x');
         const range = chebyshevRange(x, y, Number(key.slice(0, split)), Number(key.slice(split + 1)));
@@ -485,6 +505,7 @@ function removeOffPlanOwnedRoads(room, options) {
     }
 
     const keep = plan.desired;
+    const keepCoords = parseKeepCoords(keep);
     const guards = isolatedOnly ? targetGuardKeys(room) : null;
     const maxDestroy = opts.maxDestroy != null
         ? opts.maxDestroy
@@ -496,7 +517,7 @@ function removeOffPlanOwnedRoads(room, options) {
         const road = roads[i];
         if (!road || keep.has(getPosKey(road.pos))) continue;
         if (!mayRemoveBuilt(room, road, 'off-plan')) continue;
-        const rangeKeep = minRangeToKeep(road.pos.x, road.pos.y, keep);
+        const rangeKeep = minRangeToKeep(road.pos.x, road.pos.y, keep, keepCoords);
         if (isolatedOnly && rangeKeep < ISOLATED_ROAD_RANGE) continue;
         if (isolatedOnly && guards && minRangeToKeep(road.pos.x, road.pos.y, guards) < ISOLATED_ROAD_RANGE) continue;
         candidates.push({road, rangeKeep});
@@ -525,7 +546,7 @@ function removeOffPlanOwnedRoads(room, options) {
         if (site.structureType !== STRUCTURE_ROAD) continue;
         if (keep.has(getPosKey(site.pos))) continue;
         if (isolatedOnly) {
-            const rangeKeep = minRangeToKeep(site.pos.x, site.pos.y, keep);
+            const rangeKeep = minRangeToKeep(site.pos.x, site.pos.y, keep, keepCoords);
             if (rangeKeep < ISOLATED_ROAD_RANGE) continue;
             if (guards && minRangeToKeep(site.pos.x, site.pos.y, guards) < ISOLATED_ROAD_RANGE) continue;
         }

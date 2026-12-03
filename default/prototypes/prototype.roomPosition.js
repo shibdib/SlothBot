@@ -471,14 +471,21 @@ RoomPosition.prototype.checkForAllStructure = function (ramparts = false) {
  * @returns {boolean} - True if the position is impassable, false otherwise
  */
 const IMPASSIBLE_CACHE = {};
+let impassibleCacheTick = -1;
 RoomPosition.prototype.checkForImpassible = function (ignoreWall, ignoreCreep) {
     const cacheKey = 'imp_' + this.roomName + '_' + this.x + '_' + this.y + '_' + (ignoreWall || false) + '_' + (ignoreCreep || false);
     const currentTick = Game.time;
 
+    // Entries only live for the tick they were written; drop stale ones.
+    if (impassibleCacheTick !== currentTick) {
+        impassibleCacheTick = currentTick;
+        for (const k in IMPASSIBLE_CACHE) delete IMPASSIBLE_CACHE[k];
+    }
+
     const cached = IMPASSIBLE_CACHE[cacheKey];
     if (cached && cached.tick > currentTick) return cached.value;
 
-    const terrain = Game.map.getRoomTerrain(this.roomName).get(this.x, this.y);
+    const terrain = terrainAt(this);
     let impassible = false;
 
     if (!ignoreWall && terrain === TERRAIN_MASK_WALL) impassible = true;

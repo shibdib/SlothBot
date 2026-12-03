@@ -3579,8 +3579,7 @@ function compactPackEnabled(room) {
  * deterministic.
  */
 function compactCpuTripped() {
-    const ps = require('planState');
-    return ps.cpuBudgetExhausted(ps.CPU_RESERVE_BFS);
+    return planStateMod.cpuBudgetExhausted(planStateMod.CPU_RESERVE_BFS);
 }
 
 function selectCompactExtensions(room, hub, seeds, groups, blocked, excluded, keep) {

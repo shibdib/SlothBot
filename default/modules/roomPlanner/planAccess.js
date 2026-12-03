@@ -351,6 +351,16 @@ function exitEdge(terrain, dir) {
  * the room never had a harvest or exit there.
  */
 function accessGroups(terrain, spec) {
+    if (spec && spec._groups && spec._groupsTerrain === terrain) return spec._groups;
+    const built = computeAccessGroups(terrain, spec);
+    if (spec) {
+        spec._groups = built;
+        spec._groupsTerrain = terrain;
+    }
+    return built;
+}
+
+function computeAccessGroups(terrain, spec) {
     const groups = [];
     const sources = (spec && spec.sources) || [];
     for (let i = 0; i < sources.length; i++) {
@@ -664,7 +674,28 @@ function keyPathsStayOpen(terrain, hub, obstacles, spec, slack) {
         groups.push(all[g]);
     }
     const walls = wallKeys(terrain, spec);
-    const emptyFlood = floodMeta(walkSeeds(hub, walls, spec), walls, groups, true);
+    // The empty-room flood depends only on hub, core anchors, and groups.
+    // Repeated scoring of different extension sets reuses it.
+    let emptyKey = null;
+    if (spec) {
+        emptyKey = (hub.x | 0) + ',' + (hub.y | 0) + '|';
+        for (let g = 0; g < groups.length; g++) emptyKey += groups[g].id + ',';
+        emptyKey += '|';
+        const coreList = spec.core || [];
+        for (let i = 0; i < coreList.length; i++) {
+            if (coreList[i] && coreList[i].x != null) emptyKey += coreList[i].x + ',' + coreList[i].y + ';';
+        }
+    }
+    let emptyFlood = spec && spec._emptyFlood && spec._emptyFloodKey === emptyKey
+        && spec._emptyFloodTerrain === terrain ? spec._emptyFlood : null;
+    if (!emptyFlood) {
+        emptyFlood = floodMeta(walkSeeds(hub, walls, spec), walls, groups, true);
+        if (spec) {
+            spec._emptyFlood = emptyFlood;
+            spec._emptyFloodKey = emptyKey;
+            spec._emptyFloodTerrain = terrain;
+        }
+    }
     const blocked = blockedSet(terrain, obstacles, spec);
     const plannedFlood = floodMeta(walkSeeds(hub, blocked, spec), blocked, groups, true);
     const failed = [];
