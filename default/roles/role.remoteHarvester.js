@@ -147,6 +147,9 @@ class RoleRemoteHarvester {
             if (fs) fs.mark('rm.hk.chk');
             // rm.hv covers everything harvestSource() does: corridor travelRouteHops,
             // moveToContainerSpot / shibMove in dest, harvestThenBuildPad, and the harvest intent.
+            // Offline profiling: attribute rm.hv spikes to one of those branches
+            // (corridor travel vs. dest move vs. pad build vs. native intent) before
+            // changing any production logic here.
             this.harvestSource();
             tag = 'rm.hv';
             step = 'rm.hv';
