@@ -295,6 +295,12 @@ module.exports.loop = function () {
             // Tools phase is billed here, after the tools try/catch (also on throw).
             cpuWatch.mark('tools');
 
+            // Intent census install (telemetry only). Own try so a throw cannot skip world.
+            try {
+                cpuWatch.censusBegin();
+            } catch (e) { /* census is telemetry only */
+            }
+
             // World
             try {
                 cpuWatch.mark('world');
@@ -305,6 +311,12 @@ module.exports.loop = function () {
                 try {
                     require('dojoDebug').dbg('errors', {module: 'main.world', message: e && (e.message || String(e)), stack: e && e.stack});
                 } catch (ignore) { /* debug must not change the tick */ }
+            }
+
+            // Intent census restore (telemetry only). Runs even if world threw.
+            try {
+                cpuWatch.censusEnd();
+            } catch (e) { /* census is telemetry only */
             }
 
             // Invariant counters run after world so room getters are already warm.
