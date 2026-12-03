@@ -606,9 +606,32 @@ function stockpileTarget(room) {
     return Math.floor(baseEnergyTarget(room) * roleEnergyMult(getColonyRole(room)));
 }
 
+/**
+ * Raw operating target for an RCL8 room with no assigned remotes. A 20 e/t
+ * two-source room cannot build a 180k–320k remote-fed pile, so the floor is a
+ * reachable one that terminal top-ups can actually fill.
+ */
+const NO_REMOTE_RAW_TARGET = 90000;
+
+/**
+ * True only when the assigned-remote table exists and holds no remote for
+ * this room. A missing table is unknown, not "no remotes".
+ */
+function roomHasNoRemotes(roomOrName) {
+    const name = resolveName(roomOrName);
+    if (!name) return false;
+    if (typeof ROOM_REMOTE_TARGETS === 'undefined' || !ROOM_REMOTE_TARGETS) return false;
+    const list = ROOM_REMOTE_TARGETS[name];
+    return !(list && list.length);
+}
+
 /** Liquid energy to keep on hand for spawn, packing, and combat. */
 function rawEnergyTarget(room) {
-    if (room && room.controller && room.level === 8) return rcl8TableValue(RCL8_RAW_TARGET, room);
+    if (room && room.controller && room.level === 8) {
+        const table = rcl8TableValue(RCL8_RAW_TARGET, room);
+        if (roomHasNoRemotes(room)) return Math.min(table, NO_REMOTE_RAW_TARGET);
+        return table;
+    }
     return stockpileTarget(room);
 }
 
@@ -865,6 +888,8 @@ module.exports = {
     energyTarget,
     stockpileTarget,
     rawEnergyTarget,
+    NO_REMOTE_RAW_TARGET,
+    roomHasNoRemotes,
     baseEnergyTarget,
     pickFunnelRoom,
     isFunnelRoom,

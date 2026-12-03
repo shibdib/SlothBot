@@ -48,9 +48,13 @@ const NUKE_ETA = 1500;
 const LOAD_ROLES = {hauler: 1, remoteHauler: 1, miscHauler: 1, drone: 1, fuelTruck: 1};
 const LOG_TAG = 'EVAC';
 
-// Energy left in storage + terminal, by reason. Fees are paid out of the
-// terminal first and are not held back by this.
-const DEFAULT_KEEP = {manual: 20000, rebuild: 0, siege: 30000, nuke: 20000};
+// Energy left in storage + terminal, by reason. A send payload (when it is
+// energy) plus its fee cannot drop this below the keep; a non-energy send fee
+// is paid only from energy above the keep.
+// A rebuild keeps its energy: the new core is built from it. Only what a
+// terminal cannot hold (and the room does not need) ships out.
+const REBUILD_KEEP = 200000;
+const DEFAULT_KEEP = {manual: 20000, rebuild: REBUILD_KEEP, siege: 30000, nuke: 20000};
 const REASONS = {manual: 1, rebuild: 1, siege: 1, nuke: 1};
 
 const T3_BOOSTS = new Set(['XUH2O', 'XUHO2', 'XKH2O', 'XKHO2', 'XLH2O', 'XLHO2', 'XZH2O', 'XZHO2', 'XGH2O', 'XGHO2']);
@@ -83,6 +87,15 @@ function energyKeep(mem) {
     if (keep && typeof keep.energy === 'number') return Math.max(0, keep.energy);
     const reason = mem && mem.reason;
     return DEFAULT_KEEP[reason] != null ? DEFAULT_KEEP[reason] : DEFAULT_KEEP.manual;
+}
+
+// Energy the terminal may spend on a send (payload when the payload is energy,
+// plus the fee for any resource). It has to be sitting in the terminal, and it
+// cannot take storage + terminal energy below keep.
+function spendableEnergy(terminalEnergy, storageEnergy, mem) {
+    const have = terminalEnergy || 0;
+    const spare = have + (storageEnergy || 0) - energyKeep(mem);
+    return Math.min(have, Math.max(0, spare));
 }
 
 function resourceKeep(mem, resource) {
@@ -134,8 +147,8 @@ function sendCandidates(terminalStore, storageStore, mem, otherPending) {
     return out;
 }
 
-// Shrink a shipment until the terminal can pay the fee (and the payload when
-// the payload is energy).
+// Shrink a shipment until spendable energy can pay the fee (and the payload
+// when the payload is energy). `energy` is that spendable budget.
 function clampToFee(amount, resource, energy, feeFor) {
     const floor = minSend(resource);
     let n = Math.floor(amount || 0);
@@ -231,10 +244,32 @@ function planStoreMove(storageStore, terminalStore, terminalFree, mem) {
         const amount = Math.floor(Math.min(avail, terminalFree));
         if (amount >= RESOURCE_MIN) return {resource, amount};
     }
+    // The storage is the one being replaced (it moves last): everything it
+    // holds goes onto the terminal, which keeps it for the new storage.
+    if (mem && mem.reason === 'rebuild' && mem.relocate === 'storage') {
+        const all = Math.floor(Math.min(storageEnergy, terminalFree));
+        return all >= ENERGY_MIN ? {resource: ENERGY, amount: all} : null;
+    }
     const spare = storageEnergy + terminalEnergy - energyKeep(mem);
     const amount = Math.floor(Math.min(storageEnergy, spare - terminalEnergy, terminalFree));
     if (amount >= ENERGY_MIN) return {resource: ENERGY, amount};
     return null;
+}
+
+// The terminal is the one being replaced (it moves before the storage): its
+// energy goes onto the storage, which stays stocked. Fee energy stays while
+// other stock is still waiting to ship out of it.
+function planTerminalMove(terminalStore, storageFree, mem) {
+    if (!mem || mem.reason !== 'rebuild' || mem.relocate !== 'terminal') return null;
+    if (!(storageFree > 0)) return null;
+    let waiting = false;
+    const entries = sortedEntries(terminalStore);
+    for (let i = 0; i < entries.length; i++) {
+        if (entries[i][0] !== ENERGY && entries[i][1] - resourceKeep(mem, entries[i][0]) >= RESOURCE_MIN) waiting = true;
+    }
+    const spare = usedOf(terminalStore, ENERGY) - (waiting ? FEE_RESERVE : 0);
+    const amount = Math.floor(Math.min(spare, storageFree));
+    return amount >= ENERGY_MIN ? {resource: ENERGY, amount} : null;
 }
 
 // Stock still to ship out of a room, from plain stores. energy counts only
@@ -382,6 +417,7 @@ function begin(room, opts) {
     else if (o.ticks > 0) mem.until = Game.time + o.ticks;
     if (o.auto) mem.auto = 1;
     if (o.allowDemolish != null) mem.allowDemolish = o.allowDemolish ? 1 : 0;
+    if (o.relocate === 'storage' || o.relocate === 'terminal') mem.relocate = o.relocate;
     room.memory.evacuate = mem;
     if (!existing) {
         const cancelled = cancelBuyOrders(room);
@@ -472,7 +508,9 @@ function sendStep(room, mem, otherPending) {
         return out;
     };
     const feeFor = (amount, dest) => Game.market.calcTransactionCost(amount, room.name, dest);
-    const energy = usedOf(terminal.store, ENERGY);
+    const terminalEnergy = usedOf(terminal.store, ENERGY);
+    const storageEnergy = usedOf(storageStore, ENERGY);
+    const energy = spendableEnergy(terminalEnergy, storageEnergy, mem);
     const plan = planSend(cands, energy, destsFor, feeFor);
     if (!plan) return false;
     if (terminal.send(plan.resource, plan.amount, plan.dest) !== (typeof OK !== 'undefined' ? OK : 0)) return false;
@@ -659,6 +697,16 @@ function driveLoad(creep) {
 function planHubTask(room, carry) {
     const mem = getState(room);
     if (!mem || !room.storage || !room.terminal) return null;
+    if (mem.reason === 'rebuild' && mem.relocate === 'terminal') {
+        const back = planTerminalMove(room.terminal.store, room.storage.store.getFreeCapacity(), mem);
+        if (!back) return null;
+        return {
+            withdrawTarget: room.terminal.id,
+            deliveryTarget: room.storage.id,
+            resource: back.resource,
+            amount: (carry || 0) > 0 ? Math.min(back.amount, carry) : back.amount,
+        };
+    }
     const move = planStoreMove(room.storage.store, room.terminal.store, room.terminal.store.getFreeCapacity(), mem);
     if (!move) return null;
     const cap = carry || 0;
@@ -701,6 +749,11 @@ function run(room, creeps) {
         cancel(room, 'time limit');
         return;
     }
+    // A rebuild evacuation lives as long as the rebuild.
+    if (mem.reason === 'rebuild' && !(room.memory.rebuild && room.memory.rebuild.on)) {
+        cancel(room, 'rebuild ended');
+        return;
+    }
     if (!room.terminal) {
         cancel(room, 'no terminal left');
         return;
@@ -730,8 +783,10 @@ function rebuildMayDemolish(room, structure) {
     const mem = getState(room);
     if (mayDemolish(mem, used)) return true;
     if (!mem) {
-        const res = begin(room, {reason: 'rebuild', keep: 0});
+        const res = begin(room, {reason: 'rebuild', relocate: structure.structureType});
         if (!res.ok) return true;
+    } else if (mem.reason === 'rebuild' && structure.structureType && mem.relocate !== structure.structureType) {
+        begin(room, {relocate: structure.structureType});
     }
     return false;
 }
@@ -797,10 +852,12 @@ module.exports = {
     RESOURCE_MIN,
     ENERGY_MIN,
     DEFAULT_KEEP,
+    REBUILD_KEEP,
     DEMOLISH_RESIDUE,
     NUKE_ETA,
     resourceClass,
     energyKeep,
+    spendableEnergy,
     resourceKeep,
     sortedEntries,
     sendCandidates,
@@ -808,6 +865,7 @@ module.exports = {
     chooseReceiver,
     planSend,
     planStoreMove,
+    planTerminalMove,
     remainingStock,
     sourceItems,
     pickLoad,

@@ -28,6 +28,7 @@ const {findYieldDirection, markMoveBlocked} = require('pathTraffic');
 const {stepInlandOffExit} = require('pathFormation');
 const lootValue = require('lootValue');
 const remoteCpu = require('remoteCpu');
+const skThreat = require('skThreat');
 
 class RoleRemoteHauler {
     constructor(creep) {
@@ -66,6 +67,10 @@ class RoleRemoteHauler {
             const spent = Game.cpu.getUsed() - t0;
             if (typeof noteSubStep === 'function') noteSubStep(tag, this.room.name, spent);
             if (spent >= 6 && typeof noteHot === 'function') noteHot(tag, this.room.name, spent);
+            if ((this.room.memory && this.room.memory.sk)
+                || (INTEL[this.room.name] && INTEL[this.room.name].sk)) {
+                skThreat.noteSkRoleCpu('remoteHauler', spent);
+            }
         }
     }
 
@@ -731,6 +736,9 @@ function shouldDeliver(creep) {
     const remoteRoom = creep.memory.other && creep.memory.other.remoteRoom;
     // Off dest (including SK flee): any cargo goes home. Do not scoop in the hallway.
     if (!remoteRoom || creep.room.name !== remoteRoom) return true;
+    // The budget parked this remote (net or energy-per-CPU floor). Nothing
+    // more is staffed here, so a part load does not wait for a pile to fill it.
+    if (remoteParkedByBudget(remoteRoom)) return true;
     if (ttlTooLowToWait(creep)) return true;
     // Just entered / still walking to the pad: finish the approach before
     // dumping a trickle home from the portal. Nothing worth taking is not
@@ -744,6 +752,14 @@ function shouldDeliver(creep) {
     if (!nearAssignment(creep) && waitingAtAssignment()) return false;
     // Source empty / no pile: don't sit a regen cycle on a half load.
     return used >= CARRY_CAPACITY && !waitingAtAssignment();
+}
+
+function remoteParkedByBudget(remoteRoom) {
+    try {
+        return !!require('remoteBudget').netHeld(remoteRoom);
+    } catch (e) { /* budget module optional */
+        return false;
+    }
 }
 
 function nearAssignment(creep) {
@@ -1165,6 +1181,12 @@ function waitAtPickup(creep) {
             markMoveBlocked(creep);
             return true;
         }
+    }
+    if (creep.room && ((creep.room.memory && creep.room.memory.sk)
+        || (INTEL[creep.room.name] && INTEL[creep.room.name].sk))) {
+        const sourceId = creep.memory.other && creep.memory.other.source;
+        const source = sourceId && Game.getObjectById(sourceId);
+        if (skThreat.trySkIdle(creep, source, 8)) return true;
     }
     return creep.idleFor(5);
 }

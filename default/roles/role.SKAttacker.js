@@ -6,6 +6,7 @@
 
 const profiler = require("tools.profiler");
 const remoteMining = require("remoteMining");
+const skThreat = require("skThreat");
 
 function creepIsBoosted(creep) {
     if (creep.memory && creep.memory.hasBoosted && creep.memory.hasBoosted.length) return true;
@@ -21,7 +22,12 @@ class RoleSKAttacker {
     constructor(creep) {
         this.creep = creep;
         this.room = creep.room;
+        const t0 = Game.cpu.getUsed();
         this.performRoleActions();
+        if (this.room && ((this.room.memory && this.room.memory.sk)
+            || (INTEL[this.room.name] && INTEL[this.room.name].sk))) {
+            skThreat.noteSkRoleCpu('SKAttacker', Game.cpu.getUsed() - t0);
+        }
     }
 
     performRoleActions() {
@@ -61,8 +67,11 @@ class RoleSKAttacker {
         const core = this.room.impassibleStructures.find(s => s.structureType === STRUCTURE_INVADER_CORE);
         if (core) {
             this.room.cacheRoomIntel(true);
-            this.waitOutCombat(true);
-            return true;
+            // A deploying (level-0) core does not shut the room. Keep killing keepers.
+            if (remoteMining.coreBlocksRoom(this.room.name).block) {
+                this.waitOutCombat(true);
+                return true;
+            }
         }
     }
 
@@ -277,7 +286,20 @@ class RoleSKAttacker {
             return;
         }
         this.creep.memory.lair = lair.id;
-        if (!this.creep.pos.isNearTo(lair)) this.creep.shibMove(lair, {range: 1});
+        if (!this.creep.pos.isNearTo(lair)) {
+            this.creep.shibMove(lair, {range: 1});
+            return;
+        }
+        // No keeper, next spawn > 20: idle until the tick before spawn.
+        // Combat still runs every tick the creep is near a live keeper.
+        const ticks = lair.ticksToSpawn;
+        if (ticks > 20) {
+            const threat = skThreat.skRoomThreat(this.room);
+            if (!threat.keeperAlive && !threat.armedHostile) {
+                skThreat.noteSkIdle('SKAttacker', ticks - 1);
+                this.creep.idleFor(ticks - 1);
+            }
+        }
     }
 
     nextLair() {

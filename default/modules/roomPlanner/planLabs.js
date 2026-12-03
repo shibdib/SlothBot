@@ -38,6 +38,9 @@ const LAB_ROT = [
     [0, -1, -1, 0],
 ];
 
+const COOK_NEED = 10;
+const BOOST_NEED = 4;
+
 /**
  * 10-lab packs whose two input labs cover every tile in Chebyshev 2.
  * Diamond is the existing stamp. 2x5 is the compact rectangle. L is a 3x3
@@ -48,6 +51,7 @@ const LAB_PACKS = [
         name: 'diamond',
         tiles: labTemplate,
         inputs: [0, 1],
+        need: COOK_NEED,
     },
     {
         name: '2x5',
@@ -56,6 +60,7 @@ const LAB_PACKS = [
             {x: 0, y: 1}, {x: 1, y: 1}, {x: 2, y: 1}, {x: 3, y: 1}, {x: 4, y: 1},
         ],
         inputs: [2, 7],
+        need: COOK_NEED,
     },
     {
         name: 'L',
@@ -65,8 +70,48 @@ const LAB_PACKS = [
             {x: 0, y: 2}, {x: 1, y: 2}, {x: 2, y: 2}, {x: 3, y: 2},
         ],
         inputs: [4, 7],
+        need: COOK_NEED,
     },
 ];
+
+/**
+ * 4-lab boost packs. No range-2 input pair: boost labs only need a walkable
+ * stand ring. Used when a 10-pack will not fit the seal.
+ */
+const BOOST_PACKS = [
+    {
+        name: '2x2',
+        tiles: [
+            {x: 0, y: 0}, {x: 1, y: 0},
+            {x: 0, y: 1}, {x: 1, y: 1},
+        ],
+        need: BOOST_NEED,
+    },
+    {
+        name: 'line4',
+        tiles: [
+            {x: 0, y: 0}, {x: 1, y: 0}, {x: 2, y: 0}, {x: 3, y: 0},
+        ],
+        need: BOOST_NEED,
+    },
+    {
+        name: 'L4',
+        tiles: [
+            {x: 0, y: 0}, {x: 1, y: 0}, {x: 2, y: 0},
+            {x: 0, y: 1},
+        ],
+        need: BOOST_NEED,
+    },
+];
+
+function packNeed(pack) {
+    if (pack && pack.need) return pack.need;
+    return (pack && pack.tiles && pack.tiles.length) || COOK_NEED;
+}
+
+function packsForNeed(need) {
+    return (need | 0) < COOK_NEED ? BOOST_PACKS : LAB_PACKS;
+}
 
 function rotOff(m, x, y) {
     return [m[0] * x + m[1] * y, m[2] * x + m[3] * y];
@@ -85,7 +130,7 @@ function xyOf(k) {
 }
 
 function range2Covers(tiles, a, b) {
-    if (!tiles || tiles.length !== 10 || !a || !b) return false;
+    if (!tiles || !tiles.length || !a || !b) return false;
     for (let i = 0; i < tiles.length; i++) {
         const t = tiles[i];
         if (cheb(t.x, t.y, a.x, a.y) > 2 || cheb(t.x, t.y, b.x, b.y) > 2) return false;
@@ -122,6 +167,7 @@ function scoreTiles(tiles, hub) {
 }
 
 function placePack(pack, m, ox, oy, tileOk) {
+    const n = packNeed(pack);
     const tiles = [];
     const seen = {};
     for (let i = 0; i < pack.tiles.length; i++) {
@@ -134,15 +180,18 @@ function placePack(pack, m, ox, oy, tileOk) {
         seen[k] = 1;
         tiles.push({x: x, y: y});
     }
-    if (tiles.length !== 10) return null;
-    const ia = pack.inputs[0];
-    const ib = pack.inputs[1];
-    const aOff = rotOff(m, pack.tiles[ia].x, pack.tiles[ia].y);
-    const bOff = rotOff(m, pack.tiles[ib].x, pack.tiles[ib].y);
-    const a = {x: ox + aOff[0], y: oy + aOff[1]};
-    const b = {x: ox + bOff[0], y: oy + bOff[1]};
-    if (!range2Covers(tiles, a, b)) return null;
-    return orderInputsFirst(tiles, a, b);
+    if (tiles.length !== n) return null;
+    if (pack.inputs && pack.inputs.length >= 2) {
+        const ia = pack.inputs[0];
+        const ib = pack.inputs[1];
+        const aOff = rotOff(m, pack.tiles[ia].x, pack.tiles[ia].y);
+        const bOff = rotOff(m, pack.tiles[ib].x, pack.tiles[ib].y);
+        const a = {x: ox + aOff[0], y: oy + aOff[1]};
+        const b = {x: ox + bOff[0], y: oy + bOff[1]};
+        if (!range2Covers(tiles, a, b)) return null;
+        return orderInputsFirst(tiles, a, b);
+    }
+    return tiles;
 }
 
 function fitPackToPair(pack, ax, ay, bx, by, tileOk) {
@@ -171,33 +220,60 @@ function fitPackToPair(pack, ax, ay, bx, by, tileOk) {
 /**
  * Every rigid pack that seats on this input pair, plus a caller-supplied
  * free fill (greedy extras) when it still obeys the range-2 input rule.
+ * Cook packs stay size 10. Boost packs (need < 10) skip range-2.
  */
-function variantsForPair(ax, ay, bx, by, tileOk, extras) {
+function variantsForPair(ax, ay, bx, by, tileOk, extras, need) {
+    const want = need != null ? (need | 0) : COOK_NEED;
+    const packs = packsForNeed(want);
+    const cook = want >= COOK_NEED;
     const out = [];
     const seen = {};
     const push = (kind, tiles) => {
-        if (!tiles || tiles.length !== 10) return;
-        const a = tiles[0];
-        const b = tiles[1];
-        if (!range2Covers(tiles, a, b)) return;
+        if (!tiles || tiles.length !== want) return;
+        if (cook) {
+            const a = tiles[0];
+            const b = tiles[1];
+            if (!range2Covers(tiles, a, b)) return;
+        }
         const sig = packSignature(tiles);
         if (seen[sig]) return;
         seen[sig] = 1;
         out.push({kind: kind, tiles: tiles, x: tiles[0].x, y: tiles[0].y});
     };
-    for (let p = 0; p < LAB_PACKS.length; p++) {
-        const tiles = fitPackToPair(LAB_PACKS[p], ax, ay, bx, by, tileOk);
-        if (tiles) push(LAB_PACKS[p].name, tiles);
+    for (let p = 0; p < packs.length; p++) {
+        if (cook && packs[p].inputs) {
+            const tiles = fitPackToPair(packs[p], ax, ay, bx, by, tileOk);
+            if (tiles) push(packs[p].name, tiles);
+        }
     }
-    if (typeof extras === 'function') {
+    if (cook && typeof extras === 'function') {
         const free = extras(ax, ay, bx, by);
         if (free) push('free', orderInputsFirst(free, {x: bx, y: by}, {x: ax, y: ay}));
     }
     return out;
 }
 
+function variantsForBoost(ox, oy, tileOk) {
+    const out = [];
+    const seen = {};
+    const push = (kind, tiles) => {
+        if (!tiles || tiles.length < BOOST_NEED) return;
+        const sig = packSignature(tiles);
+        if (seen[sig]) return;
+        seen[sig] = 1;
+        out.push({kind: kind, tiles: tiles, x: tiles[0].x, y: tiles[0].y});
+    };
+    for (let p = 0; p < BOOST_PACKS.length; p++) {
+        for (let r = 0; r < LAB_ROT.length; r++) {
+            const tiles = placePack(BOOST_PACKS[p], LAB_ROT[r], ox, oy, tileOk);
+            if (tiles) push(BOOST_PACKS[p].name, tiles);
+        }
+    }
+    return out;
+}
+
 function candFromTiles(kind, tiles, hub) {
-    if (!tiles || tiles.length !== 10) return null;
+    if (!tiles || tiles.length < BOOST_NEED) return null;
     const packed = [];
     for (let i = 0; i < tiles.length; i++) packed.push(tiles[i].x + tiles[i].y * 50);
     return {
@@ -206,6 +282,7 @@ function candFromTiles(kind, tiles, hub) {
         y: tiles[0].y,
         score: scoreTiles(tiles, hub),
         tiles: packed,
+        n: tiles.length,
     };
 }
 
@@ -1236,10 +1313,16 @@ function livePack(room, hub) {
 module.exports = {
     LAB_BUCKET_MIN,
     LAB_CPU_RESERVE,
+    COOK_NEED,
+    BOOST_NEED,
     LAB_PACKS,
+    BOOST_PACKS,
     LAB_ROT,
+    packNeed,
+    packsForNeed,
     range2Covers,
     variantsForPair,
+    variantsForBoost,
     candFromTiles,
     sortCandidates,
     unpackCand,

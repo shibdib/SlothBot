@@ -6,6 +6,7 @@
 
 const {getRoute, nativeFindRoute} = require('pathRoute');
 const {ENERGY_ACCRUAL_FLOOR, usableEnergyState} = require('spawnFlow');
+const skThreat = require('skThreat');
 
 function eachLiveCreep(fn) {
     const list = typeof global !== 'undefined' && global.world && global.world.allCreeps;
@@ -428,6 +429,45 @@ function reserverClaimFloor(colonyName, remoteName) {
     return controllerReserveSlots(remoteName) >= 2 ? 1 : 2;
 }
 
+const RESERVE_DECAY_PER_TICK = 1;
+const RESERVE_HOLD_TICKS = 1000;
+
+/** Enemy or foreign drain per tick on our reservation, from intel. */
+function reserverDrainPerTick(remoteName) {
+    const intel = typeof INTEL !== 'undefined' && INTEL[remoteName];
+    if (!intel) return 0;
+    if (intel.reserveDrainPerTick > 0) return intel.reserveDrainPerTick;
+    return intel.attackReservationParts > 0 ? intel.attackReservationParts * 2 : 0;
+}
+
+/**
+ * True when one reserver body cannot keep this reservation up, so a second
+ * concurrent CLAIM body is justified. Requires cap >= 2: never stack two CLAIM
+ * creeps on a 1-tile controller. Net gain = CLAIM parts minus the controller's
+ * 1/tick decay minus drain. Without drain a single body keeps climbing, so it
+ * is not given a second body.
+ */
+function reserverNeedsSecondBody(remoteName, claimPerBody) {
+    if (controllerReserveSlots(remoteName) < 2) return false;
+    const claim = claimPerBody > 1 ? claimPerBody : 2;
+    const life = typeof CREEP_CLAIM_LIFE_TIME === 'number' ? CREEP_CLAIM_LIFE_TIME : 600;
+    const drain = reserverDrainPerTick(remoteName);
+    const net = claim - RESERVE_DECAY_PER_TICK - drain;
+    if (net <= 0) return true;
+    if (drain <= 0) return false;
+    const ticks = reservationTicksLeft(remoteName);
+    if (ticks >= RESERVE_HOLD_TICKS) return false;
+    // Time to reach the hold floor is longer than one CLAIM life of one body.
+    return ticks + net * life < RESERVE_HOLD_TICKS;
+}
+
+/** Reserver bodies this destination should hold: one by default, two only when one cannot keep up. */
+function reserverBodiesWanted(remoteName, claimPerBody) {
+    const cap = controllerReserveSlots(remoteName);
+    if (cap < 1) return 0;
+    return reserverNeedsSecondBody(remoteName, claimPerBody) ? Math.min(2, cap) : 1;
+}
+
 const RESERVER_CAP_TTL = 200;
 const reserverCapCache = Object.create(null);
 
@@ -446,9 +486,9 @@ function controllerReserveSlots(roomName) {
         reserverCapCache[roomName] = {tick: Game.time, cap};
         return cap;
     }
-    const cap = (intel && intel.reserverCap > 0) ? intel.reserverCap : 1;
-    reserverCapCache[roomName] = {tick: Game.time, cap};
-    return cap;
+    // No vision: intel is a plain read and can change between calls, so it is
+    // not cached. A stale cache let a 1-tile controller look like a 2-tile one.
+    return (intel && intel.reserverCap > 0) ? intel.reserverCap : 1;
 }
 
 function colonyNeedsRemoteIncome(room) {
@@ -1644,6 +1684,70 @@ function dropRemoteFromColony(colonyName, remoteName) {
     bumpEstimate(remoteName);
 }
 
+// Suspension expiry for a dead remote whose condition is still live. Expiry
+// re-arms the suspension rather than resuming into a live hazard.
+const SUSPEND_DEFAULT_TICKS = 500;
+
+/** Park a paper claim with a reason and an expiry tick. Does not drop it. */
+function suspendRemoteClaim(remoteName, reason, untilTick) {
+    if (!remoteName || !reason || !(untilTick > 0)) return false;
+    if (!INTEL[remoteName]) INTEL[remoteName] = {name: remoteName};
+    INTEL[remoteName].suspended = {reason: reason, until: untilTick};
+    return true;
+}
+
+/** Clear a suspension once the remote is staffed or released. */
+function clearRemoteSuspension(remoteName) {
+    if (INTEL[remoteName]) delete INTEL[remoteName].suspended;
+}
+
+/**
+ * One rule for a paper claim the colony is not staffing.
+ * - Unstaffable (no colony can staff it): release.
+ * - Condition live: suspended until the stored expiry. Past expiry it re-arms.
+ *   The energy-per-CPU bar is not run while the condition is live.
+ * - Condition clear: re-run the energy-per-CPU bar. Clears it: resume. Fails it: release.
+ * @param {{now: number, unstaffable?: boolean, conditionLive?: boolean, reason?: string,
+ *   suspension?: {reason: string, until: number}, clearsBar?: function(): boolean}} input
+ * @returns {{action: string, reason: string, until?: number}}
+ */
+function claimDisposition(input) {
+    const o = input || {};
+    const now = o.now > 0 ? o.now : 0;
+    if (o.unstaffable) return {action: 'release', reason: 'unstaffable'};
+    const s = o.suspension || null;
+    if (o.conditionLive) {
+        if (s && s.until > now) return {action: 'suspended', reason: s.reason, until: s.until};
+        return {
+            action: 'suspended',
+            reason: (s && s.reason) || o.reason || 'condition',
+            until: now + SUSPEND_DEFAULT_TICKS,
+        };
+    }
+    if (typeof o.clearsBar !== 'function' || !o.clearsBar()) {
+        return {action: 'release', reason: 'below-bar'};
+    }
+    return {action: 'resume', reason: 'clears-bar'};
+}
+
+/** Apply a claimDisposition result to ROOM_REMOTE_TARGETS and INTEL. */
+function applyClaimDisposition(colonyName, remoteName, disposition) {
+    if (!remoteName || !disposition) return false;
+    if (disposition.action === 'suspended') {
+        return suspendRemoteClaim(remoteName, disposition.reason, disposition.until);
+    }
+    if (disposition.action === 'resume') {
+        clearRemoteSuspension(remoteName);
+        return true;
+    }
+    if (disposition.action === 'release') {
+        clearRemoteSuspension(remoteName);
+        dropRemoteFromColony(colonyName, remoteName);
+        return true;
+    }
+    return false;
+}
+
 function skSourceCount(remoteName) {
     const intel = typeof INTEL !== 'undefined' && INTEL[remoteName];
     return intel && intel.sources > 0 ? intel.sources : 0;
@@ -1669,12 +1773,7 @@ function skWithinHopRange(colonyName, remoteName) {
 
 /** A formed invader core. Level 0 is still deploying and stays mineable. */
 function skCoreAboveZero(remoteName) {
-    const vis = Game.rooms[remoteName];
-    if (vis && vis.invaderCore && (vis.invaderCore.level || 0) > 0) return true;
-    const intel = typeof INTEL !== 'undefined' && INTEL[remoteName];
-    if (!intel || !(intel.invaderCore > Game.time)) return false;
-    if (intel.invaderCoreLevel === 0) return false;
-    return intel.invaderCoreLevel > 0 || intel.invaderCoreLevel == null;
+    return coreBlocksRoom(remoteName).block;
 }
 
 function skContainerUpkeep() {
@@ -2223,6 +2322,38 @@ function visHasInvaderCore(room) {
     return !!room.invaderCore;
 }
 
+const CORE_NONE = {block: false, reason: 'none'};
+const CORE_L0 = {block: false, reason: 'l0'};
+const CORE_TOWER = {block: true, reason: 'tower'};
+const CORE_FORMED = {block: true, reason: 'core'};
+const CORE_UNKNOWN = {block: true, reason: 'unknown'};
+
+/**
+ * One core/tower rule for every mining gate. A level-0 (deploying) core is
+ * never a shut: vision `invaderCore.level === 0`, intel `invaderCoreLevel === 0`.
+ * Level > 0 or any hostile tower (vision or intel) blocks. Unknown level is a
+ * block. Same answer for SK, sector-centre, and normal rooms.
+ * @returns {{block: boolean, reason: string}}
+ */
+function coreBlocksRoom(roomName) {
+    if (!roomName) return CORE_NONE;
+    const vis = typeof Game !== 'undefined' && Game.rooms && Game.rooms[roomName];
+    if (vis) {
+        if (visHasHostileTower(vis)) return CORE_TOWER;
+        const core = vis.invaderCore;
+        if (!core) return CORE_NONE;
+        if (core.level === 0) return CORE_L0;
+        return CORE_FORMED;
+    }
+    const intel = typeof INTEL !== 'undefined' && INTEL[roomName];
+    if (!intel) return CORE_NONE;
+    if (intel.towers) return CORE_TOWER;
+    if (!(intel.invaderCore > Game.time)) return CORE_NONE;
+    if (intel.invaderCoreLevel === 0) return CORE_L0;
+    if (intel.invaderCoreLevel > 0) return CORE_FORMED;
+    return CORE_UNKNOWN;
+}
+
 /**
  * A level-0 or level-1 invader core has no towers, so a regular attacker can
  * kill it. Level 2+ (or any core with towers) is skipped and the remote
@@ -2232,32 +2363,23 @@ function clearableInvaderCore(remoteName) {
     if (!remoteName || typeof INTEL === 'undefined') return false;
     const intel = INTEL[remoteName];
     if (!intel || !(intel.invaderCore > Game.time)) return false;
-    if (isSkRoomName(remoteName) || isSectorCenterRoomName(remoteName)) return false;
-    if (intel.owner || intel.towers) return false;
+    if (intel.owner) return false;
+    const info = coreBlocksRoom(remoteName);
+    if (info.reason === 'tower' || info.reason === 'unknown') return false;
     const vis = Game.rooms[remoteName];
     if (vis) {
-        if (visHasHostileTower(vis)) return false;
         const level = vis.invaderCore ? (vis.invaderCore.level || 0) : (intel.invaderCoreLevel || 0);
         return level <= 1;
     }
     const level = intel.invaderCoreLevel;
-    if (level == null) return true;
+    if (level == null) return false;
     return level <= 1;
 }
 
 /** Towers/cores are not a short invader wave — paper claims sit in [Er] until dropped. */
 function remotePersistentBlock(remoteName) {
     if (clearableInvaderCore(remoteName)) return false;
-    const vis = Game.rooms[remoteName];
-    if (vis) return visHasHostileTower(vis) || visHasInvaderCore(vis);
-    const intel = typeof INTEL !== 'undefined' && INTEL[remoteName];
-    if (!intel) return false;
-    if (intel.invaderCore && intel.invaderCore > Game.time) return true;
-    if (intel.sk && intel.towers) {
-        const seen = intelObservationTick(intel);
-        if (seen && seen + CREEP_LIFE_TIME > Game.time) return true;
-    }
-    return false;
+    return coreBlocksRoom(remoteName).block;
 }
 
 /**
@@ -2317,7 +2439,7 @@ function invaderOwnsController(remoteName) {
  */
 function remoteEconomySuspended(remoteName) {
     return invaderOwnsController(remoteName) || neighborStrongholdSuspends(remoteName)
-        || ledgerDropped(remoteName);
+        || ledgerDropped(remoteName) || coreBlocksRoom(remoteName).block;
 }
 
 /** Stage b: suspended after a long net-negative ledger window (module.remoteLedger). */
@@ -2503,11 +2625,11 @@ function skCombatBlocksMining(remoteName) {
     }
     const vis = Game.rooms[remoteName];
     if (vis) {
-        const blocked = visHasHostileTower(vis) || visHasInvaderCore(vis) || visionHasArmedHostiles(vis);
+        const blocked = coreBlocksRoom(remoteName).block || visionHasArmedHostiles(vis);
         skCombatBlockCache[remoteName] = blocked;
         return blocked;
     }
-    const blocked = !!(intel.invaderCore && intel.invaderCore > Game.time)
+    const blocked = coreBlocksRoom(remoteName).block
         || !!(intel.invaderTTL && intel.invaderTTL > Game.time)
         || !!(intel.threatLevel > 1 && intelObservationTick(intel) + 300 > Game.time);
     skCombatBlockCache[remoteName] = blocked;
@@ -2530,12 +2652,12 @@ function remoteCombatBlocksMining(remoteName) {
     }
     const vis = Game.rooms[remoteName];
     if (vis) {
-        let blocked = visHasHostileTower(vis) || visHasInvaderCore(vis);
+        let blocked = coreBlocksRoom(remoteName).block;
         if (!blocked && visionHasArmedHostiles(vis)) blocked = !visionCombatCovered(vis);
         remoteCombatBlockCache[remoteName] = blocked;
         return blocked;
     }
-    const blocked = !!(intel.invaderCore && intel.invaderCore > Game.time)
+    const blocked = coreBlocksRoom(remoteName).block
         || !!(intel.invaderTTL && intel.invaderTTL > Game.time)
         || !!(intel.threatLevel > 1 && intelObservationTick(intel) + 300 > Game.time);
     remoteCombatBlockCache[remoteName] = blocked;
@@ -3224,6 +3346,8 @@ function skGuardBlocksWork(colonyName, remoteName) {
     const guard = skGuardRoom(colonyName, remoteName);
     if (!guard || !isSkRoomName(guard)) return false;
     if (skCombatBlocksMining(guard)) return true;
+    const vis = Game.rooms[guard];
+    if (vis && skThreat.skRoomThreat(vis).guardOnSite) return false;
     return !hasSkAttackerOnSite(guard);
 }
 
@@ -3455,7 +3579,7 @@ function remoteIsDenied(remoteName) {
     if (remoteClosedToCivilians(intel)) return true;
     if (!intel) return false;
     if (intel.owner === 'Invader') return true;
-    return !!(intel.invaderCore && intel.invaderCore > Game.time);
+    return coreBlocksRoom(remoteName).block;
 }
 
 function remoteSignals(remoteName) {
@@ -3805,49 +3929,19 @@ function skShouldPrespawn(role, destination, ttl, bodyLen, hopTravel) {
     return !skReplacementInFlight(role, destination);
 }
 
-function creepStoreFull(creep) {
-    const store = creep && creep.store;
-    if (!store || !store[RESOURCE_ENERGY]) return false;
-    if (store.getFreeCapacity) return store.getFreeCapacity(RESOURCE_ENERGY) === 0;
-    return false;
-}
-
-function creepInSkRoom(creep) {
-    const room = creep && creep.room;
-    if (!room) return false;
-    if (isSkRoomName(room.name)) return true;
-    return !!(room.keeperLairs && room.keeperLairs.length);
-}
-
 /**
- * Parked civilians: a lair within 4 tiles that spawns in under 13 ticks
- * starts a 14-tick flee. Adapted from tigga civilianSpookedSK.
- * @returns {{drop: boolean}|null}
+ * Parked civilians: a lair within 4 tiles that spawns in under 13 ticks.
+ * Guard camping that lair => step aside (keep cargo). No guard => fleeHome.
+ * Drop only when the creep is actually under fire.
+ * @returns {{drop: boolean, fleeHome?: boolean, stepAside?: boolean}|null}
  */
 function civilianSkSpook(creep) {
-    if (!creep || !creep.memory) return null;
-    const role = creep.memory.role;
-    if (role === 'SKAttacker' || role === 'invaderKillerSk') return null;
-    if (creep.memory.skSpook) {
-        if (creep.memory.skSpook > Game.time) return {drop: creepStoreFull(creep)};
-        delete creep.memory.skSpook;
-    }
-    if (!creepInSkRoom(creep) || !creep.pos) return null;
-    const lairs = creep.room.keeperLairs;
-    if (!lairs) return null;
-    for (let i = 0; i < lairs.length; i++) {
-        const lair = lairs[i];
-        const ticks = lair && lair.ticksToSpawn;
-        if (!(ticks > 0) || ticks >= SK_SPOOK_SPAWN) continue;
-        if (!lair.pos || !lair.pos.inRangeTo || !lair.pos.inRangeTo(creep.pos, SK_SPOOK_RANGE)) continue;
-        creep.memory.skSpook = Game.time + SK_SPOOK_FLEE;
-        return {drop: creepStoreFull(creep)};
-    }
-    return null;
+    return skThreat.civilianSkSpook(creep);
 }
 
 /** Civilians used to suicide on an invader core. They walk home instead. */
-function skCoreCivilianAction() {
+function skCoreCivilianAction(roomName) {
+    if (roomName && !coreBlocksRoom(roomName).block) return 'stay';
     return 'flee';
 }
 
@@ -3901,6 +3995,8 @@ module.exports = {
     colonyNeedsRemoteIncome,
     reservationTicksLeft,
     reserverClaimFloor,
+    reserverNeedsSecondBody,
+    reserverBodiesWanted,
     controllerReserveSlots,
     estimateHaulingRequired,
     haulWalkTicks,
@@ -3943,6 +4039,7 @@ module.exports = {
     skCombatBlocksMining,
     remotePersistentBlock,
     clearableInvaderCore,
+    coreBlocksRoom,
     remoteCombatBlocksMining,
     remoteEconomySuspended,
     neighborStrongholdSuspends,
@@ -3961,6 +4058,11 @@ module.exports = {
     canIngestRemoteSource,
     ensureAdjacentMiningRoute,
     dropRemoteFromColony,
+    suspendRemoteClaim,
+    clearRemoteSuspension,
+    claimDisposition,
+    applyClaimDisposition,
+    SUSPEND_DEFAULT_TICKS,
     adjacentPaperShouldDrop,
     getColonySkRooms,
     getColonySkGuardRooms,

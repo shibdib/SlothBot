@@ -1295,12 +1295,20 @@ function checkLinks(layout, objects, plan) {
     return {name: 'links', ok: failures.length === 0, failures, metrics};
 }
 
-function checkLabs(layout, objects) {
+function checkLabs(layout, objects, plan) {
     const failures = [];
     const labs = (checks.indexByType(objects || []).lab) || [];
-    const metrics = {labs: labs.length};
-    if (labs.length < 10) {
-        failures.push({reason: `labs ${labs.length}/10 (need 10 to score the input-pair range-2 rule)`, x: labs[0] && labs[0].x, y: labs[0] && labs[0].y});
+    const labCap = plan && plan.anchors && plan.anchors.labCap != null ? (plan.anchors.labCap | 0) : 10;
+    const labRole = (plan && plan.anchors && plan.anchors.labRole) || (labCap < 10 ? 'boost' : 'cook');
+    const metrics = {labs: labs.length, labCap: labCap, labRole: labRole};
+    if (labRole === 'boost') {
+        if (labs.length < 4 || (labCap > 0 && labs.length !== labCap && labs.length < labCap)) {
+            failures.push({reason: `labs ${labs.length}/${labCap} (boost pack)`, x: labs[0] && labs[0].x, y: labs[0] && labs[0].y});
+        }
+        return {name: 'labs', ok: failures.length === 0, failures, metrics};
+    }
+    if (labs.length < labCap) {
+        failures.push({reason: `labs ${labs.length}/${labCap} (need ${labCap} to score the input-pair range-2 rule)`, x: labs[0] && labs[0].x, y: labs[0] && labs[0].y});
         return {name: 'labs', ok: false, failures, metrics};
     }
     let best = {n: -1, a: 0, b: 1};
@@ -2063,7 +2071,7 @@ function runExtended(layout, objects, plan, C, extra) {
         checkTraffic(layout, objects, plan),
         checkUpgraderArea(layout, objects),
         checkLinks(layout, objects, plan),
-        checkLabs(layout, objects),
+        checkLabs(layout, objects, plan),
         checkInsideSeal(layout, objects, plan),
         checkRampartStandoff(layout, objects, plan),
         checkHaulerAccess(layout, objects, plan),

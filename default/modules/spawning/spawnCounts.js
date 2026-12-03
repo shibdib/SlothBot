@@ -680,6 +680,10 @@ function replacementHops(origin, destination) {
     return hops;
 }
 
+// Power relay replacements arrive as the incumbent dies: spawn + travel plus a
+// small on-site overlap, not the general 80-tick buffer.
+const POWER_REPLACE_OVERLAP = 20;
+
 function replacementLeadTime(role, bodyLen, origin, destination) {
     const spawnTime = 3 * (bodyLen || 1);
     // CLAIM TTL is 600. spawn+travel+80 was 250–320 live overlap (two walkers
@@ -688,6 +692,11 @@ function replacementLeadTime(role, bodyLen, origin, destination) {
     // Same-room 0-MOVE: spawn + tow to the pad while the incumbent still
     // harvests. 50 ticks missed the truck when it was across the bunker.
     if (role === 'stationaryHarvester') return spawnTime + 120;
+    // Power-bank relay: the same lead powerPlan's overlap calendar assumes.
+    if (role === 'powerAttacker' || role === 'powerHealer') {
+        const powerTravel = (replacementHops(origin, destination) + 1) * TICKS_PER_ROOM;
+        return spawnTime + powerTravel + POWER_REPLACE_OVERLAP;
+    }
     // Keeper guard and its ranged follower. Lead is spawn time plus the
     // walk, plus a small margin. A sample longer than that walk is ignored.
     if (role === 'SKAttacker' || role === 'invaderKillerSk') {

@@ -466,8 +466,13 @@ function liveRouteHash(rooms) {
     return stamp;
 }
 
-function threatOnRoute(rooms) {
+function threatOnRouteUncached(rooms) {
     if (!rooms) return '';
+    let coreBlocks;
+    try {
+        const rm = require('remoteMining');
+        if (rm && typeof rm.coreBlocksRoom === 'function') coreBlocks = rm.coreBlocksRoom;
+    } catch (e) { /* haul cache loads before remoteMining in some harnesses */ }
     const core = typeof STRUCTURE_INVADER_CORE !== 'undefined' ? STRUCTURE_INVADER_CORE : 'invaderCore';
     for (let i = 0; i < rooms.length; i++) {
         const name = rooms[i];
@@ -480,15 +485,43 @@ function threatOnRoute(rooms) {
                 const cr = creeps[c];
                 if (cr && cr.owner && cr.owner.username === 'Source Keeper') return 'keeper';
             }
-            const structs = vis.structures || [];
-            for (let s = 0; s < structs.length; s++) {
-                if (structs[s] && structs[s].structureType === core) return 'stronghold';
+            if (coreBlocks) {
+                if (coreBlocks(name).block) return 'stronghold';
+            } else {
+                const structs = vis.structures || [];
+                for (let s = 0; s < structs.length; s++) {
+                    if (structs[s] && structs[s].structureType === core) return 'stronghold';
+                }
             }
         }
-        if (intel && intel.invaderCore && intel.invaderCore > Game.time) return 'stronghold';
+        if (coreBlocks) {
+            if (coreBlocks(name).block) return 'stronghold';
+        } else if (intel && intel.invaderCore && intel.invaderCore > Game.time && intel.invaderCoreLevel !== 0) {
+            return 'stronghold';
+        }
         if (intel && intel.threatLevel >= 2) return 'hostile';
     }
     return '';
+}
+
+// Per-tick memo keyed by the room list. A fixed-haul follow calls this for
+// every remote hauler every tick, and each uncached call walks every route
+// room's creeps and structures.
+let threatMemoTick = -1;
+let threatMemo = Object.create(null);
+
+function threatOnRoute(rooms) {
+    if (!rooms || !rooms.length) return '';
+    if (threatMemoTick !== Game.time) {
+        threatMemoTick = Game.time;
+        threatMemo = Object.create(null);
+    }
+    const key = rooms.join(',');
+    const hit = threatMemo[key];
+    if (hit !== undefined) return hit;
+    const result = threatOnRouteUncached(rooms);
+    threatMemo[key] = result;
+    return result;
 }
 
 function haulRouteRooms(colony, remote) {

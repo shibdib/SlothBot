@@ -50,6 +50,13 @@ const stubs = {
             };
         },
     },
+    skThreat: {
+        skRoomThreat() {
+            return {isSk: false, keepers: [], lairs: [], stamp: '', guardOnSite: false};
+        },
+        inShot() { return false; },
+        tileIsSafe() { return true; },
+    },
 };
 
 const origRequire = Module.prototype.require;

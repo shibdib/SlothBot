@@ -170,6 +170,7 @@ function assert(cond, msg) {
 }
 
 const remote = localRequire('remoteMining');
+const skThreat = localRequire('skThreat');
 
 function colony(name, level) {
     const room = {
@@ -258,6 +259,180 @@ assert(remote.skRoomPickable(home, 'E24N24') === false, 'level 2 core is skipped
 global.INTEL.E24N24.invaderCoreLevel = 0;
 assert(remote.skRoomPickable(home, 'E24N24') === true, 'level 0 core is still mineable');
 
+function skCoreRoom(name, opts) {
+    opts = opts || {};
+    global.Game.time += 1;
+    skIntel(name, opts.sources != null ? opts.sources : 3);
+    const intel = global.INTEL[name];
+    if (opts.coreUntil) intel.invaderCore = opts.coreUntil;
+    if (opts.level !== undefined) intel.invaderCoreLevel = opts.level;
+    if (opts.towers !== undefined) intel.towers = opts.towers;
+    if (opts.vision) {
+        global.Game.rooms[name] = {
+            name,
+            towers: opts.visTowers || [],
+            invaderCore: opts.visCore,
+            hostileCreeps: opts.hostiles || [],
+        };
+    } else if (global.Game.rooms[name] && global.Game.rooms[name].controller && global.Game.rooms[name].controller.my) {
+        // leave owned colony rooms
+    } else {
+        delete global.Game.rooms[name];
+    }
+    return {
+        block: remote.coreBlocksRoom(name),
+        persistent: remote.remotePersistentBlock(name),
+        combat: remote.skCombatBlocksMining(name),
+        pickable: remote.skRoomPickable(home, name),
+        clearable: remote.clearableInvaderCore(name),
+        suspended: remote.remoteEconomySuspended(name),
+    };
+}
+
+function dropSkVision(name) {
+    if (global.Game.rooms[name] && !(global.Game.rooms[name].controller && global.Game.rooms[name].controller.my)) {
+        delete global.Game.rooms[name];
+    }
+}
+
+// (1) SK room + visible L0 core: persistent/combat open, pickable.
+global.Game.time = 30400;
+let g = skCoreRoom('E24N24', {
+    coreUntil: global.Game.time + 10000, level: 0, vision: true,
+    visCore: {level: 0},
+});
+assert(g.block.block === false && g.block.reason === 'l0', '(1) visible L0 core does not block');
+assert(g.persistent === false, '(1) SK visible L0 is not a persistent block');
+assert(g.combat === false, '(1) SK visible L0 is not a combat block');
+assert(remote.remoteCombatBlocksMining('E24N24') === false,
+    '(1) SK visible L0 does not combat-block haulers');
+assert(g.pickable === true, '(1) SK visible L0 stays pickable');
+assert(g.suspended === false, '(1) SK visible L0 does not suspend economy');
+assert(remote.skCoreCivilianAction('E24N24') === 'stay', '(1) civilians stay next to a visible L0 core');
+g = skCoreRoom('E24N24', {
+    coreUntil: global.Game.time + 10000, level: 0, vision: true,
+    visCore: {level: 0},
+    hostiles: [{owner: {username: 'Invader'}, hasActiveBodyparts: (p) => p === 'attack'}],
+});
+assert(g.persistent === false, '(1) armed invaders are not a persistent (core) block');
+assert(g.combat === true, '(1) armed invaders still combat-block next to an L0 core');
+
+// (2) L1 core: blocked.
+g = skCoreRoom('E24N24', {
+    coreUntil: global.Game.time + 10000, level: 1, vision: true,
+    visCore: {level: 1},
+});
+assert(g.block.block === true && g.block.reason === 'core', '(2) visible L1 core blocks');
+assert(g.combat === true, '(2) SK L1 is a combat block');
+assert(remote.remoteCombatBlocksMining('E24N24') === true, '(2) SK L1 combat-blocks haulers');
+assert(g.pickable === false, '(2) SK L1 is not pickable');
+assert(g.suspended === true, '(2) SK L1 suspends economy');
+assert(remote.skCoreCivilianAction('E24N24') === 'flee', '(2) civilians flee a formed core');
+
+// (3) any core + hostile tower: blocked.
+g = skCoreRoom('E24N24', {
+    coreUntil: global.Game.time + 10000, level: 0, vision: true,
+    visCore: {level: 0}, visTowers: [{my: false}],
+});
+assert(g.block.block === true && g.block.reason === 'tower', '(3) L0 + visible hostile tower blocks');
+assert(g.persistent === true, '(3) towers are a persistent block');
+assert(g.combat === true, '(3) towers are a combat block');
+assert(g.pickable === false, '(3) SK with a hostile tower is not pickable');
+g = skCoreRoom('E24N24', {
+    coreUntil: global.Game.time + 10000, level: 1, towers: 2,
+});
+assert(g.block.block === true && g.block.reason === 'tower', '(3) intel towers block any core');
+
+// (4) intel-only L0 (no vision): not blocked; level unknown: blocked (safe).
+dropSkVision('E24N24');
+g = skCoreRoom('E24N24', {coreUntil: global.Game.time + 10000, level: 0});
+assert(g.block.block === false && g.block.reason === 'l0', '(4) intel-only L0 does not block');
+assert(g.persistent === false, '(4) intel-only L0 is not a persistent block');
+assert(g.combat === false, '(4) intel-only L0 is not a combat block');
+assert(g.pickable === true, '(4) intel-only L0 stays pickable');
+g = skCoreRoom('E24N24', {coreUntil: global.Game.time + 10000});
+assert(g.block.block === true && g.block.reason === 'unknown', '(4) unknown core level blocks (safe)');
+assert(g.persistent === true, '(4) unknown core level is a persistent block');
+assert(g.pickable === false, '(4) unknown core level is not pickable');
+
+// (5) normal remote behaviour unchanged: L0/L1 without towers stay clearable.
+const normal = 'E22N24';
+global.Game.time = 30500;
+global.INTEL[normal] = {name: normal, sources: 2, shardName: 'shard'};
+global.INTEL[normal].invaderCore = global.Game.time + 10000;
+global.INTEL[normal].invaderCoreLevel = 0;
+assert(remote.clearableInvaderCore(normal) === true, '(5) normal remote L0 is still clearable');
+assert(remote.remotePersistentBlock(normal) === false, '(5) clearable L0 is not a persistent block');
+global.Game.time += 1;
+global.INTEL[normal].invaderCore = global.Game.time + 10000;
+global.INTEL[normal].invaderCoreLevel = 1;
+assert(remote.clearableInvaderCore(normal) === true, '(5) normal remote L1 with no towers is still clearable');
+assert(remote.remotePersistentBlock(normal) === false, '(5) clearable L1 is not a persistent block');
+global.Game.time += 1;
+global.INTEL[normal].invaderCore = global.Game.time + 10000;
+global.INTEL[normal].invaderCoreLevel = 2;
+assert(remote.clearableInvaderCore(normal) === false, '(5) normal remote L2 is not clearable');
+assert(remote.remotePersistentBlock(normal) === true, '(5) L2 is a persistent block');
+global.Game.time += 1;
+global.INTEL[normal].invaderCore = global.Game.time + 10000;
+global.INTEL[normal].invaderCoreLevel = 0;
+assert(remote.remoteCombatBlocksMining(normal) === false,
+    '(5) normal remote L0 does not combat-block haulers');
+delete global.INTEL[normal];
+dropSkVision('E24N24');
+skIntel('E24N24', 3);
+
+// Dojo #301: harvesters mined next to the L0 core but haulers never entered
+// (remoteCombatBlocksMining treated any visible core as closed).
+global.Game.time = 30510;
+global.Game.creeps = global.Game.creeps || {};
+global.Game.creeps.skaL0haul = {
+    my: true,
+    spawning: false,
+    room: {name: 'E24N24'},
+    memory: {role: 'SKAttacker', destination: 'E24N24', arrived: true},
+};
+g = skCoreRoom('E24N24', {
+    coreUntil: global.Game.time + 10000, level: 0, vision: true,
+    visCore: {level: 0},
+});
+assert(remote.remoteCombatBlocksMining('E24N24') === false,
+    'hauler dest: visible L0 SK is not combat-closed');
+assert(remote.remoteEconomySuspended('E24N24') === false,
+    'hauler dest: visible L0 SK is not economy-suspended');
+assert(remote.skGuardBlocksWork('E23N24', 'E24N24') === false,
+    'hauler dest: on-site guard + L0 is not a work block');
+assert(remote.remoteHaulerCap('E24N24', 2) === 2,
+    'hauler spawn demand stays on an L0 SK, got ' + remote.remoteHaulerCap('E24N24', 2));
+assert(!remote.remoteCombatBlocksMining('E24N24')
+    && !remote.remoteEconomySuspended('E24N24')
+    && !remote.skGuardBlocksWork('E23N24', 'E24N24')
+    && remote.remoteHaulerCap('E24N24', 2) > 0,
+    'haulers are assigned to and admitted into an SK room with a level-0 core');
+delete global.Game.creeps.skaL0haul;
+dropSkVision('E24N24');
+skIntel('E24N24', 3);
+
+const skaSrcCore = fs.readFileSync(path.join(ROOT, 'default/roles/role.SKAttacker.js'), 'utf8');
+assert(skaSrcCore.indexOf('coreBlocksRoom(this.room.name).block') !== -1,
+    'SKAttacker only recycles on a core that actually shuts the room');
+const creepSrc = fs.readFileSync(path.join(ROOT, 'default/prototypes/prototype.creep.js'), 'utf8');
+assert(creepSrc.indexOf('coreBlocksRoom(this.room.name).block') !== -1,
+    'skSafety flee uses coreBlocksRoom so an L0 core does not send civilians home');
+const haulerSrc = fs.readFileSync(path.join(ROOT, 'default/roles/role.remoteHauler.js'), 'utf8');
+assert(haulerSrc.indexOf('remoteCombatBlocksMining(remoteRoom)') !== -1,
+    'hauler destination selection still goes through remoteCombatBlocksMining');
+const miningSrc = fs.readFileSync(path.join(ROOT, 'default/modules/spawning/remoteMining.js'), 'utf8');
+assert(miningSrc.indexOf('let blocked = coreBlocksRoom(remoteName).block;') !== -1,
+    'remoteCombatBlocksMining uses coreBlocksRoom, not visHasInvaderCore');
+const routeSrc = fs.readFileSync(path.join(ROOT, 'default/modules/pathFinder/pathRoute.js'), 'utf8');
+assert(routeSrc.indexOf('coreBlocksRoom') !== -1, 'SK transit uses coreBlocksRoom');
+const cacheSrc = fs.readFileSync(path.join(ROOT, 'default/modules/pathFinder/pathPathCache.js'), 'utf8');
+assert(cacheSrc.indexOf('coreBlocksRoom') !== -1, 'haul threatOnRoute uses coreBlocksRoom');
+const spawnSrc = fs.readFileSync(path.join(ROOT, 'default/modules/spawning/spawnRemote.js'), 'utf8');
+assert(spawnSrc.indexOf('coreBlocksRoom(remoteName).block') !== -1,
+    'scout/spawn threat uses coreBlocksRoom, not any-core');
+
 // Ally and a neighbor stronghold.
 global.Game.time = 30030;
 global.INTEL.E24N24.owner = 'Pal';
@@ -335,15 +510,29 @@ global.INTEL.E25N24.skTravel = 90;
 assert(remote.skMeasuredTravel('E25N24') === 90, 'measured travel is stored on the room');
 
 // Civilian flee: range 4, under 13 ticks, then 14 ticks even after the lair is quiet.
-function lairCreep(ticks, range, full) {
-    const lair = {
-        ticksToSpawn: ticks,
-        pos: {inRangeTo(pos, max) { return range <= max; }},
+function lairPos(range) {
+    return {x: 10, y: 10, inRangeTo(pos, max) { return range <= max; }};
+}
+function lairCreep(ticks, range, full, roomName) {
+    const name = roomName || 'E25N24';
+    const lair = {id: 'lair-' + name, ticksToSpawn: ticks, pos: lairPos(range)};
+    const room = {
+        name,
+        memory: {sk: true},
+        keeperLairs: [lair],
+        sources: [],
+        creeps: [],
+        hostileCreeps: [],
+        myCreeps: [],
     };
+    global.Game.rooms[name] = room;
+    global.INTEL[name] = {name, sk: true};
     return {
         memory: {role: 'remoteHarvester'},
         pos: {x: 10, y: 10},
-        room: {name: 'E25N24', keeperLairs: [lair]},
+        room,
+        hits: 100,
+        hitsMax: 100,
         store: {
             energy: full ? 50 : 10,
             getFreeCapacity() { return full ? 0 : 40; },
@@ -351,18 +540,204 @@ function lairCreep(ticks, range, full) {
     };
 }
 global.Game.time = 30100;
-const spooked = lairCreep(12, 4, true);
+skThreat.reset();
+const spooked = lairCreep(12, 4, true, 'E25N24');
 const started = remote.civilianSkSpook(spooked);
-assert(started && started.drop === true, 'a full creep drops when the lair is inside 13 ticks');
+assert(started && started.fleeHome === true, 'no guard means fleeHome');
+assert(started.drop === false, 'a full creep keeps cargo unless under fire');
 assert(spooked.memory.skSpook === global.Game.time + remote.SK_SPOOK_FLEE, 'flee lasts 14 ticks');
-const quiet = lairCreep(13, 4, false);
+skThreat.reset();
+const quiet = lairCreep(13, 4, false, 'E24N24');
 assert(remote.civilianSkSpook(quiet) === null, '13 ticks to spawn is not yet a flee');
-const far = lairCreep(5, 5, false);
+skThreat.reset();
+const far = lairCreep(5, 5, false, 'E26N24');
 assert(remote.civilianSkSpook(far) === null, 'a lair outside range 4 does not spook');
 spooked.room.keeperLairs[0].ticksToSpawn = 200;
 const still = remote.civilianSkSpook(spooked);
-assert(still && still.drop === true, 'the flee continues after the lair timer moves out');
+assert(still && still.fleeHome === true, 'the flee continues after the lair timer moves out');
+assert(still.drop === false, 'ongoing flee still does not drop unless under fire');
 assert(remote.skCoreCivilianAction() === 'flee', 'an invader core sends civilians home');
+
+function cheb(a, b) {
+    return Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
+}
+
+function makeSkFixture(name, opts) {
+    const o = opts || {};
+    const lairXY = o.lair || {x: 10, y: 10};
+    const srcXY = o.source || {x: 12, y: 10};
+    const lair = {
+        id: 'lair-' + name,
+        ticksToSpawn: o.ticksToSpawn == null ? 120 : o.ticksToSpawn,
+        pos: {
+            x: lairXY.x,
+            y: lairXY.y,
+            inRangeTo(pos, max) { return cheb(this, pos) <= max; },
+        },
+    };
+    const source = {
+        id: 'src-' + name,
+        ticksToRegeneration: o.regen == null ? 200 : o.regen,
+        energy: o.energy == null ? 0 : o.energy,
+        pos: {x: srcXY.x, y: srcXY.y},
+    };
+    const guard = {
+        id: 'ska-' + name,
+        spawning: false,
+        pos: o.guardPos || {x: lairXY.x, y: lairXY.y + 1},
+        memory: {
+            role: 'SKAttacker',
+            destination: name,
+            arrived: true,
+            lair: lair.id,
+        },
+    };
+    const keepers = o.keeper ? [{
+        id: 'sk-' + name,
+        owner: {username: 'Source Keeper'},
+        pos: o.keeperPos || {x: srcXY.x, y: srcXY.y},
+        body: [{type: 'attack', hits: 100}],
+        hasActiveBodyparts() { return true; },
+    }] : [];
+    const hostiles = o.hostile ? [{
+        id: 'inv-' + name,
+        owner: {username: 'Invader'},
+        pos: {x: 20, y: 20},
+        hasActiveBodyparts(part) { return part === 'attack' || part === 'ranged_attack'; },
+    }] : [];
+    const room = {
+        name,
+        memory: {sk: true},
+        keeperLairs: [lair],
+        sources: [source],
+        creeps: keepers.slice(),
+        hostileCreeps: hostiles.slice(),
+        myCreeps: o.noGuard ? [] : [guard],
+        invaderCore: null,
+    };
+    global.Game.rooms[name] = room;
+    global.INTEL[name] = {name, sk: true, sources: 1};
+    const creep = {
+        memory: {role: o.role || 'remoteHarvester', other: {source: source.id}},
+        pos: o.creepPos || {x: srcXY.x, y: srcXY.y},
+        room,
+        hits: 100,
+        hitsMax: 100,
+        idleFor(n) { this.idleTicks = n; this.idle = global.Game.time + n; },
+        store: {
+            energy: o.full ? 50 : 10,
+            getFreeCapacity() { return o.full ? 0 : 40; },
+        },
+    };
+    return {room, lair, source, guard, creep};
+}
+
+// (1) SK harvester, source empty, guard on site, lair spawn in 120 => idle <= 120-13-1
+global.Game.time = 31000;
+skThreat.reset();
+const idleFix = makeSkFixture('E24N14', {ticksToSpawn: 120, regen: 200});
+const idleN = skThreat.civilianIdleTicks(idleFix.creep, idleFix.source);
+const idleCap = 120 - remote.SK_SPOOK_SPAWN - 1;
+assert(idleN > 0 && idleN <= idleCap,
+    'SK idle is bounded by lair spawn minus spook lead, got ' + idleN + ' cap ' + idleCap);
+assert(skThreat.trySkIdle(idleFix.creep, idleFix.source) === true, 'trySkIdle idles when the bound is positive');
+assert(idleFix.creep.idleTicks === idleN, 'idleFor receives the lair-timed bound');
+
+// (2) live keeper in room => no idle
+skThreat.reset();
+const liveFix = makeSkFixture('E24N15', {ticksToSpawn: 120, regen: 200, keeper: true});
+assert(skThreat.civilianIdleTicks(liveFix.creep, liveFix.source) === 0, 'a live keeper blocks idle');
+assert(skThreat.trySkIdle(liveFix.creep, liveFix.source) === false, 'trySkIdle refuses a live keeper');
+
+// (3) spook with our guard camping the lair => step aside, keep cargo, no fleeHome
+skThreat.reset();
+const campFix = makeSkFixture('E26N14', {ticksToSpawn: 12, full: true});
+const campSpook = remote.civilianSkSpook(campFix.creep);
+assert(campSpook && campSpook.stepAside === true, 'guard camping the lair steps aside');
+assert(campSpook.fleeHome !== true, 'guard camping does not fleeHome');
+assert(campSpook.drop === false, 'step-aside keeps cargo');
+assert(!campFix.creep.memory.skSpook, 'step-aside does not start a 14-tick flee timer');
+
+// (4) spook with no guard => fleeHome as today
+skThreat.reset();
+const noguardFix = makeSkFixture('E26N15', {ticksToSpawn: 12, full: true, noGuard: true});
+const noguardSpook = remote.civilianSkSpook(noguardFix.creep);
+assert(noguardSpook && noguardSpook.fleeHome === true, 'no guard still fleeHome');
+assert(noguardSpook.stepAside !== true, 'no guard is not a step-aside');
+assert(noguardFix.creep.memory.skSpook === global.Game.time + remote.SK_SPOOK_FLEE,
+    'no-guard flee lasts 14 ticks');
+
+// (5) skRoomThreat computed once per room per tick for N creeps
+skThreat.reset();
+const onceFix = makeSkFixture('E24N16', {ticksToSpawn: 80});
+const before = skThreat.computeCalls();
+for (let i = 0; i < 8; i++) skThreat.skRoomThreat(onceFix.room);
+assert(skThreat.computeCalls() - before === 1, 'skRoomThreat is once per room per tick, got '
+    + (skThreat.computeCalls() - before));
+global.Game.time = 31001;
+skThreat.skRoomThreat(onceFix.room);
+assert(skThreat.computeCalls() - before === 2, 'a new tick rebuilds the threat picture');
+
+// (6) skRoleCpu: null until sampled, then a decayed average
+skThreat.reset();
+assert(skThreat.skRoleCpu('remoteHarvester') === null, 'skRoleCpu is null before a sample');
+skThreat.noteSkRoleCpu('remoteHarvester', 0.40);
+const first = skThreat.skRoleCpu('remoteHarvester');
+assert(Math.abs(first - 0.40) < 1e-9, 'first sample is stored, got ' + first);
+skThreat.noteSkRoleCpu('remoteHarvester', 0.10);
+const blended = skThreat.skRoleCpu('remoteHarvester');
+assert(blended > 0.10 && blended < 0.40, 'later samples decay toward the new value, got ' + blended);
+skThreat.noteSkIdle('remoteHarvester', 5);
+const afterIdle = skThreat.skRoleCpu('remoteHarvester');
+assert(afterIdle < blended, 'idle ticks pull the average down, got ' + afterIdle);
+
+// Micro-benchmark: old per-creep scan vs cached threat (proxy CPU units).
+skThreat.reset();
+const bench = makeSkFixture('E26N16', {ticksToSpawn: 90});
+const nCreeps = 6;
+let oldOps = 0;
+for (let c = 0; c < nCreeps; c++) {
+    for (let i = 0; i < bench.room.hostileCreeps.length; i++) oldOps++;
+    for (let i = 0; i < bench.room.keeperLairs.length; i++) oldOps++;
+    oldOps += 2; // hasActiveBodyparts x2 on a find
+}
+const tOps = skThreat.computeCalls();
+const threat = skThreat.skRoomThreat(bench.room);
+let newOps = skThreat.computeCalls() - tOps;
+for (let c = 0; c < nCreeps; c++) {
+    skThreat.inShot(bench.creep.pos, threat, 3);
+    newOps++;
+}
+assert(newOps < oldOps, 'cached threat does fewer scans than per-creep SK safety, '
+    + newOps + ' vs ' + oldOps);
+
+// Modeled per-role CPU over a 300-tick lair cycle (harvester 100 work / 200 wait).
+const OLD_HV = 0.40;
+const NEW_HV_ACTIVE = 0.22;
+const harvestTicks = 100;
+const waitTicks = 200;
+const spookLead = remote.SK_SPOOK_SPAWN + 1;
+const newIdle = Math.max(0, Math.min(waitTicks, 300 - spookLead));
+const oldHvCpu = (harvestTicks + waitTicks) * OLD_HV;
+const newHvCpu = harvestTicks * NEW_HV_ACTIVE + (waitTicks - newIdle) * NEW_HV_ACTIVE;
+const oldSkaCpu = 300 * 1.0;
+const newSkaCpu = 20 * 1.0; // combat near spawn; idle the rest of the camp
+console.log('sk cpu model (300-tick cycle, 1 harvester): old '
+    + oldHvCpu.toFixed(1) + ' / new ' + newHvCpu.toFixed(1)
+    + ' (idle ' + newIdle + ' ticks, -' + Math.round(100 * (1 - newHvCpu / oldHvCpu)) + '%)');
+console.log('sk cpu model (SKAttacker camp): old ' + oldSkaCpu.toFixed(1)
+    + ' / new ~' + newSkaCpu.toFixed(1) + ' plus fight ticks');
+console.log('skRoomThreat scans: 1 per room per tick vs ' + nCreeps + ' per-creep full scans');
+
+const rhSrc = fs.readFileSync(path.join(ROOT, 'default/roles/role.remoteHarvester.js'), 'utf8');
+assert(rhSrc.indexOf('trySkIdle') !== -1, 'remoteHarvester uses trySkIdle for SK empty-source waits');
+assert(rhSrc.indexOf('idle skips the role (and skSafety / combatFlee)') === -1,
+    'the SK early-return that skipped idle is gone');
+const skaSrc = fs.readFileSync(path.join(ROOT, 'default/roles/role.SKAttacker.js'), 'utf8');
+assert(skaSrc.indexOf('idleFor(ticks - 1)') !== -1, 'SKAttacker camps with a pre-spawn idle');
+const safetySrc = fs.readFileSync(path.join(ROOT, 'default/prototypes/prototype.creep.js'), 'utf8');
+assert(safetySrc.indexOf('spook.stepAside') !== -1, 'skSafety steps aside when the guard is camping');
+assert(safetySrc.indexOf('delete move.path') === -1, 'skSafety no longer wipes the cached path on step-out');
 
 // The guard is what fills source ids. An adjacent SK with no source count yet stays eligible.
 global.Game.time = 30200;

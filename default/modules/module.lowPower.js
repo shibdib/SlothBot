@@ -60,7 +60,17 @@ function wantsLowPower(active, view) {
 /**
  * Remote miners and haulers. A creep on an exit, in a source-keeper room,
  * under threat, or holding a safe-mode / breach / nuke job is not parked.
- * Energy carried outside the colony is dropped so the haul is not walked in.
+ *
+ * Two reasons park a creep and they differ on cargo:
+ *  - lowPower (storage and terminal full): energy carried outside the colony
+ *    is dropped, nothing is worth walking home.
+ *  - netPark (the remote was parked by the budget: net or energy-per-CPU floor):
+ *    this only stops NEW work. A hauler that already holds cargo keeps running
+ *    so it walks the load home and delivers it. It never drops cargo: storage
+ *    has room, and a parked hauler used to sit in the colony holding a full
+ *    load for the whole park window. Once empty it is recycled: a parked
+ *    remote stays out for a full probe window, so an idle body only ages out
+ *    and the probe restaffs from fresh spawns.
  */
 function parkDecision(view) {
     const no = {park: false, drop: false};
@@ -68,6 +78,13 @@ function parkDecision(view) {
     if (!PARK_ROLE[view.role]) return no;
     if (view.job || view.fleeNuke || view.operation || view.military || view.recycling) return no;
     if (view.sk || view.threat || view.onExit) return no;
+    if (!view.lowPower) {
+        const cargo = view.cargo != null ? view.cargo : (view.energy || 0);
+        if (view.role === 'remoteHauler' && cargo > 0) return no;
+        // A hauler reaches here empty. A miner may still hold a trickle; recycle
+        // hands that to storage.
+        return {park: true, drop: false, recycle: true};
+    }
     const drop = !!(view.outside && (view.energy || 0) > 0);
     return {park: true, drop};
 }
@@ -130,15 +147,17 @@ function parkCreep(creep) {
     const remote = (mem.other && mem.other.remoteRoom) || mem.destination;
     let netPark = false;
     try {
-        netPark = !!(remote && require('remoteBudget').netHeld(remote));
+        const budget = require('remoteBudget');
+        netPark = !!(remote && budget.netHeld(remote));
     } catch (e) { /* budget module optional */
     }
-    if (!isOn(colony) && !netPark) return false;
+    const lowPowerOn = isOn(colony);
+    if (!lowPowerOn && !netPark) return false;
     const here = creep.room;
     const pos = creep.pos;
     const intel = here && typeof INTEL !== 'undefined' ? INTEL[here.name] : null;
     const decision = parkDecision({
-        lowPower: isOn(colony),
+        lowPower: lowPowerOn,
         netPark: netPark,
         role: mem.role,
         job: !!(mem.safeModeJob || mem.breachLoad),
@@ -150,9 +169,16 @@ function parkCreep(creep) {
         threat: !!(intel && intel.threatLevel),
         onExit: !!(pos && (pos.x === 0 || pos.y === 0 || pos.x === 49 || pos.y === 49)),
         energy: energyAmount(creep.store),
+        cargo: creep.store && creep.store.getUsedCapacity ? creep.store.getUsedCapacity() : energyAmount(creep.store),
         outside: !!(here && colony && here.name !== colony.name),
     });
     if (!decision.park) return false;
+    // Net-parked and empty: recycle for the refund instead of idling out the window.
+    if (decision.recycle && creep.recycleCreep && !(here && here.hostileCreeps && here.hostileCreeps.length)) {
+        mem._parkRecycle = Game.time;
+        creep.recycleCreep();
+        return true;
+    }
     const heap = global.creepHeap && global.creepHeap(creep.name);
     // Already parked. The idle skip and the idle getter still see hostiles,
     // exits, and the recheck tick. Refreshing here would clear idleSet.

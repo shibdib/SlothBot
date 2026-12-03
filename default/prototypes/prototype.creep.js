@@ -37,6 +37,7 @@ const {findYieldDirection, markMoveBlocked, isTileWalkable} = require('pathTraff
 const {stepInlandOffExit, isSquadCreep, isQuadCreep} = require('pathFormation');
 const {skInShot, skStepOut} = require('pathMatrix');
 const remoteMining = require('remoteMining');
+const skThreat = require('skThreat');
 const {
     roomCanBurnSurplus,
     usableEnergyState,
@@ -800,6 +801,14 @@ Object.defineProperty(Creep.prototype, "idle", {
     }
 });
 
+function roomSourceKeepersLive(room) {
+    // A room object without a creep list (stub, or not yet visible) has no
+    // keepers to see. roomSourceKeepers would throw on room.creeps.filter.
+    if (!room || !room.creeps) return false;
+    const sks = typeof roomSourceKeepers === 'function' ? roomSourceKeepers(room) : null;
+    return !!(sks && sks.length);
+}
+
 function readIdle(creep, heap) {
         if (heap.idle === undefined) return 0;
         // A squad body must reach its role. Idle used to move it back to the
@@ -812,9 +821,16 @@ function readIdle(creep, heap) {
 
         const now = Game.time;
         const hostiles = creep.room.hostileCreeps;
+        // Damage since the idle began wakes the role this tick. Start hits are
+        // kept in the heap (no Memory schema). A missing record never wakes.
+        const hitsDropped = heap.idleHits !== undefined && creep.hits < heap.idleHits;
+        // A live source keeper can be absent from hostileCreeps. Reuse the
+        // per-tick keeper list the SK code already builds for this room.
+        const keeperLive = creep.room.name !== undefined && !!roomSourceKeepersLive(creep.room);
         if (heap.idle <= now ||
             (creep.ticksToLive >= 1485 || creep.hasActiveBodyparts(CLAIM)) ||
             (hostiles && hostiles.length) ||
+            hitsDropped || keeperLive ||
             (INTEL[creep.room.name] && INTEL[creep.room.name].threatLevel)) {
             // A timer that simply ran out can be refreshed by the role this
             // tick. Hostiles, a fresh spawn, or a claim part drop the listing.
@@ -987,6 +1003,8 @@ Creep.prototype.idleFor = function (ticks = 0) {
     if (this.hits < this.hitsMax && this.hasActiveBodyparts(HEAL)) return this.heal(this);
     if (ticks > 0) {
         idleOffExitFirst(this);
+        const startHeap = creepIdleState(this);
+        if (startHeap.idle === undefined) startHeap.idleHits = this.hits;
         this.idle = Game.time + ticks;
         clearShibMove(this);
         const heap = creepIdleState(this);
@@ -1070,26 +1088,31 @@ Creep.prototype.skSafety = function (opts) {
         if (this.room.controller.owner && FRIENDLIES.includes(this.room.controller.owner.username) && this.room.towers[0]) return false;
     }
 
-    const armedEnemy = this.room.hostileCreeps.find(c => c.hasActiveBodyparts(ATTACK) || c.hasActiveBodyparts(RANGED_ATTACK));
-    if (this.hits < this.hitsMax * 0.5 && armedEnemy && this.pos.getRangeTo(armedEnemy) <= 4) {
+    const threat = skThreat.skRoomThreat(this.room);
+    const armed = skThreat.nearestArmed(threat, this.pos);
+    const armedPos = armed && (armed.pos || armed);
+    if (this.hits < this.hitsMax * 0.5 && armedPos && this.pos.getRangeTo(armedPos) <= 4) {
         this.fleeHome(true);
         return true;
     }
 
-    // A lair inside range 4 that spawns in under 13 ticks flees for 14 ticks,
-    // including after the creep has stepped into the next room. Adapted from
-    // tigga civilianSpookedSK.
+    // A lair inside range 4 that spawns in under 13 ticks. Guard on that lair
+    // => step aside and keep cargo; no guard => fleeHome. Drop only under fire.
     if (this.memory.role !== 'SKAttacker' && this.memory.role !== 'invaderKillerSk') {
         const spook = remoteMining.civilianSkSpook(this);
         if (spook) {
             if (spook.drop) this.drop(RESOURCE_ENERGY);
+            if (spook.stepAside) {
+                skStepOut(this);
+                return true;
+            }
             if (!this.fleeHome(true)) this.idleFor(3);
             return true;
         }
     }
 
     const intel = INTEL[this.room.name];
-    const isSkRoom = !!(intel?.sk || this.room.keeperLairs.length ||
+    const isSkRoom = !!(threat.isSk || intel?.sk ||
         (global.isSourceKeeperRoomName && global.isSourceKeeperRoomName(this.room.name)));
     if (!isSkRoom && (this.room.controller || intel)) return false;
 
@@ -1099,18 +1122,13 @@ Creep.prototype.skSafety = function (opts) {
     const shotRange = Math.min(3, opts.range || 3);
     if (this.memory.role !== 'SKAttacker' && skInShot(this, shotRange)) {
         skStepOut(this);
-        const move = getShibMove(this);
-        if (move) {
-            delete move.path;
-            delete move.pathPos;
-            move.pathPosTime = 0;
-        }
         return true;
     }
 
     // Civilians used to suicide on a core. Walk home instead. Transit roles
     // pass noSuicide so a core on the ring does not turn them around.
-    if (this.room.invaderCore && !opts.noSuicide && remoteMining.skCoreCivilianAction() === 'flee') {
+    // A deploying (level-0) core is not a shut — same rule as every other gate.
+    if (!opts.noSuicide && remoteMining.coreBlocksRoom(this.room.name).block) {
         this.fleeHome(true);
         return true;
     }
@@ -2810,6 +2828,9 @@ global.hubLabIdSet = function (room) {
     const ids = new Set();
     room._hubLabIdSetTick = Game.time;
     room._hubLabIdSet = ids;
+    try {
+        if (require('module.labRole').labRoleOf(room) === 'boost') return ids;
+    } catch (e) { /* role optional */ }
     let hub = null;
     try {
         const res = require('planDoc').getLabHub(room);
@@ -3598,8 +3619,13 @@ function applyBoost(creep, entryKey) {
             if (isWaitForWave(creep)) return false;
             if (!creep.memory.boostWaitTick) creep.memory.boostWaitTick = Game.time;
             if (Game.time - creep.memory.boostWaitTick >= SOLO_BOOST_WAIT_TICKS) {
+                // Timed out with no reachable lab: release the whole plan and
+                // let the creep go work unboosted instead of waiting forever.
                 delete creep.memory.boosts.requestedBoosts[entryKey];
                 if (creep.memory.boosts.labs) delete creep.memory.boosts.labs[entryKey];
+                noteDojoBoost(creep, 'give-up', {reason: 'no lab claim', res: boostNeeded});
+                finishBoosting(creep);
+                return false;
             }
             return true;
         }
@@ -3685,6 +3711,8 @@ function applyBoost(creep, entryKey) {
             settleWaveClaim(creep, lab, boostNeeded, amountNeeded);
             delete creep.memory.boosts.requestedBoosts[entryKey];
             if (creep.memory.boosts.labs) delete creep.memory.boosts.labs[entryKey];
+            // Last entry done and the required set is in: this is the terminal exit.
+            if (!_.size(creep.memory.boosts.requestedBoosts) && requiredSiegeDone(creep)) finishBoosting(creep);
             creep.say(ICONS.testFinished);
             if (clearBoostPinsIfDone(creep)) finishBoosting(creep);
             return true;
@@ -3715,19 +3743,12 @@ function applyBoost(creep, entryKey) {
 // creep as done attempting. Use for any terminal exit (TTL too low, all
 // boosts applied, plan failed) — never silently abandon a reservation since
 // labtech will keep hauling mineral until the lab times out.
+// Every terminal exit goes through module.boostLifecycle.close(). Pins, the
+// boosts map, and lab reservations clear together there.
 function releaseAllBoostLabs(creep) {
-    if (creep.memory.boosts) {
-        const labs = creep.memory.boosts.labs || {};
-        const requested = creep.memory.boosts.requestedBoosts || {};
-        for (const entryKey of Object.keys(labs)) {
-            const lab = Game.getObjectById(labs[entryKey]);
-            if (!lab) continue;
-            const amount = requested[entryKey] ? requested[entryKey].amount : 0;
-            releaseBoostLab(creep, lab, amount);
-        }
-        creep.memory.boosts = undefined;
-    }
-    dropBoostReservations(creep);
+    const prior = creep.memory.boostAttempt;
+    require('module.boostLifecycle').close(creep, 'recycled', {force: true});
+    creep.memory.boostAttempt = prior;
 }
 
 function boostedPartsOnBody(creep) {
@@ -3797,7 +3818,7 @@ function closeFinishedBoostClaim(creep) {
 
 function finishBoosting(creep) {
     noteDojoBoost(creep, 'finish', {boosts: creep.memory && creep.memory.hasBoosted});
-    releaseAllBoostLabs(creep);
+    require('module.boostLifecycle').close(creep, 'fully-boosted', {force: true});
     creep.memory.boostAttempt = true;
     const counts = partCountsForBoost(creep);
     const boosted = boostedPartsOnBody(creep).boosted;
@@ -4107,6 +4128,7 @@ Creep.prototype.tryToBoost = function (bodyPart = []) {
                 reserved.add(lab.id);
             }
         }
+        require('module.boostLifecycle').open(this, {});
         this.memory.boosts = {requestedBoosts: plan, labs};
         noteDojoBoost(this, 'attempt', {plan: Object.keys(plan), labs: Object.keys(labs)});
         if (isWaitForWave(this) && !Object.keys(labs).length) return false;
@@ -4208,7 +4230,12 @@ Creep.prototype.leaveBoostPad = function (lab) {
     return stepOffBoostLab(this, lab);
 };
 
-Creep.prototype.clearBoostLabs = function () {
+Creep.prototype.clearBoostLabs = function (reason) {
+    if (reason === 'recycled') {
+        // Terminal exit for a body that is being given up. Same single owner.
+        require('module.boostLifecycle').close(this, 'recycled', {force: true});
+        return;
+    }
     finishBoosting(this);
 };
 
@@ -4457,7 +4484,9 @@ Creep.prototype.recycleCreep = function () {
     // Release labs on the first recycle tick, or when a claim record came
     // back. Repeating it every tick walked every lab (twice with a home
     // room) for every recycling creep; the death sweep still clears names.
-    if (!this.memory.recycling || this.memory.boosts || !this.memory.boostAttempt) this.clearBoostLabs();
+    if (!this.memory.recycling || this.memory.boosts || !this.memory.boostAttempt) {
+        this.clearBoostLabs('recycled');
+    }
     if (!this.hasActiveBodyparts(MOVE) && !MY_ROOMS.includes(this.room.name)) return this.suicide();
     this.memory.recycling = true;
     // Recycle is terminal for this body's boost plan. A leftover MOVE pin

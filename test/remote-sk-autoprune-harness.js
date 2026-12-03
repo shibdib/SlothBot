@@ -34,6 +34,14 @@ function assert(cond, msg) {
 const MIN = rb.MIN_SAMPLE;
 const INTERVAL = rb.INTERVAL;
 
+// Room holds in Memory._netPark. The active-sample snapshot (_act) shares that
+// object and is not a hold.
+function holdsOf() {
+    const bag = global.Memory && global.Memory._netPark;
+    if (!bag) return [];
+    return Object.keys(bag).filter(function (k) { return k !== '_act'; });
+}
+
 let stat = null;
 const resets = [];
 const dropped = [];
@@ -64,6 +72,7 @@ Module._load = function (request) {
     if (request === 'remoteBudget') return rb;
     if (request === 'pathRoute') return {getRoute() { return null; }, nativeFindRoute() { return []; }};
     if (request === 'spawnFlow') return {ENERGY_ACCRUAL_FLOOR: 4, usableEnergyState() { return 2; }};
+    if (request === 'skThreat') return origLoad.apply(this, [path.join(MOD, 'skThreat.js')]);
     return origLoad.apply(this, arguments);
 };
 
@@ -153,7 +162,7 @@ try {
     world({time: 20000, staffed: true});
     stat = {ticks: 1500, energyTicks: 1500, cpu: 2, energyPerCpu: 2.5, net: 5, delivered: 9};
     saved = rb.refresh();
-    assert(!global.Memory._netPark, '(c) a healthy keeper remote is not parked');
+    assert(holdsOf().length === 0, '(c) a healthy keeper remote is not parked');
     assert(saved.rooms.indexOf('E2S1') !== -1, '(c) a healthy keeper remote keeps its budget slot');
     rb.dropUnchosen('E1S1');
     assert(dropped.length === 0 && global.ROOM_REMOTE_TARGETS.E1S1.length === 1, '(c) a healthy keeper remote is not dropped');
@@ -265,6 +274,25 @@ try {
     rb.refresh();
     park = global.Memory._netPark && global.Memory._netPark.E2S1;
     assert(park && park.floor === 1, '(h) a neighbor of a home with storage at epc 0.19 is still floor-parked');
+
+    // (i) A parked keeper's residual window is not evidence. The corrected
+    // pre-harvest estimate decides, and keeper and normal remotes share the line.
+    const parkedHold = {probe: 1000, reset: 0, floor: 1};
+    const okEst = rb.correctedEstimate({net: 6, cpu: 2, epc: 3}, null, 1200);
+    const badEst = rb.correctedEstimate({net: 3.2, cpu: 2, epc: 1.6}, null, 1200);
+    assert(okEst.epc === 3 && okEst.ratioNet === 1, '(i) a snapshot-less correction is the raw estimate');
+    [true, false].forEach(function (isKeeper) {
+        const tag = isKeeper ? 'keeper' : 'normal';
+        const residualRow = {parked: true, measured: true, net: -4.2, epc: -48.5, keeper: isKeeper,
+            unstaffed: true, dead: true};
+        const back = rb.applyNetDecision(parkedHold, Object.assign({corrected: okEst}, residualRow), 1200);
+        assert(back.veto === false && back.hold && back.hold.reset === 1 && back.resetWindow === true,
+            '(i) a parked ' + tag + ' remote with estEpc 3.0 is re-admitted despite its residual');
+        const out = rb.applyNetDecision(parkedHold, Object.assign({corrected: badEst}, residualRow), 1200);
+        assert(out.veto === true && out.hold && out.hold.floor === 1 && out.hold.probe === 1200 + MIN
+            && out.resetWindow === false,
+            '(i) a parked ' + tag + ' remote with estEpc 1.6 stays out');
+    });
 
     // (f) After the drop the room is gone from the guard list and stays out until its probe.
     keeperRooms = {};
