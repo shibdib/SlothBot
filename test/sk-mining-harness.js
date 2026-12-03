@@ -1,5 +1,6 @@
 /*
- * Source-keeper picker, guard decisions, and civilian lair flee.
+ * Source-keeper picker, guard decisions, civilian lair flee, and SK-1 epc ranking
+ * (SK and normal remotes share one ranked list via remoteEstimate / remoteBudget).
  * Run: node test/sk-mining-harness.js
  */
 
