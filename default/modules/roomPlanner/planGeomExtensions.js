@@ -59,6 +59,7 @@ function fillBudgetTick(o) {
     const b = o && o._budget;
     if (!b) return;
     b.n++;
+    if (b.tick !== Game.time) b.tick = Game.time;
     if (b.n % FILL_YIELD_CHECK_EVERY) return;
     if (planStateMod.cpuBudgetExhausted(planStateMod.CPU_RESERVE_BFS)) throw FILL_YIELD;
 }
@@ -1268,7 +1269,7 @@ function topUpExtensionTiles(room, tiles) {
     return filled;
 }
 
-function pruneExtrasEnclosingRoads(tiles, cluster, roadSet, storage, skipRoads) {
+function pruneExtrasEnclosingRoads(tiles, cluster, roadSet, storage, skipRoads, o) {
     if (!storage || !roadSet || !roadSet.size) return tiles;
     const extraSet = new Set();
     for (let i = 0; i < tiles.length; i++) {
@@ -1310,6 +1311,7 @@ function pruneExtrasEnclosingRoads(tiles, cluster, roadSet, storage, skipRoads) 
         const reached = floodRoads();
         const drop = [];
         extraSet.forEach(function (k) {
+            fillBudgetTick(o);
             const comma = k.indexOf(',');
             const x = +k.slice(0, comma);
             const y = +k.slice(comma + 1);
@@ -1531,7 +1533,10 @@ function extraTouchesHopRoad(x, y, hopDist, maxHops) {
  * kept so the next tick resumes at the same road.
  */
 function fillRoadAdjacentExtras(room, tiles, opts) {
-    const o = Object.assign({}, opts || {}, {_budget: {n: 0}});
+    const budget = (room._roadFillBudgetTick === Game.time && room._roadFillBudget)
+        || (room._roadFillBudget = {n: 0, tick: Game.time});
+    room._roadFillBudgetTick = Game.time;
+    const o = Object.assign({}, opts || {}, {_budget: budget});
     try {
         return fillRoadAdjacentExtrasCore(room, tiles, o);
     } catch (e) {
@@ -1798,6 +1803,7 @@ function fillRoadAdjacentExtrasCore(room, tiles, opts) {
         current.sort((a, b) => (a.d == null ? 99 : a.d) - (b.d == null ? 99 : b.d)
             || a.y - b.y || a.x - b.x);
         for (let i = 0; i < current.length && tiles.length < DYNAMIC_EXTENSION_TARGET; i++) {
+            fillBudgetTick(o);
             const r = current[i];
             const rd = hopDist.has(r.x + ',' + r.y) ? hopDist.get(r.x + ',' + r.y) : 0;
             if (rd >= hopCap) continue;
@@ -1825,6 +1831,7 @@ function fillRoadAdjacentExtrasCore(room, tiles, opts) {
         // extras past the hauler walk or outside the ring.
         for (let y = 2; y <= 47 && tiles.length < DYNAMIC_EXTENSION_TARGET; y++) {
             for (let x = 2; x <= 47 && tiles.length < DYNAMIC_EXTENSION_TARGET; x++) {
+                fillBudgetTick(o);
                 if (!extraLegal(x, y, false, true, false)) continue;
                 const k = x + ',' + y;
                 haveSet.add(k);
@@ -1866,6 +1873,7 @@ function fillRoadAdjacentExtrasCore(room, tiles, opts) {
             list.push({x: +k.slice(0, comma), y: +k.slice(comma + 1)});
         });
         for (let i = 0; i < list.length && tiles.length < DYNAMIC_EXTENSION_TARGET; i++) {
+            fillBudgetTick(o);
             const r = list[i];
             for (let dy = -1; dy <= 1; dy++) {
                 for (let dx = -1; dx <= 1; dx++) {
@@ -1897,7 +1905,7 @@ function fillRoadAdjacentExtrasCore(room, tiles, opts) {
         }
     }
 
-    const pruned = pruneExtrasEnclosingRoads(tiles, cluster, roadSet, storage, skipRoads);
+    const pruned = pruneExtrasEnclosingRoads(tiles, cluster, roadSet, storage, skipRoads, o);
     if (pruned.length !== tiles.length && pruned.length >= DYNAMIC_EXTENSION_TARGET) {
         tiles.length = 0;
         haveSet.clear();
