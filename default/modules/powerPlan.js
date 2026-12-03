@@ -159,6 +159,7 @@ function rampartScore(tile, danger) {
     if (tile.road) score -= 220;
     if (tile.apron) score -= 260;
     if (tile.hubBlock) score -= 180;
+    if (tile.sealLine) score -= 1200;
     if (danger) score -= 800;
     return score;
 }
@@ -191,6 +192,9 @@ function pickOperatorRampart(tiles, hostiles) {
         const tile = list[i];
         if (!tile || tile.blocked || !(tile.hits > 0)) continue;
         if (tile.x == null || tile.y == null) continue;
+        // Seal/wall-line ramparts and hub or road tiles are never idle stands
+        // while any other owned rampart exists; the score alone can still lose.
+        if (tile.sealLine || tile.hubBlock || tile.road) continue;
         const danger = hostileNear(tile, foes);
         const score = rampartScore(tile, danger);
         if (betterRampart(score, tile, bestScore, best)) {
