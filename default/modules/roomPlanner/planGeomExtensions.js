@@ -854,6 +854,8 @@ function getExtensionDeficit(room) {
     return n;
 }
 
+const EXTENSION_BATCH_MAX = 3;
+
 function getExtensionBatchMax(room) {
     if (!room || !room.controller) return EXTENSION_BATCH_MAX;
     // RCL 2–4: site the whole remaining cap so drones do not idle on other
