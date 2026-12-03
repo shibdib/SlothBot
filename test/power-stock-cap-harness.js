@@ -1,6 +1,8 @@
 /*
  * Power stock cap: new banks pause at 100k stock and resume below 50k;
- * at most 2 rooms run processPower. No Screeps VM.
+ * at most 2 rooms run processPower. processPower is also paused while
+ * energyGov is on or stock is at or above the 100k target, and the harvest
+ * hysteresis flag survives a global reset. No Screeps VM.
  * Run: node test/power-stock-cap-harness.js
  */
 
@@ -119,6 +121,57 @@ assert(processing.indexOf('E1N1') >= 0 && processing.indexOf('E3N1') >= 0,
     'the two richest liquid rooms are the ones processing');
 assert(!flow.roomCanProcessPower(Game.rooms.E2N1), 'third ready station does not process');
 assert(flow.roomIsPowerSink(Game.rooms.E2N1), 'third ready station still holds power');
+
+// Governor on: no processPower and no fill, even with high usable energy and stock below target.
+Game.time = 20;
+stock = 10000;
+Memory._energyGov = 1;
+Game.rooms = {
+    E1N1: makeRoom('E1N1', 900000, 3),
+    E2N1: makeRoom('E2N1', 300000, 2),
+};
+assignedPowerRooms = ['E1N1', 'E2N1'];
+global.MY_ROOMS = assignedPowerRooms.slice();
+flow.refreshPowerSinks();
+assert(!flow.roomCanProcessPower(Game.rooms.E1N1), 'governor on blocks processPower in a rich room');
+assert(!flow.roomCanProcessPower(Game.rooms.E2N1), 'governor on blocks processPower in every station');
+assert(flow.roomIsPowerSink(Game.rooms.E1N1), 'governor on keeps OPERATE_POWER assignment');
+delete Memory._energyGov;
+
+// Governor off, stock at the cap: burn and fill stop.
+Game.time = 21;
+stock = 100000;
+Game.rooms = {
+    E1N1: makeRoom('E1N1', 900000, 3),
+    E2N1: makeRoom('E2N1', 300000, 2),
+};
+assignedPowerRooms = ['E1N1', 'E2N1'];
+flow.refreshPowerSinks();
+assert(!flow.roomCanProcessPower(Game.rooms.E1N1), 'stock at target blocks processPower');
+
+// Both gates at once: governor on and stock at the target still blocks processPower.
+Game.time = 23;
+stock = 100000;
+Memory._energyGov = 1;
+Game.rooms = {
+    E1N1: makeRoom('E1N1', 900000, 3),
+    E2N1: makeRoom('E2N1', 300000, 2),
+};
+assignedPowerRooms = ['E1N1', 'E2N1'];
+flow.refreshPowerSinks();
+assert(!flow.roomCanProcessPower(Game.rooms.E1N1), 'governor on and stock at target blocks processPower');
+delete Memory._energyGov;
+
+// Governor off, stock below target: existing usable-energy rules still allow processing.
+Game.time = 22;
+stock = 40000;
+Game.rooms = {
+    E1N1: makeRoom('E1N1', 900000, 3),
+    E2N1: makeRoom('E2N1', 300000, 2),
+};
+assignedPowerRooms = ['E1N1', 'E2N1'];
+flow.refreshPowerSinks();
+assert(flow.roomCanProcessPower(Game.rooms.E1N1), 'stock below target with usable energy still processes');
 
 // Harvest hysteresis survives a global reset: the heap flag is rebuilt from
 // Memory, and with no Memory flag the band [50k, 100k) defaults to paused.
