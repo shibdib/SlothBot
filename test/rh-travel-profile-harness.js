@@ -338,7 +338,14 @@ Module.prototype.require = function (id) {
     }
     if (Module.builtinModules.includes(id)) return origRequire.apply(this, arguments);
     unexpectedRequires.push(id);
-    return origRequire.apply(this, arguments);
+    // Bare Screeps module ids do not resolve under node. Record the miss and
+    // hand back an empty module so the no-unstubbed-requires assert reports it
+    // instead of the load crashing with MODULE_NOT_FOUND.
+    try {
+        return origRequire.apply(this, arguments);
+    } catch (e) {
+        return {};
+    }
 };
 
 const RoleRemoteHarvester = require(ROLE_PATH);
