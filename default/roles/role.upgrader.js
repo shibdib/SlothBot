@@ -166,12 +166,12 @@ class RoleUpgrader {
         if (canStation) {
             this.stationaryUpgrading();
             step = 'up.stat';
-        } else if (!canStation && expectsPad) {
+        } else if (!canStation && expectsPad && !this.isYoung()) {
             // Pad is down. Do not haul as a moving upgrader — drones rebuild
             // the container/link and cover downgrade. Recycle this slot.
             this.retireForPadRebuild();
             step = 'up.ret';
-        } else if (!canStation && noMove) {
+        } else if (!canStation && noMove && !this.isYoung()) {
             this.creep.recycleCreep();
             step = 'up.rec';
         } else {
@@ -179,6 +179,12 @@ class RoleUpgrader {
             step = 'up.mob';
         }
         if (fs) fs.mark(step);
+    }
+
+    /** Born within the last 50 ticks. Recycling a fresh body wastes its spawn energy. */
+    isYoung() {
+        if (this.creep.spawning) return true;
+        return (this.creep.ticksToLive || 0) > 1450;
     }
 
     housekeeping() {
@@ -195,6 +201,8 @@ class RoleUpgrader {
     shouldRetire() {
         if (this.creep.spawning) return false;
         if ((this.creep.ticksToLive || 1500) < 200) return false;
+        // A fresh body is never surplus-culled; the spawn energy is already spent.
+        if (this.isYoung()) return false;
         const state = getUpgraderRetireState(this.room);
         if (state.cull[this.creep.id]) return true;
         // Rebuild is short on funding: only the keeper stays on the controller.
