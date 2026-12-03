@@ -1537,19 +1537,19 @@ function fillRoadAdjacentExtras(room, tiles, opts) {
     } catch (e) {
         if (e !== FILL_YIELD) throw e;
         room._fillYieldTick = Game.time;
-        return tiles || [];
+        return {tiles: tiles || [], added: [], shortfall: null};
     }
 }
 
 function fillRoadAdjacentExtrasCore(room, tiles, opts) {
     const o = opts || {};
     const hub = o.hub || resolveHubXY(room);
-    if (!hub || !tiles) return tiles || [];
+    if (!hub || !tiles) return {tiles: tiles || [], added: [], shortfall: null};
     let terrain = null;
     try {
         terrain = Game.map.getRoomTerrain(room.name);
     } catch (e) {
-        return tiles;
+        return {tiles, added: [], shortfall: null};
     }
     const wall = typeof TERRAIN_MASK_WALL === 'number' ? TERRAIN_MASK_WALL : 1;
     const cluster = o.cluster || new Set();
@@ -1623,7 +1623,7 @@ function fillRoadAdjacentExtrasCore(room, tiles, opts) {
         haveSet.add(k);
     }
     tiles = cleaned;
-    if (tiles.length >= DYNAMIC_EXTENSION_TARGET) return tiles;
+    if (tiles.length >= DYNAMIC_EXTENSION_TARGET) return {tiles, added: [], shortfall: null};
     let sx = hub.x + 1;
     let sy = hub.y;
     let tx = hub.x - 1;
@@ -1908,7 +1908,7 @@ function fillRoadAdjacentExtrasCore(room, tiles, opts) {
         refreshHop();
         scanRoads();
     }
-    return tiles;
+    return {tiles, added: [], shortfall: null};
 }
 
 function isTwoWideCorridorTile(terrain, x, y, wall) {
@@ -2084,8 +2084,8 @@ function keepDynamicKeyPaths(room, tiles) {
         const filled = fillRoadAdjacentExtras(room, relocated, {
             hub, cluster, emptyPath: onPath, harvest, blocked: blocked2, parity: true,
         });
-        if (filled.length < DYNAMIC_EXTENSION_FLOOR) break;
-        next = filled;
+        if (filled.tiles.length < DYNAMIC_EXTENSION_FLOOR) break;
+        next = filled.tiles;
         info = score(next);
     }
     room._dynKeepKey = next.length + ':';
@@ -2118,7 +2118,7 @@ function applyRoadAdjacentFill(room, extensions, hub, extraBlocked) {
         blocked: blockedFill,
         parity: true,
     });
-    return keepDynamicKeyPaths(room, filled);
+    return keepDynamicKeyPaths(room, filled.tiles);
 }
 
 /**
@@ -2229,7 +2229,7 @@ function keepFastfillKeyPaths(room, filled) {
     for (let i = 0; i < tiles.length; i++) blocked.add(tiles[i].x + ',' + tiles[i].y);
     tiles = fillRoadAdjacentExtras(room, tiles, {
         hub, geom, cluster, harvest, blocked, skipRoads: hubRoad, parity: false,
-    });
+    }).tiles;
     if (terrain) {
         const wallMask = typeof TERRAIN_MASK_WALL === 'number' ? TERRAIN_MASK_WALL : 1;
         const kept = [];
@@ -2244,7 +2244,7 @@ function keepFastfillKeyPaths(room, filled) {
                 hub, geom, cluster, harvest, blocked: blocked3, skipRoads: hubRoad, parity: false,
                 allowClassified: false,
                 allowLastPass: false,
-            });
+            }).tiles;
         }
     }
 
@@ -2275,7 +2275,7 @@ function keepFastfillKeyPaths(room, filled) {
         for (let i = 0; i < relocated.length; i++) blocked2.add(relocated[i].x + ',' + relocated[i].y);
         tiles = fillRoadAdjacentExtras(room, relocated, {
             hub, geom, cluster, emptyPath: onPath, harvest, blocked: blocked2, skipRoads: hubRoad, parity: false,
-        });
+        }).tiles;
         info = score(tiles);
     }
 
