@@ -895,17 +895,27 @@ function pruneSkAvoidCache() {
 
 // Ids of the lairs that pass the inclusion gate (ticks <= lead). The avoid
 // result depends only on this set, so it is the cache key, not a clock bucket.
+// Lairs that feed the avoid set. Live threat data wins over the room scan.
+function lairSource(room, threat) {
+    if (threat && threat.lairs && threat.lairs.length) return threat.lairs;
+    return room.keeperLairs || [];
+}
+
+// One gate for both the cache key and the disk build, so they cannot drift.
+function lairInGate(lair, lead, ignoreLair) {
+    const ticks = lair.ticksToSpawn;
+    if (ticks == null || ticks > lead) return false;
+    if (ignoreLair && lair.id === ignoreLair) return false;
+    return true;
+}
+
 function lairGateKey(room, threat, lead, ignoreLair) {
     if (!room) return '';
-    const lairs = (threat && threat.lairs && threat.lairs.length)
-        ? threat.lairs
-        : (room.keeperLairs || []);
+    const lairs = lairSource(room, threat);
     let key = '';
     for (let i = 0; i < lairs.length; i++) {
         const lair = lairs[i];
-        const ticks = lair.ticksToSpawn;
-        if (ticks == null || ticks > lead) continue;
-        if (ignoreLair && lair.id === ignoreLair) continue;
+        if (!lairInGate(lair, lead, ignoreLair)) continue;
         key += (lair.id || ('#' + i)) + ',';
     }
     return key;
@@ -972,14 +982,10 @@ function computeSkAvoid(roomName, creep, options) {
     // Rebuilt when the keeper stamp changes (spawn/death / latch move), not
     // on every ticksToSpawn decrement.
     if (!onSiteAttacker && !(options && options.skKeepersOnly)) {
-        const lairs = (threat && threat.lairs && threat.lairs.length)
-            ? threat.lairs
-            : (room.keeperLairs || []);
+        const lairs = lairSource(room, threat);
         for (let i = 0; i < lairs.length; i++) {
             const lair = lairs[i];
-            const ticks = lair.ticksToSpawn;
-            if (ticks == null || ticks > lead) continue;
-            if (ignoreLair && lair.id === ignoreLair) continue;
+            if (!lairInGate(lair, lead, ignoreLair)) continue;
             const lx = lair.x != null ? lair.x : lair.pos.x;
             const ly = lair.y != null ? lair.y : lair.pos.y;
             pushCenter(centers, seen, lx, ly, '', lair.id);
