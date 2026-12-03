@@ -565,6 +565,7 @@ function unassignedAt(home, id) {
     assert(fresh.memory.other.source === 'WA',
         'unassigned harvester does not double-claim the seated source, got ' + fresh.memory.other.source);
     assert(peerB.memory.other.source === 'WB', 'seated peer keeps its source');
+}
 
 // --- E44S23 rebuild: source-link receiver gap and upgrade funding floor ---
 {
