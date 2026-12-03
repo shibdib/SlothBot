@@ -957,9 +957,11 @@ function handleReservation(room, remoteName) {
     // Zero income and a lost reservation still do: that is what brings income back.
     if (!remoteMining.remoteReserverKept(remoteName)) return;
     if (remoteMining.foreignReservationTicks(remoteName) > 0) return;
-    const assigned = (ROOM_REMOTE_TARGETS[room.name] || []).some(s => s.room === remoteName);
-    if (!assigned
-        && !getCreepCount(undefined, 'remoteHarvester', remoteName)
+    // Harvest must be planned and staffed for this remote before a reserver.
+    // Assignment on the target list alone is not staffing: a reserver with no
+    // live or queued remoteHarvester left a reserved room with no miners and
+    // no builders.
+    if (!getCreepCount(undefined, 'remoteHarvester', remoteName)
         && !countQueuedRole(room.name, 'remoteHarvester', remoteName)) return;
 
     // Reservation doubles source regen (1500 → 3000). Missing/low reserve beats
