@@ -71,8 +71,14 @@ const economyLayer = require('planEconomy');
 const roadsLayer = require('planRoads');
 const rampartsLayer = require('planRamparts');
 
+/** Skip planner turns above this share of the CPU limit. */
+const PLANNER_CPU_GATE = 0.55;
+
 function buildRoom() {
     try {
+        if (Game.cpu.getUsed() >= (Game.cpu.limit || 100) * PLANNER_CPU_GATE) {
+            return {tick: Game.time, skipped: true, skipReason: 'cpu_gate'};
+        }
         return orchestrator.buildRoom();
     } catch (e) {
         if (typeof log !== 'undefined' && log.e) {

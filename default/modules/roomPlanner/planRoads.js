@@ -756,6 +756,7 @@ function placeOwnedRoadsProgress(room, verify) {
  */
 function ensureOwnedRoadsProgress() {
     if (Memory.pauseOwnedRoads && Memory.pauseOwnedRoads > Game.time) return 0;
+    if (Game.cpu.getUsed() > (Game.cpu.limit || 100) * 0.65) return 0;
     const bucket = Game.cpu && Game.cpu.bucket != null ? Game.cpu.bucket : 10000;
     if (bucket < 2000 && Game.time % 5 !== 0) return 0;
     if (bucket < 5000 && Game.time % 3 !== 0) return 0;

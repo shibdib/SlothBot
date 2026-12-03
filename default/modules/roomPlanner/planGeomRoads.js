@@ -2415,6 +2415,11 @@ function getRoadPlan(room, options) {
         }
     }
 
+    // Under CPU pressure, reuse the last computed plan instead of solving again.
+    if (!force && heap && heap.plan && Game.cpu.getUsed() > (Game.cpu.limit || 100) * 0.70) {
+        return rememberRoadPlan(room, refreshRoadPlanMissing(room, heap.plan));
+    }
+
     invalidateOwnedPlanGeometry(room.name);
     // A full solve already spent this tick. Lab search and the checker wait
     // for a tick that does not also cut the seal or rebuild the road net.
