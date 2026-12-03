@@ -110,6 +110,7 @@ function testParkCreep() {
     assert.strictEqual(lowPower.parkCreep(empty), true);
     assert.strictEqual(empty.calls.recycle, 1, 'an empty hauler of a parked remote is recycled');
     assert.strictEqual(empty.calls.idle, 0);
+    assert.strictEqual(empty.memory._parkRecycle, 1000, 'the net-park recycle stamps _parkRecycle');
 
     const miner = fakeCreep({role: 'remoteHarvester', used: 20, room: 'E1S2'});
     assert.strictEqual(lowPower.parkCreep(miner), true);
@@ -131,6 +132,7 @@ function testParkCreep() {
     assert.strictEqual(lpOut.calls.drop, 1, 'low power still drops a haul outside');
     assert.strictEqual(lpOut.calls.idle, 1);
     assert.strictEqual(lpOut.calls.recycle, 0);
+    assert.strictEqual(lpOut.memory._parkRecycle, undefined, 'the low-power path does not stamp _parkRecycle');
 }
 
 function testShouldDeliver() {

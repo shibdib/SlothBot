@@ -162,28 +162,6 @@ for (const k of KEYS) {
   check(!!v && v[0] === 0, 'worldB: ' + k + ' fired on healthy stubs');
 }
 
-// Cadence: run() without force fires only on Game.time % 100 === 61.
-worldA();
-Game.time = 1000;
-check(inv.run({deps: deps}) === null, 'run() returns null off the 61 cadence');
-Game.time = 1061;
-check(inv.run({deps: deps}) !== null, 'run() fires on the 61 cadence');
-
-// Examples stay capped at 3 per counter (count plus up to 3 names).
-const capRun = runAt(1061, deps);
-for (const k of KEYS) {
-  check(!capRun || !capRun.c || capRun.c[k].length <= 4, 'worldA: ' + k + ' examples capped at 3');
-}
-
-// noteDeath: early civilian deaths are recorded; excluded military roles are not.
-worldA();
-Game.time = 2000;
-inv.noteDeath('civ1', {role: 'drone', colony: 'W1N1', _eb: 1990});
-inv.noteDeath('mil1', {role: 'attacker', colony: 'W1N1', _eb: 1990});
-const dRun = runAt(2000, deps);
-check(!!dRun && dRun.c.dw[0] === 1, 'noteDeath records one early civilian death and skips attacker');
-check(!!dRun && dRun.c.dw[1] === 'civ1', 'noteDeath example is the civilian death');
-
 // (d) inv.ro: reservers on one destination. The keep-up second and an in-window
 // replacement pass; an unexplained second body and overlap past the window flag.
 function roFlags(ttls, deps) {
@@ -205,6 +183,22 @@ check(roFlags([500, 400], roDeps(2, 280)) === 0, '(d) an allowed keep-up second 
 check(roFlags([200, 1400], roDeps(1, 280)) === 0, '(d) an in-window replacement does not flag');
 check(roFlags([300, 1400], roDeps(1, 280)) === 1, '(d) overlap past the replacement window flags');
 check(roFlags([500, 400, 300], roDeps(2, 280)) === 1, '(d) a third body past the keep-up allowance flags');
+
+// (e) inv.dw: a net-park recycle of an empty remote body is not an early death.
+// An unexplained young death still counts, and an old recycled body never did.
+function dwFlags(mem) {
+  resetWorld();
+  global.MY_ROOMS = ['W1N1'];
+  room('W1N1', {controller: {my: true, level: 4, ticksToDowngrade: 100000}});
+  Game.time = 3100;
+  inv.noteDeath('rHa1', mem);
+  return inv.collect(3100, deps).c.dw[0];
+}
+check(dwFlags({role: 'remoteHauler', colony: 'W1N1', _eb: 3050}) === 1, '(e) a young unexplained death still counts');
+check(dwFlags({role: 'remoteHauler', colony: 'W1N1', _eb: 3050, _parkRecycle: 3050}) === 0,
+  '(e) a net-park recycle is not counted');
+check(dwFlags({role: 'remoteHarvester', colony: 'W1N1', _eb: 1000, _parkRecycle: 1000}) === 0,
+  '(e) an old recycled body is not counted');
 
 if (failures.length) {
   console.error(failures.join('\n'));

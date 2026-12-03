@@ -175,6 +175,7 @@ function parkCreep(creep) {
     if (!decision.park) return false;
     // Net-parked and empty: recycle for the refund instead of idling out the window.
     if (decision.recycle && creep.recycleCreep && !(here && here.hostileCreeps && here.hostileCreeps.length)) {
+        mem._parkRecycle = Game.time;
         creep.recycleCreep();
         return true;
     }

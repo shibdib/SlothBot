@@ -357,6 +357,76 @@ function testCounters() {
         'haul and squad matrix counters reset with the rest of the path bag');
 }
 
+function testThreatMemo() {
+    global.Game.time = 9000;
+    let walks = 0;
+    let structs = [];
+    const quiet = {name: 'W4N4', hostileCreeps: [], creeps: []};
+    Object.defineProperty(quiet, 'structures', {
+        get() {
+            walks++;
+            return structs;
+        },
+    });
+    global.Game.rooms.W4N4 = quiet;
+
+    const creep = {
+        name: 'rHuMemo',
+        memory: {
+            role: 'remoteHauler',
+            colony: 'W1N1',
+            other: {source: 'srcMemo', remoteRoom: 'W4N4'},
+        },
+        pos: new RoomPosition(10, 10, 'W1N1'),
+        fatigue: 0,
+        spawning: false,
+        move() { return OK; },
+    };
+    const key = 'W1N1|srcMemo';
+    pathCache.saveHaul(key, {
+        path: '3',
+        origin: {x: 10, y: 10, roomName: 'W1N1'},
+        rooms: ['W4N4'],
+        hash: null,
+    });
+
+    // Same tick, same room list: the second call must not walk the room again.
+    const first = pathCache.tryFixedHaul(creep, 'out');
+    const walksAfterFirst = walks;
+    const second = pathCache.tryFixedHaul(creep, 'out');
+    assert(first === true, 'a quiet route keeps the fixed haul on the first call');
+    assert(second === true, 'a quiet route keeps the fixed haul on the same-tick repeat');
+    assert(walks === walksAfterFirst, 'the same-tick repeat does not walk the route room again');
+    assert(!!pathCache.loadHaul(key), 'a quiet route keeps the saved haul');
+
+    // Later tick: a newly visible hostile is seen on the first call and drops the haul.
+    global.Game.time = 9001;
+    quiet.hostileCreeps.push({owner: {username: 'Invader'}, hasActiveBodyparts() { return false; }});
+    const hostileRet = pathCache.tryFixedHaul(creep, 'out');
+    assert(hostileRet === false, 'a hostile on the route on a later tick stops the fixed haul');
+    assert(!pathCache.loadHaul(key), 'a hostile on the route drops the saved haul');
+
+    // Empty room list: no threat, the saved haul is kept.
+    global.Game.time = 9002;
+    const emptyKey = 'W1N1|srcEmpty';
+    pathCache.saveHaul(emptyKey, {
+        path: '3',
+        origin: {x: 10, y: 10, roomName: 'W1N1'},
+        rooms: [],
+        hash: null,
+    });
+    const emptyCreep = Object.assign({}, creep, {
+        name: 'rHuEmpty',
+        memory: {
+            role: 'remoteHauler',
+            colony: 'W1N1',
+            other: {source: 'srcEmpty', remoteRoom: 'W4N4'},
+        },
+    });
+    assert(pathCache.tryFixedHaul(emptyCreep, 'out') === true, 'an empty route list is never a threat');
+    assert(!!pathCache.loadHaul(emptyKey), 'an empty route list keeps the saved haul');
+}
+
 function testAccounting() {
     assert(remoteCpu.spawnLifeTicks({role: 'reserver'}) === 600, 'a reserver life is 600, not 1500');
     assert(remoteCpu.spawnLifeTicks({role: 'claimer', _el: 600}) === 600, 'a marked claim body stays on 600');
@@ -405,6 +475,7 @@ testHaul();
 testRepath();
 testMatrix();
 testCounters();
+testThreatMemo();
 
 if (failed) {
     console.error(failed + ' failed');
