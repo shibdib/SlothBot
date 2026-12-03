@@ -88,6 +88,9 @@ Object.defineProperty(PowerCreep.prototype, "idle", {
             } else {
                 heap.idleSet = true;
             }
+            // A tight tick may have skipped the tile build, so no shelter was
+            // searched. Do not latch idleSet; retry the shelter on a later tick.
+            if (shelter === 'none' && shelterCpuTight()) delete heap.idleSet;
         }
 
         this.say(_.sample([ICONS.wait23, ICONS.wait21, ICONS.wait19, ICONS.wait17, ICONS.wait13, ICONS.wait11, ICONS.wait7, ICONS.wait10, ICONS.wait3, ICONS.wait1]), true);
