@@ -2274,6 +2274,12 @@ const BORDER_HOLD = Object.create(null);
 function liveBorderHold(creep) {
     const name = creep && creep.name;
     if (!name) return 1;
+    // Rows for dead or departed creeps would otherwise live forever.
+    if (Game.time % 100 === 0) {
+        for (const key in BORDER_HOLD) {
+            if (BORDER_HOLD[key].tick < Game.time - 1) delete BORDER_HOLD[key];
+        }
+    }
     const row = BORDER_HOLD[name];
     if (row && row.tick === Game.time - 1) {
         row.tick = Game.time;

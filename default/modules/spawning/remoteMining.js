@@ -3313,6 +3313,13 @@ const onSiteSkByDest = Object.create(null);
 function refreshLiveSkAttackers() {
     if (liveSkTick === Game.time) return;
     liveSkTick = Game.time;
+    // Drop unguarded timers for creeps that no longer exist so a stale timer
+    // cannot suppress or trigger a recycle for a later creep of the same name.
+    if (Game.time % 100 === 0) {
+        for (const name in skUnguardedSince) {
+            if (!Game.creeps[name]) delete skUnguardedSince[name];
+        }
+    }
     for (const key in liveSkByDest) delete liveSkByDest[key];
     for (const key in onSiteSkByDest) delete onSiteSkByDest[key];
     // Only spawned creeps. A queued SKAttacker used to count as coverage, so
