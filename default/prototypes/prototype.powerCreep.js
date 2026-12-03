@@ -231,20 +231,28 @@ function shelterCpuTight() {
     return limit - Game.cpu.getUsed() < SHELTER_BUILD_MIN_CPU;
 }
 
+// Room objects are rebuilt every tick, so the tile cache lives in this
+// module-level map (global heap) keyed by room name. That is what lets the
+// TTL and the tight-tick fallback work across ticks.
+const shelterCache = Object.create(null);
+
 /**
  * Tile list for a room. One complete build per room per tick, even if the
  * TTL was zeroed. A tight tick reuses the last complete list and never
  * publishes a partial scan.
  */
 function shelterTiles(room) {
-    if (room._opTiles && room._opBuiltTick === Game.time) return room._opTiles;
-    if (room._opTiles && room._opTilesTick > Game.time) return room._opTiles;
-    if (shelterCpuTight()) return room._opTiles || [];
+    const hit = shelterCache[room.name];
+    if (hit && hit.built === Game.time) return hit.tiles;
+    if (hit && hit.until > Game.time) return hit.tiles;
+    if (shelterCpuTight()) return hit ? hit.tiles : [];
     const tiles = buildShelterTiles(room);
-    if (!tiles) return room._opTiles || [];
-    room._opTiles = tiles;
-    room._opBuiltTick = Game.time;
-    room._opTilesTick = Game.time + SHELTER_TILE_TTL;
+    if (!tiles) return hit ? hit.tiles : [];
+    shelterCache[room.name] = {
+        tiles: tiles,
+        built: Game.time,
+        until: Game.time + SHELTER_TILE_TTL,
+    };
     return tiles;
 }
 
@@ -359,13 +367,14 @@ function shelterGoal(room, selfId) {
  * Remove tiles whose rampart is gone. Reuses the cached list, no new walk.
  */
 function dropDeadShelterTiles(room) {
-    if (!room._opTiles) return;
+    const hit = shelterCache[room.name];
+    if (!hit || !hit.tiles) return;
     const kept = [];
-    for (let i = 0; i < room._opTiles.length; i++) {
-        const tile = room._opTiles[i];
+    for (let i = 0; i < hit.tiles.length; i++) {
+        const tile = hit.tiles[i];
         if (tile && Game.getObjectById(tile.id)) kept.push(tile);
     }
-    room._opTiles = kept;
+    hit.tiles = kept;
 }
 
 /**
