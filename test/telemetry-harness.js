@@ -376,6 +376,7 @@ function testRepairSetCache() {
         global.Memory = {};
         global.ROOM_REMOTE_TARGETS = undefined;
         global._energyHour = undefined;
+        global._etRepairWalks = 0;
 
         const ids = function (prefix, n) {
             const out = [];
@@ -426,6 +427,7 @@ function testRepairSetCache() {
             'repair split on a cold cache, got ' + JSON.stringify(snap.last));
         assert(tracked === 6, 'sets built once for two repair events in a tick, got ' + tracked);
         assert(snap.income === 10, 'income after first tick, got ' + snap.income);
+        assert(global._etRepairWalks === 0, 'first build does not walk ids, got ' + global._etRepairWalks);
 
         Game.time = 7002;
         events = makeEvents(30, 'rb-1');
@@ -436,12 +438,14 @@ function testRepairSetCache() {
             'repair split unchanged on a cache hit, got ' + JSON.stringify(snap.last));
         assert(snap.income === 20, 'owned-room income ring moves every tick, got ' + snap.income);
         assert(snap.expense === 160, 'owned-room expense ring moves every tick, got ' + snap.expense);
+        assert(global._etRepairWalks === 0, 'stable room does not walk ids on a later tick, got ' + global._etRepairWalks);
 
         Game.time = 7003;
         events = makeEvents(30, 'rb-1');
         et.runAll();
         et.runAll();
         assert(tracked === 6, 'a second runAll in the same tick does not rebuild the sets, got ' + tracked);
+        assert(global._etRepairWalks === 0, 'same-tick repeat does not walk ids, got ' + global._etRepairWalks);
 
         // A structure id change invalidates the cache. The new rampart must count as a barrier.
         room.barriers = [{id: 'rb-0'}, {id: 'rb-new'}, {id: 'rb-2'}];
@@ -450,8 +454,19 @@ function testRepairSetCache() {
         et.runAll();
         snap = et.snapshot('E1N1');
         assert(tracked === 12, 'an id change rebuilds the sets once, got ' + tracked);
+        assert(global._etRepairWalks === 1, 'an unknown id proves one walk, got ' + global._etRepairWalks);
         assert(snap.last && snap.last.rprBar === 100 && snap.last.rprInf === 40,
             'new barrier is split as a barrier, got ' + JSON.stringify(snap.last));
+
+        // A repaired non-barrier id is proven absent by one walk, then later repairs skip the walk.
+        Game.time = 7005;
+        events = makeEvents(30, 'spawn-1');
+        et.runAll();
+        assert(global._etRepairWalks === 2, 'a new non-barrier target walks once, got ' + global._etRepairWalks);
+        Game.time = 7006;
+        events = makeEvents(30, 'spawn-1');
+        et.runAll();
+        assert(global._etRepairWalks === 2, 'a known-absent target does not walk again, got ' + global._etRepairWalks);
     } catch (e) {
         failed++;
         console.error('FAIL repair set cache threw: ' + (e && e.stack || e));
