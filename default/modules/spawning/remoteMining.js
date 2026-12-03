@@ -6,6 +6,7 @@
 
 const {getRoute, nativeFindRoute} = require('pathRoute');
 const {ENERGY_ACCRUAL_FLOOR, usableEnergyState} = require('spawnFlow');
+const skThreat = require('skThreat');
 
 function eachLiveCreep(fn) {
     const list = typeof global !== 'undefined' && global.world && global.world.allCreeps;
@@ -1683,6 +1684,70 @@ function dropRemoteFromColony(colonyName, remoteName) {
     bumpEstimate(remoteName);
 }
 
+// Suspension expiry for a dead remote whose condition is still live. Expiry
+// re-arms the suspension rather than resuming into a live hazard.
+const SUSPEND_DEFAULT_TICKS = 500;
+
+/** Park a paper claim with a reason and an expiry tick. Does not drop it. */
+function suspendRemoteClaim(remoteName, reason, untilTick) {
+    if (!remoteName || !reason || !(untilTick > 0)) return false;
+    if (!INTEL[remoteName]) INTEL[remoteName] = {name: remoteName};
+    INTEL[remoteName].suspended = {reason: reason, until: untilTick};
+    return true;
+}
+
+/** Clear a suspension once the remote is staffed or released. */
+function clearRemoteSuspension(remoteName) {
+    if (INTEL[remoteName]) delete INTEL[remoteName].suspended;
+}
+
+/**
+ * One rule for a paper claim the colony is not staffing.
+ * - Unstaffable (no colony can staff it): release.
+ * - Condition live: suspended until the stored expiry. Past expiry it re-arms.
+ *   The energy-per-CPU bar is not run while the condition is live.
+ * - Condition clear: re-run the energy-per-CPU bar. Clears it: resume. Fails it: release.
+ * @param {{now: number, unstaffable?: boolean, conditionLive?: boolean, reason?: string,
+ *   suspension?: {reason: string, until: number}, clearsBar?: function(): boolean}} input
+ * @returns {{action: string, reason: string, until?: number}}
+ */
+function claimDisposition(input) {
+    const o = input || {};
+    const now = o.now > 0 ? o.now : 0;
+    if (o.unstaffable) return {action: 'release', reason: 'unstaffable'};
+    const s = o.suspension || null;
+    if (o.conditionLive) {
+        if (s && s.until > now) return {action: 'suspended', reason: s.reason, until: s.until};
+        return {
+            action: 'suspended',
+            reason: (s && s.reason) || o.reason || 'condition',
+            until: now + SUSPEND_DEFAULT_TICKS,
+        };
+    }
+    if (typeof o.clearsBar !== 'function' || !o.clearsBar()) {
+        return {action: 'release', reason: 'below-bar'};
+    }
+    return {action: 'resume', reason: 'clears-bar'};
+}
+
+/** Apply a claimDisposition result to ROOM_REMOTE_TARGETS and INTEL. */
+function applyClaimDisposition(colonyName, remoteName, disposition) {
+    if (!remoteName || !disposition) return false;
+    if (disposition.action === 'suspended') {
+        return suspendRemoteClaim(remoteName, disposition.reason, disposition.until);
+    }
+    if (disposition.action === 'resume') {
+        clearRemoteSuspension(remoteName);
+        return true;
+    }
+    if (disposition.action === 'release') {
+        clearRemoteSuspension(remoteName);
+        dropRemoteFromColony(colonyName, remoteName);
+        return true;
+    }
+    return false;
+}
+
 function skSourceCount(remoteName) {
     const intel = typeof INTEL !== 'undefined' && INTEL[remoteName];
     return intel && intel.sources > 0 ? intel.sources : 0;
@@ -3281,6 +3346,8 @@ function skGuardBlocksWork(colonyName, remoteName) {
     const guard = skGuardRoom(colonyName, remoteName);
     if (!guard || !isSkRoomName(guard)) return false;
     if (skCombatBlocksMining(guard)) return true;
+    const vis = Game.rooms[guard];
+    if (vis && skThreat.skRoomThreat(vis).guardOnSite) return false;
     return !hasSkAttackerOnSite(guard);
 }
 
@@ -3862,45 +3929,14 @@ function skShouldPrespawn(role, destination, ttl, bodyLen, hopTravel) {
     return !skReplacementInFlight(role, destination);
 }
 
-function creepStoreFull(creep) {
-    const store = creep && creep.store;
-    if (!store || !store[RESOURCE_ENERGY]) return false;
-    if (store.getFreeCapacity) return store.getFreeCapacity(RESOURCE_ENERGY) === 0;
-    return false;
-}
-
-function creepInSkRoom(creep) {
-    const room = creep && creep.room;
-    if (!room) return false;
-    if (isSkRoomName(room.name)) return true;
-    return !!(room.keeperLairs && room.keeperLairs.length);
-}
-
 /**
- * Parked civilians: a lair within 4 tiles that spawns in under 13 ticks
- * starts a 14-tick flee. Adapted from tigga civilianSpookedSK.
- * @returns {{drop: boolean}|null}
+ * Parked civilians: a lair within 4 tiles that spawns in under 13 ticks.
+ * Guard camping that lair => step aside (keep cargo). No guard => fleeHome.
+ * Drop only when the creep is actually under fire.
+ * @returns {{drop: boolean, fleeHome?: boolean, stepAside?: boolean}|null}
  */
 function civilianSkSpook(creep) {
-    if (!creep || !creep.memory) return null;
-    const role = creep.memory.role;
-    if (role === 'SKAttacker' || role === 'invaderKillerSk') return null;
-    if (creep.memory.skSpook) {
-        if (creep.memory.skSpook > Game.time) return {drop: creepStoreFull(creep)};
-        delete creep.memory.skSpook;
-    }
-    if (!creepInSkRoom(creep) || !creep.pos) return null;
-    const lairs = creep.room.keeperLairs;
-    if (!lairs) return null;
-    for (let i = 0; i < lairs.length; i++) {
-        const lair = lairs[i];
-        const ticks = lair && lair.ticksToSpawn;
-        if (!(ticks > 0) || ticks >= SK_SPOOK_SPAWN) continue;
-        if (!lair.pos || !lair.pos.inRangeTo || !lair.pos.inRangeTo(creep.pos, SK_SPOOK_RANGE)) continue;
-        creep.memory.skSpook = Game.time + SK_SPOOK_FLEE;
-        return {drop: creepStoreFull(creep)};
-    }
-    return null;
+    return skThreat.civilianSkSpook(creep);
 }
 
 /** Civilians used to suicide on an invader core. They walk home instead. */
@@ -4022,6 +4058,11 @@ module.exports = {
     canIngestRemoteSource,
     ensureAdjacentMiningRoute,
     dropRemoteFromColony,
+    suspendRemoteClaim,
+    clearRemoteSuspension,
+    claimDisposition,
+    applyClaimDisposition,
+    SUSPEND_DEFAULT_TICKS,
     adjacentPaperShouldDrop,
     getColonySkRooms,
     getColonySkGuardRooms,

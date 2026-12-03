@@ -15,6 +15,11 @@ const DIRS = [
     'default/misc',
     'default/roles',
     'default/prototypes',
+    'default/modules/terminal',
+    'default/modules/highCommand',
+    'default/modules/spawning',
+    'default/modules/bodies',
+    'default/modules/roomPlanner',
 ];
 
 const fs = require('fs');
@@ -51,6 +56,58 @@ global.LAB_BOOST_ENERGY = 20;
 global.BOOST_COMPONENTS = {};
 global.BOOST_USE = {};
 global.log = {a() {}, e() {}, w() {}, d() {}};
+global.PathFinder = {CostMatrix: function CostMatrix() {}, search() { return {path: [], ops: 0}; }};
+global.CREEP_LIFE_TIME = 1500;
+// Modules such as pathTraffic and spawnHub read direction and body constants
+// at load time. Define them before anything is required.
+const HARNESS_DIRS = ['TOP', 'TOP_RIGHT', 'RIGHT', 'BOTTOM_RIGHT', 'BOTTOM', 'BOTTOM_LEFT', 'LEFT', 'TOP_LEFT'];
+for (let d = 0; d < HARNESS_DIRS.length; d++) {
+    if (global[HARNESS_DIRS[d]] == null) global[HARNESS_DIRS[d]] = d + 1;
+}
+const HARNESS_CONSTS = {
+    MOVE: 'move', WORK: 'work', CARRY: 'carry', ATTACK: 'attack', RANGED_ATTACK: 'ranged_attack',
+    HEAL: 'heal', TOUGH: 'tough', CLAIM: 'claim',
+    OK: 0, ERR_NOT_OWNER: -1, ERR_NO_PATH: -2, ERR_BUSY: -4, ERR_NOT_FOUND: -5,
+    ERR_NOT_ENOUGH_RESOURCES: -6, ERR_INVALID_TARGET: -7, ERR_FULL: -8, ERR_NOT_IN_RANGE: -9,
+    ERR_TIRED: -11, ERR_NO_BODYPART: -12,
+    TERRAIN_MASK_WALL: 1, TERRAIN_MASK_SWAMP: 2,
+};
+for (const key in HARNESS_CONSTS) {
+    if (global[key] == null) global[key] = HARNESS_CONSTS[key];
+}
+// bodyHelpers.js and other bot modules read structure, look, and find constants
+// at load time. Define the ones not set above before requiring role.labTech.js.
+const HARNESS_STRUCTURES = {
+    STRUCTURE_SPAWN: 'spawn', STRUCTURE_EXTENSION: 'extension', STRUCTURE_STORAGE: 'storage',
+    STRUCTURE_LINK: 'link', STRUCTURE_TERMINAL: 'terminal', STRUCTURE_TOWER: 'tower',
+    STRUCTURE_LAB: 'lab', STRUCTURE_FACTORY: 'factory', STRUCTURE_POWER_SPAWN: 'powerSpawn',
+    STRUCTURE_CONTAINER: 'container', STRUCTURE_ROAD: 'road', STRUCTURE_RAMPART: 'rampart',
+    STRUCTURE_WALL: 'constructedWall', STRUCTURE_NUKER: 'nuker', STRUCTURE_OBSERVER: 'observer',
+    STRUCTURE_EXTRACTOR: 'extractor', STRUCTURE_PORTAL: 'portal', STRUCTURE_KEEPER_LAIR: 'keeperLair',
+    STRUCTURE_CONTROLLER: 'controller', STRUCTURE_INVADER_CORE: 'invaderCore',
+    FIND_STRUCTURES: 1, FIND_CREEPS: 2, FIND_DROPPED_RESOURCES: 3, FIND_TOMBSTONES: 4,
+    LOOK_CREEPS: 'creep', LOOK_STRUCTURES: 'structure', LOOK_CONSTRUCTION_SITES: 'constructionSite',
+    RESOURCE_ENERGY: 'energy',
+    OBSTACLE_OBJECT_TYPES: ['spawn', 'extension', 'link', 'constructedWall', 'storage', 'tower',
+        'observer', 'powerSpawn', 'powerBank', 'lab', 'terminal', 'nuker', 'factory', 'invaderCore'],
+};
+for (const key in HARNESS_STRUCTURES) {
+    if (global[key] == null) global[key] = HARNESS_STRUCTURES[key];
+}
+// tools.profiler reads Screeps globals at load time. Stub the ones not defined here.
+const SCREEPS_STUBS = [
+    'RawMemory', 'InterShardMemory', 'ConstructionSite', 'Creep', 'Deposit', 'Flag', 'Mineral', 'Nuke',
+    'OwnedStructure', 'PowerCreep', 'Resource', 'RoomObject', 'RoomPosition', 'RoomVisual',
+    'Ruin', 'Source', 'Store', 'Structure', 'StructureContainer', 'StructureController',
+    'StructureExtension', 'StructureExtractor', 'StructureFactory', 'StructureInvaderCore',
+    'StructureKeeperLair', 'StructureLab', 'StructureLink', 'StructureNuker', 'StructureObserver',
+    'StructurePowerBank', 'StructurePowerSpawn', 'StructurePortal', 'StructureRampart',
+    'StructureRoad', 'StructureSpawn', 'StructureStorage', 'StructureTerminal', 'StructureTower',
+    'StructureWall', 'Tombstone', 'Room',
+];
+for (let i = 0; i < SCREEPS_STUBS.length; i++) {
+    if (global[SCREEPS_STUBS[i]] == null) global[SCREEPS_STUBS[i]] = function ScreepsStub() {};
+}
 
 const owner = require(path.join(ROOT, 'default/modules/module.boostLifecycle.js'));
 const boostClaim = require(path.join(ROOT, 'default/modules/module.boostClaim.js'));
@@ -294,6 +351,141 @@ function leftoverOnLab(rec, name) {
     const again = owner.close(w.creep, 'give-up-timeout', {force: true});
     assert(again.closed === true, 'a second close on a clean creep is harmless');
 })();
+
+// Dirty-lab boost fill: three claim labs hold foreign minerals and one
+// unrelated lab is dirty too. One labTech trip must empty the three claim
+// labs and skip the unrelated lab. Carry on a storage-bound empty is not
+// deposited before the next empty.
+(function testDirtyClaimLabsBatchedFirst() {
+    reset();
+    global.STRUCTURE_LAB = 'lab';
+    global.STRUCTURE_STORAGE = 'storage';
+    global.STRUCTURE_TERMINAL = 'terminal';
+    global.RESOURCE_ENERGY = 'energy';
+    global.RESOURCE_BATTERY = 'battery';
+    global.RESOURCE_POWER = 'power';
+    global.RESOURCE_OPS = 'ops';
+    global.COMMODITIES = {};
+    global.ALL_BOOSTS = [];
+    global.REACTION_AMOUNT = 10000;
+    global.ORDER_SELL = 'sell';
+    global.TERMINAL_CAPACITY = 300000;
+    global.STORAGE_CAPACITY = 1000000;
+    global.FIND_STRUCTURES = 1;
+    global.LAB_REACTION_MINERAL = 5;
+    const RoleLabTech = require(path.join(ROOT, 'default/roles/role.labTech.js'));
+
+    const room = makeRoom('W3N1');
+    const storage = {id: 'st', structureType: 'storage', store: {energy: 50000}};
+    global._byId.st = storage;
+    room.storage = storage;
+    function dirtyLab(id, mineral, amount, mem) {
+        room.memory._structureMemory[id] = mem;
+        const lab = {
+            id: id, room: room, memory: mem, structureType: 'lab',
+            mineralType: mineral, store: {[mineral]: amount},
+        };
+        room.labs.push(lab);
+        global._byId[id] = lab;
+        return lab;
+    }
+    dirtyLab('xlho', 'UH2O', 300, {neededBoost: 'XLHO2', amount: 300, paused: true});
+    dirtyLab('xgho', 'ZO', 300, {neededBoost: 'XGHO2', amount: 300, paused: true});
+    dirtyLab('xzho', 'KO', 300, {neededBoost: 'XZHO2', amount: 300, paused: true});
+    dirtyLab('junk', 'OH', 300, {});
+
+    const planner = Object.create(RoleLabTech.prototype);
+    planner.room = room;
+    planner.creep = {
+        memory: {role: 'labTech'},
+        store: {
+            getCapacity: () => 1000,
+            getFreeCapacity: () => 1000,
+            getUsedCapacity: () => 0,
+        },
+    };
+
+    // One selection: the first claim empty plus every other claim lab.
+    const trip = planner.batchTasks({
+        withdrawTarget: 'xlho', deliveryTarget: 'st', resource: 'UH2O', amount: 300,
+    });
+    const sources = trip.map(t => t.withdrawTarget).sort().join(',');
+    assert(trip.length === 3, 'one trip empties all three claim labs, got ' + trip.length);
+    assert(sources === 'xgho,xlho,xzho',
+        'the trip covers only the claim labs, not the unrelated dirty lab, got ' + sources);
+
+    // Mixed carry on a storage-bound empty is not deposited first.
+    planner.creep = {
+        memory: {role: 'labTech'},
+        store: {
+            UH2O: 300, ZO: 0,
+            getCapacity: () => 1000,
+            getFreeCapacity: () => 700,
+            getUsedCapacity: () => 300,
+        },
+    };
+    assert(planner.dumpUnrelatedBeforeBoost(trip[1]) === false,
+        'a storage-bound claim empty does not detour to deposit the carry');
+
+    // Ordering: an unrelated dirty lab is listed first. The first empty is
+    // still a lab assigned to a needed boost, and one trip clears all three
+    // claim labs (one selection instead of one per lab).
+    const room2 = makeRoom('W3N2');
+    const storage2 = {id: 'st2', structureType: 'storage', store: {energy: 50000}};
+    global._byId.st2 = storage2;
+    room2.storage = storage2;
+    function dirty2(id, mineral, amount, mem) {
+        room2.memory._structureMemory[id] = mem;
+        const l = {
+            id: id, room: room2, memory: mem, structureType: 'lab',
+            mineralType: mineral, store: {[mineral]: amount},
+        };
+        room2.labs.push(l);
+        global._byId[id] = l;
+        return l;
+    }
+    dirty2('junk2', 'OH', 300, {});
+    const claimIds = ['c-xlho', 'c-xgho', 'c-xzho'];
+    dirty2('c-xlho', 'UH2O', 300, {neededBoost: 'XLHO2', amount: 300, paused: true, preReservedFor: ['lsqD']});
+    dirty2('c-xgho', 'ZO', 300, {neededBoost: 'XGHO2', amount: 300, paused: true, preReservedFor: ['lsqD']});
+    dirty2('c-xzho', 'KO', 300, {neededBoost: 'XZHO2', amount: 300, paused: true, preReservedFor: ['lsqD']});
+
+    const planner2 = Object.create(RoleLabTech.prototype);
+    planner2.room = room2;
+    planner2.creep = {
+        memory: {role: 'labTech'},
+        store: {
+            getCapacity: () => 1000,
+            getFreeCapacity: () => 1000,
+            getUsedCapacity: () => 0,
+        },
+    };
+    const structMem2 = room2.memory._structureMemory;
+    let selections = 0;
+    let firstId = null;
+    while (selections < 6) {
+        const pick = planner2.findLabWrongMineralTask(room2.labs, structMem2, storage2, undefined, new Set());
+        if (!pick) break;
+        selections++;
+        if (selections === 1) firstId = pick.withdrawTarget;
+        const batch = planner2.batchTasks(pick);
+        for (let b = 0; b < batch.length; b++) {
+            const emptied = global._byId[batch[b].withdrawTarget];
+            if (emptied && emptied.structureType === 'lab') {
+                emptied.mineralType = null;
+                emptied.store = {};
+            }
+        }
+        if (claimIds.every(id => !global._byId[id].mineralType)) break;
+    }
+    assert(claimIds.indexOf(firstId) >= 0,
+        'the first empty is a lab assigned to a needed boost, not the unrelated dirty lab, got ' + firstId);
+    assert(claimIds.every(id => !global._byId[id].mineralType),
+        'every claim lab is clear after the selections');
+    assert(selections < 3,
+        'one batched trip clears all three claim labs, selections=' + selections);
+    assert(!!global._byId.junk2.mineralType, 'the unrelated dirty lab is left for later');
+}());
 
 if (failed) {
     console.error(failed + ' failed, ' + passed + ' passed');

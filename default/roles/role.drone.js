@@ -614,6 +614,57 @@ function pickDroneWallTarget(creep, room, threatLevel) {
     return target;
 }
 
+// One myCreeps walk per room per tick. Every drone-side helper that used to
+// walk the list on its own (hauler present, dedicated upgrader, drone count,
+// feeders, sitters, praise cap) reads this instead. Built on the first call in
+// a tick and kept for the rest of it; a new Game.time recomputes.
+let droneCensusTick = -1;
+const droneCensusCache = {};
+
+function droneCensus(room) {
+    if (droneCensusTick !== Game.time) {
+        droneCensusTick = Game.time;
+        for (const key in droneCensusCache) delete droneCensusCache[key];
+    }
+    const hit = droneCensusCache[room.name];
+    if (hit) return hit;
+    const drones = [];
+    const upgraders = [];
+    let droneCount = 0;
+    let hasHauler = false;
+    const creeps = room.myCreeps || [];
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        if (!c || !c.memory) continue;
+        const role = c.memory.role;
+        if (role === 'drone') {
+            droneCount++;
+            if (!c.spawning) drones.push(c);
+            continue;
+        }
+        if (c.spawning) continue;
+        if (role === 'shuttle' || role === 'hauler') {
+            hasHauler = true;
+        } else if (role === 'upgrader' && !c.memory.recycling) {
+            const work = c.getActiveBodyparts ? c.getActiveBodyparts(WORK) : 0;
+            if (work >= 5) upgraders.push(c);
+        }
+    }
+    const census = {drones, upgraders, droneCount, hasHauler, dedicatedUpgrader: undefined};
+    droneCensusCache[room.name] = census;
+    return census;
+}
+
+RoleDrone.droneCensus = droneCensus;
+RoleDrone.droneRoomFlags = droneRoomFlags;
+RoleDrone.hasLiveHauler = hasLiveHauler;
+RoleDrone.hasDedicatedUpgrader = hasDedicatedUpgrader;
+RoleDrone.countRoomDrones = countRoomDrones;
+RoleDrone.rcl1PraiseReady = rcl1PraiseReady;
+RoleDrone.pickSpawnFeeders = pickSpawnFeeders;
+RoleDrone.pickRcl2PraiseDrone = pickRcl2PraiseDrone;
+RoleDrone.assignHarvestSitters = assignHarvestSitters;
+
 function droneRoomFlags(room) {
     if (droneFlagsTick !== Game.time) {
         droneFlagsTick = Game.time;
@@ -745,13 +796,7 @@ function spawnAnchorRampartWork(creep, room) {
 }
 
 function hasLiveHauler(room) {
-    const creeps = room.myCreeps || [];
-    for (let i = 0; i < creeps.length; i++) {
-        const c = creeps[i];
-        if (!c || c.spawning || !c.memory) continue;
-        if (c.memory.role === 'shuttle' || c.memory.role === 'hauler') return true;
-    }
-    return false;
+    return droneCensus(room).hasHauler;
 }
 
 function spawnEnergyNeedsFill(room, hasBuilderWork) {
@@ -779,10 +824,9 @@ function pickSpawnFeeders(room, harvestSitters, praiseCapId, hasBuilderWork) {
 
     const sitters = harvestSitters || {};
     const pickups = [];
-    const creeps = room.myCreeps || [];
-    for (let i = 0; i < creeps.length; i++) {
-        const c = creeps[i];
-        if (!c || c.spawning || !c.memory || c.memory.role !== 'drone') continue;
+    const censusDrones = droneCensus(room).drones;
+    for (let i = 0; i < censusDrones.length; i++) {
+        const c = censusDrones[i];
         if (sitters[c.id]) continue;
         if (praiseCapId && c.id === praiseCapId) continue;
         pickups.push(c);
@@ -852,13 +896,7 @@ function pickSpawnFillTarget(creep) {
 const RCL1_PRAISE_DRONES = 3;
 
 function countRoomDrones(room) {
-    const creeps = room.myCreeps || [];
-    let n = 0;
-    for (let i = 0; i < creeps.length; i++) {
-        const c = creeps[i];
-        if (c && c.memory && c.memory.role === 'drone') n++;
-    }
-    return n;
+    return droneCensus(room).droneCount;
 }
 
 function rcl1PraiseReady(room) {
@@ -870,11 +908,10 @@ function rcl1PraiseReady(room) {
 function pickRcl2PraiseDrone(room, hasBuilderWork, harvestSitters) {
     if (!hasBuilderWork || !room.controller || room.controller.level !== 2) return undefined;
     const sitters = harvestSitters || {};
-    const creeps = room.myCreeps || [];
+    const censusDrones = droneCensus(room).drones;
     let best = null;
-    for (let i = 0; i < creeps.length; i++) {
-        const c = creeps[i];
-        if (!c || c.spawning || !c.memory || c.memory.role !== 'drone') continue;
+    for (let i = 0; i < censusDrones.length; i++) {
+        const c = censusDrones[i];
         if (sitters[c.id]) continue;
         if (!best) {
             best = c;
@@ -911,19 +948,24 @@ function shouldLeftoverUpgrade(room) {
 function hasDedicatedUpgrader(room) {
     const container = global.resolveControllerContainer && global.resolveControllerContainer(room);
     const link = room.memory && room.memory.controllerLink && Game.getObjectById(room.memory.controllerLink);
-    if (!container && !link) return false;
-    const creeps = room.myCreeps || [];
-    for (let i = 0; i < creeps.length; i++) {
-        const c = creeps[i];
-        if (!c || c.spawning || !c.memory || c.memory.role !== 'upgrader' || c.memory.recycling) continue;
-        const work = c.getActiveBodyparts ? c.getActiveBodyparts(WORK) : 0;
-        if (work < 5) continue;
-        const fed = (c.store && c.store[RESOURCE_ENERGY] > 0)
-            || (container && container.store && container.store[RESOURCE_ENERGY] > 0)
-            || (link && link.store && link.store[RESOURCE_ENERGY] > 0);
-        if (fed) return true;
+    const census = droneCensus(room);
+    if (census.dedicatedUpgrader !== undefined) return census.dedicatedUpgrader;
+    let found = false;
+    if (container || link) {
+        const upgraders = census.upgraders;
+        for (let i = 0; i < upgraders.length; i++) {
+            const c = upgraders[i];
+            const fed = (c.store && c.store[RESOURCE_ENERGY] > 0)
+                || (container && container.store && container.store[RESOURCE_ENERGY] > 0)
+                || (link && link.store && link.store[RESOURCE_ENERGY] > 0);
+            if (fed) {
+                found = true;
+                break;
+            }
+        }
     }
-    return false;
+    census.dedicatedUpgrader = found;
+    return found;
 }
 
 function controllerDowngradeUrgent(room) {
@@ -980,13 +1022,10 @@ function parkNearSelfHarvest(creep, room) {
 function assignHarvestSitters(room) {
     const assigned = Object.create(null);
     if (!room || room.storage) return assigned;
-    const drones = [];
+    const drones = droneCensus(room).drones;
     let workSum = 0;
-    const creeps = room.myCreeps || [];
-    for (let i = 0; i < creeps.length; i++) {
-        const c = creeps[i];
-        if (!c || c.spawning || !c.memory || c.memory.role !== 'drone') continue;
-        drones.push(c);
+    for (let i = 0; i < drones.length; i++) {
+        const c = drones[i];
         workSum += c.getActiveBodyparts ? c.getActiveBodyparts(WORK) : 1;
     }
     if (drones.length < 2) return assigned;
