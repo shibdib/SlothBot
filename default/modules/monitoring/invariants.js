@@ -436,6 +436,7 @@ function latest() {
 
 function noteDeath(name, mem) {
   if (!mem || !mem._eb) return;
+  if (mem._parkRecycle) return;
   const longLife = ['reserver', 'claimer', 'reactorClaimer'];
   const noDw = ['attacker', 'defender', 'longbow', 'SKAttacker', 'invaderKillerSk', 'scout', 'explorer'];
   const now = Game.time;

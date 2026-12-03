@@ -184,6 +184,22 @@ check(roFlags([200, 1400], roDeps(1, 280)) === 0, '(d) an in-window replacement 
 check(roFlags([300, 1400], roDeps(1, 280)) === 1, '(d) overlap past the replacement window flags');
 check(roFlags([500, 400, 300], roDeps(2, 280)) === 1, '(d) a third body past the keep-up allowance flags');
 
+// (e) inv.dw: a net-park recycle of an empty remote body is not an early death.
+// An unexplained young death still counts, and an old recycled body never did.
+function dwFlags(mem) {
+  resetWorld();
+  global.MY_ROOMS = ['W1N1'];
+  room('W1N1', {controller: {my: true, level: 4, ticksToDowngrade: 100000}});
+  Game.time = 3100;
+  inv.noteDeath('rHa1', mem);
+  return inv.collect(3100, deps).c.dw[0];
+}
+check(dwFlags({role: 'remoteHauler', colony: 'W1N1', _eb: 3050}) === 1, '(e) a young unexplained death still counts');
+check(dwFlags({role: 'remoteHauler', colony: 'W1N1', _eb: 3050, _parkRecycle: 3050}) === 0,
+  '(e) a net-park recycle is not counted');
+check(dwFlags({role: 'remoteHarvester', colony: 'W1N1', _eb: 1000, _parkRecycle: 1000}) === 0,
+  '(e) an old recycled body is not counted');
+
 if (failures.length) {
   console.error(failures.join('\n'));
   process.exit(1);
