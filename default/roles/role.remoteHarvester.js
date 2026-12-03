@@ -39,6 +39,7 @@ const {
 } = require('planUtils');
 const {isBumperCandidate} = require('pathTraffic');
 const {getCreepCount} = require('spawnCounts');
+const skThreat = require('skThreat');
 
 class RoleRemoteHarvester {
     constructor(creep) {
@@ -67,6 +68,7 @@ class RoleRemoteHarvester {
         const setupSpent = Game.cpu.getUsed() - t0;
         this.performRoleActions();
         if (setupSpent >= 6 && typeof noteHot === 'function') noteHot('rm.ct', this.room.name, setupSpent);
+        if (this.isSkRoom()) skThreat.noteSkRoleCpu('remoteHarvester', Game.cpu.getUsed() - t0);
     }
 
     resolveSource() {
@@ -178,7 +180,8 @@ class RoleRemoteHarvester {
     }
 
     isSkRoom() {
-        return !!(this.room.memory.sk || (INTEL[this.room.name] && INTEL[this.room.name].sk));
+        return !!((this.room.memory && this.room.memory.sk)
+            || (INTEL[this.room.name] && INTEL[this.room.name].sk));
     }
 
     /**
@@ -390,10 +393,14 @@ class RoleRemoteHarvester {
     }
 
     sleepUntilRegen() {
-        const dest = this.creep.memory.destination;
-        if (this.isSkRoom() || (dest && skGuardRoom(this.creep.memory.colony, dest))) return;
         if (this.room.hostileCreeps && this.room.hostileCreeps.length) return;
         if (!this.source) return;
+        // SK / SK-guarded: idle only until before the next spook, and only
+        // while the guard is on site with no live keeper.
+        if (this.isSkRoom() || skGuardRoom(this.creep.memory.colony, this.creep.memory.destination)) {
+            skThreat.trySkIdle(this.creep, this.source);
+            return;
+        }
         const regen = this.source.ticksToRegeneration || 1;
         this.creep.idleFor(Math.max(1, regen));
     }
@@ -468,16 +475,19 @@ class RoleRemoteHarvester {
             return;
         }
         if (intent === 'wait-energy') {
-            const dest = this.creep.memory.destination;
-            if (!(this.isSkRoom() || (dest && skGuardRoom(this.creep.memory.colony, dest)))) {
+            if (this.isSkRoom() || skGuardRoom(this.creep.memory.colony, this.creep.memory.destination)) {
+                skThreat.trySkIdle(this.creep, this.source);
+            } else {
                 this.creep.idleFor(3);
             }
             return;
         }
         if (intent === 'short-idle') {
-            const dest = this.creep.memory.destination;
-            // idle skips the role (and skSafety / combatFlee) until it expires.
-            if (this.isSkRoom() || (dest && skGuardRoom(this.creep.memory.colony, dest))) return;
+            if (this.isSkRoom() || skGuardRoom(this.creep.memory.colony, this.creep.memory.destination)) {
+                // Wake before any spook so skSafety runs on the wake tick.
+                skThreat.trySkIdle(this.creep, this.source);
+                return;
+            }
             const regen = this.source && this.source.ticksToRegeneration;
             this.creep.idleFor(Math.max(1, Math.min(5, regen || 1)));
             return;
