@@ -5,6 +5,7 @@
 'use strict';
 
 const assert = require('assert');
+const fs = require('fs');
 const path = require('path');
 
 const decay = require(path.join(__dirname, '../default/modules/module.threatDecay.js'));
@@ -101,12 +102,211 @@ function testAnchorWrites() {
     assert.strictEqual(decay.readThreat(snap, 2001), 2);
 }
 
+const DIPLOMACY = path.join(__dirname, '../default/modules/module.diplomacy.js');
+
+// Pull the static trackThreat method text out of module.diplomacy.js. The
+// module itself is never loaded, so its profiler and globals never run.
+function extractTrackThreat() {
+    const src = fs.readFileSync(DIPLOMACY, 'utf8');
+    const start = src.indexOf('static trackThreat(creep) {');
+    assert.ok(start !== -1, 'trackThreat is present in module.diplomacy.js');
+    let depth = 0;
+    let end = -1;
+    for (let i = src.indexOf('{', start); i < src.length; i++) {
+        if (src[i] === '{') depth++;
+        else if (src[i] === '}') {
+            depth--;
+            if (depth === 0) {
+                end = i + 1;
+                break;
+            }
+        }
+    }
+    assert.ok(end > start, 'trackThreat body closes');
+    return src.slice(start, end);
+}
+
+const TRACK_SRC = extractTrackThreat();
+
+function newCalls() {
+    return {towers: 0, stand: 0, purge: 0, intelHits: 0};
+}
+
+// Binds trackThreat to stub globals. Counters record the side-effect helpers.
+function makeTrackThreat(env, calls) {
+    const params = [
+        'Game', 'INTEL', 'Memory', 'MY_USERNAME', 'FRIENDLIES', 'FRIENDLIES_SET',
+        'RANGED_ATTACK', 'ATTACK', 'require', 'noteHostileTowers',
+        'applyOwnedHostileStanding', 'purgeBadRoute',
+        'TRACK_THREAT_COOLDOWN', 'STANDING_FLOOR',
+        'return (class DiplomacyControl {\n' + TRACK_SRC + '\n}).trackThreat;',
+    ];
+    const factory = new Function(...params);
+    const requireStub = function () {
+        return {
+            noteHit() { calls.intelHits++; },
+            noteBoost() {},
+        };
+    };
+    return factory(
+        env.Game, env.INTEL, env.Memory, 'Bob', ['Ally'], new Set(['Ally']),
+        'ranged_attack', 'attack', requireStub,
+        function () { calls.towers++; },
+        function () { calls.stand++; },
+        function () { calls.purge++; },
+        20, -1500
+    );
+}
+
+// Memory object whose _lastHits setter counts every write.
+function makeMemory(initial) {
+    const memory = {};
+    const box = {writes: 0};
+    let value = initial;
+    Object.defineProperty(memory, '_lastHits', {
+        configurable: true,
+        enumerable: true,
+        get() { return value; },
+        set(v) {
+            box.writes++;
+            value = v;
+        },
+    });
+    return {memory, box};
+}
+
+function makeRoom(owned, hostiles) {
+    return {
+        name: 'W1N1',
+        controller: {my: !!owned},
+        hostileCreeps: hostiles || [],
+    };
+}
+
+function makeCreep(room, memory, hits, hitsMax) {
+    return {id: 'c1', room, memory, hits, hitsMax};
+}
+
+function testTrackThreatWriteSkip() {
+    const env = {Game: {time: 1000}, INTEL: {}, Memory: {}};
+    const calls = newCalls();
+    const track = makeTrackThreat(env, calls);
+    const m = makeMemory(1000);
+    const room = makeRoom(false, []);
+    const creep = makeCreep(room, m.memory, 1000, 1000);
+    track(creep);
+    track(creep);
+    assert.strictEqual(m.box.writes, 0, 'unchanged hits do not write memory._lastHits');
+    assert.strictEqual(m.memory._lastHits, 1000);
+    assert.strictEqual(calls.stand, 0);
+}
+
+function testTrackThreatFirstSighting() {
+    const env = {Game: {time: 1000}, INTEL: {}, Memory: {}};
+    const calls = newCalls();
+    const track = makeTrackThreat(env, calls);
+    const m = makeMemory(undefined);
+    const room = makeRoom(false, []);
+    const creep = makeCreep(room, m.memory, 1000, 1000);
+    track(creep);
+    assert.strictEqual(m.box.writes, 1, 'the first sighting stores hits');
+    assert.strictEqual(m.memory._lastHits, 1000);
+    assert.strictEqual(env.INTEL.W1N1.lastCombat, undefined,
+        'full health on first sighting is not damage');
+}
+
+function testTrackThreatDropIsDamage() {
+    const env = {Game: {time: 1000}, INTEL: {}, Memory: {}};
+    const calls = newCalls();
+    const track = makeTrackThreat(env, calls);
+    const m = makeMemory(1000);
+    const room = makeRoom(false, []);
+    const creep = makeCreep(room, m.memory, 800, 1000);
+    track(creep);
+    assert.strictEqual(env.INTEL.W1N1.lastCombat, 1000, 'a hits drop still marks combat');
+    assert.strictEqual(env.INTEL.W1N1.armedHostile, 1000);
+    assert.strictEqual(m.memory._lastHits, 800, 'a drop stores the new hits');
+    assert.strictEqual(m.box.writes, 1);
+}
+
+function testTrackThreatDamageStillScoresStanding() {
+    const env = {Game: {time: 1000}, INTEL: {}, Memory: {}};
+    const calls = newCalls();
+    const track = makeTrackThreat(env, calls);
+    const m = makeMemory(1000);
+    const raider = {
+        owner: {username: 'Raider'},
+        body: [],
+        hasActiveBodyparts(type) { return type === 'attack'; },
+        pos: {inRangeTo() { return false; }, isNearTo() { return true; }},
+    };
+    const room = makeRoom(false, [raider]);
+    track(makeCreep(room, m.memory, 900, 1000));
+    assert.strictEqual(env.Memory._userList.Raider.standing, -3.5,
+        'damage from a melee hostile still lowers standing');
+    assert.strictEqual(env.Memory._userList.Raider.lastAggression, 1000);
+    assert.strictEqual(calls.intelHits, 1, 'playerIntel.noteHit still runs on damage');
+}
+
+function testTrackThreatHealThenDrop() {
+    const env = {Game: {time: 1000}, INTEL: {}, Memory: {}};
+    const calls = newCalls();
+    const track = makeTrackThreat(env, calls);
+    const m = makeMemory(800);
+    const room = makeRoom(false, []);
+    const creep = makeCreep(room, m.memory, 1000, 1000);
+    track(creep);
+    assert.strictEqual(m.memory._lastHits, 1000, 'a heal updates the stored hits');
+    assert.strictEqual(m.box.writes, 1);
+    assert.strictEqual(env.INTEL.W1N1 && env.INTEL.W1N1.lastCombat, undefined,
+        'a heal is not damage');
+
+    env.Game.time = 1001;
+    creep.hits = 900;
+    track(creep);
+    assert.strictEqual(env.INTEL.W1N1.lastCombat, 1001,
+        'a later drop after a heal is still damage');
+    assert.strictEqual(m.memory._lastHits, 900);
+}
+
+function testTrackThreatQuietOwnedRoom() {
+    const env = {Game: {time: 1000}, INTEL: {}, Memory: {}};
+    const calls = newCalls();
+    const track = makeTrackThreat(env, calls);
+    const m = makeMemory(1000);
+    const room = makeRoom(true, []);
+    track(makeCreep(room, m.memory, 1000, 1000));
+    track(makeCreep(room, m.memory, 1000, 1000));
+    assert.strictEqual(room._threatQuietTick, 1000, 'a quiet room records its tick');
+    assert.strictEqual(calls.stand, 0, 'a quiet owned room does not run standing');
+    assert.strictEqual(calls.towers, 0, 'an owned room does not note hostile towers');
+}
+
+function testTrackThreatOwnedHostilesUndamaged() {
+    const env = {Game: {time: 1000}, INTEL: {}, Memory: {}};
+    const calls = newCalls();
+    const track = makeTrackThreat(env, calls);
+    const m = makeMemory(1000);
+    const room = makeRoom(true, [{}]);
+    track(makeCreep(room, m.memory, 1000, 1000));
+    assert.strictEqual(calls.stand, 1,
+        'owned room with hostiles runs standing for an undamaged creep');
+    assert.strictEqual(m.box.writes, 0);
+}
+
 function main() {
     testSnapAndHold();
     testLine();
     testInstantReturn();
     testReadAndHold();
     testAnchorWrites();
+    testTrackThreatWriteSkip();
+    testTrackThreatFirstSighting();
+    testTrackThreatDropIsDamage();
+    testTrackThreatDamageStillScoresStanding();
+    testTrackThreatHealThenDrop();
+    testTrackThreatQuietOwnedRoom();
+    testTrackThreatOwnedHostilesUndamaged();
     console.log('threat-decay-harness: ok');
 }
 
