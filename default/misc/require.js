@@ -2,6 +2,10 @@
  * Copyright for Bob "Shibdib" Sardinia - See license file for more information,(c) 2023.
  */
 
+// Remember the tick this global was created on so heavy optional work
+// (path network segment parse/build) can stay out of the post-upload settle window.
+if (typeof Game !== 'undefined' && Game && global._bootTick === undefined) global._bootTick = Game.time;
+
 require("globals")();
 require("safeFind")();
 require("globals.Helpers")();
