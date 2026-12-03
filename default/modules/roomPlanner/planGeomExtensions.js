@@ -1531,6 +1531,14 @@ function extraTouchesHopRoad(x, y, hopDist, maxHops) {
  * kept so the next tick resumes at the same road.
  */
 function fillRoadAdjacentExtras(room, tiles, opts) {
+    return fillRoadAdjacentExtrasResult(room, tiles, opts).tiles;
+}
+
+/**
+ * Same as fillRoadAdjacentExtras but always returns {tiles, added, shortfall}.
+ * Internal callers use this shape; the exported wrapper returns the tile array.
+ */
+function fillRoadAdjacentExtrasResult(room, tiles, opts) {
     const o = Object.assign({}, opts || {}, {_budget: {n: 0}});
     try {
         return {tiles: fillRoadAdjacentExtrasCore(room, tiles, o), added: [], shortfall: null};
@@ -2081,7 +2089,7 @@ function keepDynamicKeyPaths(room, tiles) {
         if (relocated.length === next.length) break;
         const blocked2 = obstaclesOf([]);
         for (let i = 0; i < relocated.length; i++) blocked2.add(relocated[i].x + ',' + relocated[i].y);
-        const filled = fillRoadAdjacentExtras(room, relocated, {
+        const filled = fillRoadAdjacentExtrasResult(room, relocated, {
             hub, cluster, emptyPath: onPath, harvest, blocked: blocked2, parity: true,
         });
         if (filled.tiles.length < DYNAMIC_EXTENSION_FLOOR) break;
@@ -2111,7 +2119,7 @@ function applyRoadAdjacentFill(room, extensions, hub, extraBlocked) {
         blockedFill.add(extensions[i].x + ',' + extensions[i].y);
     }
     specialKeys.forEach(function (k) { blockedFill.add(k); });
-    const filled = fillRoadAdjacentExtras(room, extensions, {
+    const filled = fillRoadAdjacentExtrasResult(room, extensions, {
         hub,
         cluster: new Set(),
         harvest: harvestKeysForFill(room, hub),
@@ -2227,7 +2235,7 @@ function keepFastfillKeyPaths(room, filled) {
     }
     const blocked = obstaclesOf(clusterTiles);
     for (let i = 0; i < tiles.length; i++) blocked.add(tiles[i].x + ',' + tiles[i].y);
-    tiles = fillRoadAdjacentExtras(room, tiles, {
+    tiles = fillRoadAdjacentExtrasResult(room, tiles, {
         hub, geom, cluster, harvest, blocked, skipRoads: hubRoad, parity: false,
     }).tiles;
     if (terrain) {
@@ -2240,7 +2248,7 @@ function keepFastfillKeyPaths(room, filled) {
         if (kept.length !== tiles.length) {
             const blocked3 = obstaclesOf(clusterTiles);
             for (let i = 0; i < kept.length; i++) blocked3.add(kept[i].x + ',' + kept[i].y);
-            tiles = fillRoadAdjacentExtras(room, kept, {
+            tiles = fillRoadAdjacentExtrasResult(room, kept, {
                 hub, geom, cluster, harvest, blocked: blocked3, skipRoads: hubRoad, parity: false,
                 allowClassified: false,
                 allowLastPass: false,
@@ -2273,7 +2281,7 @@ function keepFastfillKeyPaths(room, filled) {
         if (relocated.length === tiles.length) break;
         const blocked2 = obstaclesOf(clusterTiles);
         for (let i = 0; i < relocated.length; i++) blocked2.add(relocated[i].x + ',' + relocated[i].y);
-        tiles = fillRoadAdjacentExtras(room, relocated, {
+        tiles = fillRoadAdjacentExtrasResult(room, relocated, {
             hub, geom, cluster, emptyPath: onPath, harvest, blocked: blocked2, skipRoads: hubRoad, parity: false,
         }).tiles;
         info = score(tiles);
