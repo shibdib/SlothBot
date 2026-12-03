@@ -5,6 +5,9 @@
 const profiler = require("tools.profiler");
 const {harvestStandPos, sourceDumpLink: liveSourceDumpLink} = require('planUtils');
 
+// Bucket for harvesters with no source yet. Source ids never collide with it.
+const UNCLAIMED_KEY = '_unclaimed';
+
 function homeHarvestersBySource(room) {
     if (room._shBySourceTick === Game.time) return room._shBySource;
     const map = Object.create(null);
@@ -13,8 +16,9 @@ function homeHarvestersBySource(room) {
         const c = creeps[i];
         if (!c || c.spawning || !c.memory || c.memory.role !== 'stationaryHarvester') continue;
         const sid = (c.memory.other && c.memory.other.source) || c.memory.assignment;
-        if (!sid) continue;
-        const list = map[sid] || (map[sid] = []);
+        // Unassigned harvesters are listed too, so peers see them and they can claim.
+        const key = sid || UNCLAIMED_KEY;
+        const list = map[key] || (map[key] = []);
         list.push(c);
     }
     room._shBySourceTick = Game.time;
@@ -25,6 +29,22 @@ function homeHarvestersBySource(room) {
 function homeHarvestersOnSource(room, sourceId) {
     if (!sourceId) return [];
     return homeHarvestersBySource(room)[sourceId] || [];
+}
+
+/** Records a claim in this tick's map so peers see it before the next scan. */
+function noteHomeClaim(room, creep, sourceId) {
+    const map = homeHarvestersBySource(room);
+    const unclaimed = map[UNCLAIMED_KEY];
+    if (unclaimed) {
+        for (let i = unclaimed.length - 1; i >= 0; i--) {
+            if (unclaimed[i].id === creep.id) unclaimed.splice(i, 1);
+        }
+    }
+    const list = map[sourceId] || (map[sourceId] = []);
+    for (let i = 0; i < list.length; i++) {
+        if (list[i].id === creep.id) return;
+    }
+    list.push(creep);
 }
 
 /** Replacement is in position to take over: next to (or on) the pad, or in harvest range when there is no pad. */
@@ -48,10 +68,14 @@ class RoleStationaryHarvester {
         const bound = this.creep.memory.other.source && Game.getObjectById(this.creep.memory.other.source);
         if (!bound || bound.pos.roomName !== this.room.name) {
             this.creep.memory.other.source = undefined;
+            this.creep.memory.assignment = undefined;
             this.creep.memory.onContainer = undefined;
             this.creep.memory.containerID = undefined;
         }
         if (!this.creep.memory.other.source) this.findSource();
+        // findSource can inherit nothing from an unassigned peer. Claim here so
+        // no harvester reaches the yield/retarget/pad steps still unassigned.
+        if (!this.creep.memory.other.source) this.claimUncoveredSource();
         this.retargetEmptyHomeSource();
         if (this.yieldPadToReplacement()) return;
         if (!this.creep.memory.other.source) return;
@@ -196,7 +220,8 @@ class RoleStationaryHarvester {
                     oldestHarvester = h;
                 }
             }
-            if (!oldestHarvester || !oldestHarvester.id) return this.creep.suicide();
+            // No peer to inherit from: stay unassigned and let claimUncoveredSource pick a source.
+            if (!oldestHarvester || !oldestHarvester.id) return;
             const inherited = oldestHarvester.memory.other && oldestHarvester.memory.other.source;
             if (!inherited) return;
             this.creep.memory.other.source = inherited;
@@ -248,6 +273,40 @@ class RoleStationaryHarvester {
         creep.memory.onContainer = undefined;
         creep.memory.containerID = undefined;
         creep.memory.other.stationary = undefined;
+    }
+
+    /**
+     * An unassigned harvester takes a home source in this room that no other
+     * harvester holds. Yield, retarget and pad logic all need a source first.
+     * Sources already held by any harvester are skipped, so nothing is double-claimed.
+     */
+    claimUncoveredSource() {
+        const creep = this.creep;
+        if (creep.memory.other.source) return false;
+        const sources = this.room.sources || [];
+        if (!sources.length) return false;
+        const bySource = homeHarvestersBySource(this.room);
+        let best = null;
+        let bestRange = Infinity;
+        for (let i = 0; i < sources.length; i++) {
+            const s = sources[i];
+            if (!s || !s.id) continue;
+            const held = bySource[s.id];
+            if (held && held.length) continue;
+            const range = creep.pos.getRangeTo(s);
+            if (range < bestRange) {
+                best = s;
+                bestRange = range;
+            }
+        }
+        if (!best) return false;
+        creep.memory.other.source = best.id;
+        creep.memory.assignment = best.id;
+        creep.memory.onContainer = undefined;
+        creep.memory.containerID = undefined;
+        creep.memory.other.stationary = undefined;
+        noteHomeClaim(this.room, creep, best.id);
+        return true;
     }
 
     harvestSource() {
