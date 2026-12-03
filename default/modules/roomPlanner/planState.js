@@ -88,7 +88,11 @@ function constructionLayoutRun() {
     return typeof Memory !== 'undefined' && !!Memory.constructionCheck;
 }
 
-/** True when fewer than `reserve` CPU remain before the hard tickLimit abort. */
+/**
+ * True when fewer than `reserve` CPU remain before the hard tickLimit abort.
+ * Construction-direct runs return false here by design (deterministic layout);
+ * their expensive paths need resumable budgeting instead of this check.
+ */
 function cpuBudgetExhausted(reserve) {
     if (constructionLayoutRun()) return false;
     return cpuTickRemaining() <= (reserve != null ? reserve : CPU_RESERVE_BFS);

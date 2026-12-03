@@ -238,7 +238,8 @@ function floodMeta(seeds, blocked, groups, loose) {
         while (qi < q.length) {
             const x = q[qi++];
             const y = q[qi++];
-            const d = dist[keyOf(x, y)];
+            const k = keyOf(x, y);
+            const d = dist[k];
             for (let i = 0; i < OCT.length; i++) {
                 const dx = OCT[i][0];
                 const dy = OCT[i][1];
@@ -248,7 +249,7 @@ function floodMeta(seeds, blocked, groups, loose) {
                 const nk = keyOf(nx, ny);
                 if (dist[nk] != null) continue;
                 dist[nk] = d + 1;
-                parent[nk] = kWait(parent, x, y);
+                parent[nk] = k;
                 q.push(nx, ny);
             }
         }
@@ -256,9 +257,6 @@ function floodMeta(seeds, blocked, groups, loose) {
     return {dist, parent, first};
 }
 
-function kWait(parent, x, y) {
-    return keyOf(x, y);
-}
 
 function hubSeeds(hub) {
     if (!hub || hub.x == null) return [];
@@ -334,7 +332,7 @@ function exitEdge(terrain, dir) {
     const tiles = [];
     const seen = new Set();
     const d = +dir;
-        if (d === 1) {
+    if (d === 1) {
         for (let x = 0; x < 50; x++) pushOpen(tiles, seen, terrain, x, 0);
     } else if (d === 5) {
         for (let x = 0; x < 50; x++) pushOpen(tiles, seen, terrain, x, 49);
@@ -574,10 +572,6 @@ function reservePaths(terrain, hub, obstacles, spec) {
     return {ok: failed.length === 0, failed, reserved, groups};
 }
 
-/**
- * True when this hub's obstacle footprint keeps every previously reachable
- * source, mineral, upgrade spot, and exit, and spawns can still walk out.
- */
 /**
  * Reserve + egress for this hub and stamp. The terrain component map is
  * shared; the obstacle flood is stored on the terrain so a later extension

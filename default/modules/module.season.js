@@ -16,7 +16,7 @@ const REACTOR_INTEL_TTL = CREEP_LIFE_TIME;
 const ABANDON_COOLDOWN = 300;
 
 function isSeason() {
-    return !!(typeof IS_SEASON !== 'undefined' ? IS_SEASON : (Game.shard && Game.shard.name === 'shardSeason'));
+    return false;
 }
 
 function thoriumType() {
@@ -593,6 +593,7 @@ function needsThoriumIntel(intel) {
 }
 
 function getFeederKeep(roomName) {
+    if (!isSeason()) return 0;
     const feeder = Memory.season && Memory.season.feederRoom;
     if (feeder && roomName === feeder) return FEEDER_KEEP;
     return 0;
