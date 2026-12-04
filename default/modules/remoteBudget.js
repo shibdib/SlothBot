@@ -321,6 +321,12 @@ function applyNetDecision(held, row, now) {
         }
         return {veto: true, hold: deferred, resetWindow: true, passes: dead ? 0 : passes};
     }
+    // Measured bad performance overrides any estimate. A full staffed window
+    // with net <= 0 or energy per CPU under the floor parks the remote now.
+    if (o.hardFail) {
+        const hard = {probe: now + MIN_SAMPLE, reset: 0, floor: 1, reason: 'floor'};
+        return {veto: true, hold: hard, resetWindow: true};
+    }
     // A parked room's residual window is ignored entirely (o.net / o.epc /
     // o.measured are not read). Its decision comes from the corrected
     // pre-harvest estimate: good at the probe arms a staffed trial, bad keeps
@@ -929,6 +935,10 @@ function collectRows(prev) {
         const harvestReady = !keeper || skWindowReady(firstHarvest, now, rawStat && rawStat.ticks);
         const measured = !!(stat && stat.ticks >= MIN_SAMPLE && stat.energyTicks >= MIN_SAMPLE);
         const keeperMeasured = !keeper || harvestReady;
+        // Staffed, unblocked, full measured window that is bad. Judged on the
+        // live window itself, not on any blended or cached estimate.
+        const hardFail = !!(measured && keeperMeasured && isStaffed && !blocked
+            && estimator().measuredBad(stat));
         const dead = !!(keeper && firstHarvest && deadWindow(stat, measured && keeperMeasured, isStaffed, keeper));
         const staffing = !!(keeper && !firstHarvest && !blocked && !parked);
         // Only a full staffed window outside a park or a CPU drop is an
@@ -963,6 +973,7 @@ function collectRows(prev) {
             windowNet: rawStat ? rawStat.net : 0,
             delivered: rawStat ? rawStat.delivered : 0,
             firstHarvestTick: firstHarvest,
+            hardFail: hardFail,
         }, now);
         if (decision.resetWindow && cpuMod && cpuMod.resetWindow) cpuMod.resetWindow(name);
         if (keeper && decision.resetWindow && !decision.parkReason) startProbeTrial(name, now);

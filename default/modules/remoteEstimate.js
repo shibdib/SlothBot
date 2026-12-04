@@ -68,6 +68,14 @@ const KEEPER_LOSS = 0.4;
 const PATH_CPU = 0.03;
 const MAX_HAULERS = 6;
 
+// Same floor remoteCpu owns. Fallback matches remoteCpu's value.
+let ENERGY_PER_CPU_FLOOR_EST = 1.5;
+try {
+    const cpuFloorEst = require('remoteCpu');
+    ENERGY_PER_CPU_FLOOR_EST = cpuFloorEst.ENERGY_PER_CPU_FLOOR;
+} catch (e) { /* node test harness: remoteCpu is not resolvable by name */
+}
+
 const ROLE_CPU = {
     remoteHarvester: 0.4,
     remoteHauler: 0.55,
@@ -263,6 +271,18 @@ function estimate(p) {
         cpu: best.cpu,
         epc: best.epc,
     };
+}
+
+/**
+ * True when a FULL live window is measured bad: net <= 0, or energy per CPU
+ * under the floor. Measured evidence only. Never reads the estimate, so a
+ * cached optimistic figure cannot hide observed zero or losing income.
+ */
+function measuredBad(stat) {
+    if (!stat) return false;
+    if (!(stat.ticks >= MIN_SAMPLE) || !(stat.energyTicks >= MIN_SAMPLE)) return false;
+    if ((+stat.net || 0) <= 0) return true;
+    return (stat.cpu > 0.01) && (+stat.energyPerCpu || 0) < ENERGY_PER_CPU_FLOOR_EST;
 }
 
 function round1(v) {
@@ -560,6 +580,7 @@ module.exports = {
     MAX_HAULERS: MAX_HAULERS,
     estimate: estimate,
     blend: blend,
+    measuredBad: measuredBad,
     estimateKey: estimateKey,
     forRemote: forRemote,
     cached: cached,
