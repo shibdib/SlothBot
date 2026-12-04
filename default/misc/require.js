@@ -17,6 +17,60 @@ require("prototype.roomObject");
 require("prototype.room");
 require('module.pathFinder');
 
+// Safe role loader. A failed require is never cached, so one bad or legacy role id
+// cannot idle every creep that uses it for the rest of this global. Names are
+// normalized (trimmed, legacy aliases mapped) before the cache lookup. Failures are
+// logged at most once per ROLE_RETRY_TICKS per role and retried after that window.
+const ROLE_RETRY_TICKS = 25;
+const roleCache = Object.create(null);
+const roleFailures = Object.create(null);
+
+function normalizeRoleName(name) {
+    if (typeof name !== 'string') return null;
+    const trimmed = name.trim();
+    if (!trimmed) return null;
+    const aliases = global.ROLE_ALIASES;
+    if (aliases && Object.prototype.hasOwnProperty.call(aliases, trimmed) && typeof aliases[trimmed] === 'string') {
+        return aliases[trimmed];
+    }
+    return trimmed;
+}
+
+function safeLoadRole(name) {
+    const role = normalizeRoleName(name);
+    if (!role) return undefined;
+    if (roleCache[role]) return roleCache[role];
+    const now = typeof Game !== 'undefined' && Game ? Game.time : 0;
+    const failure = roleFailures[role];
+    if (failure && now - failure.tick < ROLE_RETRY_TICKS) return undefined;
+    const candidates = role.indexOf('role.') === 0 ? [role] : ['role.' + role, role];
+    let lastError;
+    for (let i = 0; i < candidates.length; i++) {
+        try {
+            const mod = require(candidates[i]);
+            if (mod) {
+                roleCache[role] = mod;
+                delete roleFailures[role];
+                return mod;
+            }
+        } catch (e) {
+            lastError = e;
+        }
+    }
+    // Do not cache the failure as a module: remember only when to retry.
+    const firstReport = !failure;
+    roleFailures[role] = {tick: now};
+    if (firstReport || (failure && now - failure.tick >= ROLE_RETRY_TICKS * 10)) {
+        const msg = `loadRole: could not load role '${role}'${lastError ? ': ' + (lastError.message || lastError) : ''}`;
+        if (typeof log !== 'undefined' && log && log.e) log.e(msg);
+        else console.log(msg);
+    }
+    return undefined;
+}
+
+if (typeof global.loadRole !== 'function') global.loadRole = safeLoadRole;
+global.safeLoadRole = safeLoadRole;
+
 // Operations attach Creep/Observer prototypes used by military roles.
 // Loaded from main.js loadLoopModules() so a global-reset parse tick does not
 // also compile high-command + siege code. Boot tick does not run creeps.
