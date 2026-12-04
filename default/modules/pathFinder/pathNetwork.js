@@ -9,6 +9,8 @@
  * Segment format: JSON {room: 'sig|t36|id:x.y,id:x.y|id:dirs,id:dirs'}
  */
 
+// Load-order note: this module must stay loadable before or after planValidate
+// (see test/plan-validate-circular-require.js). Do not require roomPlanner modules here.
 const profiler = require('tools.profiler');
 const {notePath} = require('pathState');
 const {serializePath, roomObstacleVersion} = require('pathPathCache');
