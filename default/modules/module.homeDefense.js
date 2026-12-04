@@ -780,13 +780,6 @@ function partCounts(creep) {
     return {attack, ranged};
 }
 
-function standableRampart(rampart, creep) {
-    if (!rampart || !(rampart.hits > 0) || !rampart.pos) return false;
-    if (rampart.pos.checkForObstacleStructure && rampart.pos.checkForObstacleStructure()) return false;
-    const occ = rampart.pos.checkForCreep && rampart.pos.checkForCreep();
-    if (occ && occ.id !== creep.id) return false;
-    return true;
-}
 
 function coreSpots(room) {
     const out = [];
@@ -854,7 +847,8 @@ function stationContext(room) {
 
 /**
  * Live station for a defender. Returns null when there is nothing to station
- * against, so idle creeps keep the old nearest-rampart fallback.
+ * against, so idle creeps keep the old nearest-rampart fallback. Rampart
+ * obstacle and occupant looks are done once per room in stationContext.
  */
 function stationForCreep(creep) {
     if (!creep || !creep.room || !creep.pos) return null;
