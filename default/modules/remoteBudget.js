@@ -321,6 +321,12 @@ function applyNetDecision(held, row, now) {
         }
         return {veto: true, hold: deferred, resetWindow: true, passes: dead ? 0 : passes};
     }
+    // Measured bad performance overrides any estimate. A full staffed window
+    // with net <= 0 or energy per CPU under the floor parks the remote now.
+    if (o.hardFail) {
+        const hard = {probe: now + MIN_SAMPLE, reset: 0, floor: 1, reason: 'floor'};
+        return {veto: true, hold: hard, resetWindow: true};
+    }
     // A parked room's residual window is ignored entirely (o.net / o.epc /
     // o.measured are not read). Its decision comes from the corrected
     // pre-harvest estimate: good at the probe arms a staffed trial, bad keeps
@@ -489,6 +495,15 @@ function selectRows(rows, budget, opts) {
         used += item.cpu;
         if (!item.addon) usedRooms++;
         usedSources += item.sources;
+        if (!item.held) {
+            admitted.push({
+                room: item.room,
+                epc: item.epc,
+                cpu: item.cpu,
+                sources: item.sources,
+                addon: item.addon,
+            });
+        }
     }
 
     // Swaps follow the greedy decision. A held room that fails fits() is
@@ -505,11 +520,20 @@ function selectRows(rows, budget, opts) {
         return 'allowance';
     }
 
-    function pairDisplaced(drop) {
+    function pairDisplaced(drop, ceil) {
         if (!o.colony) return;
+        const reason = reasonOf(drop);
         for (let i = 0; i < admitted.length; i++) {
             const add = admitted[i];
             if (pairedAdd[add.room]) continue;
+            // Counterfactual cause: without this admitted room, the dropped
+            // room would have fit under the same constraint that rejected it.
+            const causedByCpu = reason === 'allowance'
+                && used - add.cpu + drop.cpu <= ceil;
+            const causedByRoomCap = reason === 'roomCap' && !add.addon;
+            const causedBySourceCap = reason === 'sourceCap'
+                && usedSources - add.sources + drop.sources <= sourceCap;
+            if (!(causedByCpu || causedByRoomCap || causedBySourceCap)) continue;
             if (!(add.epc > drop.epc * (1 + hyst))) continue;
             pairedAdd[add.room] = 1;
             swaps.push({
@@ -518,6 +542,7 @@ function selectRows(rows, budget, opts) {
                 add: add.room,
                 dropEpc: drop.epc,
                 addEpc: add.epc,
+                reason: reason,
             });
             return;
         }
@@ -534,14 +559,13 @@ function selectRows(rows, budget, opts) {
         const ceil = (!item.measured && item.held) ? slack : budget;
         if (fits(item, ceil)) {
             take(item);
-            if (!item.held) admitted.push(item);
             continue;
         }
         closed = true;
         skip[item.room] = skipKind(item, have, rest, boost);
         if (item.epc > marginal) marginal = item.epc;
         if (item.held) {
-            pairDisplaced({room: item.room, epc: item.epc, reason: reasonOf(item), cpu: item.cpu});
+            pairDisplaced({room: item.room, epc: item.epc, cpu: item.cpu, sources: item.sources}, ceil);
         }
     }
     for (let i = 0; i < addons.length; i++) {
@@ -911,6 +935,10 @@ function collectRows(prev) {
         const harvestReady = !keeper || skWindowReady(firstHarvest, now, rawStat && rawStat.ticks);
         const measured = !!(stat && stat.ticks >= MIN_SAMPLE && stat.energyTicks >= MIN_SAMPLE);
         const keeperMeasured = !keeper || harvestReady;
+        // Staffed, unblocked, full measured window that is bad. Judged on the
+        // live window itself, not on any blended or cached estimate.
+        const hardFail = !!(measured && keeperMeasured && isStaffed && !blocked
+            && estimator().measuredBad(stat));
         const dead = !!(keeper && firstHarvest && deadWindow(stat, measured && keeperMeasured, isStaffed, keeper));
         const staffing = !!(keeper && !firstHarvest && !blocked && !parked);
         // Only a full staffed window outside a park or a CPU drop is an
@@ -945,6 +973,7 @@ function collectRows(prev) {
             windowNet: rawStat ? rawStat.net : 0,
             delivered: rawStat ? rawStat.delivered : 0,
             firstHarvestTick: firstHarvest,
+            hardFail: hardFail,
         }, now);
         if (decision.resetWindow && cpuMod && cpuMod.resetWindow) cpuMod.resetWindow(name);
         if (keeper && decision.resetWindow && !decision.parkReason) startProbeTrial(name, now);

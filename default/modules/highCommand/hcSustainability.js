@@ -87,7 +87,9 @@ function operationSustainability(room, operationRoom = room.name) {
 
     if (operation.sustainabilityCheck === Game.time) return;
 
-    noteWaveEscalation(room, operation);
+    // Escalation compares defenders to our wave in the op room. A press creep
+    // calls in from a neighboring remote and must not escalate the parent siege.
+    if (room.name === operationRoom) noteWaveEscalation(room, operation);
 
     let friendlyDead = operation.friendlyDead || 0;
     let trackedFriendly = operation.trackedFriendly || [];

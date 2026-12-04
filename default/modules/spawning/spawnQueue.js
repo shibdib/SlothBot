@@ -185,6 +185,15 @@ function queuePowerRelay(spawnInfo) {
     }, isGlobal, spawnInfo.closestRoom);
 }
 
+// Press jobs target a remote, not a siege, so they have no _spawnWhy line.
+// Keep the last queue decision per remote for the spawn-intent check.
+function notePressSpawn(assignment, role, reason) {
+    if (typeof assignment !== 'string' || assignment.indexOf('press:') !== 0) return;
+    if (typeof Memory === 'undefined') return;
+    if (!Memory._spawnWhy) Memory._spawnWhy = {};
+    Memory._spawnWhy[assignment.slice(6)] = 'press ' + role + ' ' + reason;
+}
+
 function queueCreepIfNeeded(spawnInfo) {
     _.defaults(spawnInfo, {
         priority: PRIORITIES.secondary,
@@ -249,9 +258,11 @@ function queueCreepIfNeeded(spawnInfo) {
             numberNeeded: spawnInfo.numberNeeded
         }, global, spawnInfo.closestRoom);
         noteMilitarySpawn(spawnInfo, (queued ? 'queued ' : 'queue kept ') + spawnInfo.role);
+        notePressSpawn(assignment, spawnInfo.role, (queued ? 'queued ' : 'queue kept ') + count + '/' + spawnInfo.numberNeeded);
         return queued;
     }
     noteMilitarySpawn(spawnInfo, 'queue skip live=' + count + '/' + spawnInfo.numberNeeded);
+    notePressSpawn(assignment, spawnInfo.role, 'queue skip live=' + count + '/' + spawnInfo.numberNeeded);
     return false;
 }
 

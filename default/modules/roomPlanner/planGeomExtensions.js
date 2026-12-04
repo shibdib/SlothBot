@@ -53,7 +53,7 @@ const {
  */
 const FILL_YIELD = {fillYield: true};
 /** Budget is sampled every N scan iterations so the check itself stays cheap. */
-const FILL_YIELD_CHECK_EVERY = 16;
+const FILL_YIELD_CHECK_EVERY = 1;
 
 function fillBudgetTick(o) {
     const b = o && o._budget;
@@ -1261,6 +1261,7 @@ function extensionTilesForBunker(room) {
  */
 /** Bring a short stamp up to 60. Fastfill uses the seal-safe pass only. */
 function topUpExtensionTiles(room, tiles) {
+    if (!room || !room.controller || room.controller.level < 2) return tiles || [];
     const filled = sealSafeBackfill(room, tiles);
     if (room && roomLayoutMode(room) === 'fastfill') {
         return keepFastfillKeyPaths(room, filled);
@@ -1531,13 +1532,21 @@ function extraTouchesHopRoad(x, y, hopDist, maxHops) {
  * kept so the next tick resumes at the same road.
  */
 function fillRoadAdjacentExtras(room, tiles, opts) {
+    return fillRoadAdjacentExtrasResult(room, tiles, opts).tiles;
+}
+
+/**
+ * Same as fillRoadAdjacentExtras but always returns {tiles, added, shortfall}.
+ * Internal callers use this shape; the exported wrapper returns the tile array.
+ */
+function fillRoadAdjacentExtrasResult(room, tiles, opts) {
     const o = Object.assign({}, opts || {}, {_budget: {n: 0}});
     try {
-        return fillRoadAdjacentExtrasCore(room, tiles, o);
+        return {tiles: fillRoadAdjacentExtrasCore(room, tiles, o), added: [], shortfall: null};
     } catch (e) {
         if (e !== FILL_YIELD) throw e;
         room._fillYieldTick = Game.time;
-        return tiles || [];
+        return {tiles: tiles || [], added: [], shortfall: null};
     }
 }
 
@@ -1788,6 +1797,7 @@ function fillRoadAdjacentExtrasCore(room, tiles, opts) {
     const CARD = [[0, -1], [0, 1], [-1, 0], [1, 0]];
     let spurGuard = 0;
     while (tiles.length < DYNAMIC_EXTENSION_TARGET && o.allowSpurs !== false && spurGuard++ < 24) {
+        fillBudgetTick(o);
         let placed = 0;
         let addedRoad = 0;
         const current = [];
@@ -1799,6 +1809,7 @@ function fillRoadAdjacentExtrasCore(room, tiles, opts) {
         current.sort((a, b) => (a.d == null ? 99 : a.d) - (b.d == null ? 99 : b.d)
             || a.y - b.y || a.x - b.x);
         for (let i = 0; i < current.length && tiles.length < DYNAMIC_EXTENSION_TARGET; i++) {
+            fillBudgetTick(o);
             const r = current[i];
             const rd = hopDist.has(r.x + ',' + r.y) ? hopDist.get(r.x + ',' + r.y) : 0;
             if (rd >= hopCap) continue;
@@ -1825,7 +1836,9 @@ function fillRoadAdjacentExtrasCore(room, tiles, opts) {
         // Last pass still requires hop 12 and the seal. Ignoring those packed
         // extras past the hauler walk or outside the ring.
         for (let y = 2; y <= 47 && tiles.length < DYNAMIC_EXTENSION_TARGET; y++) {
+            fillBudgetTick(o);
             for (let x = 2; x <= 47 && tiles.length < DYNAMIC_EXTENSION_TARGET; x++) {
+                fillBudgetTick(o);
                 if (!extraLegal(x, y, false, true, false)) continue;
                 const k = x + ',' + y;
                 haveSet.add(k);
@@ -1868,9 +1881,12 @@ function fillRoadAdjacentExtrasCore(room, tiles, opts) {
             list.push({x: +k.slice(0, comma), y: +k.slice(comma + 1)});
         });
         for (let i = 0; i < list.length && tiles.length < DYNAMIC_EXTENSION_TARGET; i++) {
+            fillBudgetTick(o);
             const r = list[i];
             for (let dy = -1; dy <= 1; dy++) {
+                fillBudgetTick(o);
                 for (let dx = -1; dx <= 1; dx++) {
+                    fillBudgetTick(o);
                     if (!dx && !dy) continue;
                     if (tiles.length >= DYNAMIC_EXTENSION_TARGET) break;
                     takeClassified(r.x + dx, r.y + dy);
@@ -2083,11 +2099,11 @@ function keepDynamicKeyPaths(room, tiles) {
         if (relocated.length === next.length) break;
         const blocked2 = obstaclesOf([]);
         for (let i = 0; i < relocated.length; i++) blocked2.add(relocated[i].x + ',' + relocated[i].y);
-        const filled = fillRoadAdjacentExtras(room, relocated, {
+        const filled = fillRoadAdjacentExtrasResult(room, relocated, {
             hub, cluster, emptyPath: onPath, harvest, blocked: blocked2, parity: true,
         });
-        if (filled.length < DYNAMIC_EXTENSION_FLOOR) break;
-        next = filled;
+        if (filled.tiles.length < DYNAMIC_EXTENSION_FLOOR) break;
+        next = filled.tiles;
         info = score(next);
     }
     room._dynKeepKey = next.length + ':';
@@ -2113,14 +2129,14 @@ function applyRoadAdjacentFill(room, extensions, hub, extraBlocked) {
         blockedFill.add(extensions[i].x + ',' + extensions[i].y);
     }
     specialKeys.forEach(function (k) { blockedFill.add(k); });
-    const filled = fillRoadAdjacentExtras(room, extensions, {
+    const filled = fillRoadAdjacentExtrasResult(room, extensions, {
         hub,
         cluster: new Set(),
         harvest: harvestKeysForFill(room, hub),
         blocked: blockedFill,
         parity: true,
     });
-    return keepDynamicKeyPaths(room, filled);
+    return keepDynamicKeyPaths(room, filled.tiles);
 }
 
 /**
@@ -2229,9 +2245,9 @@ function keepFastfillKeyPaths(room, filled) {
     }
     const blocked = obstaclesOf(clusterTiles);
     for (let i = 0; i < tiles.length; i++) blocked.add(tiles[i].x + ',' + tiles[i].y);
-    tiles = fillRoadAdjacentExtras(room, tiles, {
+    tiles = fillRoadAdjacentExtrasResult(room, tiles, {
         hub, geom, cluster, harvest, blocked, skipRoads: hubRoad, parity: false,
-    });
+    }).tiles;
     if (terrain) {
         const wallMask = typeof TERRAIN_MASK_WALL === 'number' ? TERRAIN_MASK_WALL : 1;
         const kept = [];
@@ -2242,11 +2258,11 @@ function keepFastfillKeyPaths(room, filled) {
         if (kept.length !== tiles.length) {
             const blocked3 = obstaclesOf(clusterTiles);
             for (let i = 0; i < kept.length; i++) blocked3.add(kept[i].x + ',' + kept[i].y);
-            tiles = fillRoadAdjacentExtras(room, kept, {
+            tiles = fillRoadAdjacentExtrasResult(room, kept, {
                 hub, geom, cluster, harvest, blocked: blocked3, skipRoads: hubRoad, parity: false,
                 allowClassified: false,
                 allowLastPass: false,
-            });
+            }).tiles;
         }
     }
 
@@ -2275,9 +2291,9 @@ function keepFastfillKeyPaths(room, filled) {
         if (relocated.length === tiles.length) break;
         const blocked2 = obstaclesOf(clusterTiles);
         for (let i = 0; i < relocated.length; i++) blocked2.add(relocated[i].x + ',' + relocated[i].y);
-        tiles = fillRoadAdjacentExtras(room, relocated, {
+        tiles = fillRoadAdjacentExtrasResult(room, relocated, {
             hub, geom, cluster, emptyPath: onPath, harvest, blocked: blocked2, skipRoads: hubRoad, parity: false,
-        });
+        }).tiles;
         info = score(tiles);
     }
 
@@ -3581,8 +3597,7 @@ function compactPackEnabled(room) {
  * deterministic.
  */
 function compactCpuTripped() {
-    const ps = require('planState');
-    return ps.cpuBudgetExhausted(ps.CPU_RESERVE_BFS);
+    return planStateMod.cpuBudgetExhausted(planStateMod.CPU_RESERVE_BFS);
 }
 
 function selectCompactExtensions(room, hub, seeds, groups, blocked, excluded, keep) {

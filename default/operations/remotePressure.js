@@ -633,7 +633,12 @@ function plan(ownerRoom, now) {
             if (!(prior && prior.cd >= choice.cd)) remember(remote, ownerRoom, {cd: choice.cd}, tick);
             clearQueued(remote);
         }
-        if (!choice.mode) continue;
+        if (!choice.mode) {
+            // Nothing wanted here now; do not leave a stale intended count.
+            const idle = typeof Memory !== 'undefined' && Memory._rpress && Memory._rpress[remote];
+            if (idle && idle.n) idle.n = 0;
+            continue;
+        }
         // A body already walking keeps its mode. The next life picks again.
         const live = liveMap[remote];
         const mode = live ? live.mode : choice.mode;
@@ -641,6 +646,9 @@ function plan(ownerRoom, now) {
         if (live && mode === 'c' && camp && camp.duo) count = 2;
         else if (live) count = 1;
         remember(remote, ownerRoom, {m: mode}, tick);
+        // Intended body count, so spawn intent can be compared to live creeps.
+        const planned = typeof Memory !== 'undefined' && Memory._rpress && Memory._rpress[remote];
+        if (planned) planned.n = count;
         ranked.push({
             remote: remote,
             mode: mode,
