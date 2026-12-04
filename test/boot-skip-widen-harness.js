@@ -172,6 +172,8 @@ function testWindowIsBounded() {
     assert(s.worldRuns === 6, 'bounded window: full loop runs on every tick after the defer');
     assert(skipLogs(s.logs) === 4, 'bounded window: exactly 4 skip/defer ticks, no skipping forever');
     assert(s.segInit === 4, 'bounded window: boot segment requests stop after the window');
+    assert(s.logs.some((l) => l.indexOf('load tick') !== -1),
+        'bounded window: the load-tick defer is logged with its reason');
 }
 
 // (e): a throwing world load is logged, does not abort the tick, and retries next tick.

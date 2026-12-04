@@ -67,7 +67,7 @@ function bootTickTowers() {
 }
 
 function logBootSkip(reason) {
-    const used = Game.cpu.getUsed();
+    const used = (Game.cpu && Game.cpu.getUsed) ? Game.cpu.getUsed() : 0;
     const limit = (Game.cpu && Game.cpu.tickLimit) || 500;
     const msg = `Global reset ${reason} (CPU ${used.toFixed(1)}/${limit})`;
     if (typeof log !== 'undefined' && log.a) log.a(msg);
