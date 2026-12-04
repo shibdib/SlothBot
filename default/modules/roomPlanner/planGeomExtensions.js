@@ -1871,6 +1871,7 @@ function fillRoadAdjacentExtrasCore(room, tiles, opts) {
                 for (let dx = -1; dx <= 1; dx++) {
                     if (!dx && !dy) continue;
                     if (tiles.length >= DYNAMIC_EXTENSION_TARGET) break;
+                    fillBudgetTick(o);
                     takeClassified(r.x + dx, r.y + dy);
                 }
             }
