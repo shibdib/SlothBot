@@ -50,6 +50,20 @@ function supportSome(support, predicate) {
     return false;
 }
 
+// Number of members in a support list. Returns 0 for any bad shape.
+function supportCount(support) {
+    if (!isSupportObject(support)) return 0;
+    if (typeof support.size === 'number') return support.size;
+    if (typeof support.length === 'number') return support.length;
+    let n = 0;
+    if (isIterableSupport(support)) {
+        for (const v of support) {
+            if (v !== undefined) n++;
+        }
+    }
+    return n;
+}
+
 // Visits each member. Returning exactly true from the callback stops the walk early.
 // Never throws on bad shapes.
 function supportEach(support, fn) {
@@ -64,4 +78,5 @@ module.exports = {
     supportHas,
     supportSome,
     supportEach,
+    supportCount,
 };

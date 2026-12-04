@@ -2984,7 +2984,14 @@ function countSealBarriers(room) {
     return n;
 }
 
+/**
+ * Normalise a road key to the "x,y" tile key used everywhere else.
+ * Accepts "x,y" (current format) and the legacy "xAxB" form. Returns null
+ * when the key cannot be read, so callers skip it instead of guessing.
+ */
 function roadKeyToTile(key) {
+    if (typeof key !== 'string' || !key) return null;
+    if (key.indexOf(',') >= 0) return key;
     const splitAt = key.indexOf('x');
     if (splitAt < 0) return null;
     return key.slice(0, splitAt) + ',' + key.slice(splitAt + 1);
