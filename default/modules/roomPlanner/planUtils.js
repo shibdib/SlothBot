@@ -653,7 +653,9 @@ const KEEP_SITE_TYPES = {
     [STRUCTURE_LINK]: 1,
     [STRUCTURE_CONTAINER]: 1,
     [STRUCTURE_LAB]: 1,
-    [STRUCTURE_EXTRACTOR]: 1,
+    // Literal engine value: this table is built at module load, before any
+    // ambient STRUCTURE_* globals can be assumed (plain-Node harnesses).
+    extractor: 1,
     [STRUCTURE_FACTORY]: 1,
     [STRUCTURE_NUKER]: 1,
     [STRUCTURE_OBSERVER]: 1,
