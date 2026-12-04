@@ -2145,6 +2145,13 @@ function fastfillExtRoadFingerprint(room) {
  */
 function ownedRoadFingerprint(room) {
     if (room && room._roadFpTick === Game.time) return room._roadFp;
+    // The fill pass yielded this tick: reuse the last fingerprint instead of
+    // recomputing the avoid-set hash (the expensive part) on a spent tick.
+    if (room && room._fillYieldTick === Game.time) {
+        if (room._roadFp) return room._roadFp;
+        const yielded = PLAN_CACHE[room.name];
+        if (yielded && yielded.fingerprint) return yielded.fingerprint;
+    }
     const origin = getRoadOrigin(room);
     const parts = [
         'r' + OWNED_ROAD_PLAN_REV + (OWNED_ROAD_LINK_REV ? 'l' + OWNED_ROAD_LINK_REV : ''),
@@ -2442,6 +2449,10 @@ function getRoadPlan(room, options) {
     // land was the tick-1 cost above baseline (fingerprint changed, full replan).
     if (!force && room && room._roadPlanTick === Game.time && room._roadPlanFrozen) {
         return room._roadPlanFrozen;
+    }
+    // The fill pass yielded this tick: serve the last plan, no new solve.
+    if (!force && room && room._fillYieldTick === Game.time && PLAN_CACHE[room.name]) {
+        return rememberRoadPlan(room, refreshRoadPlanMissing(room, PLAN_CACHE[room.name].plan));
     }
     const fingerprint = ownedRoadFingerprint(room);
     const heap = PLAN_CACHE[room.name];
