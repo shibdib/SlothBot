@@ -104,9 +104,11 @@ module.exports.loop = function () {
 
         if (!world) {
             // A failed module load must not abort the tick. world stays unset, so the next tick retries.
+            let loadFailed = false;
             try {
                 loadLoopModules();
             } catch (e) {
+                loadFailed = true;
                 log.e(`loadLoopModules: ${e && e.message || e}`);
                 if (e && e.stack) log.d(e.stack);
             }
@@ -114,7 +116,9 @@ module.exports.loop = function () {
             // first full loop after it runs on cold caches. Always defer the loop one tick.
             requestBootSegments();
             bootTickTowers();
-            logBootSkip('load tick — world parsed, deferred loop');
+            logBootSkip(loadFailed
+                ? 'load tick — module load failed, retrying next tick'
+                : 'load tick — world parsed, deferred loop');
             return;
         }
 
