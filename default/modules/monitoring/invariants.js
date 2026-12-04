@@ -436,6 +436,9 @@ function latest() {
 
 function noteDeath(name, mem) {
   if (!mem || !mem._eb) return;
+  // Set by module.lowPower.js parkCreep when a net-parked, empty remote creep is
+  // recycled on purpose. That death is expected, so it is not counted as a waste.
+  if (mem._parkRecycle) return;
   const longLife = ['reserver', 'claimer', 'reactorClaimer'];
   const noDw = ['attacker', 'defender', 'longbow', 'SKAttacker', 'invaderKillerSk', 'scout', 'explorer'];
   const now = Game.time;

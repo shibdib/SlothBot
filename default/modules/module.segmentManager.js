@@ -128,12 +128,16 @@ function wantedOn(r, tick) {
     return true;
 }
 
+// `tick` is the planned tick (Game.time + 1). The gate must stay in lockstep with the one in
+// storeIntel() so the intel segments are loaded on the tick the store actually runs.
 function intelStoreDue(tick) {
     if (!intelSegmentChecked) return false;
     if (!lastIntelStore) return true;
     return lastIntelStore + INTEL_EVERY < tick;
 }
 
+// `tick` is the planned tick (Game.time + 1). The gates must stay in lockstep with the ones in
+// storePathing() so segments 69/70 are loaded on the tick the store actually runs.
 function pathingStoreDue(tick) {
     if (!pathingSegmentChecked) return false;
     const life = typeof CREEP_LIFE_TIME === 'number' ? CREEP_LIFE_TIME : 1500;
@@ -762,16 +766,16 @@ module.exports.storePathing = function () {
     if (!lastPathStore || lastPathStore + CREEP_LIFE_TIME < Game.time) {
         if (!_.size(CACHE.PATH_CACHE)) {
             global.CACHE.PATH_CACHE = {};
-            write(69, '');
+            // Remember the write so an empty cache is not due again every tick.
+            if (write(69, '')) lastPathStore = Game.time;
         } else {
             try {
                 const pc = require('pathPathCache');
-                let limit = _.size(CACHE.PATH_CACHE);
                 let exported = pc.exportPathCache(CACHE.PATH_CACHE);
                 let stringified = JSON.stringify(exported);
-                let safetyGuard = 0;
-                while (stringified.length >= 95000 && limit > 50 && safetyGuard++ < 12) {
-                    limit = Math.floor(limit * 0.8);
+                if (stringified.length >= SEGMENT_CAP_BYTES) {
+                    // One trim pass sized from the measured length. No re-stringify loop.
+                    const limit = shrinkKeepCount(_.size(CACHE.PATH_CACHE), stringified.length);
                     exported = pc.exportPathCache(CACHE.PATH_CACHE, limit);
                     stringified = JSON.stringify(exported);
                 }
@@ -798,13 +802,14 @@ module.exports.storePathing = function () {
     if (!lastRouteStore || lastRouteStore + CREEP_LIFE_TIME < Game.time) {
         if (!_.size(CACHE.ROUTE_CACHE)) {
             global.CACHE.ROUTE_CACHE = {};
-            write(70, '');
+            if (write(70, '')) lastRouteStore = Game.time;
         } else {
             try {
                 let stringified = JSON.stringify(CACHE.ROUTE_CACHE);
-                let safetyGuard = 0;
-                while (stringified.length >= 95000 && _.size(CACHE.ROUTE_CACHE) && safetyGuard++ < 10) {
-                    cleanStore(CACHE.ROUTE_CACHE);
+                if (stringified.length >= SEGMENT_CAP_BYTES) {
+                    // One trim pass sized from the measured length. No re-stringify loop.
+                    const keep = shrinkKeepCount(_.size(CACHE.ROUTE_CACHE), stringified.length);
+                    trimStoreToCount(CACHE.ROUTE_CACHE, keep);
                     stringified = JSON.stringify(CACHE.ROUTE_CACHE);
                 }
                 if (stringified.length < 100000) {
@@ -821,6 +826,30 @@ module.exports.storePathing = function () {
         }
     }
 };
+
+const SEGMENT_CAP_BYTES = 95000;
+const SEGMENT_TRIM_TARGET_BYTES = 85000;
+
+// Entries to keep so a payload of `bytes` lands near the trim target. Used once per store.
+function shrinkKeepCount(count, bytes) {
+    if (!(count > 0) || !(bytes > 0)) return 0;
+    return Math.max(0, Math.floor(count * SEGMENT_TRIM_TARGET_BYTES / bytes));
+}
+
+// Drops the oldest entries (same order as cleanStore) until `keep` remain. One pass.
+function trimStoreToCount(store, keep) {
+    const keys = Object.keys(store);
+    if (keys.length <= keep) return store;
+    keys.sort((a, b) => {
+        const itemA = store[a];
+        const itemB = store[b];
+        return (itemA.cached || itemA.tick || 0) - (itemB.cached || itemB.tick || 0);
+    });
+    const drop = keys.length - Math.max(0, keep);
+    for (let i = 0; i < drop; i++) delete store[keys[i]];
+    log.d(`Dropped ${drop} entries to fit the segment cap`, 'PATHING MANAGER: ');
+    return store;
+}
 
 function cleanStore(store) {
     const keys = Object.keys(store);

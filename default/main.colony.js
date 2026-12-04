@@ -246,7 +246,9 @@ class Colony {
             const roomCpuTarget = (limit * budgetShare) / roomCount;
             if (avgCpu > roomCpuTarget) {
                 let cpuOverCount = Math.min(40, this.room.memory.cpuOverage || 0);
-                // remoteSourceStaffCap / maxHaulers scale down at 8/16/24/32 before these kill switches.
+                // cpuOverage is not a remote/SK admission gate. Staff still
+                // scales with applyCpuOverageCap when the bucket is low. These
+                // 40/80 lines are the emergency kill switch with a low bucket.
                 // Room share is ~10 vs a target that sits under that, so almost
                 // every room used to climb forever (cpu 12k) and freeze haulers
                 // at 1 while bucket was full. Cap 40; only climb when the room

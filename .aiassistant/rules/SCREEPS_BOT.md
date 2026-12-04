@@ -483,10 +483,21 @@ expensive operations in frequently called code.
   `Memory._cpuDrop` and `room.memory.cpuOverage` are still the
   reactive backstop.
 - `Memory._netPark` — remote rooms parked for a negative net or energy-per-CPU
-  floor over the 1500-tick sample (`{probe, reset, floor}`). Net is harvest in
+  floor over the 1500-tick sample (`{probe, reset, floor, reason}`). Net is harvest in
   minus spawn, haul, and defense. A room comes back only when a later full
   sample is at or above 2 energy per tick, or blended energy per CPU at 2.0.
   Exit-neighbor and keeper rooms use the same park as every other remote.
+  A parked keeper room does not queue an SKAttacker; the guard is admission of
+  an economic remote. `reason` is `floor` or `staff` (staffing never reached
+  first harvest). `dropUnchosen` writes a floor hold once and does not extend
+  an existing floor probe.
+- `Memory._skLife` — keeper remote state machine next to `_netPark`:
+  `{state, staffingSince, firstHarvestTick, windowStart, parkReason, guard}`.
+  States: `candidate` → `staffing` (guard + miners + haulers together) →
+  `measured` → `kept` | `parked`. The budget window starts at
+  `firstHarvestTick` (first tick a harvester works a source with the guard
+  on site). Published per SK room on seg30 (`skState`, `staffingSince`,
+  `firstHarvestTick`, `parkReason`, `guard`) and seg33 digest bits.
 - `Memory._commodityPause` — commodity rooms paused for a rising loss count or
   a negative net return. They stay paused until losses are quiet and, when a
   net is known, that net is at or above the same restore line.
@@ -1777,7 +1788,15 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   is still adjacent and asking; a stale `needsRenewal` flag holds nothing.
   An idle military body that takes a wave slot spends no spawn and no
   energy. `test/spawn-gate-starvation-harness.js`.
+- **2026-11-30** — SK room lifecycle. One state machine per keeper remote
+  (`candidate` → `staffing` → `measured` → `kept` | `parked`). The SKAttacker
+  queues only when the room is admitted and civilians queue in the same pass.
+  The measured window starts at first harvest, not the probe. A staffing
+  timeout parks with reason `staff`. `dropUnchosen` does not extend an
+  existing floor hold. A leftover guard is reassigned or recycled after its
+  current kill, never immediately at home. Seg30/seg33 publish the state.
+  `test/sk-lifecycle-harness.js`, `test/remote-sk-autoprune-harness.js`.
 
 ---
 
-**Last updated:** 2026-11-29
+**Last updated:** 2026-11-30

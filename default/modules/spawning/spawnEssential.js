@@ -29,6 +29,8 @@ const {
     isColonyEarlyRush,
     roomMissingUpgradePad,
     roomHasStableWorkingSet,
+    roomExpectsUpgradePad,
+    liveControllerLink,
 } = require('bodyHelpers');
 const {isHubManagerSlotReady, recycleHubSlotIntruder, roomHaulerBurstCount} = require('spawnHub');
 const {relocateHubObserver} = require('planCore');
@@ -826,7 +828,11 @@ function essentialCreepQueue(room) {
             }
         }
     }
-    if (missingUpgradePad) upgraderAmount = 0;
+    // Same pad test role.upgrader uses to retire. Do not queue a body that
+    // would be recycled on arrival while the pad is down; drones build it first.
+    const padDown = roomExpectsUpgradePad(room) && !liveControllerLink(room)
+        && !global.resolveControllerContainer(room);
+    if (missingUpgradePad || padDown) upgraderAmount = 0;
     // An evacuating room does not start new upgraders.
     if (room.memory && room.memory.evacuate) upgraderAmount = 0;
     if (upgraderAmount > 0 && typeof IS_SEASON !== 'undefined' && IS_SEASON) {

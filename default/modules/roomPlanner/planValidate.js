@@ -83,11 +83,9 @@ function planFingerprint(room) {
     const hub = getHub(room);
     const plan = getPlan(room);
     const mode = (plan && plan.mode) || '';
-    let spotN = 0;
-    try {
-        spotN = (require('planGeomRamparts').getPerimeterSpots(room.name) || []).length;
-    } catch (e) { /* optional */ }
-    return (hub ? hub.x + ',' + hub.y : '') + '|' + mode + '|' + extraCount(room) + '|' + labTiles(room).length + '|' + spotN;
+    // No lazy require of planGeomRamparts here: it re-enters the planner
+    // module graph during validation and causes a circular reference.
+    return (hub ? hub.x + ',' + hub.y : '') + '|' + mode + '|' + extraCount(room) + '|' + labTiles(room).length;
 }
 
 function snapshot(room) {

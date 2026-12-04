@@ -330,6 +330,14 @@ class RoleLabTech {
     // - no live claim in the room: planHaul has nothing to return.
     // - a non-lab task only yields to a forceFill claim (haulPreempts).
     // - a task already filling or emptying a claim lab finishes first.
+    // Bug bug-dev-qbf-s1-boost-slow (inv-bug-dev-qbf-s1-boost-slow-1, follow-ups
+    // bug-20261202-152000757 / inv-bug-dev-qbf-s1-boost-slow-2 and
+    // inv-bug-dev-qbf-s1-boost-slow-3): no code change was justified by the
+    // evidence. Verify against the shipped b398 build (or later) with the dojo
+    // qbf seed 1 check. Record the build SHA/tag, the spawn tick of lsq8671,
+    // its boost completion tick, and latency = completion - spawn.
+    // Close only if latency is <= 200. If it is still > 200, attach the failing
+    // result/log before patching this path.
     preemptLiveBoostHaul() {
         const labs = this.room && this.room.labs;
         if (!labs || !labs.length || !this.creep || !this.creep.memory) return false;
@@ -396,6 +404,10 @@ class RoleLabTech {
     // deposited first so the fill is one reagent (dojo SB-24 seed 5).
     dumpUnrelatedBeforeBoost(task) {
         if (!task || !this.servesLiveClaim(task)) return false;
+        // Empties bound for storage can carry mixed minerals home together.
+        // Only a fill into a lab needs the carry cleared first.
+        const dest = Game.getObjectById(task.deliveryTarget);
+        if (dest && dest.structureType !== STRUCTURE_LAB) return false;
         const keep = task.resource;
         if (!this.unrelatedCarry(keep)) return false;
         return this.depositUnrelated(keep);
@@ -1297,8 +1309,26 @@ class RoleLabTech {
         };
     }
 
+    // A lab assigned to a boost a live creep still needs, holding a foreign
+    // mineral. Emptied before any unrelated wrong-mineral cleanup. The live
+    // check is the per-tick cached boostClaimWants, so this adds no scan.
+    findClaimLabWrongMineral(labs, labStructMem, storeTarget) {
+        if (!storeTarget || !labs) return null;
+        for (const lab of labs) {
+            if (!lab || !lab.mineralType) continue;
+            const mem = labStructMem && labStructMem[lab.id];
+            if (!mem || !mem.neededBoost || mem.neededBoost === lab.mineralType) continue;
+            if (!this.boostClaimWants(mem.neededBoost)) continue;
+            const task = this.emptyLabTask(lab, storeTarget);
+            if (task) return task;
+        }
+        return null;
+    }
+
     findLabWrongMineralTask(labs, labStructMem, storeTarget, producingBoost, hubIds) {
         if (!storeTarget) return null;
+        const claimEmpty = this.findClaimLabWrongMineral(labs, labStructMem, storeTarget);
+        if (claimEmpty) return claimEmpty;
         for (const lab of labs) {
             if (!hubIds.has(lab.id) || !lab.mineralType) continue;
             const mem = labStructMem && labStructMem[lab.id];
@@ -2634,11 +2664,11 @@ class RoleLabTech {
             // eat the load and skip the other hub mineral sitting in the same store.
             this.batchLabFills(tasks, source, capacity);
         } else if (remaining > 0 && source.structureType === STRUCTURE_LAB && destination.store) {
-            // A live boost claim: empty that one lab only. Batching other dirty
-            // labs mixed XKHO2+LO+XLHO2 onto the tech, then a fill pickup added
-            // XZHO2 (dojo SB-24 seed 5: 1,240 mixed, move lab never filled).
+            // Empties go to storage, so minerals can share one trip. While a
+            // boost claim is live, only the labs that claim holds are batched.
+            // Fill pickups stay guarded by dumpUnrelatedBeforeBoost (seed 5).
             const claims = this.liveClaimState(this.room.labs || []);
-            if (!claims.any) this.batchLabEmpties(tasks, destination, remaining);
+            this.batchLabEmpties(tasks, destination, remaining, claims.any);
         }
         return tasks;
     }
@@ -2749,11 +2779,19 @@ class RoleLabTech {
         return Math.max(0, capacity - live.reduce((sum, t) => sum + (t.amount || 0), 0));
     }
 
-    batchLabEmpties(tasks, destination, remaining) {
+    labHasLiveClaim(lab) {
+        const mem = lab && this.claimRecord(lab);
+        return !!(mem && mem.neededBoost);
+    }
+
+    // claimOnly: while a boost claim is live, only labs that hold a claim
+    // are emptied on this trip, so the claim fill is not delayed by others.
+    batchLabEmpties(tasks, destination, remaining, claimOnly) {
         const usedSources = new Set(tasks.map(t => t.withdrawTarget));
 
         for (const lab of this.room.labs) {
             if (usedSources.has(lab.id)) continue;
+            if (claimOnly && !this.labHasLiveClaim(lab)) continue;
             const candidate = this.candidateLabEmpty(lab, destination);
             if (!candidate || candidate.amount <= 0) continue;
             const take = Math.min(candidate.amount, remaining);

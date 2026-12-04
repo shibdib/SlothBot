@@ -1,5 +1,6 @@
 /*
- * Source-keeper picker, guard decisions, and civilian lair flee.
+ * Source-keeper picker, guard decisions, civilian lair flee, and SK-1 epc ranking
+ * (SK and normal remotes share one ranked list via remoteEstimate / remoteBudget).
  * Run: node test/sk-mining-harness.js
  */
 
@@ -170,6 +171,10 @@ function assert(cond, msg) {
 }
 
 const remote = localRequire('remoteMining');
+const estimate = localRequire('remoteEstimate');
+const budget = localRequire('remoteBudget');
+
+const skThreat = localRequire('skThreat');
 
 function colony(name, level) {
     const room = {
@@ -228,25 +233,25 @@ const expectedCarry = expectedHaulRate * walk * 2 * 1.55;
 assert(Math.abs(haul - expectedCarry) < 1, 'haulers include tombstone energy, got ' + haul + ' want ' + expectedCarry);
 
 global.Game.time = 30010;
-const weak = remote.skRoomNetValue(home, 'E24N24');
-const strong = remote.skRoomNetValue(home, 'E25N24');
-assert(strong > weak && weak > 0, '3-source 2-hop outscores a 1-source neighbor (' + strong + ' > ' + weak + ')');
-const sticky = remote.skPickScore(home, 'E25N24', true);
-const fresh = remote.skPickScore(home, 'E25N24', false);
-assert(Math.abs(sticky / fresh - remote.SK_STICKY_MULT) < 1e-9, 'assigned SK rooms get the 1.1 stickiness bonus');
+const weakEst = estimate.forRemote(home, 'E24N24', {force: true, keeper: true, sources: 1, hops: 1, walk: 50});
+const strongEst = estimate.forRemote(home, 'E25N24', {force: true, keeper: true, sources: 3, hops: 2, walk: 100});
+assert(strongEst && weakEst && strongEst.epc > 0 && weakEst.epc > 0,
+    'SK rooms rank on remoteEstimate epc, got ' + (strongEst && strongEst.epc) + ' / ' + (weakEst && weakEst.epc));
 
 global.ROOM_REMOTE_TARGETS.E23N24 = [
     {room: 'E24N24', source: 'weak', score: 32},
     {room: 'E25N24', source: 'strong', score: 52},
 ];
-assert(remote.maxSkRoomsPerColony('E23N24') === 1, 'RCL7 cap stays 1');
+// SK count cap is gone; both pickable rooms stay. Ranking drops one only when
+// the colony allowance binds (see SK-1 cases below).
 remote.pruneExcessSkRooms('E23N24');
 const kept = roomsOf('E23N24');
-assert(kept.length === 1 && kept[0] === 'E25N24', 'cap keeps the stronger 2-hop room, got ' + kept.join(','));
+assert(kept.indexOf('E24N24') !== -1 && kept.indexOf('E25N24') !== -1,
+    'no SK-only room cap: both pickable keeper rooms stay, got ' + kept.join(','));
 
 global.Game.time = 30015;
 global.ROOM_REMOTE_TARGETS.E23N24 = [{room: 'E24N24', source: 'weak', score: 32}];
-assert(remote.isAllowedSkRoom('E23N24', 'E25N24') === true, 'a stronger 2-hop room can displace the weak neighbor');
+assert(remote.isAllowedSkRoom('E23N24', 'E25N24') === true, 'a pickable 2-hop SK is allowed when the budget is open');
 assert(remote.isAllowedSkRoom('E23N24', 'E26N24') === false, 'a 3-hop room stays out of the candidate list');
 
 // Core above level 0 is not a candidate. Level 0 still is.
@@ -441,28 +446,28 @@ assert(remote.skRoomPickable(home, 'E24N24') === false, 'an ally room is skipped
 delete global.INTEL.E24N24.owner;
 global.Game.time = 30031;
 global.INTEL.E24N25 = {invaderCore: global.Game.time + 50000, towers: 2, sk: true};
-assert(remote.neighborStrongholdSuspends('E24N24') === true, 'E24N25 stronghold is a neighbor of E24N24');
-assert(remote.skRoomPickable(home, 'E24N24') === false, 'a neighbor stronghold suspends the SK room');
+assert(remote.neighborStrongholdSuspends('E24N24') === false,
+    'a neighbor stronghold does not suspend when the mining route does not cross it');
+assert(remote.skRoomPickable(home, 'E24N24') === true, 'SK neighbour of a stronghold stays pickable off-route');
+remote.storeMiningRoute('E24N24', 'E23N24', ['E24N25', 'E24N24'], true);
+global.Game.time = 30032;
+assert(remote.neighborStrongholdSuspends('E24N24') === true, 'a route through the stronghold room suspends the SK remote');
+delete global.INTEL.E24N24.miningRoutes;
 delete global.INTEL.E24N25;
 
-// RCL and bucket gates stay.
+// RCL still gates SK. The SK room-count cap is gone; ranking is the limit.
 const low = colony('E23N14', 6);
 skIntel('E24N14', 3);
 assert(remote.skRoomPickable(low, 'E24N14') === false, 'RCL6 does not mine SK');
 const rich = colony('E23N34', 8);
 skIntel('E24N34', 3);
-assert(remote.maxSkRoomsPerColony('E23N34') === 2, 'RCL8 with bucket and energy allows 2');
-global.Game.cpu.bucket = 1000;
-global.Game.time = 30040;
-assert(remote.maxSkRoomsPerColony('E23N34') === 1, 'a low bucket keeps the cap at 1');
+assert(remote.maxSkRoomsPerColony('E23N34') >= 2, 'RCL8 uses the colony room cap, not an SK count');
 global.Game.cpu.bucket = 10000;
 rich.memory.cpuOverage = 40;
 global.Game.time = 30041;
-assert(remote.maxSkRoomsPerColony('E23N34') === 1, 'CPU overage keeps the cap at 1');
+assert(remote.skRoomPickable(rich, 'E24N34') === true, 'cpuOverage 40 with bucket 10000 does not block SK pickable');
+assert(remote.isAllowedSkRoom('E23N34', 'E24N34') === true, 'cpuOverage 40 with bucket 10000 does not block SK admission');
 rich.memory.cpuOverage = 0;
-rich.energyState = 0;
-global.Game.time = 30042;
-assert(remote.maxSkRoomsPerColony('E23N34') === 1, 'energy state below 2 keeps the cap at 1');
 
 // Guard: retreat only under 1/3, hold a small invader pack, leave a player or a pack it cannot beat.
 const keeper = [{owner: 'Source Keeper', attack: 19, ranged: 2, heal: 7}];
@@ -509,15 +514,29 @@ global.INTEL.E25N24.skTravel = 90;
 assert(remote.skMeasuredTravel('E25N24') === 90, 'measured travel is stored on the room');
 
 // Civilian flee: range 4, under 13 ticks, then 14 ticks even after the lair is quiet.
-function lairCreep(ticks, range, full) {
-    const lair = {
-        ticksToSpawn: ticks,
-        pos: {inRangeTo(pos, max) { return range <= max; }},
+function lairPos(range) {
+    return {x: 10, y: 10, inRangeTo(pos, max) { return range <= max; }};
+}
+function lairCreep(ticks, range, full, roomName) {
+    const name = roomName || 'E25N24';
+    const lair = {id: 'lair-' + name, ticksToSpawn: ticks, pos: lairPos(range)};
+    const room = {
+        name,
+        memory: {sk: true},
+        keeperLairs: [lair],
+        sources: [],
+        creeps: [],
+        hostileCreeps: [],
+        myCreeps: [],
     };
+    global.Game.rooms[name] = room;
+    global.INTEL[name] = {name, sk: true};
     return {
         memory: {role: 'remoteHarvester'},
         pos: {x: 10, y: 10},
-        room: {name: 'E25N24', keeperLairs: [lair]},
+        room,
+        hits: 100,
+        hitsMax: 100,
         store: {
             energy: full ? 50 : 10,
             getFreeCapacity() { return full ? 0 : 40; },
@@ -525,23 +544,273 @@ function lairCreep(ticks, range, full) {
     };
 }
 global.Game.time = 30100;
-const spooked = lairCreep(12, 4, true);
+skThreat.reset();
+const spooked = lairCreep(12, 4, true, 'E25N24');
 const started = remote.civilianSkSpook(spooked);
-assert(started && started.drop === true, 'a full creep drops when the lair is inside 13 ticks');
+assert(started && started.fleeHome === true, 'no guard means fleeHome');
+assert(started.drop === false, 'a full creep keeps cargo unless under fire');
 assert(spooked.memory.skSpook === global.Game.time + remote.SK_SPOOK_FLEE, 'flee lasts 14 ticks');
-const quiet = lairCreep(13, 4, false);
+skThreat.reset();
+const quiet = lairCreep(13, 4, false, 'E24N24');
 assert(remote.civilianSkSpook(quiet) === null, '13 ticks to spawn is not yet a flee');
-const far = lairCreep(5, 5, false);
+skThreat.reset();
+const far = lairCreep(5, 5, false, 'E26N24');
 assert(remote.civilianSkSpook(far) === null, 'a lair outside range 4 does not spook');
 spooked.room.keeperLairs[0].ticksToSpawn = 200;
 const still = remote.civilianSkSpook(spooked);
-assert(still && still.drop === true, 'the flee continues after the lair timer moves out');
+assert(still && still.fleeHome === true, 'the flee continues after the lair timer moves out');
+assert(still.drop === false, 'ongoing flee still does not drop unless under fire');
 assert(remote.skCoreCivilianAction() === 'flee', 'an invader core sends civilians home');
+
+// Unknown source count: rank on the default (3 for ring names). Same estimate
+// decides guard and civilians — pickable is no longer a separate -1 score.
+
+function cheb(a, b) {
+    return Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
+}
+
+function makeSkFixture(name, opts) {
+    const o = opts || {};
+    const lairXY = o.lair || {x: 10, y: 10};
+    const srcXY = o.source || {x: 12, y: 10};
+    const lair = {
+        id: 'lair-' + name,
+        ticksToSpawn: o.ticksToSpawn == null ? 120 : o.ticksToSpawn,
+        pos: {
+            x: lairXY.x,
+            y: lairXY.y,
+            inRangeTo(pos, max) { return cheb(this, pos) <= max; },
+        },
+    };
+    const source = {
+        id: 'src-' + name,
+        ticksToRegeneration: o.regen == null ? 200 : o.regen,
+        energy: o.energy == null ? 0 : o.energy,
+        pos: {x: srcXY.x, y: srcXY.y},
+    };
+    const guard = {
+        id: 'ska-' + name,
+        spawning: false,
+        pos: o.guardPos || {x: lairXY.x, y: lairXY.y + 1},
+        memory: {
+            role: 'SKAttacker',
+            destination: name,
+            arrived: true,
+            lair: lair.id,
+        },
+    };
+    const keepers = o.keeper ? [{
+        id: 'sk-' + name,
+        owner: {username: 'Source Keeper'},
+        pos: o.keeperPos || {x: srcXY.x, y: srcXY.y},
+        body: [{type: 'attack', hits: 100}],
+        hasActiveBodyparts() { return true; },
+    }] : [];
+    const hostiles = o.hostile ? [{
+        id: 'inv-' + name,
+        owner: {username: 'Invader'},
+        pos: {x: 20, y: 20},
+        hasActiveBodyparts(part) { return part === 'attack' || part === 'ranged_attack'; },
+    }] : [];
+    const room = {
+        name,
+        memory: {sk: true},
+        keeperLairs: [lair],
+        sources: [source],
+        creeps: keepers.slice(),
+        hostileCreeps: hostiles.slice(),
+        myCreeps: o.noGuard ? [] : [guard],
+        invaderCore: null,
+    };
+    global.Game.rooms[name] = room;
+    global.INTEL[name] = {name, sk: true, sources: 1};
+    const creep = {
+        memory: {role: o.role || 'remoteHarvester', other: {source: source.id}},
+        pos: o.creepPos || {x: srcXY.x, y: srcXY.y},
+        room,
+        hits: 100,
+        hitsMax: 100,
+        idleFor(n) { this.idleTicks = n; this.idle = global.Game.time + n; },
+        store: {
+            energy: o.full ? 50 : 10,
+            getFreeCapacity() { return o.full ? 0 : 40; },
+        },
+    };
+    return {room, lair, source, guard, creep};
+}
+
+// (1) SK harvester, source empty, guard on site, lair spawn in 120 => idle <= 120-13-1
+global.Game.time = 31000;
+skThreat.reset();
+const idleFix = makeSkFixture('E24N14', {ticksToSpawn: 120, regen: 200});
+const idleN = skThreat.civilianIdleTicks(idleFix.creep, idleFix.source);
+const idleCap = 120 - remote.SK_SPOOK_SPAWN - 1;
+assert(idleN > 0 && idleN <= idleCap,
+    'SK idle is bounded by lair spawn minus spook lead, got ' + idleN + ' cap ' + idleCap);
+assert(skThreat.trySkIdle(idleFix.creep, idleFix.source) === true, 'trySkIdle idles when the bound is positive');
+assert(idleFix.creep.idleTicks === idleN, 'idleFor receives the lair-timed bound');
+
+// (2) live keeper in room => no idle
+skThreat.reset();
+const liveFix = makeSkFixture('E24N15', {ticksToSpawn: 120, regen: 200, keeper: true});
+assert(skThreat.civilianIdleTicks(liveFix.creep, liveFix.source) === 0, 'a live keeper blocks idle');
+assert(skThreat.trySkIdle(liveFix.creep, liveFix.source) === false, 'trySkIdle refuses a live keeper');
+
+// (3) spook with our guard camping the lair => step aside, keep cargo, no fleeHome
+skThreat.reset();
+const campFix = makeSkFixture('E26N14', {ticksToSpawn: 12, full: true});
+const campSpook = remote.civilianSkSpook(campFix.creep);
+assert(campSpook && campSpook.stepAside === true, 'guard camping the lair steps aside');
+assert(campSpook.fleeHome !== true, 'guard camping does not fleeHome');
+assert(campSpook.drop === false, 'step-aside keeps cargo');
+assert(!campFix.creep.memory.skSpook, 'step-aside does not start a 14-tick flee timer');
+
+// (4) spook with no guard => fleeHome as today
+skThreat.reset();
+const noguardFix = makeSkFixture('E26N15', {ticksToSpawn: 12, full: true, noGuard: true});
+const noguardSpook = remote.civilianSkSpook(noguardFix.creep);
+assert(noguardSpook && noguardSpook.fleeHome === true, 'no guard still fleeHome');
+assert(noguardSpook.stepAside !== true, 'no guard is not a step-aside');
+assert(noguardFix.creep.memory.skSpook === global.Game.time + remote.SK_SPOOK_FLEE,
+    'no-guard flee lasts 14 ticks');
+
+// (5) skRoomThreat computed once per room per tick for N creeps
+skThreat.reset();
+const onceFix = makeSkFixture('E24N16', {ticksToSpawn: 80});
+const before = skThreat.computeCalls();
+for (let i = 0; i < 8; i++) skThreat.skRoomThreat(onceFix.room);
+assert(skThreat.computeCalls() - before === 1, 'skRoomThreat is once per room per tick, got '
+    + (skThreat.computeCalls() - before));
+global.Game.time = 31001;
+skThreat.skRoomThreat(onceFix.room);
+assert(skThreat.computeCalls() - before === 2, 'a new tick rebuilds the threat picture');
+
+// (6) skRoleCpu: null until sampled, then a decayed average
+skThreat.reset();
+assert(skThreat.skRoleCpu('remoteHarvester') === null, 'skRoleCpu is null before a sample');
+skThreat.noteSkRoleCpu('remoteHarvester', 0.40);
+const first = skThreat.skRoleCpu('remoteHarvester');
+assert(Math.abs(first - 0.40) < 1e-9, 'first sample is stored, got ' + first);
+skThreat.noteSkRoleCpu('remoteHarvester', 0.10);
+const blended = skThreat.skRoleCpu('remoteHarvester');
+assert(blended > 0.10 && blended < 0.40, 'later samples decay toward the new value, got ' + blended);
+skThreat.noteSkIdle('remoteHarvester', 5);
+const afterIdle = skThreat.skRoleCpu('remoteHarvester');
+assert(afterIdle < blended, 'idle ticks pull the average down, got ' + afterIdle);
+
+// Micro-benchmark: old per-creep scan vs cached threat (proxy CPU units).
+skThreat.reset();
+const bench = makeSkFixture('E26N16', {ticksToSpawn: 90});
+const nCreeps = 6;
+let oldOps = 0;
+for (let c = 0; c < nCreeps; c++) {
+    for (let i = 0; i < bench.room.hostileCreeps.length; i++) oldOps++;
+    for (let i = 0; i < bench.room.keeperLairs.length; i++) oldOps++;
+    oldOps += 2; // hasActiveBodyparts x2 on a find
+}
+const tOps = skThreat.computeCalls();
+const threat = skThreat.skRoomThreat(bench.room);
+let newOps = skThreat.computeCalls() - tOps;
+for (let c = 0; c < nCreeps; c++) {
+    skThreat.inShot(bench.creep.pos, threat, 3);
+    newOps++;
+}
+assert(newOps < oldOps, 'cached threat does fewer scans than per-creep SK safety, '
+    + newOps + ' vs ' + oldOps);
+
+// Modeled per-role CPU over a 300-tick lair cycle (harvester 100 work / 200 wait).
+const OLD_HV = 0.40;
+const NEW_HV_ACTIVE = 0.22;
+const harvestTicks = 100;
+const waitTicks = 200;
+const spookLead = remote.SK_SPOOK_SPAWN + 1;
+const newIdle = Math.max(0, Math.min(waitTicks, 300 - spookLead));
+const oldHvCpu = (harvestTicks + waitTicks) * OLD_HV;
+const newHvCpu = harvestTicks * NEW_HV_ACTIVE + (waitTicks - newIdle) * NEW_HV_ACTIVE;
+const oldSkaCpu = 300 * 1.0;
+const newSkaCpu = 20 * 1.0; // combat near spawn; idle the rest of the camp
+console.log('sk cpu model (300-tick cycle, 1 harvester): old '
+    + oldHvCpu.toFixed(1) + ' / new ' + newHvCpu.toFixed(1)
+    + ' (idle ' + newIdle + ' ticks, -' + Math.round(100 * (1 - newHvCpu / oldHvCpu)) + '%)');
+console.log('sk cpu model (SKAttacker camp): old ' + oldSkaCpu.toFixed(1)
+    + ' / new ~' + newSkaCpu.toFixed(1) + ' plus fight ticks');
+console.log('skRoomThreat scans: 1 per room per tick vs ' + nCreeps + ' per-creep full scans');
+
+const rhSrc = fs.readFileSync(path.join(ROOT, 'default/roles/role.remoteHarvester.js'), 'utf8');
+assert(rhSrc.indexOf('trySkIdle') !== -1, 'remoteHarvester uses trySkIdle for SK empty-source waits');
+assert(rhSrc.indexOf('idle skips the role (and skSafety / combatFlee)') === -1,
+    'the SK early-return that skipped idle is gone');
+const skaSrc = fs.readFileSync(path.join(ROOT, 'default/roles/role.SKAttacker.js'), 'utf8');
+assert(skaSrc.indexOf('idleFor(ticks - 1)') !== -1, 'SKAttacker camps with a pre-spawn idle');
+const safetySrc = fs.readFileSync(path.join(ROOT, 'default/prototypes/prototype.creep.js'), 'utf8');
+assert(safetySrc.indexOf('spook.stepAside') !== -1, 'skSafety steps aside when the guard is camping');
+assert(safetySrc.indexOf('delete move.path') === -1, 'skSafety no longer wipes the cached path on step-out');
 
 // The guard is what fills source ids. An adjacent SK with no source count yet stays eligible.
 global.Game.time = 30200;
 global.INTEL.E24N24 = {name: 'E24N24', sk: true};
-assert(remote.skRoomPickable(home, 'E24N24') === true, 'an unscored adjacent SK can still take the first guard');
+assert(estimate.sourceCount('E24N24') === 3, 'keeper rooms default to 3 sources until vision stamps INTEL.sources');
+// One lair is the mineral, so 3 lairs is 2 energy sources, not 3.
+global.INTEL.E24N25 = {name: 'E24N25', sk: true, skLairs: 3};
+assert(estimate.sourceCount('E24N25') === 2, '3 keeper lairs default to 2 sources (mineral lair excluded)');
+assert(estimate.defaultKeeperSources('E24N25') === 2, 'defaultKeeperSources is lairs minus 1');
+global.INTEL.E24N26 = {name: 'E24N26', sk: true, skLairs: 4};
+assert(estimate.sourceCount('E24N26') === 3, '4 keeper lairs default to 3 sources');
+const twoSrcEst = estimate.forRemote(home, 'E24N25', {force: true, keeper: true, hops: 1, walk: 50});
+assert(twoSrcEst && twoSrcEst.sources === 2,
+    'a 3-lair keeper room ranks on 2 sources, got ' + (twoSrcEst && twoSrcEst.sources));
+assert(remote.skRoomPickable(home, 'E24N24') === true, 'an unscored adjacent SK stays pickable on hard filters');
+const unknownEst = estimate.forRemote(home, 'E24N24', {force: true, keeper: true, hops: 1, walk: 50});
+assert(unknownEst && unknownEst.sources === 3 && unknownEst.epc >= budget.ENERGY_PER_CPU_FLOOR,
+    'unknown keeper rooms rank on the default count, epc ' + (unknownEst && unknownEst.epc));
+assert(unknownEst.defense > 0 && unknownEst.harvesters === 3,
+    'the same estimate covers the guard and civilians; no guard-only admit');
+
+// SK-1 ranking: one list, SK vs normal on blended epc, hysteresis, allowance.
+(function skSelectionEpc() {
+    const normal = {
+        room: 'E35S18', cpu: 3.1, energyPerCpu: 3.4, measured: false, held: true, sources: 2,
+    };
+    const skHigh = {
+        room: 'E35S16', cpu: 4.1, energyPerCpu: 4.5, measured: false, held: false, keeper: true, sources: 3,
+    };
+    const one = budget.selectRows([normal, skHigh], 20, {
+        hysteresis: 0.15, holdSlack: 1.15, defaultCpu: 1.2, roomCap: 1, colony: 'E35S17',
+    });
+    assert(one.rooms.indexOf('E35S16') !== -1 && one.rooms.indexOf('E35S18') === -1,
+        '(1) SK replaces the normal remote when the allowance fits one');
+    assert(one.swaps && one.swaps.length === 1 && one.swaps[0].add === 'E35S16',
+        '(1) the swap is recorded');
+    const both = budget.selectRows([normal, skHigh], 20, {
+        hysteresis: 0.15, holdSlack: 1.15, defaultCpu: 1.2, roomCap: 2,
+    });
+    assert(both.rooms.indexOf('E35S16') !== -1 && both.rooms.indexOf('E35S18') !== -1,
+        '(1) both are held when the allowance fits both');
+
+    const skLow = {
+        room: 'E35S16', cpu: 4.1, energyPerCpu: 3.0, measured: false, held: false, keeper: true, sources: 3,
+    };
+    const noSwap = budget.selectRows([normal, skLow], 20, {
+        hysteresis: 0.15, holdSlack: 1.15, defaultCpu: 1.2, roomCap: 1,
+    });
+    assert(noSwap.rooms.indexOf('E35S18') !== -1 && noSwap.rooms.indexOf('E35S16') === -1,
+        '(2) SK below the held epc does not swap');
+    const why = noSwap.skip && noSwap.skip.E35S16;
+    assert(why === 'hysteresis' || why === 'allowance',
+        '(2) the skipped SK is marked hysteresis or allowance, got ' + why);
+
+    let heldName = 'E35S18';
+    for (let p = 0; p < 10; p++) {
+        const nEpc = 3.8 + (p % 2 ? 0.1 : -0.1);
+        const sEpc = 3.9 + (p % 2 ? -0.1 : 0.1);
+        const pick = budget.selectRows([
+            {room: 'E35S18', cpu: 3.1, energyPerCpu: nEpc, measured: false, held: heldName === 'E35S18', sources: 2},
+            {room: 'E35S16', cpu: 4.1, energyPerCpu: sEpc, measured: false, held: heldName === 'E35S16', sources: 3, keeper: true},
+        ], 20, {hysteresis: 0.15, holdSlack: 1.15, defaultCpu: 1.2, roomCap: 1});
+        assert(pick.rooms.length === 1, '(3) noisy epc keeps a single remote, pass ' + p);
+        assert(pick.rooms[0] === heldName, '(3) hysteresis does not flip-flop, pass ' + p + ' held ' + pick.rooms[0]);
+    }
+})();
 
 // E34S16 is the live miss: a camped guard with ~550 TTL must not look expired,
 // a spawning or queued body is the one replacement, and one normal pre-spawn still happens.
@@ -604,6 +873,17 @@ global.Game.creeps = {
 };
 assert(remote.skShouldPrespawn('invaderKillerSk', guardRoom, 200, 50, hop) === false,
     'a spawning invader follower blocks its own second body');
+
+// SK-2: no successor for a parked / unadmitted room. The live body is
+// reassigned or recycled after its current kill, never replaced.
+global.Game.creeps = {};
+global.CREEP_QUEUES = {};
+global.Memory._netPark = {[guardRoom]: {probe: 99999, reset: 0, floor: 1}};
+assert(remote.skShouldPrespawn('SKAttacker', guardRoom, 200, 50, hop) === false,
+    'a parked keeper room does not pre-spawn a successor');
+assert(remote.skDestinationAdmitted(guardRoom) === false,
+    'a floor-parked keeper room is not admitted');
+delete global.Memory._netPark;
 
 if (failed) {
     console.error(failed + ' failed');

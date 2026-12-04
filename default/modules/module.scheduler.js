@@ -214,15 +214,37 @@ function roomHasHostiles(room) {
     return threat;
 }
 
-function onSpawnEight(room, x, y) {
+/**
+ * Tiles at Chebyshev distance exactly 1 from any owned spawn, keyed "x,y".
+ * Built once per room per tick and rebuilt when the spawn list length changes.
+ * Turns the per-creep spawn walk into an O(1) lookup.
+ */
+function spawnEightSet(room) {
     const spawns = room && room.spawns;
-    if (!spawns) return false;
+    if (!spawns) return null;
+    if (room._spawnEightTick === Game.time && room._spawnEightCount === spawns.length) {
+        return room._spawnEightSet;
+    }
+    const set = Object.create(null);
     for (let i = 0; i < spawns.length; i++) {
         const s = spawns[i];
         if (!s || !s.my || !s.pos) continue;
-        if (Math.max(Math.abs(s.pos.x - x), Math.abs(s.pos.y - y)) === 1) return true;
+        for (let dx = -1; dx <= 1; dx++) {
+            for (let dy = -1; dy <= 1; dy++) {
+                if (!dx && !dy) continue;
+                set[(s.pos.x + dx) + ',' + (s.pos.y + dy)] = true;
+            }
+        }
     }
-    return false;
+    room._spawnEightTick = Game.time;
+    room._spawnEightCount = spawns.length;
+    room._spawnEightSet = set;
+    return set;
+}
+
+function onSpawnEight(room, x, y) {
+    const set = spawnEightSet(room);
+    return !!set && set[x + ',' + y] === true;
 }
 
 function spawnJobExempt(mem, pos) {

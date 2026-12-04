@@ -93,7 +93,19 @@ function invalidate(remoteName) {
     delete bag().rooms[remoteName];
 }
 
-function roleCpu(role) {
+function roleCpu(role, keeper) {
+    // TODO(SK-3): skThreat.skRoleCpu is the measured keeper-role CPU once
+    // SK-3 merges. null falls through to ROLE_CPU / noteRoleCpu.
+    if (keeper) {
+        try {
+            const threat = require('skThreat');
+            if (threat && typeof threat.skRoleCpu === 'function') {
+                const n = threat.skRoleCpu(role);
+                if (n != null && n > 0.05) return n;
+            }
+        } catch (e) { /* SK-3 not merged */
+        }
+    }
     const live = bag().role[role];
     if (live > 0.05) return live;
     return ROLE_CPU[role] || 0.4;
@@ -130,13 +142,15 @@ function maxCarry(level, roads, energy) {
     return carry;
 }
 
-function coverHaulers(rate, walk, roads, keeper, carryParts) {
+function coverHaulers(rate, walk, roads, keeper, carryParts, sources) {
     if (!(rate > 0) || !(walk > 0) || !(carryParts > 0)) return 1;
     const buffer = (roads ? 1.25 : 1.4) + (keeper ? 0.15 : 0);
     const need = rate * walk * 2 * buffer;
     const each = carryParts * CARRY_E;
     if (!(each > 0)) return 1;
-    return Math.max(1, Math.min(MAX_HAULERS, Math.ceil(need / each)));
+    const nSources = sources > 0 ? sources : 1;
+    // MAX_HAULERS is a per-source ceiling; the fleet serves every source.
+    return Math.max(1, Math.min(MAX_HAULERS * nSources, Math.ceil(need / each)));
 }
 
 function invaderLoss(threat, keeper, reserved) {
@@ -173,10 +187,11 @@ function staffScore(haulers, p) {
     const haulE = haulers * haulerE(p.carryParts, p.roads) * (p.keeper ? SK_HAUL_PREMIUM : 1);
     const spawnE = p.harvesters * HARVESTER_E + (p.reserver ? reserverE(p.level, p.reserverBodies) : 0) + (p.keeper ? guardCost(p.walk) : 0);
     const net = delivered - spawnE - haulE - p.road - p.container - p.invader;
-    const cpu = p.harvesters * roleCpu('remoteHarvester')
-        + haulers * (roleCpu('remoteHauler') + p.hops * PATH_CPU)
-        + (p.keeper ? roleCpu('SKAttacker') : (p.reserver ? roleCpu('reserver') * (p.reserverBodies > 1 ? p.reserverBodies : 1) : 0))
-        + roleCpu('remoteBuilder');
+    const keeper = !!p.keeper;
+    const cpu = p.harvesters * roleCpu('remoteHarvester', keeper)
+        + haulers * (roleCpu('remoteHauler', keeper) + p.hops * PATH_CPU)
+        + (keeper ? roleCpu('SKAttacker', true) : (p.reserver ? roleCpu('reserver', false) * (p.reserverBodies > 1 ? p.reserverBodies : 1) : 0))
+        + roleCpu('remoteBuilder', keeper);
     const epc = cpu > 0.01 ? net / cpu : 0;
     return {haulers: haulers, delivered: delivered, net: net, cpu: cpu, epc: epc, spawn: spawnE, haul: haulE};
 }
@@ -198,7 +213,8 @@ function estimate(p) {
     const each = sourceCap(keeper, reserved) / REGEN;
     const produced = sources * each * uptime(walk, keeper) + (keeper ? SK_TOMB : 0);
     const carryParts = maxCarry(level, roads, energy);
-    const cover = coverHaulers(each + (keeper ? SK_TOMB / sources : 0), walk, roads, keeper, carryParts);
+    const rateEach = each + (keeper ? SK_TOMB / sources : 0);
+    const cover = coverHaulers(sources * rateEach, walk, roads, keeper, carryParts, sources);
     const road = ROAD_E * Math.max(1, hops) * TILES_PER_HOP * (sources >= 2 ? 0.75 : 1);
     const container = CONTAINER_E * sources;
     const invader = invaderLoss(o.threat, keeper, reserved);
@@ -324,11 +340,29 @@ function roadsOf(colonyName, remoteName) {
     }
 }
 
+/** One lair is the mineral. Cap at 3 energy sources. */
+function sourcesFromLairs(n) {
+    return Math.min(3, Math.max(1, n - 1));
+}
+
+/** Keeper rooms: lairs minus 1, else 3 for the ring. */
+function defaultKeeperSources(remoteName) {
+    const intel = typeof INTEL !== 'undefined' && INTEL[remoteName];
+    if (intel) {
+        if (intel.skLairs > 0) return sourcesFromLairs(intel.skLairs);
+        const pts = intel.skDangerPoints;
+        if (pts && pts.length) return sourcesFromLairs(pts.length);
+    }
+    return 3;
+}
+
 function sourceCount(remoteName, fallback) {
     const intel = typeof INTEL !== 'undefined' && INTEL[remoteName];
     if (intel && intel.sources > 0) return intel.sources;
     if (intel && intel.remoteSourceData && intel.remoteSourceData.length) return intel.remoteSourceData.length;
-    return fallback > 0 ? fallback : 1;
+    if (fallback > 0) return fallback;
+    if (isKeeperName(remoteName)) return defaultKeeperSources(remoteName);
+    return 1;
 }
 
 function reserverBodiesOf(remoteName, level, keeper) {
@@ -523,6 +557,7 @@ module.exports = {
     EST_TTL: EST_TTL,
     ROLE_CPU: ROLE_CPU,
     PATH_CPU: PATH_CPU,
+    MAX_HAULERS: MAX_HAULERS,
     estimate: estimate,
     blend: blend,
     estimateKey: estimateKey,
@@ -536,4 +571,6 @@ module.exports = {
     noteRoleCpu: noteRoleCpu,
     coverHaulers: coverHaulers,
     uptime: uptime,
+    defaultKeeperSources: defaultKeeperSources,
+    sourceCount: sourceCount,
 };

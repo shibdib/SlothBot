@@ -817,6 +817,29 @@ function remoteCreepScan() {
     }
 }
 
+function remoteEstEpc(name) {
+    try {
+        const est = require('remoteEstimate').statsFor(name);
+        if (est && est.estEpc != null) return est.estEpc;
+    } catch (e) { /* optional */
+    }
+    try {
+        const saved = typeof Memory !== 'undefined' && Memory._remoteBudget;
+        if (saved && saved.estEpc && saved.estEpc[name] != null) return saved.estEpc[name];
+    } catch (e) { /* optional */
+    }
+    return null;
+}
+
+function remoteSkipReason(name) {
+    try {
+        const saved = typeof Memory !== 'undefined' && Memory._remoteBudget;
+        return (saved && saved.skip && saved.skip[name]) || null;
+    } catch (e) {
+        return null;
+    }
+}
+
 function gatherRemotes() {
     const owned = (typeof MY_ROOMS !== 'undefined' && MY_ROOMS) || [];
     const targets = typeof ROOM_REMOTE_TARGETS !== 'undefined' ? ROOM_REMOTE_TARGETS : null;
@@ -859,6 +882,8 @@ function gatherRemotes() {
             covered: staff.known ? staff.covered : -1,
             haul: staff.haul,
             haulerKnown: staff.known,
+            estEpc: remoteEstEpc(name),
+            skip: remoteSkipReason(name),
         });
     }
     return out;

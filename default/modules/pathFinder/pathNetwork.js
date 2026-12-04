@@ -9,6 +9,8 @@
  * Segment format: JSON {room: 'sig|t36|id:x.y,id:x.y|id:dirs,id:dirs'}
  */
 
+// Load-order note: this module must stay loadable before or after planValidate
+// (see test/plan-validate-circular-require.js). Do not require roomPlanner modules here.
 const profiler = require('tools.profiler');
 const {notePath} = require('pathState');
 const {serializePath, roomObstacleVersion} = require('pathPathCache');
@@ -17,6 +19,10 @@ const NET_SEGMENTS = [50, 51];
 const SEG_LIMIT = 95000;
 const FLUSH_EVERY = 500;
 const MIN_BUCKET = 3000;
+// Ticks after a global reset (code upload) during which the network stays idle,
+// and the CPU headroom below tickLimit required before it does any work.
+const SETTLE_TICKS = 5;
+const MIN_HEADROOM = 100;
 
 // Heap state. ver is heap only: roomObstacleVersion counters do not survive a reset.
 const NET = global._pathNet || (global._pathNet = {
@@ -41,6 +47,16 @@ const EDGE_AT = {
 // (globals.Helpers) so describeExits runs once per room, not every search.
 function cachedExits(roomName) {
     return typeof global.roomExits === 'function' ? global.roomExits(roomName) : Game.map.describeExits(roomName);
+}
+
+function settling() {
+    const born = global._bootTick;
+    return typeof born === 'number' && Game.time - born < SETTLE_TICKS;
+}
+
+function lowHeadroom() {
+    const limit = (Game.cpu && Game.cpu.tickLimit) || 500;
+    return limit - Game.cpu.getUsed() < MIN_HEADROOM;
 }
 
 function segments() {
@@ -335,6 +351,9 @@ function scanRooms() {
 }
 
 function run() {
+    // Segment parse and room builds are optional work: never on reset-adjacent
+    // ticks and never when the tick is already close to its hard limit.
+    if (settling() || lowHeadroom()) return;
     if (!NET.loaded) {
         load();
         return;
@@ -345,6 +364,7 @@ function run() {
 
 function flush() {
     if (!NET.loaded || !NET.dirty || Game.time - NET.flushedAt < FLUSH_EVERY) return;
+    if (settling() || lowHeadroom()) return;
     const sm = segments();
     if (!sm) return;
     const bags = NET_SEGMENTS.map(() => ({}));

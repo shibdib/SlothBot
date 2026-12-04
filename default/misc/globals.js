@@ -74,7 +74,34 @@ let globals = function () {
     // Season 11 (Thorium Reactors). False on persistent-world shards.
     // Live docs: FIND_REACTORS 10051, LOOK_REACTORS "reactor", RESOURCE_THORIUM "T",
     // reactor store 1000. Reactors are custom objects, not FIND_STRUCTURES.
-    global.IS_SEASON = !!(Game.shard && Game.shard.name === 'shardSeason');
+    // Season 12 (shardSeason): NPC-only market, neutral StructureTerminalNode in
+    // every room, terminals only send to own connected terminals, 100 CPU. There
+    // are no reactors or thorium, so the Season 11 logic gated on IS_SEASON stays
+    // off and IS_SEASON12 carries the Season 12 guards.
+    // Single season check for the whole codebase: true only on the Season server (shard 'shardSeason').
+    global.isSeason = function () {
+        return !!(Game.shard && Game.shard.name === 'shardSeason');
+    };
+    global.IS_SEASON12 = global.isSeason();
+    global.IS_SEASON = false; // legacy Season 11 (thorium) flag, stays off
+    if (typeof STRUCTURE_TERMINAL_NODE === 'undefined') global.STRUCTURE_TERMINAL_NODE = 'terminalNode';
+    // Season 12: a send to a room we do not hold a terminal in, or one with no
+    // active node chain to us, would just fail every cycle and spam the log. Skip
+    // those up front. No-op outside shardSeason.
+    if (global.isSeason() && typeof StructureTerminal !== 'undefined' && !StructureTerminal.prototype._s12SendGuard) {
+        const nativeSend = StructureTerminal.prototype.send;
+        StructureTerminal.prototype.send = function (resourceType, amount, destination, description) {
+            try {
+                const dest = Game.rooms[destination];
+                const own = dest && dest.terminal && dest.terminal.my;
+                if (!own) return ERR_INVALID_TARGET;
+                if (Game.map.hasTerminalConnection && !Game.map.hasTerminalConnection(this.room.name, destination)) return ERR_NOT_IN_RANGE;
+            } catch (e) { /* fall through to the native send */
+            }
+            return nativeSend.call(this, resourceType, amount, destination, description);
+        };
+        StructureTerminal.prototype._s12SendGuard = true;
+    }
     if (typeof RESOURCE_THORIUM === 'undefined') global.RESOURCE_THORIUM = 'T';
     if (typeof STRUCTURE_REACTOR === 'undefined') global.STRUCTURE_REACTOR = 'reactor';
     if (typeof REACTOR_THORIUM_CAPACITY === 'undefined') global.REACTOR_THORIUM_CAPACITY = 1000;

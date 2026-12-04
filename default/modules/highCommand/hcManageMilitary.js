@@ -286,10 +286,10 @@ function manageMilitary() {
             case 'remoteDenial': {
                 if (target.dDay) staleMulti = SAFE_MODE_DURATION;
                 if (!nukePending && activeNonSiege > operationLimit) {
+                    if (keepFormingTarget(key)) continue;
                     log.a(`Canceling ${type} in ${roomLink(key)} — too many operations.`, 'HIGH COMMAND: ');
                     stampOperationCooldown(key, target);
-                    if (keepFormingTarget(key)) continue;
-                delete Memory.targetRooms[key];
+                    delete Memory.targetRooms[key];
                     activeNonSiege--;
                     continue;
                 }
@@ -334,10 +334,10 @@ function manageMilitary() {
                     break;
                 }
                 if (activeNonSiege > operationLimit) {
+                    if (keepFormingTarget(key)) continue;
                     log.a(`Canceling guard in ${roomLink(key)} — too many operations.`, 'HIGH COMMAND: ');
                     stampOperationCooldown(key, target);
-                    if (keepFormingTarget(key)) continue;
-                delete Memory.targetRooms[key];
+                    delete Memory.targetRooms[key];
                     activeNonSiege--;
                     continue;
                 }

@@ -13,7 +13,8 @@ const ROOT = path.resolve(__dirname, '..');
 const origRequire = Module.prototype.require;
 
 const STUB_IDS = ['pathTow', 'module.lowPower', 'pathUtils', 'pathTraffic', 'pathFormation',
-    'pathMatrix', 'remoteMining', 'spawnFlow', 'bodySiegeBoosts', 'spawnHub', 'idleReuse'];
+    'pathMatrix', 'remoteMining', 'spawnFlow', 'bodySiegeBoosts', 'spawnHub', 'idleReuse',
+    'skThreat'];
 
 function noopModule() {
     return new Proxy({}, {get: (t, k) => (k in t ? t[k] : () => undefined)});

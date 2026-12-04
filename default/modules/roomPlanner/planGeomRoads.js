@@ -67,6 +67,21 @@ const OWNED_ROAD_LINK_REV = 1;
 
 const TARGET_ORDER = {controller: 0, source: 1, thorium: 2, mineral: 3, exit: 4};
 
+/** Fraction of the tick CPU limit after which planner solves yield to a later tick. */
+const PLANNER_CPU_YIELD = 0.8;
+
+/**
+ * True when this tick has spent most of its CPU. Callers skip further
+ * PathFinder work and count it as a path failure so the plan is retried
+ * (never persisted as complete).
+ */
+function plannerCpuLow() {
+    if (typeof Game === 'undefined' || !Game.cpu || typeof Game.cpu.getUsed !== 'function') return false;
+    const limit = Game.cpu.tickLimit;
+    if (!(limit > 0)) return false;
+    return Game.cpu.getUsed() > limit * PLANNER_CPU_YIELD;
+}
+
 function getPathKey(from, to) {
     return `${from.x}x${from.y}$${to.x}x${to.y}`;
 }
@@ -1125,7 +1140,20 @@ function getRoadOrigin(room) {
     return null;
 }
 
+/** Per-tick cache: this set is read from trunk, extension, hydrate and plan paths. */
 function getLayoutRoadTiles(room) {
+    const hubKey = room && room.hub ? room.hub.x + ',' + room.hub.y : '';
+    if (room._layoutRoadTick === Game.time && room._layoutRoadHub === hubKey && room._layoutRoadTiles) {
+        return room._layoutRoadTiles;
+    }
+    const built = computeLayoutRoadTiles(room);
+    room._layoutRoadTiles = built;
+    room._layoutRoadTick = Game.time;
+    room._layoutRoadHub = hubKey;
+    return built;
+}
+
+function computeLayoutRoadTiles(room) {
     const tiles = new Set();
     if (ownedRoadNetIsSpineOnly(room)) return tiles;
     const mode = roomLayoutMode(room);
@@ -1743,7 +1771,7 @@ function collectFastfillUnfilledRoadGoals(room) {
     return out;
 }
 
-function addFastfillUnfilledSpurs(room, network, connector, layout, matrix, avoid, origin, linkedNet) {
+function addFastfillUnfilledSpurs(room, network, connector, layout, matrix, avoid, origin, linkedNet, stats) {
     if (ownedRoadNetIsSpineOnly(room)) return;
     let mode = 'bunker';
     try {
@@ -1763,6 +1791,10 @@ function addFastfillUnfilledSpurs(room, network, connector, layout, matrix, avoi
     const reach = linkedNet ? linkedNet.set : network;
     const cap = Math.min(goals.length, 28);
     for (let i = 0; i < cap; i++) {
+        if (plannerCpuLow()) {
+            if (stats) stats.skipped += cap - i;
+            break;
+        }
         const g = goals[i];
         if (extensionHasNetworkRoad(g.x, g.y, reach, true)) continue;
         const stands = extensionSpurStandTiles(room, g.x, g.y, avoid, true);
@@ -1871,7 +1903,7 @@ function commitOwnedRoadPath(room, path, network, connector, layout, matrix, avo
     }
 }
 
-function addDynamicExtensionSpurs(room, network, connector, layout, matrix, avoid, origin, linkedNet) {
+function addDynamicExtensionSpurs(room, network, connector, layout, matrix, avoid, origin, linkedNet, stats) {
     if (ownedRoadNetIsSpineOnly(room)) return;
     if (!room.memory || !room.memory.dynamicLayout) return;
     const goals = collectDynamicExtensionRoadGoals(room);
@@ -1887,6 +1919,10 @@ function addDynamicExtensionSpurs(room, network, connector, layout, matrix, avoi
     // extension that is a cut-off fragment does not let a filler in.
     const reach = linkedNet ? linkedNet.set : network;
     for (let i = 0; i < goals.length; i++) {
+        if (plannerCpuLow()) {
+            if (stats) stats.skipped += goals.length - i;
+            break;
+        }
         const g = goals[i];
         if (extensionHasNetworkRoad(g.x, g.y, reach)) continue;
         const stands = extensionSpurStandTiles(room, g.x, g.y, avoid);
@@ -1959,6 +1995,12 @@ function buildConnectorTilesInner(room, layout) {
     }
 
     for (const target of sortTargets(room, anchorPos, getRoadTargets(room))) {
+        // Out of CPU: leave this target for the retry instead of searching.
+        if (plannerCpuLow()) {
+            pathsAttempted++;
+            pathFailures++;
+            continue;
+        }
         const goalRange = roadGoalRange(target);
         const anchor = nearestNetworkPos(target, linkedNet.set, room.name, avoid)
             || nearestCoreDoor(target, anchorPos, matrix, avoid)
@@ -2020,8 +2062,13 @@ function buildConnectorTilesInner(room, layout) {
         linkedNet.absorbPath(path, room.name);
     }
 
-    addDynamicExtensionSpurs(room, network, connector, layout, matrix, avoid, origin, linkedNet);
-    addFastfillUnfilledSpurs(room, network, connector, layout, matrix, avoid, origin, linkedNet);
+    const spurStats = {skipped: 0};
+    addDynamicExtensionSpurs(room, network, connector, layout, matrix, avoid, origin, linkedNet, spurStats);
+    addFastfillUnfilledSpurs(room, network, connector, layout, matrix, avoid, origin, linkedNet, spurStats);
+    if (spurStats.skipped) {
+        pathsAttempted += spurStats.skipped;
+        pathFailures += spurStats.skipped;
+    }
 
     // The search may step on the hub or a filler seat. Those tiles stay out
     // of the published net so a 0-MOVE creep is not standing on the road.
@@ -3508,4 +3555,5 @@ module.exports = {
     reserveTrunkLanes,
     collectFillerSeatKeys,
     isUniqueTrunkCut,
+    plannerCpuLow,
 };

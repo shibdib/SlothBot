@@ -634,11 +634,14 @@ function incrementCreepCount(counts, key, ttl, bodyLen, atDest) {
 
 function countLookupKey(role, room, destination, operation, colony, assignment, waitFor, loadout) {
     const colonyKey = colony && (typeof colony === 'string' ? colony : colony.name);
+    // Callers may pass a room name or a Room. room.name on a string was
+    // undefined and produced a key that never matched any bucket.
+    const roomKey = room && (typeof room === 'string' ? room : room.name);
     let key;
     if (assignment) key = `${role}_${assignment}`;
     else if (!destination && !operation && !assignment && colonyKey) key = `${role}_noDest_noOp_${colonyKey}`;
-    else if (!destination && !operation && !assignment && room) key = `${role}_${room.name}_noDest_noOp`;
-    else if (room && operation && !destination && !assignment) key = `${role}_${room.name}_noDest_${operation}`;
+    else if (!destination && !operation && !assignment && roomKey) key = `${role}_${roomKey}_noDest_noOp`;
+    else if (roomKey && operation && !destination && !assignment) key = `${role}_${roomKey}_noDest_${operation}`;
     else if (destination && !operation) key = `${role}_${destination}_noOp`;
     else if (!destination && operation) key = `${role}_noDest_${operation}`;
     else if (destination && operation) key = `${role}_${destination}_${operation}`;

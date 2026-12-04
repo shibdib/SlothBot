@@ -297,6 +297,12 @@ module.exports.loop = function () {
             // Tools phase is billed here, after the tools try/catch (also on throw).
             cpuWatch.mark('tools');
 
+            // Intent census install (telemetry only). Own try so a throw cannot skip world.
+            try {
+                cpuWatch.censusBegin();
+            } catch (e) { /* census is telemetry only */
+            }
+
             // World
             try {
                 cpuWatch.mark('world');
@@ -307,6 +313,12 @@ module.exports.loop = function () {
                 try {
                     require('dojoDebug').dbg('errors', {module: 'main.world', message: e && (e.message || String(e)), stack: e && e.stack});
                 } catch (ignore) { /* debug must not change the tick */ }
+            }
+
+            // Intent census restore (telemetry only). Runs even if world threw.
+            try {
+                cpuWatch.censusEnd();
+            } catch (e) { /* census is telemetry only */
             }
 
             // Invariant counters run after world so room getters are already warm.
@@ -324,7 +336,10 @@ module.exports.loop = function () {
                 segments.storeAllyRequests();
                 require('planStore').flush();
                 require('snapStore').flush();
-                try { const net = require('pathNetwork'); net.run(); net.flush(); } catch (e) { log.e('pathNetwork: ' + (e && e.message || e)); }
+                // Optional work: skip (and do not even compile the module) on a tight tick.
+                if (tickLimitHeadroom() >= 100) {
+                    try { const net = require('pathNetwork'); net.run(); net.flush(); } catch (e) { log.e('pathNetwork: ' + (e && e.message || e)); }
+                }
             } catch (e) {
                 log.e(`saving caches: ${e && e.message || e}`);
                 if (e && e.stack) log.d(e.stack);
@@ -395,8 +410,16 @@ function finishMemory() {
         let sinceReset = null;
         if (global.ticksSinceLastGlobalReset) sinceReset = global.ticksSinceLastGlobalReset();
         const cpu = Game.cpu || {};
+        // Spawning eggs carry fresh Memory.creeps entries. finishTick forces a
+        // save until each egg has been persisted once.
+        const eggs = [];
+        for (const spawnName in Game.spawns) {
+            const sp = Game.spawns[spawnName];
+            if (sp && sp.spawning && sp.spawning.name) eggs.push(sp.spawning.name);
+        }
         memoryPersist.finishTick({
             time: Game.time,
+            eggs: eggs,
             used: cpu.getUsed ? cpu.getUsed() : 0,
             limit: cpu.limit || 292,
             tickLimit: cpu.tickLimit || 500,
@@ -430,7 +453,9 @@ global.resetMemory = function () {
 global.lastMemoryTick = undefined;
 
 function tryInitSameMemory() {
-    if (lastMemoryTick && global.LastMemory && Game.time === (lastMemoryTick + 1)) {
+    // A tick gap with the same global keeps the heap copy, including writes
+    // the skipped save never stored. Only a new global parses RawMemory.
+    if (memoryPersist.memorySourceFor(global.LastMemory, lastMemoryTick, Game.time) === 'heap') {
         delete global.Memory
         global.Memory = global.LastMemory
         RawMemory._parsed = global.LastMemory

@@ -241,10 +241,16 @@ function sourceAudit(room, harvestedIds, assignedIds) {
     return {pot, idle, waste, cont, padFull};
 }
 
+let remoteAssignedTick = -1;
+let remoteAssignedMemo = null;
+
 function remoteAssignedByRoom() {
+    if (remoteAssignedTick === Game.time && remoteAssignedMemo) return remoteAssignedMemo;
     const map = Object.create(null);
     const homes = global.MY_ROOMS || [];
     const targets = global.ROOM_REMOTE_TARGETS;
+    remoteAssignedTick = Game.time;
+    remoteAssignedMemo = map;
     if (!targets) return map;
     for (let i = 0; i < homes.length; i++) {
         const list = targets[homes[i]];
@@ -261,9 +267,11 @@ function remoteAssignedByRoom() {
 }
 
 // Barrier (rampart/wall) and infrastructure (road/container) id sets for the repair split.
-// Cached per room: reused for every repair event this tick, and across ticks while the
-// barrier/road/container id lists are unchanged. Rebuilt only when a structure id changes.
+// Cached per room. Each tick costs an O(1) count check. A full id walk runs only when a
+// repaired id is not in the cached sets, and each such id is proven absent once.
+// Structure ids never change category, so a known id keeps its classification.
 const REPAIR_SET_CACHE = Object.create(null);
+const REPAIR_ABSENT_MAX = 2000;
 
 function repairIdsMatch(entry, bars, roads, conts) {
     const bIds = entry.barrierIds;
@@ -282,16 +290,26 @@ function repairIdsMatch(entry, bars, roads, conts) {
     return true;
 }
 
-function repairTargetSets(room) {
+function repairTargetSets(room, targetId) {
     const bars = room.barriers || [];
     const roads = room.roads || [];
     const conts = room.containers || [];
     const hit = REPAIR_SET_CACHE[room.name];
     if (hit) {
-        if (hit.tick === Game.time) return hit.sets;
-        if (repairIdsMatch(hit, bars, roads, conts)) {
-            hit.tick = Game.time;
+        const sameCount = bars.length === hit.barrierIds.length &&
+            roads.length + conts.length === hit.infraIds.length;
+        if (sameCount && (hit.sets.barrier.has(targetId) || hit.sets.infra.has(targetId) || hit.absent.has(targetId))) {
             return hit.sets;
+        }
+        // Unknown target with unchanged counts: prove the id lists still match. A match means
+        // the target is not a barrier or infra structure, so remember that and skip the walk later.
+        if (sameCount) {
+            global._etRepairWalks = (global._etRepairWalks || 0) + 1;
+            if (repairIdsMatch(hit, bars, roads, conts)) {
+                if (hit.absent.size >= REPAIR_ABSENT_MAX) hit.absent.clear();
+                hit.absent.add(targetId);
+                return hit.sets;
+            }
         }
     }
     const barrier = new Set();
@@ -312,7 +330,9 @@ function repairTargetSets(room) {
         infra.add(conts[i].id);
     }
     const sets = {barrier, infra};
-    REPAIR_SET_CACHE[room.name] = {tick: Game.time, sets, barrierIds, infraIds};
+    const entry = {sets, barrierIds, infraIds, absent: new Set()};
+    if (!barrier.has(targetId) && !infra.has(targetId)) entry.absent.add(targetId);
+    REPAIR_SET_CACHE[room.name] = entry;
     return sets;
 }
 
@@ -326,7 +346,6 @@ function tickRoom(room, assignedIds) {
     let lnk = 0;
     let rprBar = 0;
     let rprInf = 0;
-    let repairSets = null;
     let harvestedIds = null;
 
     if (events.length) {
@@ -359,7 +378,7 @@ function tickRoom(room, assignedIds) {
                     rpr += es;
                     // Non-tower repairs only, split by what was repaired. Combined rpr is unchanged.
                     if (es > 0 && d.targetId && !towerIds.has(e.objectId)) {
-                        if (!repairSets) repairSets = repairTargetSets(room);
+                        const repairSets = repairTargetSets(room, d.targetId);
                         if (repairSets.barrier.has(d.targetId)) rprBar += es;
                         else if (repairSets.infra.has(d.targetId)) rprInf += es;
                     }
@@ -1156,8 +1175,11 @@ function roleBagLine(bag, ticks, prefix) {
  * Expected suspensions for the digest only. These are not dead remotes:
  *   cd  - Memory._cpuDrop still active for this room
  *   ld  - remoteLedger has dropped the room after a long net-negative window
- *   nss - a neighbor stronghold suspends staffing (derived from remoteMining exports,
- *         excluding Invader-owned controllers and ledger drops)
+ *   nss - a stronghold on the mining route suspends staffing (derived from
+ *         remoteMining exports, excluding Invader-owned controllers and ledger drops)
+ *   skip - ranking skip reason (floor / allowance / hysteresis / safety)
+ *   SK lifecycle: state, ss<staffingSince>, fh<firstHarvestTick>,
+ *   park reason, g<guard>
  */
 function expectedSuspendBits(name) {
     const out = [];
@@ -1185,6 +1207,23 @@ function expectedSuspendBits(name) {
         const suspended = !!rm.remoteEconomySuspended(name);
         const invader = !!rm.invaderOwnsController(name);
         if (suspended && !invader && !ledger) out.push('nss');
+    }
+    try {
+        const saved = typeof Memory !== 'undefined' && Memory._remoteBudget;
+        if (saved && saved.skip && saved.skip[name]) out.push(saved.skip[name]);
+        if (saved && saved.estEpc && saved.estEpc[name] != null) out.push('epc' + saved.estEpc[name]);
+    } catch (e) { /* optional */
+    }
+    try {
+        const sk = require('remoteBudget').skLifePublish(name);
+        if (sk) {
+            if (sk.state) out.push(sk.state);
+            if (sk.staffingSince) out.push('ss' + sk.staffingSince);
+            if (sk.firstHarvestTick) out.push('fh' + sk.firstHarvestTick);
+            if (sk.parkReason) out.push(sk.parkReason);
+            if (sk.guard) out.push('g' + sk.guard);
+        }
+    } catch (e) { /* optional */
     }
     return out;
 }
