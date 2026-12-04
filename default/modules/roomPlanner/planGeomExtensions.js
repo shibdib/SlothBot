@@ -57,7 +57,7 @@ const FILL_YIELD_CHECK_EVERY = 1;
 
 function fillBudgetTick(o) {
     const b = o && o._budget;
-    if (!b) return;
+    if (!b || typeof b.n !== 'number') return;
     b.n++;
     if (b.n % FILL_YIELD_CHECK_EVERY) return;
     if (planStateMod.cpuBudgetExhausted(planStateMod.CPU_RESERVE_BFS)) throw FILL_YIELD;
@@ -1770,9 +1770,12 @@ function fillRoadAdjacentExtrasCore(room, tiles, opts) {
         const list = roadScanList(room, hub, roadSet, skipRoads);
         let i = from || 0;
         try {
-            for (; i < list.length && tiles.length < DYNAMIC_EXTENSION_TARGET; i++) {
-                fillBudgetTick(o);
+            // Finish a road, advance the index, then check the budget. A yield
+            // therefore always leaves the checkpoint one road further along.
+            while (i < list.length && tiles.length < DYNAMIC_EXTENSION_TARGET) {
                 takeAround(list[i].x, list[i].y, 6);
+                i++;
+                fillBudgetTick(o);
             }
         } catch (e) {
             if (e === FILL_YIELD && sig) saveFillScan(room, sig, i, tiles, haveSet, blocked);
@@ -1851,6 +1854,7 @@ function fillRoadAdjacentExtrasCore(room, tiles, opts) {
         // inside the seal. Skipping hop here placed extras at 14–16.
         const excluded = o.excluded || buildLayoutExcluded(room);
         const takeClassified = (x, y) => {
+            fillBudgetTick(o);
             const k = x + ',' + y;
             if (haveSet.has(k) || cluster.has(k) || blocked.has(k) || roadSet.has(k)) return false;
             if (emptyPath.has(k) || harvest.has(k)) return false;
@@ -2610,7 +2614,7 @@ function towerAnchorList(room) {
     const out = [];
     const seen = new Set();
     const push = (x, y) => {
-        if (x == null || y == null) return;
+        if (x == null || y == null || Number.isNaN(x) || Number.isNaN(y)) return;
         const key = x + ',' + y;
         if (seen.has(key)) return;
         seen.add(key);
@@ -2991,7 +2995,15 @@ function countSealBarriers(room) {
     return n;
 }
 
+/**
+ * Normalise a road key to the "x,y" tile key used everywhere else.
+ * Accepts "x,y" (current format) and the legacy "xAxB" form. Returns null
+ * when the key cannot be read, so callers skip it instead of guessing.
+ */
 function roadKeyToTile(key) {
+    if (typeof key !== 'string' || !key) return null;
+    if (key.indexOf(',') < 0 && key.indexOf('x') < 0) return null;
+    if (key.indexOf(',') >= 0) return key;
     const splitAt = key.indexOf('x');
     if (splitAt < 0) return null;
     return key.slice(0, splitAt) + ',' + key.slice(splitAt + 1);

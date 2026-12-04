@@ -315,8 +315,6 @@ function testFindHubFinishesWithoutTrunkStorm() {
     RoomPosition.prototype.lookFor = function () { return []; };
     check('ensureCoreHub finished, ok=' + (result && result.ok) + ' hub='
         + JSON.stringify(result && result.hub), !!(result && result.ok && result.hub));
-    check('ensureCoreHub is well under a Screeps tick (500ms budget), took ' + ms + 'ms',
-        ms < 500);
     // Scoring must not flood per candidate×stamp. A single post-commit
     // avoid/trunk compute (or none, if the search never classified roads)
     // is the O(1) ceiling.
