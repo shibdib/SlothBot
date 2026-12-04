@@ -1787,6 +1787,7 @@ function fillRoadAdjacentExtrasCore(room, tiles, opts) {
     const CARD = [[0, -1], [0, 1], [-1, 0], [1, 0]];
     let spurGuard = 0;
     while (tiles.length < DYNAMIC_EXTENSION_TARGET && o.allowSpurs !== false && spurGuard++ < 24) {
+        fillBudgetTick(o);
         let placed = 0;
         let addedRoad = 0;
         const current = [];
@@ -1798,6 +1799,7 @@ function fillRoadAdjacentExtrasCore(room, tiles, opts) {
         current.sort((a, b) => (a.d == null ? 99 : a.d) - (b.d == null ? 99 : b.d)
             || a.y - b.y || a.x - b.x);
         for (let i = 0; i < current.length && tiles.length < DYNAMIC_EXTENSION_TARGET; i++) {
+            fillBudgetTick(o);
             const r = current[i];
             const rd = hopDist.has(r.x + ',' + r.y) ? hopDist.get(r.x + ',' + r.y) : 0;
             if (rd >= hopCap) continue;
@@ -1824,7 +1826,9 @@ function fillRoadAdjacentExtrasCore(room, tiles, opts) {
         // Last pass still requires hop 12 and the seal. Ignoring those packed
         // extras past the hauler walk or outside the ring.
         for (let y = 2; y <= 47 && tiles.length < DYNAMIC_EXTENSION_TARGET; y++) {
+            fillBudgetTick(o);
             for (let x = 2; x <= 47 && tiles.length < DYNAMIC_EXTENSION_TARGET; x++) {
+                fillBudgetTick(o);
                 if (!extraLegal(x, y, false, true, false)) continue;
                 const k = x + ',' + y;
                 haveSet.add(k);
@@ -1866,9 +1870,12 @@ function fillRoadAdjacentExtrasCore(room, tiles, opts) {
             list.push({x: +k.slice(0, comma), y: +k.slice(comma + 1)});
         });
         for (let i = 0; i < list.length && tiles.length < DYNAMIC_EXTENSION_TARGET; i++) {
+            fillBudgetTick(o);
             const r = list[i];
             for (let dy = -1; dy <= 1; dy++) {
+                fillBudgetTick(o);
                 for (let dx = -1; dx <= 1; dx++) {
+                    fillBudgetTick(o);
                     if (!dx && !dy) continue;
                     if (tiles.length >= DYNAMIC_EXTENSION_TARGET) break;
                     takeClassified(r.x + dx, r.y + dy);
