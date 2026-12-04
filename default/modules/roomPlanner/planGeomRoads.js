@@ -70,6 +70,9 @@ const TARGET_ORDER = {controller: 0, source: 1, thorium: 2, mineral: 3, exit: 4}
 /** Fraction of the tick CPU limit after which planner solves yield to a later tick. */
 const PLANNER_CPU_YIELD = 0.8;
 
+/** Heap counter of CPU yields; a solve compares it before/after to know it was cut short. */
+let plannerYieldCount = 0;
+
 /**
  * True when this tick has spent most of its CPU. Callers skip further
  * PathFinder work and count it as a path failure so the plan is retried
@@ -79,7 +82,9 @@ function plannerCpuLow() {
     if (typeof Game === 'undefined' || !Game.cpu || typeof Game.cpu.getUsed !== 'function') return false;
     const limit = Game.cpu.tickLimit;
     if (!(limit > 0)) return false;
-    return Game.cpu.getUsed() > limit * PLANNER_CPU_YIELD;
+    const low = Game.cpu.getUsed() > limit * PLANNER_CPU_YIELD;
+    if (low) plannerYieldCount++;
+    return low;
 }
 
 function getPathKey(from, to) {
@@ -2322,6 +2327,7 @@ function persistOwnedRoadPlan(room, plan, extraMeta) {
             pathFailures: plan.pathFailures || 0,
             pathsAttempted: plan.pathsAttempted || 0,
             targetCount: plan.targetCount || 0,
+            cpuYielded: !!plan.cpuYielded,
             fingerprint: plan.fingerprint,
             computedTick: plan.computedTick || Game.time,
             planRev: OWNED_ROAD_PLAN_REV,
@@ -2367,6 +2373,7 @@ function hydrateRoadPlanFromDoc(room, fingerprint) {
         targetCount: extra.targetCount || 0,
         pathFailures: extra.pathFailures,
         pathsAttempted: extra.pathsAttempted || 0,
+        cpuYielded: !!extra.cpuYielded,
         origin: !!getRoadOrigin(room),
         fingerprint,
         computedTick: extra.computedTick || 0,
@@ -2383,7 +2390,11 @@ function invalidateOwnedPlanGeometry(roomName) {
 }
 
 function shouldRetryFailedPaths(plan) {
-    if (!plan || !(plan.pathFailures > 0)) return false;
+    if (!plan) return false;
+    // A CPU-yielded solve is partial for budget reasons only. Resume on the
+    // next tick instead of waiting out FAILED_PATH_RETRY.
+    if (plan.cpuYielded) return Game.time > (plan.computedTick || 0);
+    if (!(plan.pathFailures > 0)) return false;
     return Game.time - (plan.computedTick || 0) >= FAILED_PATH_RETRY;
 }
 
@@ -2404,6 +2415,7 @@ function seedPackedRoadTiles(room, network) {
 }
 
 function computeOwnedRoadPlan(room, fingerprint) {
+    const yieldsBefore = plannerYieldCount;
     const layout = getLayoutRoadTiles(room);
     const networkSeed = new Set(layout);
     // After the one-shot cleanup replan, follow the persisted net so equal-cost
@@ -2428,6 +2440,7 @@ function computeOwnedRoadPlan(room, fingerprint) {
         targetCount: targets.length,
         pathFailures: built.pathFailures,
         pathsAttempted: built.pathsAttempted,
+        cpuYielded: plannerYieldCount > yieldsBefore,
         origin: !!origin,
         fingerprint,
         computedTick: Game.time,
