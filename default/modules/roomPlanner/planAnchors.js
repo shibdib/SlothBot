@@ -1851,6 +1851,8 @@ function findHub(room, isHubCheck) {
         }
     }
 
+    // Order for a room with no committed layout: fastfill stamp first (even with
+    // the spawn-in spawn built), then bunker, then dynamic.
     if (!isHubCheck && roomEligibleForFastfill(room) && !(room.memory && room.memory._ffNone)) {
         const spot = findFastfillAnchor(room);
         if (spot && spot.pending) return finishHubSearch(room, t0, false, false);

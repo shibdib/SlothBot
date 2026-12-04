@@ -1132,7 +1132,9 @@ function roomHasFastfillBlocker(room) {
  * room.memory.forceFastfill is set (explicit staged rebuild).
  * An empty bootstrap plan (mode bunker, no hub, no packed layers) still qualifies.
  * Existing bunker/dynamic plans, bunkerHub, dynamicLayout, storage, terminal,
- * and built spawns never qualify without that flag.
+ * a second spawn, and any non-collar structure never qualify without that
+ * flag. A lone spawn-in spawn does not freeze the room: fastfill is tried
+ * first, then bunker, then dynamic.
  */
 function roomEligibleForFastfill(room) {
     if (!room || !room.memory) return false;

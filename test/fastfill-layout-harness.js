@@ -267,7 +267,8 @@ function testFrozenRooms() {
     assert.strictEqual(planDoc.roomEligibleForFastfill(emptyRoom({dynamicLayout: true})), false);
     assert.strictEqual(planDoc.selectFreshPlanMode({memory: {}, storage: {id: 's'}}, {fastfillFits: true}).mode, 'bunker');
     assert.strictEqual(planDoc.selectFreshPlanMode({memory: {}, terminal: {id: 't'}}, {fastfillFits: true}).fresh, false);
-    assert.strictEqual(planDoc.selectFreshPlanMode({memory: {}, spawns: [{id: 'sp'}]}, {fastfillFits: true}).fresh, false);
+    assert.strictEqual(planDoc.selectFreshPlanMode({memory: {}, spawns: [{id: 'sp'}, {id: 'sp2'}]}, {fastfillFits: true}).fresh, false,
+        'two spawns is a developed base');
     assert.strictEqual(planDoc.roomEligibleForFastfill({
         memory: {},
         structures: [{structureType: 'storage', pos: {x: 1, y: 1}}],
@@ -282,6 +283,54 @@ function testFrozenRooms() {
     storageOnly.storage = {id: 'store'};
     const fromStorage = planDoc.migrateFromLegacy(storageOnly);
     assert.strictEqual(fromStorage.mode, 'bunker', 'legacy migrate never invents fastfill');
+}
+
+function testBootstrapSpawn() {
+    const spawn = {id: 'sp', structureType: 'spawn', pos: {x: 30, y: 28}};
+    function bootRoom(extra) {
+        return Object.assign({
+            name: 'E14N28',
+            memory: {plan: planDoc.createEmptyPlan()},
+            spawns: [spawn],
+            structures: [spawn],
+        }, extra);
+    }
+
+    const lone = bootRoom();
+    assert.strictEqual(planDoc.roomEligibleForFastfill(lone), true,
+        'a bootstrap room with only its spawn-in spawn is still fastfill-eligible');
+
+    const fast = planDoc.selectFreshPlanMode(lone, {fastfillFits: true, bunkerFits: true});
+    assert.strictEqual(fast.mode, 'fastfill');
+    assert.strictEqual(fast.fresh, true);
+
+    const bunker = planDoc.selectFreshPlanMode(lone, {fastfillFits: false, bunkerFits: true});
+    assert.strictEqual(bunker.mode, 'bunker');
+    assert.strictEqual(bunker.reason, 'fallback-bunker');
+
+    const dynamic = planDoc.selectFreshPlanMode(lone, {fastfillFits: false, bunkerFits: false});
+    assert.strictEqual(dynamic.mode, 'dynamic');
+    assert.strictEqual(dynamic.reason, 'fallback-dynamic');
+
+    const twoSpawns = bootRoom({spawns: [spawn, {id: 'sp2', structureType: 'spawn', pos: {x: 5, y: 5}}]});
+    assert.strictEqual(planDoc.roomEligibleForFastfill(twoSpawns), false, 'a second spawn freezes the room');
+
+    const withExt = bootRoom({
+        structures: [spawn, {id: 'ex', structureType: 'extension', pos: {x: 31, y: 28}}],
+    });
+    assert.strictEqual(planDoc.roomEligibleForFastfill(withExt), false, 'built extensions freeze the room');
+
+    const withStorage = bootRoom({storage: {id: 'st', pos: {x: 32, y: 29}}});
+    assert.strictEqual(planDoc.roomEligibleForFastfill(withStorage), false, 'storage freezes the room');
+
+    const committedPlan = planDoc.createEmptyPlan({mode: 'bunker'});
+    committedPlan.anchors.hub = {x: 31, y: 29};
+    const committed = bootRoom({memory: {plan: committedPlan, bunkerHub: {x: 31, y: 29}}});
+    assert.strictEqual(planDoc.roomEligibleForFastfill(committed), false,
+        'a committed bunker layout is never mass-converted');
+    const kept = planDoc.selectFreshPlanMode(committed, {fastfillFits: true, bunkerFits: true});
+    assert.strictEqual(kept.mode, 'bunker');
+    assert.strictEqual(kept.fresh, false);
 }
 
 function testRemigrate() {
@@ -678,6 +727,7 @@ testCompactStamp();
 testStampRecovery();
 testFitAndFallback();
 testFrozenRooms();
+testBootstrapSpawn();
 testRemigrate();
 testRampartSeeds();
 testFiller();
