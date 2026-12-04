@@ -1103,19 +1103,25 @@ function finishRebuildIfDone(room) {
     return false;
 }
 
+/**
+ * Built types that do not make a room a developed base. A single spawn is the
+ * spawn-in collar; it must not push a bootstrap room off the fastfill default.
+ */
+const BOOTSTRAP_OK_TYPES = {
+    spawn: 1, road: 1, rampart: 1, container: 1, wall: 1, constructedWall: 1,
+};
+
 function roomHasFastfillBlocker(room) {
     if (!room) return false;
     if (room.storage || room.terminal) return true;
-    if (room.spawns && room.spawns.length) return true;
+    if (room.spawns && room.spawns.length > 1) return true;
     const structs = room.structures;
     if (structs && structs.length) {
         for (let i = 0; i < structs.length; i++) {
             const type = structs[i] && structs[i].structureType;
-            if (type === 'spawn' || type === 'storage' || type === 'terminal') return true;
-            if (typeof STRUCTURE_SPAWN !== 'undefined'
-                && (type === STRUCTURE_SPAWN || type === STRUCTURE_STORAGE || type === STRUCTURE_TERMINAL)) {
-                return true;
-            }
+            if (!type) continue;
+            if (type === 'storage' || type === 'terminal') return true;
+            if (!BOOTSTRAP_OK_TYPES[type]) return true;
         }
     }
     return false;

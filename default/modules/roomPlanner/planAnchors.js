@@ -1829,8 +1829,12 @@ function findHub(room, isHubCheck) {
             return finishHubSearch(room, t0, true, false);
         }
 
+        // A lone spawn on a bootstrap room is not a committed bunker: let the
+        // fastfill stamp search run first (bunker and dynamic follow it).
+        const fastfillFirst = roomEligibleForFastfill(room) && !(room.memory && room.memory._ffNone);
         const inferred = inferHubFromLiveCollar(room);
-        if (inferred && inferred.hub && hubTileClearOfObstacles(room, inferred.hub.x, inferred.hub.y)) {
+        if (inferred && inferred.hub && hubTileClearOfObstacles(room, inferred.hub.x, inferred.hub.y)
+            && !(fastfillFirst && inferred.from === 'spawn')) {
             const dynamic = !!(room.memory.dynamicLayout || inferred.dynamic);
             const boxedSpawn = dynamic && inferred.from === 'spawn'
                 && !coreBlockOpen(inferred.hub, hubSearchAnchors(room));
@@ -1873,14 +1877,9 @@ function findHub(room, isHubCheck) {
             delete room.memory._ffPick;
             room.memory._ffNone = 1;
         }
-        // Dual-square miss: skip bunker and pick a dynamic hub next tick
-        // so this tick's stamp scan does not stack.
+        // Dual-square miss: the next tick runs the bunker search, then dynamic.
+        // Fastfill is not retried this tick so the stamp scan does not stack.
         return finishHubSearch(room, t0, false, false);
-    }
-
-    if (!isHubCheck && room.memory && room.memory._ffNone) {
-        if (findCoreHub(room)) return finishHubSearch(room, t0, true, false);
-        return finishHubSearch(room, t0, false, true);
     }
 
     const sources = room.sources && room.sources.length ? room.sources : room.find(FIND_SOURCES);
