@@ -722,6 +722,79 @@ function testUnfilledAccessAndRelocate() {
     }
 }
 
+function testCollarDefersToBunker() {
+    const anchors = require(path.join(__dirname, '../default/modules/roomPlanner/planAnchors.js'));
+    global.FIND_SOURCES = 'sources';
+    global.LOOK_STRUCTURES = 'structures';
+    global.LOOK_CONSTRUCTION_SITES = 'constructionSites';
+    global.OK = 0;
+    global.MY_USERNAME = 'me';
+    global.OwnedStructure = class {};
+    global._ = {
+        max: function (list, key) {
+            let best = null;
+            for (let i = 0; i < list.length; i++) {
+                if (!best || list[i][key] > best[key]) best = list[i];
+            }
+            return best;
+        },
+    };
+    global.RoomPosition = function (x, y, roomName) {
+        this.x = x;
+        this.y = y;
+        this.roomName = roomName;
+    };
+    global.RoomPosition.prototype.lookFor = function () { return []; };
+
+    const hubX = 31;
+    const hubY = 29;
+    // A bunker tile outside the 4x4 block makes the collar fail the bunker
+    // template, while the 4x4 block still passes (dynamic only).
+    let wall = null;
+    const tpl = templates.bunkerTemplate;
+    for (let e = 0; e < tpl.length && !wall; e++) {
+        const pos = tpl[e].pos || [];
+        for (let i = 0; i < pos.length && !wall; i++) {
+            const dx = pos[i].x;
+            const dy = pos[i].y;
+            const inBlock = dx >= -1 && dx <= 2 && dy >= -2 && dy <= 1;
+            if (!inBlock) wall = {x: hubX + dx, y: hubY + dy};
+        }
+    }
+    assert.ok(wall, 'bunker template has a tile outside the 4x4 block');
+    const terrain = {
+        get(x, y) {
+            return (x === wall.x && y === wall.y) ? TERRAIN_MASK_WALL : 0;
+        },
+    };
+    global.Game.map = {getRoomTerrain: function () { return terrain; }, describeExits: function () { return {}; }};
+    global.Game.cpu = {getUsed: function () { return 0; }};
+
+    const spawn = Object.assign(new OwnedStructure(), {
+        id: 'sp', name: 'Spawn1', my: true, structureType: STRUCTURE_SPAWN, pos: {x: 30, y: 28},
+    });
+    const room = {
+        name: 'E14N28',
+        memory: {_ffNone: 1, plan: planDoc.createEmptyPlan()},
+        controller: {my: true, level: 2, owner: {username: 'me'}, pos: {x: 45, y: 45}},
+        sources: [],
+        spawns: [spawn],
+        structures: [spawn],
+        constructionSites: [],
+        towers: [],
+        labs: [],
+        hostileCreeps: [],
+        find: function () { return []; },
+    };
+    anchors.findHub(room);
+    const hub = anchors.resolveHub(room);
+    assert.ok(hub, 'a hub was committed');
+    assert.ok(!(hub.x === hubX && hub.y === hubY), 'the dynamic-only collar was not committed first');
+    assert.ok(!room.memory.dynamicLayout, 'lone spawn + fastfill miss + bunker fits => bunker, not dynamic');
+    const plan = room.memory.plan;
+    assert.strictEqual(plan && plan.mode, 'bunker');
+}
+
 testStamp();
 testCompactStamp();
 testStampRecovery();
@@ -736,4 +809,5 @@ testForceConvert();
 testApronAndHarvestReject();
 testUnfilledAccessAndRelocate();
 testDualSquareOnlyAndHubCollar();
+testCollarDefersToBunker();
 console.log('fastfill-layout-harness ok');

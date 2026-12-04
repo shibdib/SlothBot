@@ -1797,6 +1797,8 @@ function findHub(room, isHubCheck) {
     if (!isHubCheck && hubSearchCoolingDown(room)) return false;
 
     const t0 = Game.cpu.getUsed();
+    // Spawn collar that only fits dynamic. Held until the bunker search has failed.
+    let deferredCollar = null;
 
     if (!isHubCheck) {
         // Shadow canary: never mass-destroy foreign structures; hub recovery memory is OK.
@@ -1838,7 +1840,11 @@ function findHub(room, isHubCheck) {
             const dynamic = !!(room.memory.dynamicLayout || inferred.dynamic);
             const boxedSpawn = dynamic && inferred.from === 'spawn'
                 && !coreBlockOpen(inferred.hub, hubSearchAnchors(room));
-            if (!boxedSpawn) {
+            // A spawn collar that only fits dynamic waits until the bunker search has failed.
+            const collarBunker = isValidHubPosition(inferred.hub, room);
+            if (!boxedSpawn && inferred.from === 'spawn' && !collarBunker) {
+                deferredCollar = inferred;
+            } else if (!boxedSpawn) {
                 if (dynamic) clearDynamicLayoutMemory(room);
                 commitCoreHub(room, inferred.hub, dynamic ? {dynamicLayout: true} : undefined);
                 if (typeof log !== 'undefined' && log.a) {
@@ -1945,6 +1951,16 @@ function findHub(room, isHubCheck) {
     }
 
     if (isHubCheck) return finishHubSearch(room, t0, coreLayoutCanFit(room), false);
+    // Bunker did not fit: the deferred spawn collar is the dynamic fallback.
+    if (deferredCollar && coreBlockOpen(deferredCollar.hub, hubSearchAnchors(room))) {
+        clearDynamicLayoutMemory(room);
+        commitCoreHub(room, deferredCollar.hub, {dynamicLayout: true});
+        if (typeof log !== 'undefined' && log.a) {
+            log.a(room.name + ' hub recovered from spawn (dynamic, bunker did not fit)');
+        }
+        validateHubExtensionCapacity(room);
+        return finishHubSearch(room, t0, true, false);
+    }
     if (findCoreHub(room)) return finishHubSearch(room, t0, true, false);
     if (typeof log !== 'undefined' && log.a) {
         log.a(room.name + ' has been abandoned due to being unable to find a suitable layout.');
