@@ -225,6 +225,24 @@ function collectContainerRoadKeys(room) {
  * room then keeps only the first batch.
  */
 function collectPlannedExtensionKeys(room) {
+    const hub = room && room.hub;
+    if (!hub) return new Set();
+    // Called from fingerprint, avoid, and spur collectors in one tick. Each call
+    // re-ran the fastfill top-up (full fill passes), so share one result per tick.
+    const cacheKey = hub.x + ',' + hub.y;
+    if (room._plannedExtKeysTick === Game.time
+        && room._plannedExtKeysHub === cacheKey
+        && room._plannedExtKeys) {
+        return room._plannedExtKeys;
+    }
+    const result = computePlannedExtensionKeys(room);
+    room._plannedExtKeys = result;
+    room._plannedExtKeysHub = cacheKey;
+    room._plannedExtKeysTick = Game.time;
+    return result;
+}
+
+function computePlannedExtensionKeys(room) {
     const keys = new Set();
     const hub = room && room.hub;
     if (!hub) return keys;
@@ -2398,6 +2416,12 @@ function getRoadPlan(room, options) {
     }
     const fingerprint = ownedRoadFingerprint(room);
     const heap = PLAN_CACHE[room.name];
+    // The extension fill yielded this tick, so the avoid set (and fingerprint) is
+    // built from a short extension list. Keep the last plan rather than replan
+    // and persist from it; the next tick recomputes with the full list.
+    if (!force && room && room._fillYieldTick === Game.time && heap && heap.plan) {
+        return rememberRoadPlan(room, refreshRoadPlanMissing(room, heap.plan));
+    }
     const needsCleanupReplan = persistedCleanupRev(room) !== OWNED_ROAD_CLEANUP_REV;
 
     const heapUsable = heap && heap.fingerprint === fingerprint
