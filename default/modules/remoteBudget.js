@@ -493,9 +493,9 @@ function selectRows(rows, budget, opts) {
             admitted.push({
                 room: item.room,
                 epc: item.epc,
-                used: used,
-                usedRooms: usedRooms,
-                usedSources: usedSources,
+                cpu: item.cpu,
+                sources: item.sources,
+                addon: item.addon,
             });
         }
     }
@@ -520,10 +520,13 @@ function selectRows(rows, budget, opts) {
         for (let i = 0; i < admitted.length; i++) {
             const add = admitted[i];
             if (pairedAdd[add.room]) continue;
-            const causedByCpu = reason === 'allowance' && add.used > ceil;
-            const causedByRoomCap = reason === 'roomCap' && add.usedRooms >= roomCap;
+            // Counterfactual cause: without this admitted room, the dropped
+            // room would have fit under the same constraint that rejected it.
+            const causedByCpu = reason === 'allowance'
+                && used - add.cpu + drop.cpu <= ceil;
+            const causedByRoomCap = reason === 'roomCap' && !add.addon;
             const causedBySourceCap = reason === 'sourceCap'
-                && add.usedSources + drop.sources > sourceCap;
+                && usedSources - add.sources + drop.sources <= sourceCap;
             if (!(causedByCpu || causedByRoomCap || causedBySourceCap)) continue;
             if (!(add.epc > drop.epc * (1 + hyst))) continue;
             pairedAdd[add.room] = 1;
