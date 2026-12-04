@@ -505,6 +505,7 @@ class LabManager {
     // compound that just hit the cutoff is not selected again next tick.
     empireStockWouldHalt(room, boost, resumeRatio = 1) {
         if (!room || !boost || goOverCap[room.name]) return false;
+        if (this.assignedTarget(room) === boost) return false;
         const cutoff = this.getProductionCutoff(boost);
         if (!(cutoff > 0) || getRoomKeepAmount(room, boost) >= cutoff) return false;
         const threshold = cutoff * (resumeRatio > 0 && resumeRatio < 1 ? resumeRatio : 1);
@@ -767,6 +768,7 @@ class LabManager {
     isDeadRecipe(room, boost) {
         const dead = room && room.memory && room.memory._labDead;
         if (!dead || !boost) return false;
+        if (this.assignedTarget(room) === boost) return false;
         const until = dead[boost];
         if (!until) return false;
         if (until <= Game.time) {
