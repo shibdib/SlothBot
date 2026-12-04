@@ -53,7 +53,7 @@ const {
  */
 const FILL_YIELD = {fillYield: true};
 /** Budget is sampled every N scan iterations so the check itself stays cheap. */
-const FILL_YIELD_CHECK_EVERY = 16;
+const FILL_YIELD_CHECK_EVERY = 1;
 
 function fillBudgetTick(o) {
     const b = o && o._budget;
