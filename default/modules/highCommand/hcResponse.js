@@ -10,6 +10,7 @@
 
 
 const {getMilitaryCreeps} = require('hcUtils');
+const {isSupportIterable} = require('supportList');
 
 const MAX_RESPONSE_DISTANCE = 5;
 
@@ -57,7 +58,9 @@ function manageResponseForces() {
         const idx = global.getIntelIndexes ? global.getIntelIndexes(Game.time) : {};
         const ct = Game.time;
         const responseStaleCheck = (r) => !r.responseDispatched || r.responseDispatched + RESPONSE_DISPATCH_TTL < ct;
-        for (const rName of (idx.requestingSupport || [])) {
+        // requestingSupport may be a Set, Array, or a stray non-list value; a
+        // non-iterable shape (true, undefined, null) walks as an empty list.
+        for (const rName of (idx.requestingSupport && isSupportIterable(idx.requestingSupport) ? idx.requestingSupport : [])) {
             const r = INTEL[rName];
             if (!r) continue;
             if (!responseStaleCheck(r)) continue;
