@@ -53,8 +53,8 @@ function supportSome(support, predicate) {
 // Number of members in a support list. Returns 0 for any bad shape.
 function supportCount(support) {
     if (!isSupportObject(support)) return 0;
-    if (Number.isFinite(support.size) && support.size >= 0) return support.size;
-    if (Number.isFinite(support.length) && support.length >= 0) return support.length;
+    if (Number.isFinite(support.size) && support.size >= 0) return support.size | 0;
+    if (Number.isFinite(support.length) && support.length >= 0) return support.length | 0;
     let n = 0;
     if (isIterableSupport(support)) {
         for (const v of support) {
@@ -67,7 +67,7 @@ function supportCount(support) {
 // Visits each member. Returning exactly true from the callback stops the walk early.
 // Never throws on bad shapes.
 function supportEach(support, fn) {
-    if (!isIterableSupport(support)) return;
+    if (!isIterableSupport(support) || typeof fn !== 'function') return;
     for (const v of support) {
         if (fn(v) === true) return;
     }

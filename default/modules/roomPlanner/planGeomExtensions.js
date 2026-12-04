@@ -57,7 +57,7 @@ const FILL_YIELD_CHECK_EVERY = 1;
 
 function fillBudgetTick(o) {
     const b = o && o._budget;
-    if (!b) return;
+    if (!b || typeof b.n !== 'number') return;
     b.n++;
     if (b.n % FILL_YIELD_CHECK_EVERY) return;
     if (planStateMod.cpuBudgetExhausted(planStateMod.CPU_RESERVE_BFS)) throw FILL_YIELD;
@@ -2605,7 +2605,7 @@ function towerAnchorList(room) {
     const out = [];
     const seen = new Set();
     const push = (x, y) => {
-        if (x == null || y == null) return;
+        if (x == null || y == null || Number.isNaN(x) || Number.isNaN(y)) return;
         const key = x + ',' + y;
         if (seen.has(key)) return;
         seen.add(key);
@@ -2843,6 +2843,7 @@ function sealSafeBackfill(room, tiles) {
     const root = typeof global !== 'undefined' ? global : {};
     if (!root._extBackfillByRoom) root._extBackfillByRoom = {};
     const stateKey = room.name + ':' + hub.x + ',' + hub.y;
+    if (!root._extBackfillByRoom) root._extBackfillByRoom = {};
     let state = root._extBackfillByRoom[stateKey];
     if (!state) {
         state = {step: 0, added: []};
@@ -2993,6 +2994,7 @@ function countSealBarriers(room) {
  */
 function roadKeyToTile(key) {
     if (typeof key !== 'string' || !key) return null;
+    if (key.indexOf(',') < 0 && key.indexOf('x') < 0) return null;
     if (key.indexOf(',') >= 0) return key;
     const splitAt = key.indexOf('x');
     if (splitAt < 0) return null;
