@@ -103,7 +103,13 @@ module.exports.loop = function () {
         }
 
         if (!world) {
-            loadLoopModules();
+            // A failed module load must not abort the tick. world stays unset, so the next tick retries.
+            try {
+                loadLoopModules();
+            } catch (e) {
+                log.e(`loadLoopModules: ${e && e.message || e}`);
+                if (e && e.stack) log.d(e.stack);
+            }
             // World/planner parse leaves an unknown amount of tickLimit behind, and the
             // first full loop after it runs on cold caches. Always defer the loop one tick.
             requestBootSegments();
