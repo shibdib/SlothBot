@@ -1741,6 +1741,7 @@ function fillRoadAdjacentExtrasCore(room, tiles, opts) {
                 if (!dx && !dy) continue;
                 const x = rx + dx;
                 const y = ry + dy;
+                fillBudgetTick(o);
                 if (!extraLegal(x, y)) continue;
                 around.push({
                     x, y, diag: !!(dx && dy),
