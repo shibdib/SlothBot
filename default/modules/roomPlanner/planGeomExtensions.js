@@ -1687,7 +1687,6 @@ function fillRoadAdjacentExtrasCore(room, tiles, opts) {
     const reservedWalk = o.reserved !== undefined ? o.reserved : reservedAccessKeys(room);
 
     const extraLegal = (x, y, ignoreHop, ignoreParity, ignoreInterior) => {
-        fillBudgetTick(o);
         if (x < 2 || x > 47 || y < 2 || y > 47) return false;
         const k = x + ',' + y;
         if (haveSet.has(k) || cluster.has(k) || blocked.has(k)) return false;
@@ -1771,9 +1770,12 @@ function fillRoadAdjacentExtrasCore(room, tiles, opts) {
         const list = roadScanList(room, hub, roadSet, skipRoads);
         let i = from || 0;
         try {
-            for (; i < list.length && tiles.length < DYNAMIC_EXTENSION_TARGET; i++) {
-                fillBudgetTick(o);
+            // Finish a road, advance the index, then check the budget. A yield
+            // therefore always leaves the checkpoint one road further along.
+            while (i < list.length && tiles.length < DYNAMIC_EXTENSION_TARGET) {
                 takeAround(list[i].x, list[i].y, 6);
+                i++;
+                fillBudgetTick(o);
             }
         } catch (e) {
             if (e === FILL_YIELD && sig) saveFillScan(room, sig, i, tiles, haveSet, blocked);

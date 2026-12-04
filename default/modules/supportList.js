@@ -53,8 +53,8 @@ function supportSome(support, predicate) {
 // Number of members in a support list. Returns 0 for any bad shape.
 function supportCount(support) {
     if (!isSupportObject(support)) return 0;
-    if (typeof support.size === 'number') return support.size;
-    if (typeof support.length === 'number') return support.length;
+    if (Number.isFinite(support.size) && support.size >= 0) return support.size;
+    if (Number.isFinite(support.length) && support.length >= 0) return support.length;
     let n = 0;
     if (isIterableSupport(support)) {
         for (const v of support) {
