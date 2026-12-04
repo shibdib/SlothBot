@@ -2246,6 +2246,9 @@ function keepFastfillKeyPaths(room, filled) {
     tiles = fillRoadAdjacentExtrasResult(room, tiles, {
         hub, geom, cluster, harvest, blocked, skipRoads: hubRoad, parity: false,
     }).tiles;
+    if (room._fillYieldTick === Game.time) {
+        return {tiles, added: [], shortfall: {have: tiles.length, want: DYNAMIC_EXTENSION_TARGET}};
+    }
     if (terrain) {
         const wallMask = typeof TERRAIN_MASK_WALL === 'number' ? TERRAIN_MASK_WALL : 1;
         const kept = [];
@@ -2261,6 +2264,9 @@ function keepFastfillKeyPaths(room, filled) {
                 allowClassified: false,
                 allowLastPass: false,
             }).tiles;
+            if (room._fillYieldTick === Game.time) {
+                return {tiles, added: [], shortfall: {have: tiles.length, want: DYNAMIC_EXTENSION_TARGET}};
+            }
         }
     }
 
@@ -2292,6 +2298,9 @@ function keepFastfillKeyPaths(room, filled) {
         tiles = fillRoadAdjacentExtrasResult(room, relocated, {
             hub, geom, cluster, emptyPath: onPath, harvest, blocked: blocked2, skipRoads: hubRoad, parity: false,
         }).tiles;
+        if (room._fillYieldTick === Game.time) {
+            return {tiles, added: [], shortfall: {have: tiles.length, want: DYNAMIC_EXTENSION_TARGET}};
+        }
         info = score(tiles);
     }
 
