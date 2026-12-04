@@ -1261,6 +1261,7 @@ function extensionTilesForBunker(room) {
  */
 /** Bring a short stamp up to 60. Fastfill uses the seal-safe pass only. */
 function topUpExtensionTiles(room, tiles) {
+    if (!room || !room.controller || room.controller.level < 2) return tiles || [];
     const filled = sealSafeBackfill(room, tiles);
     if (room && roomLayoutMode(room) === 'fastfill') {
         return keepFastfillKeyPaths(room, filled);
