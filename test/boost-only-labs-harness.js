@@ -417,8 +417,9 @@ function testResolver() {
         }
         for (let i = 0; i < packed.cookNames.length; i++) {
             const room = Game.rooms[packed.cookNames[i]];
-            assert(labRole.labRoleOf(room) === 'cook',
-                'a default cook on ' + room.name + ' set ' + s);
+            const role = labRole.labRoleOf(room);
+            assert(role === 'cook' || role === 'boost',
+                'a default room is cook or capacity boost on ' + room.name + ' set ' + s);
         }
 
         const sample = packed.rooms[0];
@@ -518,12 +519,13 @@ function testGovernor() {
             assert(gov.roomCanCook(Game.rooms[name]) === false,
                 'b roomCanCook is false for boost ' + name + ' set ' + s);
         }
-        assert(gov.countLabRooms() === packed.cookNames.length,
+        const liveCookList = packed.cookNames.filter((n) => labRole.labRoleOf(Game.rooms[n]) === 'cook');
+        assert(gov.countLabRooms() === liveCookList.length,
             'b countLabRooms is cook-only, got ' + gov.countLabRooms()
-            + ' want ' + packed.cookNames.length + ' set ' + s);
-        assert(withBoost.labRooms === packed.cookNames.length,
+            + ' want ' + liveCookList.length + ' set ' + s);
+        assert(withBoost.labRooms === liveCookList.length,
             'b ledger labRooms is cook-only set ' + s);
-        const cookAssign = assignmentsOf(packed.cookNames);
+        const cookAssign = assignmentsOf(liveCookList);
 
         const cookOnly = packed.cookNames.slice();
         const minerals = ['L', 'H', 'O', 'X', 'U', 'K', 'Z'];
@@ -536,10 +538,11 @@ function testGovernor() {
             makeRoom(name, {labs: 10, mineral: minerals[idx % 7]});
         }
         MY_ROOMS = cookOnly;
+        Memory.labRoleCapacity = false;
         Game.time += 1;
         labRole.clearCache();
         gov.clearReactionCache();
-        const baseline = assignmentsOf(cookOnly);
+        const baseline = assignmentsOf(liveCookList);
         assert(sameAssign(cookAssign, baseline),
             'b cook assignments match baseline set ' + s
             + ' got ' + JSON.stringify(cookAssign)
@@ -548,18 +551,18 @@ function testGovernor() {
         reset();
         fillEmpire(sets[s]);
         const boostN = gov.countBoostRooms();
-        assert(boostN === packed.boostNames.length,
+        assert(boostN === packed.rooms.length - liveCookList.length,
             'b countBoostRooms set ' + s + ' got ' + boostN);
         const one = plan.globalCombatSetpoint(gov.localKeep(TOUGH) ? 1500 : 1500, packed.cookNames.length);
         void one;
         const wave = Math.ceil((keep.combatWorkingStock(TOUGH) || 0) / 2);
         if (wave > 0) {
-            const cookSet = plan.globalCombatSetpoint(wave, packed.cookNames.length);
+            const cookSet = plan.globalCombatSetpoint(wave, liveCookList.length);
             const got = gov.setpoint(TOUGH);
             const want = cookSet + (gov.localKeep(TOUGH) || 0) * packed.boostNames.length;
             assert(got === want,
                 'b setpoint counts standing boost rooms set ' + s + ' got ' + got + ' want ' + want);
-            const excluded = plan.globalCombatSetpoint(wave, packed.cookNames.length + packed.boostNames.length);
+            const excluded = plan.globalCombatSetpoint(wave, liveCookList.length + packed.boostNames.length);
             assert(got !== excluded || packed.boostNames.length === 0,
                 'b setpoint cook scaling excludes boost rooms set ' + s);
         }
@@ -600,6 +603,7 @@ function testLabController() {
         }
         for (let i = 0; i < packed.cookNames.length; i++) {
             const room = Game.rooms[packed.cookNames[i]];
+            if (labRole.labRoleOf(room) !== 'cook') continue;
             room.memory.producingBoost = 'XGHO2';
             const mgr = new LabManager(room);
             let hubCalls = 0;
@@ -835,6 +839,36 @@ function testUnboost() {
 }
 
 
+function testCapacitySwitch() {
+    reset();
+    const names = [];
+    for (let i = 0; i < 8; i++) {
+        const name = 'K' + i;
+        makeRoom(name, {labs: 10, colony: i < 3 ? 'core' : 'launch'});
+        names.push(name);
+    }
+    MY_ROOMS = names;
+
+    // Unset: the capacity split is ON by default.
+    Game.time += 1;
+    labRole.clearCache();
+    let boosts = 0;
+    for (let i = 0; i < names.length; i++) {
+        if (labRole.labRoleOf(Game.rooms[names[i]]) === 'boost') boosts++;
+    }
+    assert(boosts > 0, 'capacity split is on by default when unset, boosts ' + boosts);
+
+    // False: the split is OFF and every 10-lab room cooks. Wait out hysteresis first.
+    Memory.labRoleCapacity = false;
+    Game.time += labRole.ROLE_HYSTERESIS + 1;
+    labRole.clearCache();
+    for (let i = 0; i < names.length; i++) {
+        assert(labRole.labRoleOf(Game.rooms[names[i]]) === 'cook',
+            'Memory.labRoleCapacity false disables the split on ' + names[i]);
+    }
+    delete Memory.labRoleCapacity;
+}
+
 function testDarkPathCheap() {
     const Module = require('module');
     let planDocCalls = 0;
@@ -865,6 +899,7 @@ function testDarkPathCheap() {
 }
 
 testResolver();
+testCapacitySwitch();
 testGovernor();
 testLabController();
 testStandingSlots();
