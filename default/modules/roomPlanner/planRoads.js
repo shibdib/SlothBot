@@ -41,6 +41,7 @@ const {
     isRemoteRoadPlanComplete,
     clearOwnedMatrixHeap,
     pruneOwnedPlannedBlocked,
+    plannerCpuLow,
 } = geom;
 
 const {
@@ -808,6 +809,8 @@ function ensureOwnedRoadsProgress() {
     for (let offset = 0; offset < rooms.length && served < maxRooms; offset++) {
         const room = rooms[(start + offset) % rooms.length];
         if (!needsOwnedRoadWork(room)) continue;
+        // Yield: do not start another room's solve once the tick CPU is spent.
+        if (plannerCpuLow()) break;
         placed += placeOwnedRoadsProgress(room, false);
         served++;
         ownedRoadEnsureCursor = start + offset + 1;
