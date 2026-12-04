@@ -7,6 +7,9 @@
 require("require");
 let memWipe, running;
 let tools, world, cleanUp;
+// Ticks after a global reset that skip the heavy loop (parse/boot + load tick
+// budget). The load tick after loadLoopModules() always defers one more tick.
+const BOOT_SKIP_TICKS = 3;
 const segments = require('module.segmentManager');
 const profiler = require('tools.profiler');
 const cpuWatch = require('module.cpuWatch');
@@ -64,7 +67,7 @@ function bootTickTowers() {
 }
 
 function logBootSkip(reason) {
-    const used = Game.cpu.getUsed();
+    const used = (Game.cpu && Game.cpu.getUsed) ? Game.cpu.getUsed() : 0;
     const limit = (Game.cpu && Game.cpu.tickLimit) || 500;
     const msg = `Global reset ${reason} (CPU ${used.toFixed(1)}/${limit})`;
     if (typeof log !== 'undefined' && log.a) log.a(msg);
@@ -75,34 +78,49 @@ module.exports.loop = function () {
     const cpuAtLoopStart = Game.cpu.getUsed();
     try {
         const m0 = Game.cpu.getUsed();
-        tryInitSameMemory();
+        try {
+            tryInitSameMemory();
+        } catch (e) {
+            // Memory init must not abort the tick: boot-skip, towers and segment requests still run.
+            log.e(`tryInitSameMemory: ${e && e.message || e}`);
+        }
         const memInitCpu = Game.cpu.getUsed() - m0;
         global._cpuPre = {tick: Game.time, pre: cpuAtLoopStart, memInit: memInitCpu};
         cpuWatch.startTick();
 
         try {
-        // First loop after this global: require("require") already paid parse + globals().
-        // Running World/intel/roles on the same tick is what trips
-        // "Script execution timed out: CPU time limit reached". Skip the heavy loop;
-        // POST_RESET_DANGER_TICKS / intel / hub bootstrap still run starting next tick.
-        if (!global._postResetBootSkip) {
-            global._postResetBootSkip = true;
+        // First BOOT_SKIP_TICKS loops after this global: require("require") already paid
+        // parse + globals(). Running World/intel/roles on these ticks with cold caches is
+        // what trips "Script execution timed out: CPU time limit reached". Skip the heavy
+        // loop for the whole window; towers and segment requests still run on each tick.
+        const bootSkipped = global._postResetBootSkip || 0;
+        if (bootSkipped < BOOT_SKIP_TICKS) {
+            global._postResetBootSkip = bootSkipped + 1;
             requestBootSegments();
             bootTickTowers();
-            logBootSkip('boot tick — skipped main loop');
+            logBootSkip(`boot tick ${bootSkipped + 1}/${BOOT_SKIP_TICKS} — skipped main loop`);
             return;
         }
 
         if (!world) {
-            loadLoopModules();
-            // World/planner parse can still eat most of tickLimit. Defer the loop
-            // one more tick if we would not have a safe margin to actually run it.
-            if (tickLimitHeadroom() < 100) {
-                requestBootSegments();
-                bootTickTowers();
-                logBootSkip('load tick — world parsed, deferred loop');
-                return;
+            // A failed module load must not abort the tick. world stays unset, so the next tick retries.
+            let loadFailed = false;
+            try {
+                loadLoopModules();
+            } catch (e) {
+                loadFailed = true;
+                log.e(`loadLoopModules: ${e && e.message || e}`);
+                if (e && e.stack) log.d(e.stack);
             }
+            // World/planner parse leaves an unknown amount of tickLimit behind, and the
+            // first full loop after it runs on cold caches. Always defer the loop one tick.
+            // This defer is unconditional, including a successful retry after a failed load.
+            requestBootSegments();
+            bootTickTowers();
+            logBootSkip(loadFailed
+                ? 'load tick — module load failed, retrying next tick'
+                : 'load tick — world parsed, deferred loop');
+            return;
         }
 
         if (PROFILER_ENABLED && !global._profilerEnabled) {
