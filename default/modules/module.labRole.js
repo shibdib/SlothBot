@@ -159,6 +159,8 @@ function tenLabRooms() {
     return out;
 }
 
+// The capacity split is ON unless Memory.labRoleCapacity is explicitly false.
+// An unset flag is the default and must not need a live Memory write.
 function capacityEnabled() {
     const m = mem();
     if (!m) return false;

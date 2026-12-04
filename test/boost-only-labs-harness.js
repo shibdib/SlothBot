@@ -559,7 +559,7 @@ function testGovernor() {
         if (wave > 0) {
             const cookSet = plan.globalCombatSetpoint(wave, liveCookList.length);
             const got = gov.setpoint(TOUGH);
-            const want = cookSet + (gov.localKeep(TOUGH) || 0) * packed.boostNames.length;
+            const want = cookSet + (gov.localKeep(TOUGH) || 0) * boostN;
             assert(got === want,
                 'b setpoint counts standing boost rooms set ' + s + ' got ' + got + ' want ' + want);
             const excluded = plan.globalCombatSetpoint(wave, liveCookList.length + packed.boostNames.length);
