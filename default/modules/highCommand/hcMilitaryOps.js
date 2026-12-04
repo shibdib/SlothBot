@@ -91,9 +91,16 @@ function roomHasRemote(roomName, owner) {
     if (!exits) return false;
     const neighbors = Object.values(exits);
     for (let i = 0; i < neighbors.length; i++) {
-        const intel = INTEL[neighbors[i]];
-        if (!intel || !intel.owner) return true;
-        if (intel.owner === owner) continue;
+        const name = neighbors[i];
+        const intel = INTEL[name];
+        // Unknown rooms still count; scouts fill the intel in later.
+        if (!intel) return true;
+        if (intel.owner) continue;
+        // Remote pressure skips these, so a denial op here would never spawn.
+        if (intel.sk || intel.isHighway || intel.towers || intel.sources === 0) continue;
+        if (typeof isSourceKeeperRoomName === 'function' && isSourceKeeperRoomName(name)) continue;
+        if (typeof isSectorCenterRoomName === 'function' && isSectorCenterRoomName(name)) continue;
+        return true;
     }
     return false;
 }
