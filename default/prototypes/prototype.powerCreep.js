@@ -88,6 +88,9 @@ Object.defineProperty(PowerCreep.prototype, "idle", {
             } else {
                 heap.idleSet = true;
             }
+            // A tight tick may have skipped the tile build, so no shelter was
+            // searched. Do not latch idleSet; retry the shelter on a later tick.
+            if (shelter === 'none' && shelterCpuTight()) delete heap.idleSet;
         }
 
         this.say(_.sample([ICONS.wait23, ICONS.wait21, ICONS.wait19, ICONS.wait17, ICONS.wait13, ICONS.wait11, ICONS.wait7, ICONS.wait10, ICONS.wait3, ICONS.wait1]), true);
@@ -219,8 +222,44 @@ function nearSpawnApron(room, x, y) {
     return false;
 }
 
+// Below this much headroom a full tile rebuild is not started or continued.
+// The check is re-run while scanning ramparts, so one park cannot time out the tick.
+const SHELTER_BUILD_MIN_CPU = 40;
+
+function shelterCpuTight() {
+    const limit = (Game.cpu && Game.cpu.tickLimit) || 500;
+    return limit - Game.cpu.getUsed() < SHELTER_BUILD_MIN_CPU;
+}
+
+// Room objects are rebuilt every tick, so the tile cache lives in this
+// module-level map (global heap) keyed by room name. That is what lets the
+// TTL and the tight-tick fallback work across ticks.
+// Only complete scans are stored here; a tight tick never publishes a partial list.
+const shelterCache = Object.create(null);
+
+/**
+ * Tile list for a room. One complete build per room per tick, even if the
+ * TTL was zeroed. A tight tick reuses the last complete list and never
+ * publishes a partial scan.
+ */
 function shelterTiles(room) {
-    if (room._opTiles && room._opTilesTick > Game.time) return room._opTiles;
+    const hit = shelterCache[room.name];
+    if (hit && hit.built === Game.time) return hit.tiles;
+    if (hit && hit.until > Game.time) return hit.tiles;
+    if (shelterCpuTight()) return hit ? hit.tiles : [];
+    const tiles = buildShelterTiles(room);
+    if (!tiles) return hit ? hit.tiles : [];
+    shelterCache[room.name] = {
+        tiles: tiles,
+        built: Game.time,
+        until: Game.time + SHELTER_TILE_TTL,
+    };
+    return tiles;
+}
+
+function buildShelterTiles(room) {
+    // Do not start the structure-list walk on a tight tick; the caller reuses the last complete list.
+    if (shelterCpuTight()) return null;
     const blocked = Object.create(null);
     const roads = Object.create(null);
     const walls = Object.create(null);
@@ -241,6 +280,7 @@ function shelterTiles(room) {
     const ramparts = room.ramparts || [];
     const tiles = [];
     for (let i = 0; i < ramparts.length; i++) {
+        if ((i & 15) === 0 && shelterCpuTight()) return null;
         const rampart = ramparts[i];
         if (!rampart || !rampart.pos || !(rampart.hits > 0)) continue;
         try {
@@ -276,8 +316,6 @@ function shelterTiles(room) {
             hubBlock: hubBlock,
         });
     }
-    room._opTiles = tiles;
-    room._opTilesTick = Game.time + SHELTER_TILE_TTL;
     return tiles;
 }
 
@@ -327,6 +365,20 @@ function shelterGoal(room, selfId) {
 }
 
 /**
+ * Remove tiles whose rampart is gone. Reuses the cached list, no new walk.
+ */
+function dropDeadShelterTiles(room) {
+    const hit = shelterCache[room.name];
+    if (!hit || !hit.tiles) return;
+    const kept = [];
+    for (let i = 0; i < hit.tiles.length; i++) {
+        const tile = hit.tiles[i];
+        if (tile && Game.getObjectById(tile.id)) kept.push(tile);
+    }
+    hit.tiles = kept;
+}
+
+/**
  * Idle, threatened, and damaged operators stand on an owned rampart.
  * Interior tiles beat the wall line. Roads, the spawn apron, and the hub
  * lose when another rampart is free. Returns 'move', 'stay', or 'none'.
@@ -337,7 +389,7 @@ PowerCreep.prototype.parkOnOwnedRampart = function () {
         if (!room || !room.controller || !room.controller.my || !this.pos) return 'none';
         let goal = shelterGoal(room, this.id);
         if (goal && typeof Game.getObjectById === 'function' && !Game.getObjectById(goal.id)) {
-            room._opTilesTick = 0;
+            dropDeadShelterTiles(room);
             goal = shelterGoal(room, this.id);
         }
         if (!goal) return 'none';
