@@ -190,7 +190,11 @@ function testLoadFailureRetries() {
 
     tick(ctx, 104);
     assert(s.requires['main.world'] === 2, 'load failure: load is retried on the next tick');
-    assert(s.worldRuns === 1, 'load failure: full loop runs after a successful retry');
+    assert(s.worldRuns === 0, 'load failure: successful retry still defers the loop one tick');
+    assert(skipLogs(s.logs) === 5, 'load failure: successful retry logs the mandatory defer');
+
+    tick(ctx, 105);
+    assert(s.worldRuns === 1, 'load failure: full loop runs after the post-retry defer');
 }
 
 testWidenedBootSkip();

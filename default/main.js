@@ -114,6 +114,7 @@ module.exports.loop = function () {
             }
             // World/planner parse leaves an unknown amount of tickLimit behind, and the
             // first full loop after it runs on cold caches. Always defer the loop one tick.
+            // This defer is unconditional, including a successful retry after a failed load.
             requestBootSegments();
             bootTickTowers();
             logBootSkip(loadFailed
