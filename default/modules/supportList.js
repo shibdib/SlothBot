@@ -9,7 +9,18 @@
 
 // Only real objects (Set, Array, other iterables) carry members. Anything else
 // (boolean, number, string, undefined, null) is treated as an empty support list.
+let lastBadSupportLogTick = -Infinity;
+
+/** Rate-limited (once per 100 ticks) debug line for a support value of the wrong shape. */
+function logBadSupportShape(support) {
+    const now = typeof Game !== 'undefined' && Game.time != null ? Game.time : 0;
+    if (now - lastBadSupportLogTick < 100) return;
+    lastBadSupportLogTick = now;
+    console.log('supportList', 'badShape=' + typeof support, 'value=' + String(support));
+}
+
 function isSupportObject(support) {
+    if (support != null && typeof support !== 'object') logBadSupportShape(support);
     return !!support && typeof support === 'object';
 }
 

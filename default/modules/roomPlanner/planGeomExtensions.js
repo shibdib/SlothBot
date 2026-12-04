@@ -1678,6 +1678,7 @@ function fillRoadAdjacentExtrasCore(room, tiles, opts) {
     const reservedWalk = o.reserved !== undefined ? o.reserved : reservedAccessKeys(room);
 
     const extraLegal = (x, y, ignoreHop, ignoreParity, ignoreInterior) => {
+        fillBudgetTick(o);
         if (x < 2 || x > 47 || y < 2 || y > 47) return false;
         const k = x + ',' + y;
         if (haveSet.has(k) || cluster.has(k) || blocked.has(k)) return false;
@@ -1838,6 +1839,7 @@ function fillRoadAdjacentExtrasCore(room, tiles, opts) {
         // inside the seal. Skipping hop here placed extras at 14–16.
         const excluded = o.excluded || buildLayoutExcluded(room);
         const takeClassified = (x, y) => {
+            fillBudgetTick(o);
             const k = x + ',' + y;
             if (haveSet.has(k) || cluster.has(k) || blocked.has(k) || roadSet.has(k)) return false;
             if (emptyPath.has(k) || harvest.has(k)) return false;
