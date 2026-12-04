@@ -272,6 +272,16 @@ function pruneHeapOrphans() {
             }
         }
     }
+    // Extension backfill state is keyed "room:hubx,huby". Drop it for rooms we
+    // no longer own so abandoned rooms do not keep candidate lists on the heap.
+    if (global._extBackfillByRoom && typeof MY_ROOMS !== 'undefined' && MY_ROOMS) {
+        const ownedRooms = {};
+        for (let i = 0; i < MY_ROOMS.length; i++) ownedRooms[MY_ROOMS[i]] = true;
+        for (const key in global._extBackfillByRoom) {
+            const roomName = key.split(':')[0];
+            if (!ownedRooms[roomName]) delete global._extBackfillByRoom[key];
+        }
+    }
 }
 
 function isOwnedSiteRoom(room, roomName) {

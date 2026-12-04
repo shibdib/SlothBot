@@ -64,6 +64,20 @@ function fillBudgetTick(o) {
 }
 
 /**
+ * Between-pass budget check for keepFastfillKeyPaths. True when the tick CPU
+ * budget is spent or a nested fill already yielded; callers then return their
+ * input untouched so the next tick retries the whole repair sequence.
+ */
+function keepBudgetTripped(room) {
+    if (room._fillYieldTick === Game.time) return true;
+    if (planStateMod.cpuBudgetExhausted(planStateMod.CPU_RESERVE_BFS)) {
+        room._fillYieldTick = Game.time;
+        return true;
+    }
+    return false;
+}
+
+/**
  * Storage-net road list sorted by hub distance. Cached on the room and reused
  * while the road set is unchanged, so resumed scans do not re-sort.
  */
@@ -2230,6 +2244,7 @@ function keepFastfillKeyPaths(room, filled) {
     tiles = fillRoadAdjacentExtras(room, tiles, {
         hub, geom, cluster, harvest, blocked, skipRoads: hubRoad, parity: false,
     });
+    if (keepBudgetTripped(room)) return filled;
     if (terrain) {
         const wallMask = typeof TERRAIN_MASK_WALL === 'number' ? TERRAIN_MASK_WALL : 1;
         const kept = [];
@@ -2245,6 +2260,7 @@ function keepFastfillKeyPaths(room, filled) {
                 allowClassified: false,
                 allowLastPass: false,
             });
+            if (keepBudgetTripped(room)) return filled;
         }
     }
 
@@ -2276,6 +2292,7 @@ function keepFastfillKeyPaths(room, filled) {
         tiles = fillRoadAdjacentExtras(room, relocated, {
             hub, geom, cluster, emptyPath: onPath, harvest, blocked: blocked2, skipRoads: hubRoad, parity: false,
         });
+        if (keepBudgetTripped(room)) return filled;
         info = score(tiles);
     }
 
