@@ -2852,7 +2852,6 @@ function sealSafeBackfill(room, tiles) {
     const root = typeof global !== 'undefined' ? global : {};
     if (!root._extBackfillByRoom) root._extBackfillByRoom = {};
     const stateKey = room.name + ':' + hub.x + ',' + hub.y;
-    if (!root._extBackfillByRoom) root._extBackfillByRoom = {};
     let state = root._extBackfillByRoom[stateKey];
     if (!state) {
         state = {step: 0, added: []};
