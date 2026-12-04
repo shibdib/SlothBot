@@ -78,7 +78,12 @@ module.exports.loop = function () {
     const cpuAtLoopStart = Game.cpu.getUsed();
     try {
         const m0 = Game.cpu.getUsed();
-        tryInitSameMemory();
+        try {
+            tryInitSameMemory();
+        } catch (e) {
+            // Memory init must not abort the tick: boot-skip, towers and segment requests still run.
+            log.e(`tryInitSameMemory: ${e && e.message || e}`);
+        }
         const memInitCpu = Game.cpu.getUsed() - m0;
         global._cpuPre = {tick: Game.time, pre: cpuAtLoopStart, memInit: memInitCpu};
         cpuWatch.startTick();

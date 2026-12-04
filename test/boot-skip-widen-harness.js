@@ -64,6 +64,7 @@ function loadMain() {
         'module.scheduler': {beginTick() {}},
         'module.memoryPersist': {
             finishTick() {},
+            memorySourceFor() { return 'parse'; },
             sinceSave() { return 0; },
             statsWriteDue() { return false; },
         },
@@ -128,6 +129,7 @@ function testWidenedBootSkip() {
     tick(ctx, 100);
     assert(s.worldRuns === 0, 'tick 1: heavy world loop must not run during boot skip');
     assert(skipLogs(s.logs) === 1, 'tick 1: boot skip is logged');
+    assert(!s.logs.some((l) => l.indexOf('ERR ') === 0), 'tick 1: no error logged during boot skip');
 
     tick(ctx, 101);
     tick(ctx, 102);
