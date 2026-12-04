@@ -1202,7 +1202,11 @@ function sourceSafeTile(room, origin, sourceId) {
             }
         }
     }
-    if (!best) return null;
+    if (!best) {
+        // Do not leave a stale tile cached when none is safe now.
+        room._skSafeTile = null;
+        return null;
+    }
     room._skSafeTile = {
         tick: Game.time, sourceId: sourceId || '', stamp: stamp,
         ox: origin.x, oy: origin.y, x: best.x, y: best.y,
