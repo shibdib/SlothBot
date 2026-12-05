@@ -4335,6 +4335,9 @@ function persistDynamicExtensionPacks(room, extPacked, corrPacked, access) {
  */
 function deferredLayout(room) {
     room._extensionDeferred = Game.time;
+    // Shared yield flag: the road planner holds its last plan on a deferred
+    // tick instead of solving against an empty/stale extension list.
+    room._fillYieldTick = Game.time;
     const prev = dynamicLayoutCache[room.name];
     if (prev && prev.extensions) return prev;
     const stored = resolveStoredDynamicPacks(room);
@@ -4355,6 +4358,8 @@ function computeDynamicLayoutTiles(room) {
     // Same-tick only — never reuse a filtered free-tile list across ticks (tiles free up).
     const heapHit = dynamicLayoutCache[room.name];
     if (heapHit && heapHit.tick === Game.time) return heapHit;
+    // Already cut short by the CPU budget this tick: do not repeat the pass.
+    if (room._extensionDeferred === Game.time) return deferredLayout(room);
 
     // When specials are deferred / un-deferred, regen so hub special tiles enter or leave the plan.
     syncDynamicPlanWithSpecialDeferral(room);

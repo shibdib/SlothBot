@@ -2175,6 +2175,11 @@ function ownedRoadFingerprint(room) {
         if (room._roadFp) return room._roadFp;
         const yielded = PLAN_CACHE[room.name];
         if (yielded && yielded.fingerprint) return yielded.fingerprint;
+        // Heap lost (global reset): fall back to the persisted fingerprint.
+        const persisted = getPersistedRoadLayer(room);
+        if (persisted && persisted.extra && persisted.extra.fingerprint) {
+            return persisted.extra.fingerprint;
+        }
     }
     const origin = getRoadOrigin(room);
     const parts = [
@@ -2494,6 +2499,15 @@ function getRoadPlan(room, options) {
     const fingerprint = ownedRoadFingerprint(room);
     const heap = PLAN_CACHE[room.name];
     const needsCleanupReplan = persistedCleanupRev(room) !== OWNED_ROAD_CLEANUP_REV;
+    // Extension fill/layout yielded this tick: avoid a full solve against a
+    // partial extension set. Serve the persisted plan when it still matches.
+    if (!force && room && room._fillYieldTick === Game.time) {
+        const held = hydrateRoadPlanFromDoc(room, fingerprint);
+        if (held) {
+            PLAN_CACHE[room.name] = {fingerprint, plan: held};
+            return rememberRoadPlan(room, held);
+        }
+    }
 
     const heapUsable = heap && heap.fingerprint === fingerprint
         && !shouldRetryFailedPaths(heap.plan)

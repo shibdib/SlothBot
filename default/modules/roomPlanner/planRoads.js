@@ -489,6 +489,8 @@ function removeOffPlanOwnedRoads(room, options) {
     const opts = options || {};
     if (!room) return {removed: 0, sites: 0, stray: 0, reason: 'no_room'};
     if (!opts.force && isPlannerShadow(room)) return {removed: 0, sites: 0, stray: 0, reason: 'shadow'};
+    // A plan built on a yielded extension fill/layout is partial: never prune against it.
+    if (room._fillYieldTick === Game.time) return {removed: 0, sites: 0, stray: 0, reason: 'fill_yield'};
     if (!isOwnedRoomRoadEligible(room)) return {removed: 0, sites: 0, stray: 0, reason: 'gated'};
 
     const plan = opts.plan || getRoadPlan(room);
@@ -633,6 +635,9 @@ function placeOwnedRoads(room, options) {
     }
     // The fill pass yielded this tick: defer road planning to a later tick.
     if (!opts.forceRebuild && room && room._fillYieldTick === Game.time) {
+        if (Game.time % 100 === 0) {
+            console.log('placeOwnedRoads', room.name, 'reason=fill-yield (extension pass deferred, roads wait)');
+        }
         return {ok: false, placed: 0, cleaned: 0, reason: 'fill-yield'};
     }
     // Tick CPU is spent: leave road planning for a later tick.
