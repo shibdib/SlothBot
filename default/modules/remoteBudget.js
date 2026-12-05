@@ -497,11 +497,15 @@ function selectRows(rows, budget, opts) {
             for (let i = 0; i < rest.length; i++) {
                 const drop = rest[i];
                 if (!drop.held || have[drop.room] || drop.addon) continue;
+                // A held room is displaced at most once, by the first
+                // candidate that outranks it.
+                if (pairedDrop[drop.room]) continue;
                 const wouldFit = used + drop.cpu <= ceil
                     && (!roomCap || usedRooms < roomCap)
                     && (!sourceCap || usedSources + drop.sources <= sourceCap);
                 if (!wouldFit) continue;
                 if (!(item.epc > drop.epc * (1 + hyst))) continue;
+                pairedDrop[drop.room] = 1;
                 swaps.push({
                     colony: o.colony,
                     drop: drop.room,
@@ -535,8 +539,10 @@ function selectRows(rows, budget, opts) {
     // held room that is not yet chosen and would still fit under the same
     // ceiling is displaced if the admitted room outranks it by the hysteresis
     // (candidate.epc > drop.epc * (1 + hyst)). Add-ons never take part.
+    // Each held room is displaced by at most one admitted room.
     const swaps = [];
     const admitted = [];
+    const pairedDrop = Object.create(null);
 
     const addons = [];
     for (let i = 0; i < rest.length; i++) {
