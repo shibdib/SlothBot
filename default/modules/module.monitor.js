@@ -1096,7 +1096,9 @@ function write(stats, win, lastSpawn) {
 
 function status() {
     const id = segmentId();
-    console.log('monitor: seg ' + id + ' last ' + (last.tick || '—') + ' ' + last.bytes + 'B');
+    const age = (last.tick && typeof Game !== 'undefined') ? Math.max(0, Game.time - last.tick) : null;
+    console.log('monitor: seg ' + id + ' last ' + (last.tick || '—')
+        + (age != null ? ' (' + age + ' ticks ago)' : '') + ' ' + last.bytes + 'B');
     return last;
 }
 

@@ -795,7 +795,7 @@ class LabManager {
         // Keep the hold visible to inputsStillViable and the lb invariant.
         if (!(waiting.until > waiting.checkAt)) waiting.until = waiting.checkAt;
         if (this.productionHeldForBoost(room, labs)) return true;
-        const age = Game.time - (waiting.since || Game.time);
+        const age = Math.max(0, Game.time - (waiting.since || Game.time));
         // Recheck tick: an empire-filled recipe is halted, not held.
         if (this.empireStockWouldSkip(room, boost)) {
             this.haltRecipe(room, 'Empire stock filled.');
@@ -1593,7 +1593,7 @@ LabManager.stats = function () {
         const w = mem.labProductionWaiting;
         if (mem.producingBoost && w && w.boost === mem.producingBoost) {
             out.dryRooms++;
-            const age = Game.time - (w.since || Game.time);
+            const age = Math.max(0, Game.time - (w.since || Game.time));
             if (age >= DRY_STUCK_AGE) out.stuckWaits++;
             if (age > out.oldestWaitTicks) out.oldestWaitTicks = age;
         }

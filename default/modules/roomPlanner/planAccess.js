@@ -595,6 +595,8 @@ function cachedAccess(terrain, hub, template, spec) {
         bucket = new Map();
         planCache.set(terrain, bucket);
     }
+    // Bound the per-terrain cache so a long hub search cannot grow it forever.
+    if (bucket.size > 512) bucket.clear();
     const key = planResultKey(hub, template, spec);
     const hit = bucket.get(key);
     if (hit) return hit;
