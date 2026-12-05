@@ -619,6 +619,10 @@ function reportFrom(room, report, extra) {
  */
 function placeOwnedRoads(room, options) {
     const opts = options || {};
+    // The fill pass yielded this tick: defer road planning to a later tick.
+    if (!opts.forceRebuild && room && room._fillYieldTick === Game.time) {
+        return {ok: false, placed: 0, cleaned: 0, reason: 'fill-yield'};
+    }
     const layoutPending = opts.layoutPending != null
         ? !!opts.layoutPending
         : computeLayoutPending(room);
@@ -808,6 +812,7 @@ function ensureOwnedRoadsProgress() {
 
     for (let offset = 0; offset < rooms.length && served < maxRooms; offset++) {
         const room = rooms[(start + offset) % rooms.length];
+        if (room._fillYieldTick === Game.time) continue;
         if (!needsOwnedRoadWork(room)) continue;
         // Yield: do not start another room's solve once the tick CPU is spent.
         if (plannerCpuLow()) break;
