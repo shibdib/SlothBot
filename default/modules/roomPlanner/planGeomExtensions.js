@@ -55,7 +55,7 @@ const FILL_YIELD = {fillYield: true};
 /** Budget is sampled every N scan iterations so the check itself stays cheap. */
 const FILL_YIELD_CHECK_EVERY = 1;
 
-function fillBudgetTick(o) {
+function fillBudgetTick(o, needProgress) {
     const b = o && o._budget;
     if (!b || typeof b.n !== 'number') return;
     b.n++;
@@ -63,6 +63,10 @@ function fillBudgetTick(o) {
     // checkpoint a half-processed road (no progress, different layout).
     if (b.hold) return;
     if (b.n % FILL_YIELD_CHECK_EVERY) return;
+    // A mid-road yield restarts that road on resume. Without at least one road
+    // finished in this call, a small budget would restart the same road every
+    // tick and the fill would never advance.
+    if (needProgress && !b.done) return;
     if (planStateMod.cpuBudgetExhausted(planStateMod.CPU_RESERVE_BFS)) throw FILL_YIELD;
 }
 
@@ -1757,6 +1761,7 @@ function fillRoadAdjacentExtrasCore(room, tiles, opts) {
                 if (!dx && !dy) continue;
                 const x = rx + dx;
                 const y = ry + dy;
+                fillBudgetTick(o, true);
                 if (!extraLegal(x, y)) continue;
                 around.push({
                     x, y, diag: !!(dx && dy),
@@ -1791,6 +1796,7 @@ function fillRoadAdjacentExtrasCore(room, tiles, opts) {
             while (i < list.length && tiles.length < DYNAMIC_EXTENSION_TARGET) {
                 takeAround(list[i].x, list[i].y, 6);
                 i++;
+                if (o._budget) o._budget.done = (o._budget.done || 0) + 1;
                 fillBudgetTick(o);
             }
         } catch (e) {
