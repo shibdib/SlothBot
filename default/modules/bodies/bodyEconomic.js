@@ -1069,7 +1069,11 @@ const builders = {
         } else if (bodyEnergyState(gen.room) === 1) {
             work *= 0.3;
         }
-        return {work, move: 0};
+        // 0-MOVE only when a live truck can pull this body. Otherwise the miner
+        // walks, so it never waits on a tow that will not come.
+        const towable = roomHasLiveTowTruck(gen.room) && roomCanTowWeight(gen.room, work + BODYPART_COST[CARRY]);
+        const move = towable ? 0 : 1;
+        return {work, move};
     },
     cleaner(gen) {
         let work = Math.floor(gen.energyAmount / (BODYPART_COST[WORK] + BODYPART_COST[MOVE])) || 1;

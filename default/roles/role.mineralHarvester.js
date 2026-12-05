@@ -126,6 +126,9 @@ class RoleMineralHarvester {
         if (container) {
             if (!this.creep.pos.isEqualTo(container.pos)) {
                 this.creep.memory.onContainer = undefined;
+                // A 0-MOVE miner cannot reach its container on its own. Wait
+                // instead of issuing moves that can never complete.
+                if (!this.creep.getActiveBodyparts(MOVE)) return this.creep.idleFor(5);
                 return this.creep.shibMove(container, {range: 0});
             }
             this.creep.memory.onContainer = true;
