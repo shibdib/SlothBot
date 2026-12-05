@@ -87,6 +87,20 @@ function plannerCpuLow() {
     return low;
 }
 
+/** Tick this module was loaded; a global reset reloads it and resets this. */
+const PLANNER_BOOT_TICK = typeof Game !== 'undefined' ? Game.time : 0;
+/** Ticks after a (re)load that count as cold: no per-tick caches, heavy work deferred. */
+const COLD_RESET_WINDOW = 2;
+
+/**
+ * True on a cold/recently-reset tick. Owned-road planning returns cached or
+ * no-op results here and defers the expensive rebuild to a later tick.
+ */
+function isColdOrRecentlyResetTick() {
+    if (typeof Game === 'undefined' || !Game.time) return false;
+    return Game.time - PLANNER_BOOT_TICK < COLD_RESET_WINDOW;
+}
+
 function getPathKey(from, to) {
     return `${from.x}x${from.y}$${to.x}x${to.y}`;
 }
@@ -2150,6 +2164,11 @@ function fastfillExtRoadFingerprint(room) {
  */
 function ownedRoadFingerprint(room) {
     if (room && room._roadFpTick === Game.time) return room._roadFp;
+    // Cold tick: reuse the persisted fingerprint instead of rebuilding geometry.
+    if (room && isColdOrRecentlyResetTick()) {
+        const cold = PLAN_CACHE[room.name];
+        if (cold && cold.fingerprint) return cold.fingerprint;
+    }
     // The fill pass yielded this tick: reuse the last fingerprint instead of
     // recomputing the avoid-set hash (the expensive part) on a spent tick.
     if (room && room._fillYieldTick === Game.time) {
@@ -2458,6 +2477,11 @@ function computeOwnedRoadPlan(room, fingerprint) {
 
 function getRoadPlan(room, options) {
     const force = !!(options && options.force);
+    // Cold tick: serve the last heap plan; the full solve waits for a warm tick.
+    if (!force && room && isColdOrRecentlyResetTick()) {
+        const cold = PLAN_CACHE[room.name];
+        if (cold && cold.plan) return rememberRoadPlan(room, refreshRoadPlanMissing(room, cold.plan));
+    }
     // One PathFinder + min-cut pass per tick. A second call after extensions
     // land was the tick-1 cost above baseline (fingerprint changed, full replan).
     if (!force && room && room._roadPlanTick === Game.time && room._roadPlanFrozen) {
@@ -3586,4 +3610,5 @@ module.exports = {
     collectFillerSeatKeys,
     isUniqueTrunkCut,
     plannerCpuLow,
+    isColdOrRecentlyResetTick,
 };

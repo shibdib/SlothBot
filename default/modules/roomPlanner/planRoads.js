@@ -42,6 +42,7 @@ const {
     clearOwnedMatrixHeap,
     pruneOwnedPlannedBlocked,
     plannerCpuLow,
+    isColdOrRecentlyResetTick,
 } = geom;
 
 const {
@@ -626,6 +627,10 @@ function reportFrom(room, report, extra) {
  */
 function placeOwnedRoads(room, options) {
     const opts = options || {};
+    // Cold/recently-reset tick: defer owned road planning to a warm tick.
+    if (!opts.forceRebuild && isColdOrRecentlyResetTick()) {
+        return {ok: false, placed: 0, cleaned: 0, reason: 'cold-reset'};
+    }
     // The fill pass yielded this tick: defer road planning to a later tick.
     if (!opts.forceRebuild && room && room._fillYieldTick === Game.time) {
         return {ok: false, placed: 0, cleaned: 0, reason: 'fill-yield'};
@@ -782,6 +787,7 @@ function placeOwnedRoads(room, options) {
 }
 
 function placeOwnedRoadsProgress(room, verify) {
+    if (isColdOrRecentlyResetTick()) return 0;
     const before = countRoadConstructionSites(room);
     placeOwnedRoads(room, {
         layoutPending: computeLayoutPending(room),
@@ -797,6 +803,7 @@ function placeOwnedRoadsProgress(room, verify) {
  */
 function ensureOwnedRoadsProgress() {
     if (Memory.pauseOwnedRoads && Memory.pauseOwnedRoads > Game.time) return 0;
+    if (isColdOrRecentlyResetTick()) return 0;
     if (Game.cpu && typeof Game.cpu.getUsed === 'function' && Game.cpu.limit) {
         const remaining = Game.cpu.limit - Game.cpu.getUsed();
         if (remaining < ROAD_PLAN_CPU_RESERVE) {
