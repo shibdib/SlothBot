@@ -59,6 +59,9 @@ function fillBudgetTick(o) {
     const b = o && o._budget;
     if (!b || typeof b.n !== 'number') return;
     b.n++;
+    // Held while one road's candidates are taken: a yield mid-road would
+    // checkpoint a half-processed road (no progress, different layout).
+    if (b.hold) return;
     if (b.n % FILL_YIELD_CHECK_EVERY) return;
     if (planStateMod.cpuBudgetExhausted(planStateMod.CPU_RESERVE_BFS)) throw FILL_YIELD;
 }
@@ -1687,6 +1690,7 @@ function fillRoadAdjacentExtrasCore(room, tiles, opts) {
     const reservedWalk = o.reserved !== undefined ? o.reserved : reservedAccessKeys(room);
 
     const extraLegal = (x, y, ignoreHop, ignoreParity, ignoreInterior) => {
+        fillBudgetTick(o);
         if (x < 2 || x > 47 || y < 2 || y > 47) return false;
         const k = x + ',' + y;
         if (haveSet.has(k) || cluster.has(k) || blocked.has(k)) return false;
@@ -1733,7 +1737,19 @@ function fillRoadAdjacentExtrasCore(room, tiles, opts) {
         return true;
     };
 
+    // Budget checks are suspended while one road is processed, so a yield
+    // only happens between roads and every tick completes at least one.
     const takeAround = (rx, ry, cap) => {
+        const b = o._budget;
+        if (b) b.hold = (b.hold || 0) + 1;
+        try {
+            return takeAroundTiles(rx, ry, cap);
+        } finally {
+            if (b) b.hold--;
+        }
+    };
+
+    const takeAroundTiles = (rx, ry, cap) => {
         if (skipRoads.has(rx + ',' + ry)) return 0;
         const around = [];
         for (let dy = -1; dy <= 1; dy++) {
