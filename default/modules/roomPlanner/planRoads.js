@@ -497,6 +497,10 @@ function removeOffPlanOwnedRoads(room, options) {
     // A solve cut short by the CPU gate has an incomplete desired set. Roads on
     // corridors it never searched would read as isolated strays and be destroyed.
     if (plan.cpuYielded) return {removed: 0, sites: 0, stray: 0, reason: 'cpu_yield'};
+    // A plan served under the CPU guard predates the current inputs; do not prune from it.
+    if (plan.fingerprint && plan.fingerprint !== ownedRoadFingerprint(room)) {
+        return {removed: 0, sites: 0, stray: 0, reason: 'stale_plan'};
+    }
     if (plan.layout && plan.layout.size && plan.desired.size < plan.layout.size) {
         return {removed: 0, sites: 0, stray: 0, reason: 'desired_lt_layout'};
     }
@@ -625,6 +629,10 @@ function placeOwnedRoads(room, options) {
     // The fill pass yielded this tick: defer road planning to a later tick.
     if (!opts.forceRebuild && room && room._fillYieldTick === Game.time) {
         return {ok: false, placed: 0, cleaned: 0, reason: 'fill-yield'};
+    }
+    // Tick CPU is spent: leave road planning for a later tick.
+    if (!opts.forceRebuild && plannerCpuLow()) {
+        return {ok: false, placed: 0, cleaned: 0, reason: 'cpu-low'};
     }
     const layoutPending = opts.layoutPending != null
         ? !!opts.layoutPending

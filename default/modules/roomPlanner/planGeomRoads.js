@@ -2486,6 +2486,12 @@ function getRoadPlan(room, options) {
         }
     }
 
+    // Tick CPU is mostly spent: serve the last plan rather than start a full
+    // solve. The fingerprint stays stale, so a later tick recomputes.
+    if (!force && PLAN_CACHE[room.name] && plannerCpuLow()) {
+        return rememberRoadPlan(room, refreshRoadPlanMissing(room, PLAN_CACHE[room.name].plan));
+    }
+
     invalidateOwnedPlanGeometry(room.name);
     // A full solve already spent this tick. Lab search and the checker wait
     // for a tick that does not also cut the seal or rebuild the road net.
