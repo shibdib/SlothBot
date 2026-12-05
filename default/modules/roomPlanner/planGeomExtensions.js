@@ -1755,6 +1755,7 @@ function fillRoadAdjacentExtrasCore(room, tiles, opts) {
 
     const takeAroundTiles = (rx, ry, cap) => {
         if (skipRoads.has(rx + ',' + ry)) return 0;
+        fillBudgetTick(o);
         const around = [];
         for (let dy = -1; dy <= 1; dy++) {
             for (let dx = -1; dx <= 1; dx++) {
