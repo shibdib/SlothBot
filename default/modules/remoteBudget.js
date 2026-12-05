@@ -500,7 +500,7 @@ function selectRows(rows, budget, opts) {
                 // A held room is displaced at most once, by the first
                 // candidate that outranks it.
                 if (pairedDrop[drop.room]) continue;
-                const wouldFit = used + drop.cpu <= ceil
+                const wouldFit = used + drop.cpu <= budget
                     && (!roomCap || usedRooms < roomCap)
                     && (!sourceCap || usedSources + drop.sources <= sourceCap);
                 if (!wouldFit) continue;
