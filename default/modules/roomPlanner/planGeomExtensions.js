@@ -110,6 +110,7 @@ function fillScanSignature(hub, tiles, roadSet, blocked, skipRoads) {
 function saveFillScan(room, sig, next, tiles, haveSet, blocked) {
     room._fillResume = {
         sig,
+        tick: Game.time,
         next,
         tiles: tiles.slice(),
         haveSet: Array.from(haveSet),
@@ -1813,7 +1814,10 @@ function fillRoadAdjacentExtrasCore(room, tiles, opts) {
     const scanSig = fillScanSignature(hub, tiles, roadSet, blocked, skipRoads);
     let scanFrom = 0;
     const resume = room._fillResume;
-    if (resume && resume.sig === scanSig) {
+    // A checkpoint is only honored for a short window so an abandoned scan
+    // cannot pin the room to stale state.
+    if (resume && resume.sig === scanSig
+        && (resume.tick == null || (Game.time - resume.tick >= 0 && Game.time - resume.tick < 50))) {
         tiles.length = 0;
         for (let i = 0; i < resume.tiles.length; i++) tiles.push(resume.tiles[i]);
         for (let i = 0; i < resume.haveSet.length; i++) haveSet.add(resume.haveSet[i]);

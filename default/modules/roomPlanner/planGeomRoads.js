@@ -2426,7 +2426,10 @@ function shouldRetryFailedPaths(plan) {
     // next tick instead of waiting out FAILED_PATH_RETRY.
     if (plan.cpuYielded) return Game.time > (plan.computedTick || 0);
     if (!(plan.pathFailures > 0)) return false;
-    return Game.time - (plan.computedTick || 0) >= FAILED_PATH_RETRY;
+    const computed = plan.computedTick || 0;
+    // A computedTick in the future is stale state; retry rather than wait on it.
+    if (computed > Game.time) return true;
+    return Game.time - computed >= FAILED_PATH_RETRY;
 }
 
 function seedPackedRoadTiles(room, network) {
