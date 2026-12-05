@@ -1246,6 +1246,8 @@ function extensionTilesForBunker(room) {
     let extras = [];
     if (legal.length < DYNAMIC_EXTENSION_TARGET) {
         extras = walkableFillTiles(room, hub, excluded, false);
+        // Cut short on CPU: do not cache a partial list for this tick.
+        if (room._fillYieldTick === Game.time) return legal;
     }
     let reserved = reservedAccessKeys(room);
     try {
@@ -3106,7 +3108,14 @@ function walkableFillTiles(room, hub, excluded, parity) {
     visited.add(start);
     const q = [hub.x, hub.y];
     let qi = 0;
+    let work = 0;
     while (qi < q.length) {
+        // Whole-room flood with a per-tile classify: yield on a spent tick.
+        // Callers see room._fillYieldTick and defer instead of persisting.
+        if ((++work & 31) === 0 && planStateMod.cpuBudgetExhausted(planStateMod.CPU_RESERVE_BFS)) {
+            room._fillYieldTick = Game.time;
+            return out;
+        }
         const x = q[qi++];
         const y = q[qi++];
         for (let i = 0; i < OCTALS.length; i++) {
@@ -3845,6 +3854,8 @@ function selectCompactExtensions(room, hub, seeds, groups, blocked, excluded, ke
             const tally = new Map();
             for (let i = 0; i < area.length; i++) {
                 const c = area[i];
+                if (!deferred && (++work & 127) === 0 && compactCpuTripped()) deferred = true;
+                if (deferred) return best;
                 if (!crossFits(c, inArea)) continue;
                 const ph = latticeIdx(LATTICES[li], c.x - hub.x, c.y - hub.y);
                 const cur = tally.get(ph) || {n: 0, walk: 0};
