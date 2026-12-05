@@ -1920,6 +1920,10 @@ function findHub(room, isHubCheck) {
         for (let i = 0; i < possiblePos.length; i++) {
             const p = possiblePos[i];
             p.placeable = countPlaceableBunkerExtensionsAt(room, p.x, p.y).placeable;
+            // CPU ran short mid-scoring: counts are partial, so do not commit.
+            if (room._fillYieldTick === Game.time) {
+                return finishHubSearch(room, t0, false, false);
+            }
         }
         const maxPlaceable = _.max(possiblePos, 'placeable').placeable;
         const tier = possiblePos.filter(p => p.placeable === maxPlaceable);

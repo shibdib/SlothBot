@@ -1194,6 +1194,12 @@ function getDynamicSpecialReservedKeys(room) {
 function countPlaceableBunkerExtensionsAt(room, hubX, hubY) {
     const entry = bunkerTemplate.find(s => s.structureType === STRUCTURE_EXTENSION);
     if (!entry) return {placeable: 0, total: 0, blocked: []};
+    // Hub search scores many candidates in one tick. Yield before the hard
+    // tickLimit abort; callers check room._fillYieldTick and retry later.
+    if (planStateMod.cpuBudgetExhausted(planStateMod.CPU_RESERVE_BFS)) {
+        room._fillYieldTick = Game.time;
+        return {placeable: 0, total: entry.pos.length, blocked: [], deferred: true};
+    }
     const excluded = buildLayoutExcluded(room, {x: hubX, y: hubY});
     let placeable = 0;
     const blocked = [];
