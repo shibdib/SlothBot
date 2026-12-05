@@ -90,7 +90,7 @@ const {
 } = require('planDoc');
 const siteBudget = require('planSiteBudget');
 const {isPlannerShadow} = require('planFlag');
-const {plannerShouldStop, canAffordMinCut, cpuBudgetExhausted, noteHeavySolve, constructionLayoutRun} = require('planState');
+const {plannerShouldStop, canAffordMinCut, cpuBudgetExhausted, cpuSliceExhausted, noteHeavySolve, constructionLayoutRun} = require('planState');
 const planLabs = require('planLabs');
 
 const LAB_HUB_SEARCH_COOLDOWN = 500;
@@ -101,6 +101,7 @@ const HUB_COLLAR_SNAP_COOLDOWN = 50;
 const HUB_SEARCH_MIN = 7;
 const HUB_SEARCH_MAX = 42;
 const HUB_SEARCH_FAIL_COOLDOWN = 500;
+const HUB_SEARCH_YIELD_COOLDOWN = 50;
 const FASTFILL_SEARCH_TILES = 120;
 const FASTFILL_SEARCH_KEEP = 16;
 const FASTFILL_PICK_PER_TICK = 2;
@@ -1775,6 +1776,7 @@ function finishHubSearch(room, t0, ok, stampFail) {
     if (typeof noteHot === 'function') noteHot('hub', room && room.name, spent);
     if (ok) clearHubSearchFail(room);
     else if (stampFail) stampHubSearchFail(room);
+    else if (room && room.memory) room.memory.hubSearchFailTick = Game.time + HUB_SEARCH_YIELD_COOLDOWN;
     return ok;
 }
 
@@ -1898,8 +1900,7 @@ function findHub(room, isHubCheck) {
     // A timeout here never reached commitCoreHub or the fail cooldown, so
     // the next tick repeated the 7..42 walk. Bail while we can still return.
     // Do not stamp the 500-tick fail: that is "no fit", not "CPU was tight".
-    if (!isHubCheck && !constructionLayoutRun() && Game.cpu && Game.cpu.tickLimit
-        && Game.cpu.getUsed() > Game.cpu.tickLimit - 40) {
+    if (!isHubCheck && !constructionLayoutRun() && cpuSliceExhausted(0.1)) {
         return finishHubSearch(room, t0, false, false);
     }
 

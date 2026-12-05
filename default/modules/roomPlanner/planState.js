@@ -98,6 +98,17 @@ function cpuBudgetExhausted(reserve) {
     return cpuTickRemaining() <= (reserve != null ? reserve : CPU_RESERVE_BFS);
 }
 
+/**
+ * True when more than `fraction` of Game.cpu.limit is already used this tick.
+ * A small per-search slice, separate from the hard tickLimit abort.
+ */
+function cpuSliceExhausted(fraction) {
+    if (typeof Game === 'undefined' || !Game.cpu || !Game.cpu.getUsed) return false;
+    const limit = Game.cpu.limit || 0;
+    if (!limit) return false;
+    return Game.cpu.getUsed() > limit * (fraction != null ? fraction : 0.1);
+}
+
 module.exports = {
     tickTracker,
     extensionPositionCache,
@@ -113,6 +124,7 @@ module.exports = {
     cpuTickLimit,
     cpuTickRemaining,
     cpuBudgetExhausted,
+    cpuSliceExhausted,
     constructionLayoutRun,
     CPU_RESERVE_BFS,
     CPU_RESERVE_MINCUT,
