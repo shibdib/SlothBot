@@ -1770,6 +1770,8 @@ function rebuildRoomDynamic(room, o) {
     return Object.assign({ok: true}, summary, {rebuild: mem.rebuild});
 }
 
+// Only stampFail=true starts the HUB_SEARCH_FAIL_COOLDOWN. A (false, false)
+// return is a CPU bail or a deferred search and must not block the next tick.
 function finishHubSearch(room, t0, ok, stampFail) {
     const spent = Game.cpu.getUsed() - t0;
     if (typeof noteHot === 'function') noteHot('hub', room && room.name, spent);
