@@ -5,6 +5,9 @@
 // Core globals + prototypes only. World/planner/roles are lazy-loaded after the
 // parse tick so a global reset cannot blow tickLimit (see boot skip below).
 require("require");
+// Season 12 terminal send guard. The install is idempotent, so this is safe even
+// when globals.js already installed it.
+if (global.installSeason12SendGuard) global.installSeason12SendGuard();
 let memWipe, running;
 let tools, world, cleanUp;
 // Ticks after a global reset that skip the heavy loop (parse/boot + load tick
