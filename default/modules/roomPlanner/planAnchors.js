@@ -1770,6 +1770,13 @@ function rebuildRoomDynamic(room, o) {
     return Object.assign({ok: true}, summary, {rebuild: mem.rebuild});
 }
 
+/**
+ * Common exit for findHub.
+ *  - ok=true:                 hub committed, clear any fail cooldown.
+ *  - ok=false, stampFail:     real no-fit, stamp HUB_SEARCH_FAIL_COOLDOWN.
+ *  - ok=false, !stampFail:    scan still pending or CPU bail-out. Do NOT stamp a
+ *                             cooldown, so the scan resumes on the next tick.
+ */
 function finishHubSearch(room, t0, ok, stampFail) {
     const spent = Game.cpu.getUsed() - t0;
     if (typeof noteHot === 'function') noteHot('hub', room && room.name, spent);
