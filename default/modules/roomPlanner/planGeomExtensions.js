@@ -55,6 +55,12 @@ const FILL_YIELD = {fillYield: true};
 /** Budget is sampled every N scan iterations so the check itself stays cheap. */
 const FILL_YIELD_CHECK_EVERY = 1;
 
+/** Rate-limited debug log for a CPU-budget yield (no-op if planState is stubbed). */
+function noteYield(room, tag) {
+    if (!room || typeof planStateMod.logPlannerYield !== 'function') return;
+    planStateMod.logPlannerYield(tag, room.name);
+}
+
 function fillBudgetTick(o, needProgress) {
     const b = o && o._budget;
     if (!b || typeof b.n !== 'number') return;
@@ -1557,6 +1563,7 @@ function fillRoadAdjacentExtrasResult(room, tiles, opts) {
         if (e !== FILL_YIELD) throw e;
         room._fillYieldTick = Game.time;
         room._fillYieldHardTick = Game.time;
+        noteYield(room, 'roadFill');
         return {tiles: tiles || [], added: [], shortfall: null};
     }
 }
@@ -3120,6 +3127,7 @@ function walkableFillTiles(room, hub, excluded, parity) {
         // Callers see room._fillYieldTick and defer instead of persisting.
         if ((++work & 31) === 0 && planStateMod.cpuBudgetExhausted(planStateMod.CPU_RESERVE_BFS)) {
             room._fillYieldTick = Game.time;
+            noteYield(room, 'walkableFill');
             return out;
         }
         const x = q[qi++];
@@ -4344,6 +4352,7 @@ function persistDynamicExtensionPacks(room, extPacked, corrPacked, access) {
  */
 function deferredLayout(room) {
     room._extensionDeferred = Game.time;
+    noteYield(room, 'layoutDeferred');
     // Shared yield flag: the road planner holds its last plan on a deferred
     // tick instead of solving against an empty/stale extension list.
     room._fillYieldTick = Game.time;
