@@ -1553,12 +1553,14 @@ function fillRoadAdjacentExtrasResult(room, tiles, opts) {
     } catch (e) {
         if (e !== FILL_YIELD) throw e;
         room._fillYieldTick = Game.time;
+        room._fillYieldHardTick = Game.time;
         return {tiles: tiles || [], added: [], shortfall: null};
     }
 }
 
 function fillRoadAdjacentExtrasCore(room, tiles, opts) {
     const o = opts || {};
+    if (room && room._fillYieldHardTick === Game.time) return tiles || [];
     const hub = o.hub || resolveHubXY(room);
     if (!hub || !tiles) return tiles || [];
     let terrain = null;
