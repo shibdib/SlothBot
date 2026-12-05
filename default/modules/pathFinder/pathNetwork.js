@@ -331,6 +331,8 @@ function scanRooms() {
         // A room with no hub stays skipped until its obstacle signature changes.
         if (NET.empty[name] === obstacleSig(room)) continue;
         if (!needsBuild(room)) continue;
+        // A build runs many PathFinder searches: stop (without marking the room empty) when the tick is tight.
+        if (lowHeadroom()) break;
         const t0 = Game.cpu.getUsed();
         const rec = buildRoom(room);
         if (rec) {
