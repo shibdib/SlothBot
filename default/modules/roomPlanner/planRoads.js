@@ -494,6 +494,9 @@ function removeOffPlanOwnedRoads(room, options) {
     if (!plan || !plan.desired || !plan.desired.size) {
         return {removed: 0, sites: 0, stray: 0, reason: 'no_desired'};
     }
+    // A solve cut short by the CPU gate has an incomplete desired set. Roads on
+    // corridors it never searched would read as isolated strays and be destroyed.
+    if (plan.cpuYielded) return {removed: 0, sites: 0, stray: 0, reason: 'cpu_yield'};
     if (plan.layout && plan.layout.size && plan.desired.size < plan.layout.size) {
         return {removed: 0, sites: 0, stray: 0, reason: 'desired_lt_layout'};
     }
