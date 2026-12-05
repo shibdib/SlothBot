@@ -3062,7 +3062,7 @@ function extensionRoadAvoid(room) {
     }
     const keys = new Set();
     const addSet = (set) => {
-        if (!set || !set.forEach) return;
+        if (!set || typeof set.forEach !== 'function') return;
         set.forEach(function (key) {
             const tile = roadKeyToTile(key);
             if (tile) keys.add(tile);
