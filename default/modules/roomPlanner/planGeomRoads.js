@@ -1386,9 +1386,10 @@ function inwardFromExit(pos) {
  * Same flood as keyPathsStayOpen, so the paved lane is the scored key path.
  */
 function collectExitKeyPathGoals(room) {
-    const hub = (room && room.hub) || getRoadOrigin(room);
     const out = [];
-    if (!hub || !room) return out;
+    if (!room) return out;
+    const hub = room.hub || getRoadOrigin(room);
+    if (!hub) return out;
     if (room._exitKeyPathTick === Game.time && room._exitKeyPaths) return room._exitKeyPaths;
     let terrain = null;
     try {
@@ -2780,7 +2781,8 @@ function getExitCenter(room, targetRoomName) {
     if (dir === ERR_NO_PATH || dir === ERR_INVALID_ARGS) return null;
     const tiles = room.find(dir);
     if (!tiles.length) return null;
-    return tiles[Math.round(tiles.length / 2)];
+    // Math.round(1 / 2) is 1: clamp so a one-tile exit does not index past the end.
+    return tiles[Math.min(tiles.length - 1, Math.round(tiles.length / 2))];
 }
 
 function getRouteNeighborRooms(roomName, colony) {

@@ -3184,9 +3184,14 @@ function auditExtensionClearance(room) {
         if (reason) invalid.push({x: site.pos.x, y: site.pos.y, kind: 'site', reason});
     }
 
-    const rampartSpots = ROOM_RAMPART_SPOTS && ROOM_RAMPART_SPOTS[room.name]
-        ? JSON.parse(ROOM_RAMPART_SPOTS[room.name])
-        : null;
+    let rampartSpots = null;
+    if (typeof ROOM_RAMPART_SPOTS !== 'undefined' && ROOM_RAMPART_SPOTS && ROOM_RAMPART_SPOTS[room.name]) {
+        try {
+            rampartSpots = JSON.parse(ROOM_RAMPART_SPOTS[room.name]);
+        } catch (e) {
+            console.log('auditExtensionClearance', room.name, 'reason=bad ROOM_RAMPART_SPOTS json');
+        }
+    }
 
     return {
         roomName: room.name,

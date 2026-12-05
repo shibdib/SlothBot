@@ -656,7 +656,8 @@ function placeOwnedRoads(room, options) {
     const stale = forceRebuild || persistedRoadStale(room, fingerprint);
 
     let cleaned = 0;
-    if (forceRebuild || verify || stale) {
+    // Shadow mode must not mutate the world.
+    if (!isPlannerShadow(room) && (forceRebuild || verify || stale)) {
         cleaned = removeRoadsUnderObstacles(room);
     }
 
