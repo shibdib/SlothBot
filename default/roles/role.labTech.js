@@ -355,6 +355,12 @@ class RoleLabTech {
     // its boost completion tick, and latency = completion - spawn.
     // Close only if latency is <= 200. If it is still > 200, attach the failing
     // result/log before patching this path.
+    // Follow-up bug-20261206-145404621 (base origin/dev, findings
+    // inv-20261204-160704-209d3d): baseline dev fails identically and the dojo
+    // output has suite-level 3/4 PASS only. Still needed before any change here:
+    // per-case logs for sb63f-f6e6ee9d-harass-raid and sb63f-f6e6ee9d-qbf,
+    // baseline dojo-base-bug-20261202-142451934 log lines for both suites, and
+    // the qbf build SHA/tag, lsq8671 spawn tick, boost completion tick, and latency.
     preemptLiveBoostHaul() {
         const labs = this.room && this.room.labs;
         if (!labs || !labs.length || !this.creep || !this.creep.memory) return false;
