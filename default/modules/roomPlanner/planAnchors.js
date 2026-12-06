@@ -1777,6 +1777,8 @@ function rebuildRoomDynamic(room, o) {
  *  - ok=false, !stampFail:    scan still pending or CPU bail-out. Do NOT stamp a
  *                             cooldown, so the scan resumes on the next tick.
  */
+// Only stampFail=true starts the HUB_SEARCH_FAIL_COOLDOWN. A (false, false)
+// return is a CPU bail or a deferred search and must not block the next tick.
 function finishHubSearch(room, t0, ok, stampFail) {
     const spent = Game.cpu.getUsed() - t0;
     if (typeof noteHot === 'function') noteHot('hub', room && room.name, spent);
