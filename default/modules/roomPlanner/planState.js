@@ -98,6 +98,27 @@ function cpuBudgetExhausted(reserve) {
     return cpuTickRemaining() <= (reserve != null ? reserve : CPU_RESERVE_BFS);
 }
 
+// Rate-limited yield log. Module-level only (lost on global reset, by design).
+const YIELD_LOG_INTERVAL = 100;
+const yieldLogTick = {};
+
+/**
+ * Log once per YIELD_LOG_INTERVAL ticks per (tag, room) when a planner pass
+ * gives up on the tick CPU budget, so a silent partial/stale plan is visible.
+ * @returns {boolean} true when a line was written
+ */
+function logPlannerYield(tag, roomName) {
+    if (typeof Game === 'undefined') return false;
+    const key = tag + ':' + roomName;
+    const last = yieldLogTick[key];
+    if (last != null && Game.time - last >= 0 && Game.time - last < YIELD_LOG_INTERVAL) return false;
+    yieldLogTick[key] = Game.time;
+    const used = Game.cpu && Game.cpu.getUsed ? Game.cpu.getUsed().toFixed(1) : '?';
+    console.log('planner yield', tag, roomName, 'reason=cpu budget used=' + used
+        + ' remaining=' + cpuTickRemaining());
+    return true;
+}
+
 module.exports = {
     tickTracker,
     extensionPositionCache,
@@ -113,6 +134,7 @@ module.exports = {
     cpuTickLimit,
     cpuTickRemaining,
     cpuBudgetExhausted,
+    logPlannerYield,
     constructionLayoutRun,
     CPU_RESERVE_BFS,
     CPU_RESERVE_MINCUT,
