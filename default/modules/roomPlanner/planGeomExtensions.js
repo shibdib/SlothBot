@@ -55,10 +55,17 @@ const FILL_YIELD = {fillYield: true};
 /** Budget is sampled every N scan iterations so the check itself stays cheap. */
 const FILL_YIELD_CHECK_EVERY = 1;
 
+/** Rate-limited debug log for a CPU-budget yield (no-op if planState is stubbed). */
+function noteYield(room, tag) {
+    if (!room || typeof planStateMod.logPlannerYield !== 'function') return;
+    planStateMod.logPlannerYield(tag, room.name);
+}
+
 function fillBudgetTick(o, needProgress) {
     const b = o && o._budget;
     if (!b || typeof b.n !== 'number') return;
     b.n++;
+    if (b.tick !== Game.time) b.tick = Game.time;
     // Held while one road's candidates are taken: a yield mid-road would
     // checkpoint a half-processed road (no progress, different layout).
     if (b.hold) return;
@@ -1279,7 +1286,7 @@ function topUpExtensionTiles(room, tiles) {
     return filled;
 }
 
-function pruneExtrasEnclosingRoads(tiles, cluster, roadSet, storage, skipRoads) {
+function pruneExtrasEnclosingRoads(tiles, cluster, roadSet, storage, skipRoads, o) {
     if (!storage || !roadSet || !roadSet.size) return tiles;
     const extraSet = new Set();
     for (let i = 0; i < tiles.length; i++) {
@@ -1321,6 +1328,9 @@ function pruneExtrasEnclosingRoads(tiles, cluster, roadSet, storage, skipRoads) 
         const reached = floodRoads();
         const drop = [];
         extraSet.forEach(function (k) {
+            // Needs progress: a yield before this tick finishes a road would
+            // restart the whole prune on every tick and never complete.
+            fillBudgetTick(o, true);
             const comma = k.indexOf(',');
             const x = +k.slice(0, comma);
             const y = +k.slice(comma + 1);
@@ -1550,13 +1560,17 @@ function fillRoadAdjacentExtras(room, tiles, opts) {
  * Internal callers use this shape; the exported wrapper returns the tile array.
  */
 function fillRoadAdjacentExtrasResult(room, tiles, opts) {
-    const o = Object.assign({}, opts || {}, {_budget: {n: 0}});
+    const budget = (room._roadFillBudgetTick === Game.time && room._roadFillBudget)
+        || (room._roadFillBudget = {n: 0, tick: Game.time});
+    room._roadFillBudgetTick = Game.time;
+    const o = Object.assign({}, opts || {}, {_budget: budget});
     try {
         return {tiles: fillRoadAdjacentExtrasCore(room, tiles, o), added: [], shortfall: null};
     } catch (e) {
         if (e !== FILL_YIELD) throw e;
         room._fillYieldTick = Game.time;
         room._fillYieldHardTick = Game.time;
+        noteYield(room, 'roadFill');
         return {tiles: tiles || [], added: [], shortfall: null};
     }
 }
@@ -1841,7 +1855,7 @@ function fillRoadAdjacentExtrasCore(room, tiles, opts) {
         current.sort((a, b) => (a.d == null ? 99 : a.d) - (b.d == null ? 99 : b.d)
             || a.y - b.y || a.x - b.x);
         for (let i = 0; i < current.length && tiles.length < DYNAMIC_EXTENSION_TARGET; i++) {
-            fillBudgetTick(o);
+            fillBudgetTick(o, true);
             const r = current[i];
             const rd = hopDist.has(r.x + ',' + r.y) ? hopDist.get(r.x + ',' + r.y) : 0;
             if (rd >= hopCap) continue;
@@ -1870,7 +1884,7 @@ function fillRoadAdjacentExtrasCore(room, tiles, opts) {
         for (let y = 2; y <= 47 && tiles.length < DYNAMIC_EXTENSION_TARGET; y++) {
             fillBudgetTick(o);
             for (let x = 2; x <= 47 && tiles.length < DYNAMIC_EXTENSION_TARGET; x++) {
-                fillBudgetTick(o);
+                fillBudgetTick(o, true);
                 if (!extraLegal(x, y, false, true, false)) continue;
                 const k = x + ',' + y;
                 haveSet.add(k);
@@ -1913,7 +1927,7 @@ function fillRoadAdjacentExtrasCore(room, tiles, opts) {
             list.push({x: +k.slice(0, comma), y: +k.slice(comma + 1)});
         });
         for (let i = 0; i < list.length && tiles.length < DYNAMIC_EXTENSION_TARGET; i++) {
-            fillBudgetTick(o);
+            fillBudgetTick(o, true);
             const r = list[i];
             for (let dy = -1; dy <= 1; dy++) {
                 fillBudgetTick(o);
@@ -1947,7 +1961,7 @@ function fillRoadAdjacentExtrasCore(room, tiles, opts) {
         }
     }
 
-    const pruned = pruneExtrasEnclosingRoads(tiles, cluster, roadSet, storage, skipRoads);
+    const pruned = pruneExtrasEnclosingRoads(tiles, cluster, roadSet, storage, skipRoads, o);
     if (pruned.length !== tiles.length && pruned.length >= DYNAMIC_EXTENSION_TARGET) {
         tiles.length = 0;
         haveSet.clear();
@@ -3120,6 +3134,7 @@ function walkableFillTiles(room, hub, excluded, parity) {
         // Callers see room._fillYieldTick and defer instead of persisting.
         if ((++work & 31) === 0 && planStateMod.cpuBudgetExhausted(planStateMod.CPU_RESERVE_BFS)) {
             room._fillYieldTick = Game.time;
+            noteYield(room, 'walkableFill');
             return out;
         }
         const x = q[qi++];
@@ -4344,6 +4359,7 @@ function persistDynamicExtensionPacks(room, extPacked, corrPacked, access) {
  */
 function deferredLayout(room) {
     room._extensionDeferred = Game.time;
+    noteYield(room, 'layoutDeferred');
     // Shared yield flag: the road planner holds its last plan on a deferred
     // tick instead of solving against an empty/stale extension list.
     room._fillYieldTick = Game.time;

@@ -489,10 +489,11 @@ function selectRows(rows, budget, opts) {
         return true;
     }
 
-    function take(item, ceil) {
+    function take(item) {
         // Record the displacement at the moment a non-held room is admitted:
         // a held room that is not yet chosen and would still fit under the
-        // same ceiling is displaced by this room if it beats it by hysteresis.
+        // final budget (never the per-item hold slack) is displaced by this
+        // room if it beats it by hysteresis.
         if (!item.held && o.colony && !item.addon) {
             for (let i = 0; i < rest.length; i++) {
                 const drop = rest[i];
@@ -500,7 +501,7 @@ function selectRows(rows, budget, opts) {
                 // A held room is displaced at most once, by the first
                 // candidate that outranks it.
                 if (pairedDrop[drop.room]) continue;
-                const wouldFit = used + drop.cpu <= ceil
+                const wouldFit = used + drop.cpu <= budget
                     && (!roomCap || usedRooms < roomCap)
                     && (!sourceCap || usedSources + drop.sources <= sourceCap);
                 if (!wouldFit) continue;
@@ -554,7 +555,7 @@ function selectRows(rows, budget, opts) {
         }
         const ceil = (!item.measured && item.held) ? slack : budget;
         if (fits(item, ceil)) {
-            take(item, ceil);
+            take(item);
             continue;
         }
         closed = true;
@@ -565,7 +566,7 @@ function selectRows(rows, budget, opts) {
         const item = addons[i];
         if (have[item.room]) continue;
         if (fits(item, budget)) {
-            take(item, budget);
+            take(item);
             continue;
         }
         skip[item.room] = item.parent && have[item.parent] ? 'allowance' : 'allowance';

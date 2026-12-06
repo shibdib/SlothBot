@@ -52,18 +52,18 @@ global.REMOTE_SCORE_SWAMP_PENALTY = 8; // Extra estimate score for swamp remotes
 global.REMOTE_SCORE_PATH_MULT = 2; // Reject visible path scores above estimate * this (blocks winding paths)
 global.REMOTE_NO_ROAD_SCORE_RATIO = 0.8; // Block high-score remotes without roads above MAX * ratio
 global.REMOTE_CPU_DROP_RATIO = 0.5; // Drop a far remote whose energy/CPU stays under this fraction of the empire median
-global.REMOTE_MAX_ROOMS_RCL6 = 2; // Max distinct remote rooms per RCL6 colony
-global.REMOTE_MAX_ROOMS_RCL7 = 4; // Max distinct remote rooms per RCL7 colony
-global.REMOTE_MAX_ROOMS_RCL8 = 5; // Max distinct remote rooms per RCL8 colony
+global.REMOTE_MAX_ROOMS_RCL6 = 1; // Max distinct remote rooms per RCL6 colony
+global.REMOTE_MAX_ROOMS_RCL7 = 1; // Max distinct remote rooms per RCL7 colony
+global.REMOTE_MAX_ROOMS_RCL8 = 2; // Max distinct remote rooms per RCL8 colony
 global.REMOTE_REFRESH_STAGGER = 150; // Spread refreshRemoteRoomTargets across ticks
 global.REMOTE_MINING_ROUTE_TTL = 1500; // miningRoutes cache TTL (ticks)
-global.SK_MINING = true; // Do we SK mine
+global.SK_MINING = false; // Do we SK mine
 global.SK_MINING_LEVEL = 7; // What level do we do this (won't work before 7 atm)
 global.SK_MINING_MAX_ROOMS = 2; // Cap per colony. RCL7 stays at 1; RCL8 uses 2 when CPU/bucket allow.
 
 // Combat Settings
-global.OFFENSIVE_OPERATIONS = true; // Room attacks (occupy / remote denial / siege). Harassment is independent.
-global.OFFENSIVE_NUKES = true; // Escalate stalled roomDenial sieges with nukes
+global.OFFENSIVE_OPERATIONS = false; // Room attacks (occupy / remote denial / siege). Harassment is independent.
+global.OFFENSIVE_NUKES = false; // Escalate stalled roomDenial sieges with nukes
 global.OFFENSIVE_NUKE_RESERVE = 1; // Keep this many loaded nukers available for MAD retaliation
 global.OFFENSIVE_NUKE_COOLDOWN = 50000; // Ticks between proactive nuke launches (matches nuke land time)
 global.OFFENSIVE_NUKE_MIN_WAVES = 12; // Escalate at the failed-siege wave cutoff
@@ -82,7 +82,7 @@ global.DEFENSIVE_BUBBLE = 1; // What range are we more aggressive
 // Market Settings
 global.BUY_ENERGY = true; // If true it will buy energy when above the buffer
 global.BUY_ENERGY_CREDIT_BUFFER = 500000; // Stay above this to buy energy
-global.CREDIT_BUFFER = 5000000; // Never spend below this; spendingAccount also keeps 50% of current credits
+global.CREDIT_BUFFER = 4000000; // Never spend below this; spendingAccount also keeps 50% of current credits
 global.TERMINAL_ENERGY_BUFFER = 15000; // Floor retained after sends, trades, and tx costs
 global.TERMINAL_ENERGY_TARGET = 35000; // Export-ready level (buffer + 10k send + tx headroom)
 global.SELL_BOOSTS = true; // If we should sell spare boosts or not
