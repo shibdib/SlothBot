@@ -92,10 +92,10 @@ const prevGame = typeof Game === 'undefined' ? undefined : Game;
 global.Memory = {_netPark: {E44S24: {probe: 2000, reset: 0}}};
 global.Game = {time: 1000};
 assert(budget.netHeld('E44S24') === true, 'a probe in the future holds the remote');
-assert(budget.netHeldBlocksRole('SKAttacker', 'E44S24') === false,
-    'a parked keeper room still queues its attacker');
-assert(budget.netHeldBlocksRole('invaderKillerSk', 'E44S24') === false,
-    'a parked keeper room still queues its wave follower');
+assert(budget.netHeldBlocksRole('SKAttacker', 'E44S24') === true,
+    'a parked keeper room does not queue an SKAttacker (guard is admission, not combat)');
+assert(budget.netHeldBlocksRole('invaderKillerSk', 'E44S24') === true,
+    'a parked keeper room does not queue a wave follower either');
 assert(budget.netHeldBlocksRole('remoteHarvester', 'E44S24') === true,
     'civilian SK staff stays parked');
 assert(budget.netHeldBlocksRole('remoteHauler', 'E44S24') === true,

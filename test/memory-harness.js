@@ -8,6 +8,8 @@ const assert = require('assert');
 const path = require('path');
 const persist = require(path.join(__dirname, '../default/modules/module.memoryPersist.js'));
 const pathUtils = require(path.join(__dirname, '../default/modules/pathFinder/pathUtils.js'));
+const cleanup = require(path.join(__dirname, '../default/modules/module.cleanup.js'));
+const fs = require('fs');
 
 function hot(over) {
     return Object.assign({
@@ -197,8 +199,54 @@ function testMoveHeap() {
     delete global.Game;
 }
 
+function testMemorySource() {
+    const lastMemory = {creeps: {egg: {role: 'hauler'}}};
+    const parsedRaw = {creeps: {}};
+    assert.strictEqual(persist.memorySourceFor(lastMemory, 100, 102), 'heap',
+        'a tick gap with the same global reuses the heap Memory');
+    assert.strictEqual(persist.memorySourceFor(lastMemory, 100, 101), 'heap',
+        'the next tick reuses the heap Memory');
+    const picked = persist.memorySourceFor(lastMemory, 100, 102) === 'heap' ? lastMemory : parsedRaw;
+    assert.ok(picked.creeps.egg, 'the reused Memory keeps a creep the parsed RawMemory lacks');
+    assert.strictEqual(persist.memorySourceFor(undefined, 100, 102), 'raw',
+        'a fresh global with no LastMemory parses RawMemory');
+    assert.strictEqual(persist.memorySourceFor(lastMemory, 102, 102), 'raw',
+        'the same tick does not reuse across a reparse');
+    assert.strictEqual(persist.memorySourceFor(lastMemory, undefined, 102), 'raw',
+        'no recorded tick means parse RawMemory');
+}
+
+function testSpawnEggCleanup() {
+    global.ticksSinceLastGlobalReset = () => 99;
+    global.Game = {
+        time: 8,
+        creeps: {},
+        spawns: {Spawn1: {spawning: {name: 'egg1'}}, Spawn2: {spawning: null}},
+    };
+    global.Memory = {creeps: {egg1: {role: 'hauler', destination: 'W1N1'}, dead1: {role: 'hauler'}}};
+    cleanup.cleanup();
+    assert.ok(global.Memory.creeps.egg1, 'a spawning egg keeps its Memory');
+    assert.strictEqual(global.Memory.creeps.dead1, undefined,
+        'a dead name with no spawn and no live creep is still deleted');
+    delete global.Game;
+    delete global.Memory;
+    delete global.ticksSinceLastGlobalReset;
+}
+
+function testEnsureRoleLog() {
+    const src = fs.readFileSync(path.join(__dirname, '../default/prototypes/prototype.creep.js'), 'utf8');
+    const line = src.split('\n').find((l) => l.indexOf('lost memory.role') !== -1) || '';
+    assert.ok(line.indexOf("restored '${role}' from name") !== -1, 'the restore log keeps the role and name');
+    assert.ok(line.indexOf('this.name') !== -1, 'the restore log keeps the creep name');
+    assert.ok(line.indexOf('ticksSinceLastGlobalReset=${since}') !== -1,
+        'the restore log includes ticksSinceLastGlobalReset');
+}
+
 testGate();
 testFinish();
 testSlimAndSize();
 testMoveHeap();
+testMemorySource();
+testSpawnEggCleanup();
+testEnsureRoleLog();
 console.log('memory harness ok');

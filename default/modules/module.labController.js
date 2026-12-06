@@ -42,8 +42,9 @@ const DRY_RECHECK = 100;
 // 3000 let dry L-chains sit for a full creep life; 500 drops them on the
 // next recheck once exportable supply is still missing.
 const DRY_MAX_AGE = 500;
-// A dropped recipe is not picked again in that room for this long.
-const DEAD_TTL = 10000;
+// A dropped recipe is not picked again in that room for this long, and is
+// cleared early once its reagents are back in the room.
+const DEAD_TTL = 1000;
 const DRY_STUCK_AGE = 1000;
 let deadDrops = 0;
 let cookingTick = -1;
@@ -505,6 +506,7 @@ class LabManager {
     // compound that just hit the cutoff is not selected again next tick.
     empireStockWouldHalt(room, boost, resumeRatio = 1) {
         if (!room || !boost || goOverCap[room.name]) return false;
+        if (this.assignedTarget(room) === boost) return false;
         const cutoff = this.getProductionCutoff(boost);
         if (!(cutoff > 0) || getRoomKeepAmount(room, boost) >= cutoff) return false;
         const threshold = cutoff * (resumeRatio > 0 && resumeRatio < 1 ? resumeRatio : 1);
@@ -662,7 +664,10 @@ class LabManager {
             return pick(waiting.boost);
         }
         const priority = this.tryPriority(room);
-        if (priority && !this.isDeadRecipe(room, priority)) return pick(priority);
+        // A priority pick that setupProduction would refuse as empire-filled
+        // must not win here: it leaves producingBoost unset and idles a loaded hub.
+        if (priority && !this.isDeadRecipe(room, priority)
+            && !this.empireStockWouldSkip(room, priority)) return pick(priority);
         const boostList = uniqueProduceBoosts();
         if (goOverCap[room.name]) {
             let belowBase = false;
@@ -767,6 +772,7 @@ class LabManager {
     isDeadRecipe(room, boost) {
         const dead = room && room.memory && room.memory._labDead;
         if (!dead || !boost) return false;
+        if (this.assignedTarget(room) === boost) return false;
         const until = dead[boost];
         if (!until) return false;
         if (until <= Game.time) {
@@ -774,8 +780,13 @@ class LabManager {
             if (!Object.keys(dead).length) delete room.memory._labDead;
             return false;
         }
-        // Reagents on hand: cooking it is fine again.
-        return !this.checkForInputs(room, boost);
+        // Reagents on hand: cooking it is fine again, so drop the entry now.
+        if (this.checkForInputs(room, boost)) {
+            delete dead[boost];
+            if (!Object.keys(dead).length) delete room.memory._labDead;
+            return false;
+        }
+        return true;
     }
 
     // Returns true when run() should stop for this tick. Only acts on a cook
@@ -793,7 +804,7 @@ class LabManager {
         // Keep the hold visible to inputsStillViable and the lb invariant.
         if (!(waiting.until > waiting.checkAt)) waiting.until = waiting.checkAt;
         if (this.productionHeldForBoost(room, labs)) return true;
-        const age = Game.time - (waiting.since || Game.time);
+        const age = Math.max(0, Game.time - (waiting.since || Game.time));
         // Recheck tick: an empire-filled recipe is halted, not held.
         if (this.empireStockWouldSkip(room, boost)) {
             this.haltRecipe(room, 'Empire stock filled.');
@@ -1591,7 +1602,7 @@ LabManager.stats = function () {
         const w = mem.labProductionWaiting;
         if (mem.producingBoost && w && w.boost === mem.producingBoost) {
             out.dryRooms++;
-            const age = Game.time - (w.since || Game.time);
+            const age = Math.max(0, Game.time - (w.since || Game.time));
             if (age >= DRY_STUCK_AGE) out.stuckWaits++;
             if (age > out.oldestWaitTicks) out.oldestWaitTicks = age;
         }

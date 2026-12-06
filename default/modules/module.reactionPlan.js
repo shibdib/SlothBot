@@ -991,10 +991,6 @@ function pickUnboostLab(labs, opts) {
 }
 
 /**
- * Mineral dropped beside a lab (unboost refund). Energy is not a refund.
- * storeId is storage or the terminal — warehouse stock.
- */
-/**
  * Reagents under `root`, not the product. A combat T3 is not feedstock.
  * `set[resource] = 1` for every intermediate and base mineral in the chain.
  */
@@ -1096,6 +1092,10 @@ function nukerGhodiumMeltBlocked(input) {
     return (input.onHand || 0) < input.unfilled;
 }
 
+/**
+ * Mineral dropped beside a lab (unboost refund). Energy is not a refund.
+ * storeId is storage or the terminal — warehouse stock.
+ */
 function refundDropTask(drops, storeId) {
     if (!storeId || !drops) return null;
     for (let i = 0; i < drops.length; i++) {

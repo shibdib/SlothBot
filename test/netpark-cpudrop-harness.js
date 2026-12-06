@@ -102,6 +102,29 @@ function testNoDropUnchanged() {
     assert(stickyOk.veto === false, '(e) an exit-neighbor non-keeper remote is kept when measured net is not clearly negative');
     const stickyUnmeas = rb.applyNetDecision(null, {net: -5, measured: false, blocked: false, sticky: true, keeper: false}, 1000);
     assert(stickyUnmeas.veto === false, '(e) an exit-neighbor non-keeper remote is not vetoed without a measured net');
+
+    setup(1000, null, {[ROOM]: {probe: 5000, reset: 0}});
+    assert(rb.netHeldBlocksRole('SKAttacker', ROOM) === true,
+        '(e) a parked keeper room blocks SKAttacker (admission, not combat)');
+    assert(rb.netHeldBlocksRole('remoteHarvester', ROOM) === true,
+        '(e) civilian SK staff stays parked');
+}
+
+// (f) staffing timeout parks with reason staff, not floor. Direct
+// applyNetDecision without staffing still uses the measured/floor path above.
+function testStaffingTimeout() {
+    const res = rb.applyNetDecision(null, {
+        staffing: true, keeper: true, staffingSince: 100, staffTimeout: 600,
+        net: 0, measured: false, windowTicks: 100, delivered: 0,
+    }, 800);
+    assert(res.veto === true && res.parkReason === 'staff', '(f) staffing timeout parks with reason staff');
+    assert(res.hold && !res.hold.floor && res.hold.reason === 'staff',
+        '(f) a staff park is not a floor hold');
+    const early = rb.applyNetDecision(null, {
+        staffing: true, keeper: true, staffingSince: 100, staffTimeout: 600,
+        net: 0, measured: false, windowTicks: 100, delivered: 0,
+    }, 500);
+    assert(early.veto === false, '(f) staffing before the timeout is not judged');
 }
 
 // (f) A parked remote's residual window is ignored. After the drop clears, the
@@ -158,6 +181,7 @@ testProbeOpensAfterDrop();
 testSampleDoesNotRenewVeto();
 testCleanSampleAfterDrop();
 testNoDropUnchanged();
+testStaffingTimeout();
 testParkedResidualIgnored();
 testResidualAfterDropIsNotActual();
 testSnapshotAndReadmit();

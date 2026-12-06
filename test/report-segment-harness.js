@@ -5,8 +5,15 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
+const Module = require('module');
 
 const SEG = path.join(__dirname, '..', 'default', 'modules', 'module.segmentManager.js');
+const MEMORY_PERSIST = path.join(__dirname, '..', 'default', 'modules', 'module.memoryPersist.js');
+const origResolve = Module._resolveFilename;
+Module._resolveFilename = function (req, ...rest) {
+    if (req === 'module.memoryPersist') return MEMORY_PERSIST;
+    return origResolve.call(this, req, ...rest);
+};
 const CPU_WATCH = path.join(__dirname, '..', 'default', 'modules', 'module.cpuWatch.js');
 const ENERGY_TRACKER = path.join(__dirname, '..', 'default', 'modules', 'module.energyTracker.js');
 const REPORT_ID = 33;
@@ -174,6 +181,29 @@ test('no second write after a successful flush', () => {
     global.Game.time = 601;
     seg.pinActive();
     assert.strictEqual(writes.length, 1, 'clean buffer must not write on a later tick');
+});
+
+// A flushed report leaves the active set until new lines arrive.
+test('report segment is not requested again after a successful flush', () => {
+    const seg = fresh(700);
+    seg.reportLog('E', '[E] t700 x');
+    seg.pinActive();
+    assert.strictEqual(writes.length, 1, 'flush wrote once');
+    global.Game.time = 701;
+    const list = seg.pinActive();
+    assert.ok(list.indexOf(REPORT_ID) < 0, 'clean report segment must leave the active set');
+});
+
+// The path store trims once through exportPathCache(limit); no shrink loop over the heap cache.
+test('storePathing exports a capped subset once and never loops cleanStore', () => {
+    const src = fs.readFileSync(SEG, 'utf8');
+    assert.ok(src.includes('pc.exportPathCache(CACHE.PATH_CACHE, limit)'), 'capped export call missing');
+    const start = src.indexOf('module.exports.storePathing');
+    const end = src.indexOf('function cleanStore');
+    assert.ok(start >= 0 && end > start, 'storePathing body not found');
+    const body = src.slice(start, end);
+    assert.ok(!body.includes('cleanStore(CACHE.PATH_CACHE)'), 'storePathing must not clean the heap cache');
+    assert.ok(!/while\s*\(/.test(body), 'storePathing must not contain a shrink loop');
 });
 
 let failed = 0;

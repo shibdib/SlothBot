@@ -52,6 +52,11 @@ class RoleReserver {
         }
 
         if (this.room.name !== dest) {
+            // No miner on the remote yet: a reserver there only burns CLAIM TTL.
+            if (reserverShouldHold(this.creep, dest)) {
+                this.creep.idleFor(5);
+                return;
+            }
             this.travel(dest);
             return;
         }
@@ -275,6 +280,40 @@ function reservationNotLanding(creep, controller) {
         return false;
     }
     return since + 80 < Game.time;
+}
+
+const MINER_HOLD_MAX = 150;
+const MINER_ROLES = ['remoteHarvester', 'harvester'];
+
+function remoteHasMiner(dest) {
+    try {
+        const counts = require('spawnCounts');
+        for (let i = 0; i < MINER_ROLES.length; i++) {
+            if (counts.getCreepCount(undefined, MINER_ROLES[i], dest) > 0) return true;
+        }
+    } catch (e) {
+        // Counting is advisory. If it fails, never hold the reserver.
+        return true;
+    }
+    return false;
+}
+
+/**
+ * Hold a reserver at home while its remote has no harvester, so it does not
+ * arrive ahead of the miners. Bounded so it can never strand the creep.
+ */
+function reserverShouldHold(creep, dest) {
+    const mem = creep.memory;
+    if (!dest || creep.room.name === dest || mem.inPlace) {
+        delete mem._minerHoldSince;
+        return false;
+    }
+    if (remoteHasMiner(dest)) {
+        delete mem._minerHoldSince;
+        return false;
+    }
+    if (!mem._minerHoldSince) mem._minerHoldSince = Game.time;
+    return Game.time - mem._minerHoldSince < MINER_HOLD_MAX;
 }
 
 function walkableControllerTiles(controller) {

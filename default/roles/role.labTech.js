@@ -249,6 +249,23 @@ function noteEdCount(key) {
     ed[key] = (ed[key] || 0) + 1;
 }
 
+// Diagnostic only: records that a live boost haul preempted the current task,
+// with room, resource, and tick, so boost latency (completion - spawn) can be
+// measured from a dojo run. Reuses the per-tick Memory._ed bag.
+function noteBoostPreempt(room, haul, forced) {
+    if (!haul || typeof Memory === 'undefined' || !Memory) return;
+    noteEdCount('boostPreempt');
+    const ed = Memory._ed;
+    if (ed) {
+        ed.lastBoostPreempt = {
+            room: room && room.name,
+            resource: haul.resource,
+            forced: !!forced,
+            tick: Game.time,
+        };
+    }
+}
+
 class RoleLabTech {
     constructor(creep) {
         this.creep = creep;
@@ -330,6 +347,14 @@ class RoleLabTech {
     // - no live claim in the room: planHaul has nothing to return.
     // - a non-lab task only yields to a forceFill claim (haulPreempts).
     // - a task already filling or emptying a claim lab finishes first.
+    // Bug bug-dev-qbf-s1-boost-slow (inv-bug-dev-qbf-s1-boost-slow-1, follow-ups
+    // bug-20261202-152000757 / inv-bug-dev-qbf-s1-boost-slow-2 and
+    // inv-bug-dev-qbf-s1-boost-slow-3): no code change was justified by the
+    // evidence. Verify against the shipped b398 build (or later) with the dojo
+    // qbf seed 1 check. Record the build SHA/tag, the spawn tick of lsq8671,
+    // its boost completion tick, and latency = completion - spawn.
+    // Close only if latency is <= 200. If it is still > 200, attach the failing
+    // result/log before patching this path.
     preemptLiveBoostHaul() {
         const labs = this.room && this.room.labs;
         if (!labs || !labs.length || !this.creep || !this.creep.memory) return false;
@@ -344,6 +369,7 @@ class RoleLabTech {
         if (cur && cur.withdrawTarget === haul.withdrawTarget && cur.deliveryTarget === haul.deliveryTarget
             && cur.resource === haul.resource) return false;
         if (cur && !this.haulPreempts(cur, haul)) return false;
+        noteBoostPreempt(this.room, haul, claims.forced);
         this.assignHaul(haul);
         return true;
     }

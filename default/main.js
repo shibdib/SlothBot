@@ -5,8 +5,14 @@
 // Core globals + prototypes only. World/planner/roles are lazy-loaded after the
 // parse tick so a global reset cannot blow tickLimit (see boot skip below).
 require("require");
+// Season 12 terminal send guard. The install is idempotent, so this is safe even
+// when globals.js already installed it.
+if (global.installSeason12SendGuard) global.installSeason12SendGuard();
 let memWipe, running;
 let tools, world, cleanUp;
+// Ticks after a global reset that skip the heavy loop (parse/boot + load tick
+// budget). The load tick after loadLoopModules() always defers one more tick.
+const BOOT_SKIP_TICKS = 3;
 const segments = require('module.segmentManager');
 const profiler = require('tools.profiler');
 const cpuWatch = require('module.cpuWatch');
@@ -64,7 +70,7 @@ function bootTickTowers() {
 }
 
 function logBootSkip(reason) {
-    const used = Game.cpu.getUsed();
+    const used = (Game.cpu && Game.cpu.getUsed) ? Game.cpu.getUsed() : 0;
     const limit = (Game.cpu && Game.cpu.tickLimit) || 500;
     const msg = `Global reset ${reason} (CPU ${used.toFixed(1)}/${limit})`;
     if (typeof log !== 'undefined' && log.a) log.a(msg);
@@ -75,34 +81,49 @@ module.exports.loop = function () {
     const cpuAtLoopStart = Game.cpu.getUsed();
     try {
         const m0 = Game.cpu.getUsed();
-        tryInitSameMemory();
+        try {
+            tryInitSameMemory();
+        } catch (e) {
+            // Memory init must not abort the tick: boot-skip, towers and segment requests still run.
+            log.e(`tryInitSameMemory: ${e && e.message || e}`);
+        }
         const memInitCpu = Game.cpu.getUsed() - m0;
         global._cpuPre = {tick: Game.time, pre: cpuAtLoopStart, memInit: memInitCpu};
         cpuWatch.startTick();
 
         try {
-        // First loop after this global: require("require") already paid parse + globals().
-        // Running World/intel/roles on the same tick is what trips
-        // "Script execution timed out: CPU time limit reached". Skip the heavy loop;
-        // POST_RESET_DANGER_TICKS / intel / hub bootstrap still run starting next tick.
-        if (!global._postResetBootSkip) {
-            global._postResetBootSkip = true;
+        // First BOOT_SKIP_TICKS loops after this global: require("require") already paid
+        // parse + globals(). Running World/intel/roles on these ticks with cold caches is
+        // what trips "Script execution timed out: CPU time limit reached". Skip the heavy
+        // loop for the whole window; towers and segment requests still run on each tick.
+        const bootSkipped = global._postResetBootSkip || 0;
+        if (bootSkipped < BOOT_SKIP_TICKS) {
+            global._postResetBootSkip = bootSkipped + 1;
             requestBootSegments();
             bootTickTowers();
-            logBootSkip('boot tick — skipped main loop');
+            logBootSkip(`boot tick ${bootSkipped + 1}/${BOOT_SKIP_TICKS} — skipped main loop`);
             return;
         }
 
         if (!world) {
-            loadLoopModules();
-            // World/planner parse can still eat most of tickLimit. Defer the loop
-            // one more tick if we would not have a safe margin to actually run it.
-            if (tickLimitHeadroom() < 100) {
-                requestBootSegments();
-                bootTickTowers();
-                logBootSkip('load tick — world parsed, deferred loop');
-                return;
+            // A failed module load must not abort the tick. world stays unset, so the next tick retries.
+            let loadFailed = false;
+            try {
+                loadLoopModules();
+            } catch (e) {
+                loadFailed = true;
+                log.e(`loadLoopModules: ${e && e.message || e}`);
+                if (e && e.stack) log.d(e.stack);
             }
+            // World/planner parse leaves an unknown amount of tickLimit behind, and the
+            // first full loop after it runs on cold caches. Always defer the loop one tick.
+            // This defer is unconditional, including a successful retry after a failed load.
+            requestBootSegments();
+            bootTickTowers();
+            logBootSkip(loadFailed
+                ? 'load tick — module load failed, retrying next tick'
+                : 'load tick — world parsed, deferred loop');
+            return;
         }
 
         if (PROFILER_ENABLED && !global._profilerEnabled) {
@@ -295,6 +316,12 @@ module.exports.loop = function () {
             // Tools phase is billed here, after the tools try/catch (also on throw).
             cpuWatch.mark('tools');
 
+            // Intent census install (telemetry only). Own try so a throw cannot skip world.
+            try {
+                cpuWatch.censusBegin();
+            } catch (e) { /* census is telemetry only */
+            }
+
             // World
             try {
                 cpuWatch.mark('world');
@@ -305,6 +332,12 @@ module.exports.loop = function () {
                 try {
                     require('dojoDebug').dbg('errors', {module: 'main.world', message: e && (e.message || String(e)), stack: e && e.stack});
                 } catch (ignore) { /* debug must not change the tick */ }
+            }
+
+            // Intent census restore (telemetry only). Runs even if world threw.
+            try {
+                cpuWatch.censusEnd();
+            } catch (e) { /* census is telemetry only */
             }
 
             // Invariant counters run after world so room getters are already warm.
@@ -322,7 +355,10 @@ module.exports.loop = function () {
                 segments.storeAllyRequests();
                 require('planStore').flush();
                 require('snapStore').flush();
-                try { const net = require('pathNetwork'); net.run(); net.flush(); } catch (e) { log.e('pathNetwork: ' + (e && e.message || e)); }
+                // Optional work: skip (and do not even compile the module) on a tight tick.
+                if (tickLimitHeadroom() >= 100) {
+                    try { const net = require('pathNetwork'); net.run(); net.flush(); } catch (e) { log.e('pathNetwork: ' + (e && e.message || e)); }
+                }
             } catch (e) {
                 log.e(`saving caches: ${e && e.message || e}`);
                 if (e && e.stack) log.d(e.stack);
@@ -393,8 +429,16 @@ function finishMemory() {
         let sinceReset = null;
         if (global.ticksSinceLastGlobalReset) sinceReset = global.ticksSinceLastGlobalReset();
         const cpu = Game.cpu || {};
+        // Spawning eggs carry fresh Memory.creeps entries. finishTick forces a
+        // save until each egg has been persisted once.
+        const eggs = [];
+        for (const spawnName in Game.spawns) {
+            const sp = Game.spawns[spawnName];
+            if (sp && sp.spawning && sp.spawning.name) eggs.push(sp.spawning.name);
+        }
         memoryPersist.finishTick({
             time: Game.time,
+            eggs: eggs,
             used: cpu.getUsed ? cpu.getUsed() : 0,
             limit: cpu.limit || 292,
             tickLimit: cpu.tickLimit || 500,
@@ -428,7 +472,9 @@ global.resetMemory = function () {
 global.lastMemoryTick = undefined;
 
 function tryInitSameMemory() {
-    if (lastMemoryTick && global.LastMemory && Game.time === (lastMemoryTick + 1)) {
+    // A tick gap with the same global keeps the heap copy, including writes
+    // the skipped save never stored. Only a new global parses RawMemory.
+    if (memoryPersist.memorySourceFor(global.LastMemory, lastMemoryTick, Game.time) === 'heap') {
         delete global.Memory
         global.Memory = global.LastMemory
         RawMemory._parsed = global.LastMemory

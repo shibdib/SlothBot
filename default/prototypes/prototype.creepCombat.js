@@ -1,6 +1,5 @@
 const {stepInlandOffExit} = require('pathFormation');
 const {skInShot, skStepOut} = require('pathMatrix');
-const {getShibMove} = require('pathUtils');
 const {remoteIsHeld, remoteOriginStillHot} = require('remoteMining');
 
 const UNCONTROLLED_RECYCLE = 200;
@@ -80,6 +79,8 @@ function friendlyRoomBlocksCombat(room) {
 
 function isStructureCombatHostile(structure) {
     if (!structure || !(structure instanceof Structure)) return false;
+    // Season 12: the neutral terminal node is never a target (it self-heals and relays our terminals).
+    if (structure.structureType === 'terminalNode') return false;
     if (structMy(structure)) return false;
     const room = structure.room || Game.rooms[structure.pos.roomName];
     const owner = structOwner(structure);
@@ -275,12 +276,6 @@ Creep.prototype.handleMilitaryCreep = function (barrier = false, rampart = true,
     // range 7 fought the path and pingponged one tile each way.
     if (this.memory.role !== 'SKAttacker' && this.memory.role !== 'test' && skInShot(this)) {
         skStepOut(this);
-        const move = getShibMove(this);
-        if (move) {
-            delete move.path;
-            delete move.pathPos;
-            move.pathPosTime = 0;
-        }
         return true;
     }
 

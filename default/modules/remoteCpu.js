@@ -33,7 +33,8 @@ const SAMPLE_CAP = 30;
 // Absolute energy-per-CPU floor (net energy/tick per CPU/tick, the same unit as
 // windowStats().energyPerCpu). A full window under FLOOR is parked. It is
 // admitted again only at RESTORE. Exit neighbors and keeper rooms use the
-// same floor (see belowFloorWorst).
+// same floor (see belowFloorWorst). remoteBudget ranking uses this floor for
+// SK and normal remotes on one per-colony list.
 const ENERGY_PER_CPU_FLOOR = 1.5;
 const ENERGY_PER_CPU_RESTORE = 2.0;
 

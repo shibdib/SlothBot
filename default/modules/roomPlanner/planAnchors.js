@@ -1770,6 +1770,15 @@ function rebuildRoomDynamic(room, o) {
     return Object.assign({ok: true}, summary, {rebuild: mem.rebuild});
 }
 
+/**
+ * Common exit for findHub.
+ *  - ok=true:                 hub committed, clear any fail cooldown.
+ *  - ok=false, stampFail:     real no-fit, stamp HUB_SEARCH_FAIL_COOLDOWN.
+ *  - ok=false, !stampFail:    scan still pending or CPU bail-out. Do NOT stamp a
+ *                             cooldown, so the scan resumes on the next tick.
+ */
+// Only stampFail=true starts the HUB_SEARCH_FAIL_COOLDOWN. A (false, false)
+// return is a CPU bail or a deferred search and must not block the next tick.
 function finishHubSearch(room, t0, ok, stampFail) {
     const spent = Game.cpu.getUsed() - t0;
     if (typeof noteHot === 'function') noteHot('hub', room && room.name, spent);
@@ -1797,6 +1806,8 @@ function findHub(room, isHubCheck) {
     if (!isHubCheck && hubSearchCoolingDown(room)) return false;
 
     const t0 = Game.cpu.getUsed();
+    // Spawn collar that only fits dynamic. Held until the bunker search has failed.
+    let deferredCollar = null;
 
     if (!isHubCheck) {
         // Shadow canary: never mass-destroy foreign structures; hub recovery memory is OK.
@@ -1829,12 +1840,20 @@ function findHub(room, isHubCheck) {
             return finishHubSearch(room, t0, true, false);
         }
 
+        // A lone spawn on a bootstrap room is not a committed bunker: let the
+        // fastfill stamp search run first (bunker and dynamic follow it).
+        const fastfillFirst = roomEligibleForFastfill(room) && !(room.memory && room.memory._ffNone);
         const inferred = inferHubFromLiveCollar(room);
-        if (inferred && inferred.hub && hubTileClearOfObstacles(room, inferred.hub.x, inferred.hub.y)) {
+        if (inferred && inferred.hub && hubTileClearOfObstacles(room, inferred.hub.x, inferred.hub.y)
+            && !(fastfillFirst && inferred.from === 'spawn')) {
             const dynamic = !!(room.memory.dynamicLayout || inferred.dynamic);
             const boxedSpawn = dynamic && inferred.from === 'spawn'
                 && !coreBlockOpen(inferred.hub, hubSearchAnchors(room));
-            if (!boxedSpawn) {
+            // A spawn collar that only fits dynamic waits until the bunker search has failed.
+            const collarBunker = isValidHubPosition(inferred.hub, room);
+            if (!boxedSpawn && inferred.from === 'spawn' && !collarBunker) {
+                deferredCollar = inferred;
+            } else if (!boxedSpawn) {
                 if (dynamic) clearDynamicLayoutMemory(room);
                 commitCoreHub(room, inferred.hub, dynamic ? {dynamicLayout: true} : undefined);
                 if (typeof log !== 'undefined' && log.a) {
@@ -1847,6 +1866,8 @@ function findHub(room, isHubCheck) {
         }
     }
 
+    // Order for a room with no committed layout: fastfill stamp first (even with
+    // the spawn-in spawn built), then bunker, then dynamic.
     if (!isHubCheck && roomEligibleForFastfill(room) && !(room.memory && room.memory._ffNone)) {
         const spot = findFastfillAnchor(room);
         if (spot && spot.pending) return finishHubSearch(room, t0, false, false);
@@ -1873,14 +1894,9 @@ function findHub(room, isHubCheck) {
             delete room.memory._ffPick;
             room.memory._ffNone = 1;
         }
-        // Dual-square miss: skip bunker and pick a dynamic hub next tick
-        // so this tick's stamp scan does not stack.
+        // Dual-square miss: the next tick runs the bunker search, then dynamic.
+        // Fastfill is not retried this tick so the stamp scan does not stack.
         return finishHubSearch(room, t0, false, false);
-    }
-
-    if (!isHubCheck && room.memory && room.memory._ffNone) {
-        if (findCoreHub(room)) return finishHubSearch(room, t0, true, false);
-        return finishHubSearch(room, t0, false, true);
     }
 
     const sources = room.sources && room.sources.length ? room.sources : room.find(FIND_SOURCES);
@@ -1944,6 +1960,16 @@ function findHub(room, isHubCheck) {
     }
 
     if (isHubCheck) return finishHubSearch(room, t0, coreLayoutCanFit(room), false);
+    // Bunker did not fit: the deferred spawn collar is the dynamic fallback.
+    if (deferredCollar && coreBlockOpen(deferredCollar.hub, hubSearchAnchors(room))) {
+        clearDynamicLayoutMemory(room);
+        commitCoreHub(room, deferredCollar.hub, {dynamicLayout: true});
+        if (typeof log !== 'undefined' && log.a) {
+            log.a(room.name + ' hub recovered from spawn (dynamic, bunker did not fit)');
+        }
+        validateHubExtensionCapacity(room);
+        return finishHubSearch(room, t0, true, false);
+    }
     if (findCoreHub(room)) return finishHubSearch(room, t0, true, false);
     if (typeof log !== 'undefined' && log.a) {
         log.a(room.name + ' has been abandoned due to being unable to find a suitable layout.');

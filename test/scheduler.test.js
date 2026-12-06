@@ -108,11 +108,13 @@ function testIdle() {
     assert.strictEqual(sched.idleSkipAllowed(Object.assign({}, parked, {trailer: true})), false);
     assert.strictEqual(sched.nameCode('hauler1'), sched.nameCode('hauler1'));
 
+    global.Game = {time: 50, cpu: {bucket: 10000, limit: 20, tickLimit: 500}};
     const spawn = {my: true, pos: {x: 21, y: 25}};
     assert.strictEqual(sched.onSpawnEight({spawns: [spawn]}, 21, 26), true, 'tile south of the spawn is an exit');
     assert.strictEqual(sched.onSpawnEight({spawns: [spawn]}, 21, 25), false, 'the spawn tile itself is not an exit');
     assert.strictEqual(sched.onSpawnEight({spawns: [spawn]}, 21, 27), false, 'range 2 is not one of the 8');
     assert.strictEqual(sched.onSpawnEight({spawns: [spawn]}, 25, 25), false, 'far tile is not an exit');
+    delete global.Game;
     assert.strictEqual(sched.spawnJobExempt({role: 'hubManager'}, {x: 21, y: 24}), true);
     assert.strictEqual(sched.spawnJobExempt({role: 'fastFiller', inPlace: 1}, {x: 22, y: 25}), true);
     assert.strictEqual(sched.spawnJobExempt({role: 'hauler'}, {x: 21, y: 26}), false);
@@ -124,6 +126,33 @@ function testRoomPhase() {
     assert.strictEqual(sched.roomPhase('W10N10', 1), 0);
     assert.strictEqual(sched.roomPhase('W10N10', 8), sched.roomPhase('W10N10', 8));
     assert.ok(sched.roomPhase('W10N10', 8) >= 0 && sched.roomPhase('W10N10', 8) < 8);
+}
+
+function testSpawnEightMemo() {
+    let myReads = 0;
+    const mkSpawn = (x, y) => ({get my() { myReads++; return true; }, pos: {x, y}});
+    global.Game = {time: 100, cpu: {bucket: 10000, limit: 20, tickLimit: 500}};
+
+    const room = {name: 'W1N1', spawns: [mkSpawn(21, 25)]};
+    for (let i = 0; i < 20; i++) {
+        assert.strictEqual(sched.onSpawnEight(room, 21, 26), true, 'south of spawn is an exit');
+        assert.strictEqual(sched.onSpawnEight(room, 21, 25), false, 'spawn tile itself is not an exit');
+    }
+    assert.strictEqual(myReads, 1, 'many idle creeps in one tick walk the spawn list once');
+
+    global.Game.time = 101;
+    sched.onSpawnEight(room, 21, 26);
+    assert.strictEqual(myReads, 2, 'a later tick rebuilds the memo');
+
+    room.spawns = [mkSpawn(21, 25), mkSpawn(30, 30)];
+    assert.strictEqual(sched.onSpawnEight(room, 31, 31), true, 'a spawn list change rebuilds and includes the new spawn');
+    assert.strictEqual(myReads, 4, 'spawn list change walks both spawns');
+
+    const other = {name: 'W2N2', spawns: [mkSpawn(10, 10)]};
+    assert.strictEqual(sched.onSpawnEight(other, 11, 11), true, 'other room uses its own memo');
+    assert.strictEqual(sched.onSpawnEight(room, 11, 11), false, 'other room memo does not leak into this room');
+    assert.strictEqual(sched.onSpawnEight(null, 1, 1), false, 'no room is not an exit');
+    delete global.Game;
 }
 
 function testRotate() {
@@ -143,4 +172,5 @@ testIntelGate();
 testIdle();
 testRoomPhase();
 testRotate();
+testSpawnEightMemo();
 console.log('scheduler tests passed');

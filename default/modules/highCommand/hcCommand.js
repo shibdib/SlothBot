@@ -94,6 +94,8 @@ function highCommand() {
 
         if (!checkCooldown(task, getCooldown(task))) continue;
 
+        // One failing task must not skip the rest of the tick's tasks.
+        try {
         switch (task) {
             case 'housekeeping':
                 if (!Memory.nonCombatRooms) Memory.nonCombatRooms = [];
@@ -123,6 +125,9 @@ function highCommand() {
             case 'nukes':
                 if (!autoNuke()) offensiveNuke();
                 break;
+        }
+        } catch (e) {
+            if (typeof log !== 'undefined' && log.e) log.e(`highCommand ${task}: ${e && e.stack || e}`);
         }
     }
 

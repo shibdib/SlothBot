@@ -94,6 +94,9 @@ class RoleHauler {
         if (haulerAwayFromColony(this.creep.room.name, this.creep.memory)) {
             const colony = this.creep.memory.colony;
             delete this.creep.memory.energyDestination;
+            // A lab duty is tied to the room it was planned in; drop it so it
+            // does not stay pinned while the hauler walks home.
+            if (this.creep.memory.labDuty) this.creep.memory.labDuty = undefined;
             const colonyRoom = Game.rooms[colony];
             if (colonyRoom && colonyRoom.storage) {
                 this.creep.shibMove(colonyRoom.storage, {range: 1});
@@ -112,7 +115,7 @@ class RoleHauler {
                 this.deliverResource();
                 return;
             }
-            this.parkIdle();
+            this.idleNoWork();
             return;
         }
         if (this.runLabDuty()) return;
@@ -141,7 +144,7 @@ class RoleHauler {
     deliverResource() {
         if (this.creep.memory.energyDestination) delete this.creep.memory.energyDestination;
         if (!this.creep.haulerDelivery() && this.creep.store.getUsedCapacity() > 0) {
-            this.parkIdle();
+            this.idleNoWork();
         }
     }
 
@@ -167,7 +170,7 @@ class RoleHauler {
         // it skips noteNoEnergy and leaves the pile for the next hauler.
         if (haulerTooOldToPickup(creep)) {
             if (creep.memory.energyDestination) delete creep.memory.energyDestination;
-            this.parkIdle();
+            this.idleNoWork();
             return;
         }
         // Owned rooms only: locateEnergy has side effects (hostile loot
@@ -185,7 +188,14 @@ class RoleHauler {
             return;
         }
         if (shareable) noteNoEnergy(room, free);
-        this.parkIdle();
+        this.idleNoWork();
+    }
+
+    // The one owner of "this hauler has nothing to do this tick". Every
+    // no-work path calls this; none calls parkIdle() directly, so a new early
+    // return cannot add another park site.
+    idleNoWork() {
+        return this.parkIdle();
     }
 
     // Empty, or loaded with nowhere to stand: off the exit, then off-road

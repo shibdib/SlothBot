@@ -6,6 +6,7 @@
 
 const profiler = require("tools.profiler");
 const remoteMining = require("remoteMining");
+const skThreat = require("skThreat");
 
 function creepIsBoosted(creep) {
     if (creep.memory && creep.memory.hasBoosted && creep.memory.hasBoosted.length) return true;
@@ -21,7 +22,12 @@ class RoleSKAttacker {
     constructor(creep) {
         this.creep = creep;
         this.room = creep.room;
+        const t0 = Game.cpu.getUsed();
         this.performRoleActions();
+        if (this.room && ((this.room.memory && this.room.memory.sk)
+            || (INTEL[this.room.name] && INTEL[this.room.name].sk))) {
+            skThreat.noteSkRoleCpu('SKAttacker', Game.cpu.getUsed() - t0);
+        }
     }
 
     performRoleActions() {
@@ -46,6 +52,31 @@ class RoleSKAttacker {
         if (!dest) {
             this.creep.recycleCreep();
             return true;
+        }
+        const admit = remoteMining.skGuardAdmissionAction(this.creep);
+        if (admit.action !== 'keep') {
+            if (admit.action === 'reassign' && admit.dest) {
+                this.creep.memory.destination = admit.dest;
+                this.creep.memory.arrived = undefined;
+                this.creep.memory.keeper = undefined;
+                this.creep.memory.lair = undefined;
+                this.creep.memory.skDoneTask = true;
+                return false;
+            }
+            if (admit.action === 'finish') return false;
+            if (admit.action === 'task') {
+                // First useful task: walk to dest (vision / a kill), never
+                // recycle a fresh body at home.
+                return false;
+            }
+            if (admit.action === 'home') {
+                this.waitOutCombat(false);
+                return true;
+            }
+            if (admit.action === 'recycle') {
+                this.creep.recycleCreep();
+                return true;
+            }
         }
         // Cores/towers last a TTL. Recycle the unboosted body at home so labs
         // do not fill a creep that cannot enter. Invader waves are short —
@@ -125,6 +156,7 @@ class RoleSKAttacker {
         // arrived keeps its age off INTEL.skTravel.
         if (this.creep.memory.skTravel || this.creep.memory.arrived) return;
         remoteMining.noteSkArrival(this.creep);
+        this.creep.memory.skDoneTask = true;
     }
 
     partsIn(room) {
@@ -179,6 +211,9 @@ class RoleSKAttacker {
     SKAttackerTasks() {
         this.noteTravel();
         this.creep.memory.arrived = true;
+        // First vision stamps INTEL.sources even when the light slot is busy.
+        const intel = typeof INTEL !== 'undefined' && INTEL[this.room.name];
+        if (!intel || !(intel.sources > 0)) this.room.cacheRoomIntel(false);
         const decision = remoteMining.guardCombatDecision(
             this.threatParts(), this.creep.hits, this.creep.hitsMax);
         if (decision === 'leave') {
@@ -280,7 +315,20 @@ class RoleSKAttacker {
             return;
         }
         this.creep.memory.lair = lair.id;
-        if (!this.creep.pos.isNearTo(lair)) this.creep.shibMove(lair, {range: 1});
+        if (!this.creep.pos.isNearTo(lair)) {
+            this.creep.shibMove(lair, {range: 1});
+            return;
+        }
+        // No keeper, next spawn > 20: idle until the tick before spawn.
+        // Combat still runs every tick the creep is near a live keeper.
+        const ticks = lair.ticksToSpawn;
+        if (ticks > 20) {
+            const threat = skThreat.skRoomThreat(this.room);
+            if (!threat.keeperAlive && !threat.armedHostile) {
+                skThreat.noteSkIdle('SKAttacker', ticks - 1);
+                this.creep.idleFor(ticks - 1);
+            }
+        }
     }
 
     nextLair() {

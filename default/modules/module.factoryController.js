@@ -646,7 +646,9 @@ class FactoryControl {
             if (typeof noteHot === 'function') noteHot('fc.st', room.name, Game.cpu.getUsed() - tSt);
         }
 
-        const lastRun = tickTracker[room.name] || 0;
+        // A tracker tick from the future (stale heap after a reset) must not
+        // hold the factory in cooldown; elapsed time is measured from now.
+        const lastRun = Math.min(tickTracker[room.name] || 0, currentTime);
         const coolDown = cooldownTracker[room.name] || 10;
 
         if (lastRun + coolDown > currentTime) return;
@@ -739,6 +741,36 @@ class FactoryControl {
     }
 
     shouldStopProduction(room, factory) {
+        // Emergency stop is never memoized.
+        if (room.memory.dangerousAttack || room.memory.evacuate) return true;
+
+        const producing = factory.memory.producing;
+        const paused = empireOpsPaused();
+        const memo = factory.memory._stopMemo;
+        // A factory on cooldown cannot change or restart its recipe, so the last
+        // stop/continue decision holds until the cooldown ends. Reuse only while
+        // the recipe, step cap, and ops-pause state are unchanged.
+        if (memo && factory.cooldown > 0 && memo.until > Game.time
+            && memo.producing === producing && memo.stepCap === factory.memory.stepCap
+            && memo.paused === paused) {
+            return memo.stop;
+        }
+        const stop = this._stopDecision(room, factory);
+        if (factory.cooldown > 0) {
+            factory.memory._stopMemo = {
+                producing: producing,
+                stepCap: factory.memory.stepCap,
+                paused: paused,
+                stop: stop,
+                until: Game.time + factory.cooldown,
+            };
+        } else {
+            delete factory.memory._stopMemo;
+        }
+        return stop;
+    }
+
+    _stopDecision(room, factory) {
         if (room.memory.dangerousAttack || room.memory.evacuate) return true;
 
         const producing = factory.memory.producing;

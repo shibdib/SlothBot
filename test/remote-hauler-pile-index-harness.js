@@ -84,6 +84,7 @@ const stubs = {
     pathFormation: {stepInlandOffExit() { return false; }},
     lootValue: {},
     remoteCpu: {measureHaulerDelivery() {}},
+    skThreat: {noteSkRoleCpu() {}, trySkIdle() { return false; }, skRoomThreat() { return {isSk: false}; }},
 };
 
 // Test-only hook appended in memory; the source file itself is not changed.

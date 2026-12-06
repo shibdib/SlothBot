@@ -18,6 +18,26 @@
  */
 
 const profiler = require("tools.profiler");
+const supportLib = require('supportList');
+
+// Local equivalents keep this module loadable where require resolves to a stub
+// (the observer harness sandbox). Production always takes the shared helpers.
+function fallbackMembers(support) {
+    if (!support || typeof support !== 'object' || typeof support[Symbol.iterator] !== 'function') return [];
+    return Array.from(support);
+}
+
+const supportHas = supportLib.supportHas
+    || ((support, target) => !!target && fallbackMembers(support).indexOf(target) !== -1);
+const supportSome = supportLib.supportSome
+    || ((support, predicate) => fallbackMembers(support).some((v) => predicate(v)));
+const supportEach = supportLib.supportEach
+    || ((support, fn) => {
+        const members = fallbackMembers(support);
+        for (let i = 0; i < members.length; i++) {
+            if (fn(members[i]) === true) return;
+        }
+    });
 
 const TUNING = {
     THROTTLE_TICKS: 5,
@@ -99,14 +119,6 @@ function noteHeavyRefresh(target, currentTime) {
     heavyMemo()[target] = currentTime;
 }
 
-// INTEL_INDEX.requestingSupport is a Set in production, but tests and
-// older fixtures may still pass an Array. Accept both; do not assume .has.
-function supportContains(support, target) {
-    if (!support || !target) return false;
-    if (typeof support.has === 'function') return !!support.has(target);
-    if (typeof support.indexOf === 'function') return support.indexOf(target) !== -1;
-    return false;
-}
 
 // Claim and support targets are never blocked by the memo.
 function isPriorityObserveTarget(target) {
@@ -114,7 +126,9 @@ function isPriorityObserveTarget(target) {
     if (claim === target) return true;
     const idx = global.getIntelIndexes ? global.getIntelIndexes(Game.time) : null;
     const support = idx && idx.requestingSupport;
-    return supportContains(support, target);
+    // INTEL_INDEX.requestingSupport is a Set in production; supportHas also accepts
+    // Array, true, undefined, and null without throwing.
+    return supportHas(support, target);
 }
 
 class ObserverControl {
@@ -203,11 +217,7 @@ class ObserverControl {
         if (inRange(claim)) return true;
         const idx = global.getIntelIndexes ? global.getIntelIndexes(currentTime) : null;
         const support = idx && idx.requestingSupport;
-        if (support) {
-            for (const rName of support) {
-                if (inRange(rName)) return true;
-            }
-        }
+        if (supportSome(support, inRange)) return true;
         return false;
     }
 
@@ -421,10 +431,11 @@ class ObserverControl {
             } catch (e) { /* season optional */
             }
         }
-        for (const rName of (idx.requestingSupport || [])) {
+        // Shape-safe walk: requestingSupport may be a Set, Array, or a stray non-list value.
+        supportEach(idx.requestingSupport, (rName) => {
             const r = INTEL[rName];
             if (r) add(rName, 95);
-        }
+        });
         if (typeof HOLD_SECTOR !== 'undefined' && HOLD_SECTOR && idx.byOwner
             && typeof myRoomInSectorCheck === 'function') {
             const friendSet = typeof FRIENDLIES !== 'undefined' ? FRIENDLIES : [];

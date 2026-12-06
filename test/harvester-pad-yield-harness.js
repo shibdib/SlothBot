@@ -49,6 +49,18 @@ assert(src.includes('replacementInPosition(other.pos, source.pos'), 'yieldPadToR
 assert(!src.includes('other.pos.getRangeTo(source) > 1'), 'old range-1 source check should be gone');
 assert(src.includes('RoleStationaryHarvester.padYields'), 'padYields export should exist');
 
+// Unassigned harvesters claim before yield/retarget/pad and are visible to peers.
+assert(src.includes('const UNCLAIMED_KEY'), 'unassigned harvesters get their own claim bucket');
+assert(src.includes('const key = sid || UNCLAIMED_KEY;'), 'homeHarvestersBySource indexes unassigned harvesters');
+assert(src.includes('function noteHomeClaim('), 'a claim is recorded in the same-tick claim map');
+assert(src.includes('claimUncoveredSource() {'), 'claimUncoveredSource is defined');
+assert(src.includes('this.claimUncoveredSource();'), 'performRoleActions calls claimUncoveredSource');
+assert(src.indexOf('this.claimUncoveredSource();') < src.indexOf('this.retargetEmptyHomeSource();'),
+    'claim runs before retarget');
+assert(src.indexOf('this.claimUncoveredSource();') < src.indexOf('if (this.yieldPadToReplacement()) return;'),
+    'claim runs before yield');
+assert(!src.includes('return this.creep.suicide();'), 'findSource does not suicide an unassigned harvester');
+
 if (failed) {
     process.exit(1);
 }
