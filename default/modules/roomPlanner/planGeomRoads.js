@@ -67,6 +67,40 @@ const OWNED_ROAD_LINK_REV = 1;
 
 const TARGET_ORDER = {controller: 0, source: 1, thorium: 2, mineral: 3, exit: 4};
 
+/** Fraction of the tick CPU limit after which planner solves yield to a later tick. */
+const PLANNER_CPU_YIELD = 0.8;
+
+/** Heap counter of CPU yields; a solve compares it before/after to know it was cut short. */
+let plannerYieldCount = 0;
+
+/**
+ * True when this tick has spent most of its CPU. Callers skip further
+ * PathFinder work and count it as a path failure so the plan is retried
+ * (never persisted as complete).
+ */
+function plannerCpuLow() {
+    if (typeof Game === 'undefined' || !Game.cpu || typeof Game.cpu.getUsed !== 'function') return false;
+    const limit = Game.cpu.tickLimit;
+    if (!(limit > 0)) return false;
+    const low = Game.cpu.getUsed() > limit * PLANNER_CPU_YIELD;
+    if (low) plannerYieldCount++;
+    return low;
+}
+
+/** Tick this module was loaded; a global reset reloads it and resets this. */
+const PLANNER_BOOT_TICK = typeof Game !== 'undefined' ? Game.time : 0;
+/** Ticks after a (re)load that count as cold: no per-tick caches, heavy work deferred. */
+const COLD_RESET_WINDOW = 2;
+
+/**
+ * True on a cold/recently-reset tick. Owned-road planning returns cached or
+ * no-op results here and defers the expensive rebuild to a later tick.
+ */
+function isColdOrRecentlyResetTick() {
+    if (typeof Game === 'undefined' || !Game.time) return false;
+    return Game.time - PLANNER_BOOT_TICK < COLD_RESET_WINDOW;
+}
+
 function getPathKey(from, to) {
     return `${from.x}x${from.y}$${to.x}x${to.y}`;
 }
@@ -1125,7 +1159,20 @@ function getRoadOrigin(room) {
     return null;
 }
 
+/** Per-tick cache: this set is read from trunk, extension, hydrate and plan paths. */
 function getLayoutRoadTiles(room) {
+    const hubKey = room && room.hub ? room.hub.x + ',' + room.hub.y : '';
+    if (room._layoutRoadTick === Game.time && room._layoutRoadHub === hubKey && room._layoutRoadTiles) {
+        return room._layoutRoadTiles;
+    }
+    const built = computeLayoutRoadTiles(room);
+    room._layoutRoadTiles = built;
+    room._layoutRoadTick = Game.time;
+    room._layoutRoadHub = hubKey;
+    return built;
+}
+
+function computeLayoutRoadTiles(room) {
     const tiles = new Set();
     if (ownedRoadNetIsSpineOnly(room)) return tiles;
     const mode = roomLayoutMode(room);
@@ -1339,9 +1386,10 @@ function inwardFromExit(pos) {
  * Same flood as keyPathsStayOpen, so the paved lane is the scored key path.
  */
 function collectExitKeyPathGoals(room) {
-    const hub = (room && room.hub) || getRoadOrigin(room);
     const out = [];
-    if (!hub || !room) return out;
+    if (!room) return out;
+    const hub = room.hub || getRoadOrigin(room);
+    if (!hub) return out;
     if (room._exitKeyPathTick === Game.time && room._exitKeyPaths) return room._exitKeyPaths;
     let terrain = null;
     try {
@@ -1743,7 +1791,7 @@ function collectFastfillUnfilledRoadGoals(room) {
     return out;
 }
 
-function addFastfillUnfilledSpurs(room, network, connector, layout, matrix, avoid, origin, linkedNet) {
+function addFastfillUnfilledSpurs(room, network, connector, layout, matrix, avoid, origin, linkedNet, stats) {
     if (ownedRoadNetIsSpineOnly(room)) return;
     let mode = 'bunker';
     try {
@@ -1763,6 +1811,10 @@ function addFastfillUnfilledSpurs(room, network, connector, layout, matrix, avoi
     const reach = linkedNet ? linkedNet.set : network;
     const cap = Math.min(goals.length, 28);
     for (let i = 0; i < cap; i++) {
+        if (plannerCpuLow()) {
+            if (stats) stats.skipped += cap - i;
+            break;
+        }
         const g = goals[i];
         if (extensionHasNetworkRoad(g.x, g.y, reach, true)) continue;
         const stands = extensionSpurStandTiles(room, g.x, g.y, avoid, true);
@@ -1871,7 +1923,7 @@ function commitOwnedRoadPath(room, path, network, connector, layout, matrix, avo
     }
 }
 
-function addDynamicExtensionSpurs(room, network, connector, layout, matrix, avoid, origin, linkedNet) {
+function addDynamicExtensionSpurs(room, network, connector, layout, matrix, avoid, origin, linkedNet, stats) {
     if (ownedRoadNetIsSpineOnly(room)) return;
     if (!room.memory || !room.memory.dynamicLayout) return;
     const goals = collectDynamicExtensionRoadGoals(room);
@@ -1887,6 +1939,10 @@ function addDynamicExtensionSpurs(room, network, connector, layout, matrix, avoi
     // extension that is a cut-off fragment does not let a filler in.
     const reach = linkedNet ? linkedNet.set : network;
     for (let i = 0; i < goals.length; i++) {
+        if (plannerCpuLow()) {
+            if (stats) stats.skipped += goals.length - i;
+            break;
+        }
         const g = goals[i];
         if (extensionHasNetworkRoad(g.x, g.y, reach)) continue;
         const stands = extensionSpurStandTiles(room, g.x, g.y, avoid);
@@ -1959,6 +2015,12 @@ function buildConnectorTilesInner(room, layout) {
     }
 
     for (const target of sortTargets(room, anchorPos, getRoadTargets(room))) {
+        // Out of CPU: leave this target for the retry instead of searching.
+        if (plannerCpuLow()) {
+            pathsAttempted++;
+            pathFailures++;
+            continue;
+        }
         const goalRange = roadGoalRange(target);
         const anchor = nearestNetworkPos(target, linkedNet.set, room.name, avoid)
             || nearestCoreDoor(target, anchorPos, matrix, avoid)
@@ -2020,8 +2082,13 @@ function buildConnectorTilesInner(room, layout) {
         linkedNet.absorbPath(path, room.name);
     }
 
-    addDynamicExtensionSpurs(room, network, connector, layout, matrix, avoid, origin, linkedNet);
-    addFastfillUnfilledSpurs(room, network, connector, layout, matrix, avoid, origin, linkedNet);
+    const spurStats = {skipped: 0};
+    addDynamicExtensionSpurs(room, network, connector, layout, matrix, avoid, origin, linkedNet, spurStats);
+    addFastfillUnfilledSpurs(room, network, connector, layout, matrix, avoid, origin, linkedNet, spurStats);
+    if (spurStats.skipped) {
+        pathsAttempted += spurStats.skipped;
+        pathFailures += spurStats.skipped;
+    }
 
     // The search may step on the hub or a filler seat. Those tiles stay out
     // of the published net so a 0-MOVE creep is not standing on the road.
@@ -2098,6 +2165,23 @@ function fastfillExtRoadFingerprint(room) {
  */
 function ownedRoadFingerprint(room) {
     if (room && room._roadFpTick === Game.time) return room._roadFp;
+    // Cold tick: reuse the persisted fingerprint instead of rebuilding geometry.
+    if (room && isColdOrRecentlyResetTick()) {
+        const cold = PLAN_CACHE[room.name];
+        if (cold && cold.fingerprint) return cold.fingerprint;
+    }
+    // The fill pass yielded this tick: reuse the last fingerprint instead of
+    // recomputing the avoid-set hash (the expensive part) on a spent tick.
+    if (room && room._fillYieldTick === Game.time) {
+        if (room._roadFp) return room._roadFp;
+        const yielded = PLAN_CACHE[room.name];
+        if (yielded && yielded.fingerprint) return yielded.fingerprint;
+        // Heap lost (global reset): fall back to the persisted fingerprint.
+        const persisted = getPersistedRoadLayer(room);
+        if (persisted && persisted.extra && persisted.extra.fingerprint) {
+            return persisted.extra.fingerprint;
+        }
+    }
     const origin = getRoadOrigin(room);
     const parts = [
         'r' + OWNED_ROAD_PLAN_REV + (OWNED_ROAD_LINK_REV ? 'l' + OWNED_ROAD_LINK_REV : ''),
@@ -2283,6 +2367,7 @@ function persistOwnedRoadPlan(room, plan, extraMeta) {
             pathFailures: plan.pathFailures || 0,
             pathsAttempted: plan.pathsAttempted || 0,
             targetCount: plan.targetCount || 0,
+            cpuYielded: !!plan.cpuYielded,
             fingerprint: plan.fingerprint,
             computedTick: plan.computedTick || Game.time,
             planRev: OWNED_ROAD_PLAN_REV,
@@ -2328,6 +2413,7 @@ function hydrateRoadPlanFromDoc(room, fingerprint) {
         targetCount: extra.targetCount || 0,
         pathFailures: extra.pathFailures,
         pathsAttempted: extra.pathsAttempted || 0,
+        cpuYielded: !!extra.cpuYielded,
         origin: !!getRoadOrigin(room),
         fingerprint,
         computedTick: extra.computedTick || 0,
@@ -2344,8 +2430,15 @@ function invalidateOwnedPlanGeometry(roomName) {
 }
 
 function shouldRetryFailedPaths(plan) {
-    if (!plan || !(plan.pathFailures > 0)) return false;
-    return Game.time - (plan.computedTick || 0) >= FAILED_PATH_RETRY;
+    if (!plan) return false;
+    // A CPU-yielded solve is partial for budget reasons only. Resume on the
+    // next tick instead of waiting out FAILED_PATH_RETRY.
+    if (plan.cpuYielded) return Game.time > (plan.computedTick || 0);
+    if (!(plan.pathFailures > 0)) return false;
+    const computed = plan.computedTick || 0;
+    // A computedTick in the future is stale state; retry rather than wait on it.
+    if (computed > Game.time) return true;
+    return Game.time - computed >= FAILED_PATH_RETRY;
 }
 
 function seedPackedRoadTiles(room, network) {
@@ -2365,6 +2458,7 @@ function seedPackedRoadTiles(room, network) {
 }
 
 function computeOwnedRoadPlan(room, fingerprint) {
+    const yieldsBefore = plannerYieldCount;
     const layout = getLayoutRoadTiles(room);
     const networkSeed = new Set(layout);
     // After the one-shot cleanup replan, follow the persisted net so equal-cost
@@ -2389,6 +2483,7 @@ function computeOwnedRoadPlan(room, fingerprint) {
         targetCount: targets.length,
         pathFailures: built.pathFailures,
         pathsAttempted: built.pathsAttempted,
+        cpuYielded: plannerYieldCount > yieldsBefore,
         origin: !!origin,
         fingerprint,
         computedTick: Game.time,
@@ -2399,14 +2494,32 @@ function computeOwnedRoadPlan(room, fingerprint) {
 
 function getRoadPlan(room, options) {
     const force = !!(options && options.force);
+    // Cold tick: serve the last heap plan; the full solve waits for a warm tick.
+    if (!force && room && isColdOrRecentlyResetTick()) {
+        const cold = PLAN_CACHE[room.name];
+        if (cold && cold.plan) return rememberRoadPlan(room, refreshRoadPlanMissing(room, cold.plan));
+    }
     // One PathFinder + min-cut pass per tick. A second call after extensions
     // land was the tick-1 cost above baseline (fingerprint changed, full replan).
     if (!force && room && room._roadPlanTick === Game.time && room._roadPlanFrozen) {
         return room._roadPlanFrozen;
     }
+    // The fill pass yielded this tick: serve the last plan, no new solve.
+    if (!force && room && room._fillYieldTick === Game.time && PLAN_CACHE[room.name]) {
+        return rememberRoadPlan(room, refreshRoadPlanMissing(room, PLAN_CACHE[room.name].plan));
+    }
     const fingerprint = ownedRoadFingerprint(room);
     const heap = PLAN_CACHE[room.name];
     const needsCleanupReplan = persistedCleanupRev(room) !== OWNED_ROAD_CLEANUP_REV;
+    // Extension fill/layout yielded this tick: avoid a full solve against a
+    // partial extension set. Serve the persisted plan when it still matches.
+    if (!force && room && room._fillYieldTick === Game.time) {
+        const held = hydrateRoadPlanFromDoc(room, fingerprint);
+        if (held) {
+            PLAN_CACHE[room.name] = {fingerprint, plan: held};
+            return rememberRoadPlan(room, held);
+        }
+    }
 
     const heapUsable = heap && heap.fingerprint === fingerprint
         && !shouldRetryFailedPaths(heap.plan)
@@ -2421,6 +2534,12 @@ function getRoadPlan(room, options) {
             PLAN_CACHE[room.name] = {fingerprint, plan: hydrated};
             return rememberRoadPlan(room, hydrated);
         }
+    }
+
+    // Tick CPU is mostly spent: serve the last plan rather than start a full
+    // solve. The fingerprint stays stale, so a later tick recomputes.
+    if (!force && PLAN_CACHE[room.name] && plannerCpuLow()) {
+        return rememberRoadPlan(room, refreshRoadPlanMissing(room, PLAN_CACHE[room.name].plan));
     }
 
     invalidateOwnedPlanGeometry(room.name);
@@ -2670,7 +2789,8 @@ function getExitCenter(room, targetRoomName) {
     if (dir === ERR_NO_PATH || dir === ERR_INVALID_ARGS) return null;
     const tiles = room.find(dir);
     if (!tiles.length) return null;
-    return tiles[Math.round(tiles.length / 2)];
+    // Math.round(1 / 2) is 1: clamp so a one-tile exit does not index past the end.
+    return tiles[Math.min(tiles.length - 1, Math.round(tiles.length / 2))];
 }
 
 function getRouteNeighborRooms(roomName, colony) {
@@ -3516,4 +3636,6 @@ module.exports = {
     reserveTrunkLanes,
     collectFillerSeatKeys,
     isUniqueTrunkCut,
+    plannerCpuLow,
+    isColdOrRecentlyResetTick,
 };

@@ -219,14 +219,31 @@ function pairStillGood(truck, trailer) {
     return towTruckEligible(truck, trailer);
 }
 
+// Per-room, per-tick pool of creeps that are not already paired and pass the
+// trailer-free tow checks. Built from one myCreeps walk per tick. Each trailer
+// in the room this tick filters this list instead of walking myCreeps again.
+// Trucks freed later in the tick are still re-checked live per trailer.
+function roomTowTruckPool(room) {
+    if (room._towPoolTick === Game.time) return room._towPool;
+    const pool = [];
+    const creeps = room.myCreeps || [];
+    for (let i = 0; i < creeps.length; i++) {
+        const creep = creeps[i];
+        if (canActAsTowTruck(creep, null)) pool.push(creep);
+    }
+    room._towPoolTick = Game.time;
+    room._towPool = pool;
+    return pool;
+}
+
 function gatherTowTruckCandidates(room, trailer, busyTrucks) {
     if (!room) return [];
     const pinned = padOccupantTruck(trailer);
     if (pinned) return [pinned];
-    const creeps = room.myCreeps;
+    const pool = roomTowTruckPool(room);
     const candidates = [];
-    for (let i = 0; i < creeps.length; i++) {
-        const creep = creeps[i];
+    for (let i = 0; i < pool.length; i++) {
+        const creep = pool[i];
         if (busyTrucks.has(creep.id)) continue;
         if (!canActAsTowTruck(creep, trailer)) continue;
         candidates.push(creep);

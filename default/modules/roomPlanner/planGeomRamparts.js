@@ -21,6 +21,8 @@
  * stamps/anchors so a recompute does not shrink past work already in progress.
  */
 
+// Load-order note: planValidate must not lazy-require this module from its
+// fingerprint path. Keep planValidate -> planGeomRamparts out of the require graph.
 const {
     extensionPositionCache,
     quadTraps,

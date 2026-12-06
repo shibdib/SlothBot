@@ -646,7 +646,9 @@ class FactoryControl {
             if (typeof noteHot === 'function') noteHot('fc.st', room.name, Game.cpu.getUsed() - tSt);
         }
 
-        const lastRun = tickTracker[room.name] || 0;
+        // A tracker tick from the future (stale heap after a reset) must not
+        // hold the factory in cooldown; elapsed time is measured from now.
+        const lastRun = Math.min(tickTracker[room.name] || 0, currentTime);
         const coolDown = cooldownTracker[room.name] || 10;
 
         if (lastRun + coolDown > currentTime) return;

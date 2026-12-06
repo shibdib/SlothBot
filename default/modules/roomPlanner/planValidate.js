@@ -19,6 +19,10 @@ const SOLID = {
     constructedWall: 1, source: 1, mineral: 1, controller: 1,
 };
 
+// Self-check is optional work: defer it when the tick is already close to its hard limit.
+const VALIDATE_MIN_HEADROOM = 100;
+const VALIDATE_LOG_EVERY = 100;
+
 const DIRS8 = [];
 for (let dy = -1; dy <= 1; dy++) {
     for (let dx = -1; dx <= 1; dx++) {
@@ -28,6 +32,12 @@ for (let dy = -1; dy <= 1; dy++) {
 
 function cheb(ax, ay, bx, by) {
     return Math.max(Math.abs(ax - bx), Math.abs(ay - by));
+}
+
+function lowHeadroom() {
+    if (typeof Game === 'undefined' || !Game || !Game.cpu || typeof Game.cpu.getUsed !== 'function') return false;
+    const limit = Game.cpu.tickLimit || 500;
+    return limit - Game.cpu.getUsed() < VALIDATE_MIN_HEADROOM;
 }
 
 function keepLiveLayout(room) {
@@ -83,11 +93,9 @@ function planFingerprint(room) {
     const hub = getHub(room);
     const plan = getPlan(room);
     const mode = (plan && plan.mode) || '';
-    let spotN = 0;
-    try {
-        spotN = (require('planGeomRamparts').getPerimeterSpots(room.name) || []).length;
-    } catch (e) { /* optional */ }
-    return (hub ? hub.x + ',' + hub.y : '') + '|' + mode + '|' + extraCount(room) + '|' + labTiles(room).length + '|' + spotN;
+    // No lazy require of planGeomRamparts here: it re-enters the planner
+    // module graph during validation and causes a circular reference.
+    return (hub ? hub.x + ',' + hub.y : '') + '|' + mode + '|' + extraCount(room) + '|' + labTiles(room).length;
 }
 
 function snapshot(room) {
@@ -671,6 +679,12 @@ function validateRoomPlan(room) {
     const key = planFingerprint(room);
     const cached = room.memory.planCheck;
     if (cached && cached.key === key) return cached;
+    if (lowHeadroom()) {
+        if (Game.time % VALIDATE_LOG_EVERY === 0) {
+            console.log('planValidate', room.name, 'deferred reason=low-cpu-headroom');
+        }
+        return null;
+    }
     const pack = snapshot(room);
     if (!pack) return null;
     const fails = [];

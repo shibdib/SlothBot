@@ -321,6 +321,12 @@ function applyNetDecision(held, row, now) {
         }
         return {veto: true, hold: deferred, resetWindow: true, passes: dead ? 0 : passes};
     }
+    // Measured bad performance overrides any estimate. A full staffed window
+    // with net <= 0 or energy per CPU under the floor parks the remote now.
+    if (o.hardFail) {
+        const hard = {probe: now + MIN_SAMPLE, reset: 0, floor: 1, reason: 'floor'};
+        return {veto: true, hold: hard, resetWindow: true};
+    }
     // A parked room's residual window is ignored entirely (o.net / o.epc /
     // o.measured are not read). Its decision comes from the corrected
     // pre-harvest estimate: good at the probe arms a staffed trial, bad keeps
@@ -484,44 +490,60 @@ function selectRows(rows, budget, opts) {
     }
 
     function take(item) {
+        // Record the displacement at the moment a non-held room is admitted:
+        // a held room that is not yet chosen and would still fit under the
+        // final budget (never the per-item hold slack) is displaced by this
+        // room if it beats it by hysteresis.
+        if (!item.held && o.colony && !item.addon) {
+            for (let i = 0; i < rest.length; i++) {
+                const drop = rest[i];
+                if (!drop.held || have[drop.room] || drop.addon) continue;
+                // A held room is displaced at most once, by the first
+                // candidate that outranks it.
+                if (pairedDrop[drop.room]) continue;
+                const wouldFit = used + drop.cpu <= budget
+                    && (!roomCap || usedRooms < roomCap)
+                    && (!sourceCap || usedSources + drop.sources <= sourceCap);
+                if (!wouldFit) continue;
+                if (!(item.epc > drop.epc * (1 + hyst))) continue;
+                pairedDrop[drop.room] = 1;
+                swaps.push({
+                    colony: o.colony,
+                    drop: drop.room,
+                    add: item.room,
+                    dropEpc: drop.epc,
+                    addEpc: item.epc,
+                    reason: roomCap && usedRooms >= roomCap ? 'roomCap'
+                        : sourceCap && usedSources + item.sources > sourceCap ? 'sourceCap'
+                            : 'allowance',
+                });
+                break;
+            }
+        }
         have[item.room] = 1;
         chosen.push(item.room);
         used += item.cpu;
         if (!item.addon) usedRooms++;
         usedSources += item.sources;
-    }
-
-    // Swaps follow the greedy decision. A held room that fails fits() is
-    // displaced at that moment and paired only with an admitted non-held room
-    // that outranks it by the hysteresis (candidate.epc > drop.epc * (1 + hyst)).
-    // Each room appears in at most one swap. Add-ons never take part.
-    const swaps = [];
-    const admitted = [];
-    const pairedAdd = Object.create(null);
-
-    function reasonOf(item) {
-        if (roomCap && usedRooms >= roomCap) return 'roomCap';
-        if (sourceCap && usedSources + item.sources > sourceCap) return 'sourceCap';
-        return 'allowance';
-    }
-
-    function pairDisplaced(drop) {
-        if (!o.colony) return;
-        for (let i = 0; i < admitted.length; i++) {
-            const add = admitted[i];
-            if (pairedAdd[add.room]) continue;
-            if (!(add.epc > drop.epc * (1 + hyst))) continue;
-            pairedAdd[add.room] = 1;
-            swaps.push({
-                colony: o.colony,
-                drop: drop.room,
-                add: add.room,
-                dropEpc: drop.epc,
-                addEpc: add.epc,
+        if (!item.held) {
+            admitted.push({
+                room: item.room,
+                epc: item.epc,
+                cpu: item.cpu,
+                sources: item.sources,
+                addon: item.addon,
             });
-            return;
         }
     }
+
+    // Swaps are recorded in take(): when a non-held room is admitted, each
+    // held room that is not yet chosen and would still fit under the same
+    // ceiling is displaced if the admitted room outranks it by the hysteresis
+    // (candidate.epc > drop.epc * (1 + hyst)). Add-ons never take part.
+    // Each held room is displaced by at most one admitted room.
+    const swaps = [];
+    const admitted = [];
+    const pairedDrop = Object.create(null);
 
     const addons = [];
     for (let i = 0; i < rest.length; i++) {
@@ -534,15 +556,11 @@ function selectRows(rows, budget, opts) {
         const ceil = (!item.measured && item.held) ? slack : budget;
         if (fits(item, ceil)) {
             take(item);
-            if (!item.held) admitted.push(item);
             continue;
         }
         closed = true;
         skip[item.room] = skipKind(item, have, rest, boost);
         if (item.epc > marginal) marginal = item.epc;
-        if (item.held) {
-            pairDisplaced({room: item.room, epc: item.epc, reason: reasonOf(item), cpu: item.cpu});
-        }
     }
     for (let i = 0; i < addons.length; i++) {
         const item = addons[i];
@@ -911,6 +929,10 @@ function collectRows(prev) {
         const harvestReady = !keeper || skWindowReady(firstHarvest, now, rawStat && rawStat.ticks);
         const measured = !!(stat && stat.ticks >= MIN_SAMPLE && stat.energyTicks >= MIN_SAMPLE);
         const keeperMeasured = !keeper || harvestReady;
+        // Staffed, unblocked, full measured window that is bad. Judged on the
+        // live window itself, not on any blended or cached estimate.
+        const hardFail = !!(measured && keeperMeasured && isStaffed && !blocked
+            && estimator().measuredBad(stat));
         const dead = !!(keeper && firstHarvest && deadWindow(stat, measured && keeperMeasured, isStaffed, keeper));
         const staffing = !!(keeper && !firstHarvest && !blocked && !parked);
         // Only a full staffed window outside a park or a CPU drop is an
@@ -945,6 +967,7 @@ function collectRows(prev) {
             windowNet: rawStat ? rawStat.net : 0,
             delivered: rawStat ? rawStat.delivered : 0,
             firstHarvestTick: firstHarvest,
+            hardFail: hardFail,
         }, now);
         if (decision.resetWindow && cpuMod && cpuMod.resetWindow) cpuMod.resetWindow(name);
         if (keeper && decision.resetWindow && !decision.parkReason) startProbeTrial(name, now);
