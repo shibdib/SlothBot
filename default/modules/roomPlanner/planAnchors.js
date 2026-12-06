@@ -1909,6 +1909,7 @@ function findHub(room, isHubCheck) {
     // Do not stamp the 500-tick fail: that is "no fit", not "CPU was tight".
     if (!isHubCheck && !constructionLayoutRun() && Game.cpu && Game.cpu.tickLimit
         && Game.cpu.getUsed() > Game.cpu.tickLimit - 40) {
+        if (room.memory) room.memory.hubSearchFailTick = Game.time + 20;
         return finishHubSearch(room, t0, false, false);
     }
 
