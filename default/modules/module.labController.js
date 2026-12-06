@@ -664,7 +664,10 @@ class LabManager {
             return pick(waiting.boost);
         }
         const priority = this.tryPriority(room);
-        if (priority && !this.isDeadRecipe(room, priority)) return pick(priority);
+        // A priority pick that setupProduction would refuse as empire-filled
+        // must not win here: it leaves producingBoost unset and idles a loaded hub.
+        if (priority && !this.isDeadRecipe(room, priority)
+            && !this.empireStockWouldSkip(room, priority)) return pick(priority);
         const boostList = uniqueProduceBoosts();
         if (goOverCap[room.name]) {
             let belowBase = false;
