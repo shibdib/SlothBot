@@ -653,6 +653,17 @@ function placeOwnedRoads(room, options) {
     siteBudget.setRoomPolicy(room, {layoutPending});
 
     const fingerprint = ownedRoadFingerprint(room);
+    // Extension fill yielded on the tick CPU budget: the fingerprint and avoid set
+    // came from a partial extension list. Do not prune or persist from it.
+    if (room._fillYieldTick === Game.time) {
+        return {
+            ok: false,
+            placed: 0,
+            cleaned: 0,
+            reason: 'fill-deferred',
+            layoutPending,
+        };
+    }
     const stale = forceRebuild || persistedRoadStale(room, fingerprint);
 
     let cleaned = 0;
