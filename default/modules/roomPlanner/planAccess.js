@@ -128,7 +128,9 @@ function planResultKey(hub, template, spec) {
     const mins = (spec && spec.minerals) || [];
     for (let i = 0; i < mins.length; i++) src.push('m' + mins[i].x + ',' + mins[i].y);
     const ctrl = spec && spec.controller ? spec.controller.x + ',' + spec.controller.y : '';
-    const exits = spec && spec.exits ? Object.keys(spec.exits).join(',') : '';
+    const exits = spec && spec.exits
+        ? Object.keys(spec.exits).filter(function (k) { return spec.exits[k]; }).join(',')
+        : '';
     return (hub.x | 0) + ',' + (hub.y | 0) + '|' + types.join(',') + '|' + src.join(';') + '|' + ctrl + '|' + exits;
 }
 
@@ -238,7 +240,8 @@ function floodMeta(seeds, blocked, groups, loose) {
         while (qi < q.length) {
             const x = q[qi++];
             const y = q[qi++];
-            const d = dist[keyOf(x, y)];
+            const k = keyOf(x, y);
+            const d = dist[k];
             for (let i = 0; i < OCT.length; i++) {
                 const dx = OCT[i][0];
                 const dy = OCT[i][1];
@@ -248,7 +251,7 @@ function floodMeta(seeds, blocked, groups, loose) {
                 const nk = keyOf(nx, ny);
                 if (dist[nk] != null) continue;
                 dist[nk] = d + 1;
-                parent[nk] = kWait(parent, x, y);
+                parent[nk] = k;
                 q.push(nx, ny);
             }
         }
@@ -256,9 +259,6 @@ function floodMeta(seeds, blocked, groups, loose) {
     return {dist, parent, first};
 }
 
-function kWait(parent, x, y) {
-    return keyOf(x, y);
-}
 
 function hubSeeds(hub) {
     if (!hub || hub.x == null) return [];
@@ -334,7 +334,7 @@ function exitEdge(terrain, dir) {
     const tiles = [];
     const seen = new Set();
     const d = +dir;
-        if (d === 1) {
+    if (d === 1) {
         for (let x = 0; x < 50; x++) pushOpen(tiles, seen, terrain, x, 0);
     } else if (d === 5) {
         for (let x = 0; x < 50; x++) pushOpen(tiles, seen, terrain, x, 49);
@@ -351,6 +351,16 @@ function exitEdge(terrain, dir) {
  * the room never had a harvest or exit there.
  */
 function accessGroups(terrain, spec) {
+    if (spec && spec._groups && spec._groupsTerrain === terrain) return spec._groups;
+    const built = computeAccessGroups(terrain, spec);
+    if (spec) {
+        spec._groups = built;
+        spec._groupsTerrain = terrain;
+    }
+    return built;
+}
+
+function computeAccessGroups(terrain, spec) {
     const groups = [];
     const sources = (spec && spec.sources) || [];
     for (let i = 0; i < sources.length; i++) {
@@ -575,10 +585,6 @@ function reservePaths(terrain, hub, obstacles, spec) {
 }
 
 /**
- * True when this hub's obstacle footprint keeps every previously reachable
- * source, mineral, upgrade spot, and exit, and spawns can still walk out.
- */
-/**
  * Reserve + egress for this hub and stamp. The terrain component map is
  * shared; the obstacle flood is stored on the terrain so a later extension
  * pass and any other candidate check do not walk the room again.
@@ -591,6 +597,8 @@ function cachedAccess(terrain, hub, template, spec) {
         bucket = new Map();
         planCache.set(terrain, bucket);
     }
+    // Bound the per-terrain cache so a long hub search cannot grow it forever.
+    if (bucket.size > 512) bucket.clear();
     const key = planResultKey(hub, template, spec);
     const hit = bucket.get(key);
     if (hit) return hit;
@@ -664,7 +672,28 @@ function keyPathsStayOpen(terrain, hub, obstacles, spec, slack) {
         groups.push(all[g]);
     }
     const walls = wallKeys(terrain, spec);
-    const emptyFlood = floodMeta(walkSeeds(hub, walls, spec), walls, groups, true);
+    // The empty-room flood depends only on hub, core anchors, and groups.
+    // Repeated scoring of different extension sets reuses it.
+    let emptyKey = null;
+    if (spec) {
+        emptyKey = (hub.x | 0) + ',' + (hub.y | 0) + '|';
+        for (let g = 0; g < groups.length; g++) emptyKey += groups[g].id + ',';
+        emptyKey += '|';
+        const coreList = spec.core || [];
+        for (let i = 0; i < coreList.length; i++) {
+            if (coreList[i] && coreList[i].x != null) emptyKey += coreList[i].x + ',' + coreList[i].y + ';';
+        }
+    }
+    let emptyFlood = spec && spec._emptyFlood && spec._emptyFloodKey === emptyKey
+        && spec._emptyFloodTerrain === terrain ? spec._emptyFlood : null;
+    if (!emptyFlood) {
+        emptyFlood = floodMeta(walkSeeds(hub, walls, spec), walls, groups, true);
+        if (spec) {
+            spec._emptyFlood = emptyFlood;
+            spec._emptyFloodKey = emptyKey;
+            spec._emptyFloodTerrain = terrain;
+        }
+    }
     const blocked = blockedSet(terrain, obstacles, spec);
     const plannedFlood = floodMeta(walkSeeds(hub, blocked, spec), blocked, groups, true);
     const failed = [];

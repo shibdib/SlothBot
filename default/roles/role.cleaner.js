@@ -104,6 +104,7 @@ function isFilledLootStore(structure) {
 function isCleanableObstacle(structure) {
     if (!structure) return false;
     const type = structure.structureType;
+    if (type === 'terminalNode') return false;
     if (type === STRUCTURE_CONTROLLER || type === STRUCTURE_ROAD || type === STRUCTURE_CONTAINER) return false;
     if (type === STRUCTURE_KEEPER_LAIR || type === STRUCTURE_POWER_BANK) return false;
     if (isFilledLootStore(structure)) return false;

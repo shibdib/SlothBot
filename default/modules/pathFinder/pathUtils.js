@@ -766,6 +766,13 @@ function hashRoomStructures(room) {
     return short;
 }
 
+// Per-creep, per-tick memo of the offRoad/ignoreRoads decision. The decision
+// depends only on active MOVE parts, total weight (body non-MOVE/CARRY, carried,
+// and trailer) and whether the role is a combat role, so that is the key. Carry
+// or trailer changes in the same tick change the weight and recompute. Caller-set
+// flags and power creeps are handled before the memo and are never memoized.
+// The combat flag is part of the key, so military creeps are never throttled or
+// skipped by a hit; the memo only reuses a decision made earlier this same tick.
 function getMoveWeight(creep, options = {}) {
     if (options.offRoad || options.ignoreRoads) return options;
     if (!creep || typeof creep.getActiveBodyparts !== 'function') return options;
@@ -787,12 +794,28 @@ function getMoveWeight(creep, options = {}) {
         }
     }
 
+    const combat = COMBAT_ROLES.includes(creep.memory.role) ? 1 : 0;
+    // The key covers every input to the decision below, so a same-tick hit is exact.
+    const key = move + '|' + weight + '|' + combat;
+    const memo = creep._moveWeightMemo;
+    if (memo && memo.tick === Game.time && memo.key === key) {
+        options.offRoad = memo.offRoad;
+        options.ignoreRoads = memo.ignoreRoads;
+        return options;
+    }
+
     if (move >= weight * 5) options.offRoad = true;
-    else if (move >= weight || (move === weight && COMBAT_ROLES.includes(creep.memory.role))) options.ignoreRoads = true;
+    else if (move >= weight || (move === weight && combat)) options.ignoreRoads = true;
     else {
         options.offRoad = undefined;
         options.ignoreRoads = undefined;
     }
+    creep._moveWeightMemo = {
+        tick: Game.time,
+        key: key,
+        offRoad: options.offRoad,
+        ignoreRoads: options.ignoreRoads,
+    };
     return options;
 }
 

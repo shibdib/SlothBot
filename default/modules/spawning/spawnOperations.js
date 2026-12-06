@@ -353,6 +353,13 @@ function collectGlobalOperations(room) {
 
 function rejectMilitaryEntry(entry, reason) {
     if (!entry || typeof Memory === 'undefined') return null;
+    // Press entries are keyed by remote room; record why this origin refused.
+    const pressAssign = entry.assignment || (entry.other && entry.other.assignment);
+    if (typeof pressAssign === 'string' && pressAssign.indexOf('press:') === 0) {
+        if (!Memory._spawnWhy) Memory._spawnWhy = {};
+        Memory._spawnWhy[pressAssign.slice(6)] = 'press ' + entry.role + ' ' + reason;
+        return null;
+    }
     const op = entry.operation;
     if ((op === 'roomDenial' || op === 'stronghold')
         && (entry.role === 'longbow' || entry.role === 'longbowSquad')

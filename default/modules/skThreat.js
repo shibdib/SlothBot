@@ -21,6 +21,7 @@ const cache = Object.create(null);
 let computeCount = 0;
 const roleAvg = Object.create(null);
 const keeperSeen = Object.create(null);
+const keeperSeenRoom = Object.create(null);
 
 function cheb(ax, ay, bx, by) {
     return Math.max(Math.abs(ax - bx), Math.abs(ay - by));
@@ -105,9 +106,16 @@ function isArmed(creep) {
     return false;
 }
 
-function pruneKeeperSeen(liveIds) {
+// Only prune keepers last seen in this room. Another room's keepers are not in
+// liveIds, and dropping them reset their alive age every time a different
+// room's threat was built.
+function pruneKeeperSeen(liveIds, roomName) {
     for (const id in keeperSeen) {
-        if (!liveIds[id]) delete keeperSeen[id];
+        if (keeperSeenRoom[id] !== roomName) continue;
+        if (!liveIds[id]) {
+            delete keeperSeen[id];
+            delete keeperSeenRoom[id];
+        }
     }
 }
 
@@ -124,12 +132,13 @@ function buildThreat(room) {
         const id = k.id || ('k' + i);
         liveIds[id] = 1;
         if (keeperSeen[id] == null) keeperSeen[id] = Game.time;
+        keeperSeenRoom[id] = room.name;
         const ticksAlive = Game.time - keeperSeen[id];
         if (ticksAlive > maxAlive) maxAlive = ticksAlive;
         threat.keepers.push({id: id, x: k.pos.x, y: k.pos.y, pos: k.pos, ticksAlive: ticksAlive, creep: k});
         stampParts.push(id + '@' + k.pos.x + ',' + k.pos.y);
     }
-    pruneKeeperSeen(liveIds);
+    pruneKeeperSeen(liveIds, room.name);
     threat.keeperAlive = threat.keepers.length > 0;
     threat.keeperAliveTicks = maxAlive;
 
@@ -435,6 +444,7 @@ function reset() {
     for (const key in cache) delete cache[key];
     for (const key in roleAvg) delete roleAvg[key];
     for (const key in keeperSeen) delete keeperSeen[key];
+    for (const key in keeperSeenRoom) delete keeperSeenRoom[key];
     computeCount = 0;
 }
 

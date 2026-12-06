@@ -2274,6 +2274,12 @@ const BORDER_HOLD = Object.create(null);
 function liveBorderHold(creep) {
     const name = creep && creep.name;
     if (!name) return 1;
+    // Rows for dead or departed creeps would otherwise live forever.
+    if (Game.time % 100 === 0) {
+        for (const key in BORDER_HOLD) {
+            if (BORDER_HOLD[key].tick < Game.time - 1) delete BORDER_HOLD[key];
+        }
+    }
     const row = BORDER_HOLD[name];
     if (row && row.tick === Game.time - 1) {
         row.tick = Game.time;
@@ -4313,11 +4319,51 @@ function resolveCreepMemory(creep) {
     return mem;
 }
 
+// Temporary states such as '_flee' are not role modules. Recover them here so
+// loadRole never caches a false result for a creep's temporary role.
+const ROLE_TEMP_PREFIX = '_';
+const ROLE_RECOVER_LOG_TICKS = 100;
+const roleRecoverLogTick = Object.create(null);
+
+/** True when loadRole can run this role. Temporary '_' roles never have a module. */
+function roleHasModule(role) {
+    if (!role || typeof role !== 'string') return false;
+    if (role.charAt(0) === ROLE_TEMP_PREFIX) return false;
+    const cached = global.ROLE_CACHE && global.ROLE_CACHE[role];
+    if (typeof cached === 'function') return true;
+    if (cached === false) return false;
+    if (typeof global.loadRole !== 'function') return true;
+    return !!global.loadRole(role);
+}
+
+/** Restore a creep whose role has no module: oldRole, then name prefix, else one throttled log. */
+function recoverCreepRole(creep, mem) {
+    const bad = mem.role;
+    if (mem.oldRole && mem.oldRole !== bad && roleHasModule(mem.oldRole)) {
+        mem.role = mem.oldRole;
+        return mem.role;
+    }
+    const inferred = inferRoleFromName(creep.name);
+    if (inferred && inferred !== bad && roleHasModule(inferred)) {
+        mem.role = inferred;
+        return mem.role;
+    }
+    // Military is never throttled.
+    const military = !!mem.military;
+    const last = roleRecoverLogTick[creep.name];
+    if (military || last === undefined || Game.time - last >= ROLE_RECOVER_LOG_TICKS) {
+        roleRecoverLogTick[creep.name] = Game.time;
+        log.e(`${creep.name} has role '${bad}' with no module, no oldRole and no name match; left as-is`, 'MEMORY:');
+    }
+    return bad;
+}
+
 Creep.prototype.ensureCreepRole = function () {
     const mem = resolveCreepMemory(this);
     if (mem.role) {
         if (!mem.colony && this.room) mem.colony = this.room.name;
-        return mem.role;
+        if (roleHasModule(mem.role)) return mem.role;
+        return recoverCreepRole(this, mem);
     }
     const stored = Memory.creeps && Memory.creeps[this.name];
     if (stored && stored !== mem && stored.role) {

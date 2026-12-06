@@ -355,7 +355,7 @@ function buildFastfillBase(mode) {
 
     const extras = [];
     const storageCheby = 22;
-    const want = FASTFILL_EXTENSION_LIMIT - cluster.length;
+    const want = Math.max(0, FASTFILL_EXTENSION_LIMIT - cluster.length);
     const poolCap = want + 24;
     const CARD = [[0, -1], [0, 1], [-1, 0], [1, 0]];
     function roadAdj(x, y) {
@@ -1617,7 +1617,9 @@ function fastfillStampHarvestOk(info) {
 function fastfillExtensionTiles(hubX, hubY, tileOpen, rot, terrain, variant, exitDist) {
     const cacheKey = hubX + ',' + hubY + ':' + ((rot === 1 || rot === 2 || rot === 3) ? rot : 0)
         + ':' + variantId(variant) + ':' + (tileOpen ? 'o' : '');
-    if (terrain && terrain._ffExtTiles && terrain._ffExtTiles[cacheKey]) {
+    // A tileOpen predicate changes the result but is not part of the key.
+    const cacheable = !!terrain && !tileOpen;
+    if (cacheable && terrain._ffExtTiles && terrain._ffExtTiles[cacheKey]) {
         return terrain._ffExtTiles[cacheKey];
     }
     const geom = geomFor(rot, variant);
@@ -1651,7 +1653,7 @@ function fastfillExtensionTiles(hubX, hubY, tileOpen, rot, terrain, variant, exi
     for (let i = 0; i < geom.cluster.length; i++) pushCluster(geom.cluster[i]);
     const outerList = geom.outerPool && geom.outerPool.length ? geom.outerPool : geom.outer;
     for (let i = 0; i < outerList.length; i++) pushOuter(outerList[i]);
-    if (terrain) {
+    if (cacheable) {
         if (!terrain._ffExtTiles) terrain._ffExtTiles = Object.create(null);
         terrain._ffExtTiles[cacheKey] = out;
     }

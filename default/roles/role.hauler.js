@@ -94,6 +94,9 @@ class RoleHauler {
         if (haulerAwayFromColony(this.creep.room.name, this.creep.memory)) {
             const colony = this.creep.memory.colony;
             delete this.creep.memory.energyDestination;
+            // A lab duty is tied to the room it was planned in; drop it so it
+            // does not stay pinned while the hauler walks home.
+            if (this.creep.memory.labDuty) this.creep.memory.labDuty = undefined;
             const colonyRoom = Game.rooms[colony];
             if (colonyRoom && colonyRoom.storage) {
                 this.creep.shibMove(colonyRoom.storage, {range: 1});
