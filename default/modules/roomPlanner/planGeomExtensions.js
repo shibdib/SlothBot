@@ -65,6 +65,7 @@ function fillBudgetTick(o, needProgress) {
     const b = o && o._budget;
     if (!b || typeof b.n !== 'number') return;
     b.n++;
+    if (b.tick !== Game.time) b.tick = Game.time;
     // Held while one road's candidates are taken: a yield mid-road would
     // checkpoint a half-processed road (no progress, different layout).
     if (b.hold) return;
@@ -1285,7 +1286,7 @@ function topUpExtensionTiles(room, tiles) {
     return filled;
 }
 
-function pruneExtrasEnclosingRoads(tiles, cluster, roadSet, storage, skipRoads) {
+function pruneExtrasEnclosingRoads(tiles, cluster, roadSet, storage, skipRoads, o) {
     if (!storage || !roadSet || !roadSet.size) return tiles;
     const extraSet = new Set();
     for (let i = 0; i < tiles.length; i++) {
@@ -1327,6 +1328,7 @@ function pruneExtrasEnclosingRoads(tiles, cluster, roadSet, storage, skipRoads) 
         const reached = floodRoads();
         const drop = [];
         extraSet.forEach(function (k) {
+            fillBudgetTick(o);
             const comma = k.indexOf(',');
             const x = +k.slice(0, comma);
             const y = +k.slice(comma + 1);
@@ -1556,7 +1558,10 @@ function fillRoadAdjacentExtras(room, tiles, opts) {
  * Internal callers use this shape; the exported wrapper returns the tile array.
  */
 function fillRoadAdjacentExtrasResult(room, tiles, opts) {
-    const o = Object.assign({}, opts || {}, {_budget: {n: 0}});
+    const budget = (room._roadFillBudgetTick === Game.time && room._roadFillBudget)
+        || (room._roadFillBudget = {n: 0, tick: Game.time});
+    room._roadFillBudgetTick = Game.time;
+    const o = Object.assign({}, opts || {}, {_budget: budget});
     try {
         return {tiles: fillRoadAdjacentExtrasCore(room, tiles, o), added: [], shortfall: null};
     } catch (e) {
@@ -1954,7 +1959,7 @@ function fillRoadAdjacentExtrasCore(room, tiles, opts) {
         }
     }
 
-    const pruned = pruneExtrasEnclosingRoads(tiles, cluster, roadSet, storage, skipRoads);
+    const pruned = pruneExtrasEnclosingRoads(tiles, cluster, roadSet, storage, skipRoads, o);
     if (pruned.length !== tiles.length && pruned.length >= DYNAMIC_EXTENSION_TARGET) {
         tiles.length = 0;
         haveSet.clear();
