@@ -1328,7 +1328,9 @@ function pruneExtrasEnclosingRoads(tiles, cluster, roadSet, storage, skipRoads, 
         const reached = floodRoads();
         const drop = [];
         extraSet.forEach(function (k) {
-            fillBudgetTick(o);
+            // Needs progress: a yield before this tick finishes a road would
+            // restart the whole prune on every tick and never complete.
+            fillBudgetTick(o, true);
             const comma = k.indexOf(',');
             const x = +k.slice(0, comma);
             const y = +k.slice(comma + 1);
@@ -1853,7 +1855,7 @@ function fillRoadAdjacentExtrasCore(room, tiles, opts) {
         current.sort((a, b) => (a.d == null ? 99 : a.d) - (b.d == null ? 99 : b.d)
             || a.y - b.y || a.x - b.x);
         for (let i = 0; i < current.length && tiles.length < DYNAMIC_EXTENSION_TARGET; i++) {
-            fillBudgetTick(o);
+            fillBudgetTick(o, true);
             const r = current[i];
             const rd = hopDist.has(r.x + ',' + r.y) ? hopDist.get(r.x + ',' + r.y) : 0;
             if (rd >= hopCap) continue;
@@ -1882,7 +1884,7 @@ function fillRoadAdjacentExtrasCore(room, tiles, opts) {
         for (let y = 2; y <= 47 && tiles.length < DYNAMIC_EXTENSION_TARGET; y++) {
             fillBudgetTick(o);
             for (let x = 2; x <= 47 && tiles.length < DYNAMIC_EXTENSION_TARGET; x++) {
-                fillBudgetTick(o);
+                fillBudgetTick(o, true);
                 if (!extraLegal(x, y, false, true, false)) continue;
                 const k = x + ',' + y;
                 haveSet.add(k);
@@ -1925,7 +1927,7 @@ function fillRoadAdjacentExtrasCore(room, tiles, opts) {
             list.push({x: +k.slice(0, comma), y: +k.slice(comma + 1)});
         });
         for (let i = 0; i < list.length && tiles.length < DYNAMIC_EXTENSION_TARGET; i++) {
-            fillBudgetTick(o);
+            fillBudgetTick(o, true);
             const r = list[i];
             for (let dy = -1; dy <= 1; dy++) {
                 fillBudgetTick(o);
