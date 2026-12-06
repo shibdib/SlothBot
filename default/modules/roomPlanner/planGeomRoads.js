@@ -2238,6 +2238,14 @@ function ownedRoadFingerprint(room) {
     parts.push(String(avoided.length));
     parts.push(hashString(avoided.join('|')));
     const fp = parts.join(';');
+    // A fill that yielded on CPU leaves a partial planned-extension set. Hashing
+    // it would look like a geometry change and force a full replan, so keep the
+    // persisted fingerprint this tick and do not cache the partial value.
+    if (room && room._fillYieldTick === Game.time) {
+        const layer = getPersistedRoadLayer(room);
+        const prev = layer && layer.extra && layer.extra.fingerprint;
+        if (prev) return prev;
+    }
     if (room) {
         room._roadFp = fp;
         room._roadFpTick = Game.time;
