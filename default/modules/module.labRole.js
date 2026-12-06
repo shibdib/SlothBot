@@ -8,7 +8,7 @@
  * Precedence, first match:
  *   1. Memory.labRoles[room] override. Memory.labRoleAuto === false forces cook.
  *   2. Planner cap: plan.anchors.labCap < 10 -> boost.
- *   3. Capacity (Memory.labRoleCapacity, default OFF): keep K 10-lab cookers.
+ *   3. Capacity (Memory.labRoleCapacity, default ON; false turns it off): keep K 10-lab cookers.
  *   4. Default cook.
  *
  * Sticky room.memory.labRole = {role, why, since}. A flip needs ROLE_HYSTERESIS
@@ -159,14 +159,21 @@ function tenLabRooms() {
     return out;
 }
 
+// The capacity split is ON unless Memory.labRoleCapacity is explicitly false.
+// An unset flag is the default and must not need a live Memory write.
+function capacityEnabled() {
+    const m = mem();
+    if (!m) return false;
+    return m.labRoleCapacity !== false;
+}
+
 function rebuildCapacity() {
     const tick = nowTick();
     if (capTick === tick && capCookSet) return;
     capTick = tick;
     capCookSet = Object.create(null);
     capBoostSet = Object.create(null);
-    const m = mem();
-    if (!m || m.labRoleCapacity !== true) return;
+    if (!capacityEnabled()) return;
     const rooms = tenLabRooms();
     const cookCapable = rooms.length;
     if (!cookCapable) return;
@@ -200,8 +207,7 @@ function rebuildCapacity() {
 }
 
 function capacityWantsBoost(room) {
-    const m = mem();
-    if (!m || m.labRoleCapacity !== true) return false;
+    if (!capacityEnabled()) return false;
     rebuildCapacity();
     return !!(capBoostSet && capBoostSet[room.name]);
 }
