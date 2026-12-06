@@ -88,7 +88,11 @@ let globals = function () {
     // Season 12: a send to a room we do not hold a terminal in, or one with no
     // active node chain to us, would just fail every cycle and spam the log. Skip
     // those up front. No-op outside shardSeason.
-    if (global.isSeason() && typeof StructureTerminal !== 'undefined' && !StructureTerminal.prototype._s12SendGuard) {
+    // Idempotent: safe to call again from any boot path. Reads Game.shard at call time,
+    // so a guard that could not install at load is not silently skipped forever.
+    global.installSeasonTerminalGuard = function () {
+        if (!global.isSeason() || typeof StructureTerminal === 'undefined' || !StructureTerminal.prototype) return false;
+        if (StructureTerminal.prototype._s12SendGuard) return true;
         const nativeSend = StructureTerminal.prototype.send;
         StructureTerminal.prototype.send = function (resourceType, amount, destination, description) {
             try {
@@ -101,7 +105,9 @@ let globals = function () {
             return nativeSend.call(this, resourceType, amount, destination, description);
         };
         StructureTerminal.prototype._s12SendGuard = true;
-    }
+        return true;
+    };
+    global.installSeasonTerminalGuard();
     if (typeof RESOURCE_THORIUM === 'undefined') global.RESOURCE_THORIUM = 'T';
     if (typeof STRUCTURE_REACTOR === 'undefined') global.STRUCTURE_REACTOR = 'reactor';
     if (typeof REACTOR_THORIUM_CAPACITY === 'undefined') global.REACTOR_THORIUM_CAPACITY = 1000;

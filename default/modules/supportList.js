@@ -9,7 +9,18 @@
 
 // Only real objects (Set, Array, other iterables) carry members. Anything else
 // (boolean, number, string, undefined, null) is treated as an empty support list.
+let lastBadSupportLogTick = -Infinity;
+
+/** Rate-limited (once per 100 ticks) debug line for a support value of the wrong shape. */
+function logBadSupportShape(support) {
+    const now = typeof Game !== 'undefined' && Game.time != null ? Game.time : 0;
+    if (now - lastBadSupportLogTick < 100) return;
+    lastBadSupportLogTick = now;
+    console.log('supportList', 'badShape=' + typeof support, 'value=' + String(support));
+}
+
 function isSupportObject(support) {
+    if (support != null && typeof support !== 'object') logBadSupportShape(support);
     return !!support && typeof support === 'object';
 }
 
@@ -39,10 +50,24 @@ function supportSome(support, predicate) {
     return false;
 }
 
+// Number of members in a support list. Returns 0 for any bad shape.
+function supportCount(support) {
+    if (!isSupportObject(support)) return 0;
+    if (Number.isInteger(support.size) && support.size >= 0) return support.size;
+    if (Number.isInteger(support.length) && support.length >= 0) return support.length;
+    let n = 0;
+    if (isIterableSupport(support)) {
+        for (const v of support) {
+            if (v !== undefined) n++;
+        }
+    }
+    return n;
+}
+
 // Visits each member. Returning exactly true from the callback stops the walk early.
 // Never throws on bad shapes.
 function supportEach(support, fn) {
-    if (!isIterableSupport(support)) return;
+    if (!isIterableSupport(support) || typeof fn !== 'function') return;
     for (const v of support) {
         if (fn(v) === true) return;
     }
@@ -53,4 +78,5 @@ module.exports = {
     supportHas,
     supportSome,
     supportEach,
+    supportCount,
 };

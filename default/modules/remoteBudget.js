@@ -490,6 +490,36 @@ function selectRows(rows, budget, opts) {
     }
 
     function take(item) {
+        // Record the displacement at the moment a non-held room is admitted:
+        // a held room that is not yet chosen and would still fit under the
+        // final budget (never the per-item hold slack) is displaced by this
+        // room if it beats it by hysteresis.
+        if (!item.held && o.colony && !item.addon) {
+            for (let i = 0; i < rest.length; i++) {
+                const drop = rest[i];
+                if (!drop.held || have[drop.room] || drop.addon) continue;
+                // A held room is displaced at most once, by the first
+                // candidate that outranks it.
+                if (pairedDrop[drop.room]) continue;
+                const wouldFit = used + drop.cpu <= budget
+                    && (!roomCap || usedRooms < roomCap)
+                    && (!sourceCap || usedSources + drop.sources <= sourceCap);
+                if (!wouldFit) continue;
+                if (!(item.epc > drop.epc * (1 + hyst))) continue;
+                pairedDrop[drop.room] = 1;
+                swaps.push({
+                    colony: o.colony,
+                    drop: drop.room,
+                    add: item.room,
+                    dropEpc: drop.epc,
+                    addEpc: item.epc,
+                    reason: roomCap && usedRooms >= roomCap ? 'roomCap'
+                        : sourceCap && usedSources + item.sources > sourceCap ? 'sourceCap'
+                            : 'allowance',
+                });
+                break;
+            }
+        }
         have[item.room] = 1;
         chosen.push(item.room);
         used += item.cpu;
@@ -506,47 +536,14 @@ function selectRows(rows, budget, opts) {
         }
     }
 
-    // Swaps follow the greedy decision. A held room that fails fits() is
-    // displaced at that moment and paired only with an admitted non-held room
-    // that outranks it by the hysteresis (candidate.epc > drop.epc * (1 + hyst)).
-    // Each room appears in at most one swap. Add-ons never take part.
+    // Swaps are recorded in take(): when a non-held room is admitted, each
+    // held room that is not yet chosen and would still fit under the same
+    // ceiling is displaced if the admitted room outranks it by the hysteresis
+    // (candidate.epc > drop.epc * (1 + hyst)). Add-ons never take part.
+    // Each held room is displaced by at most one admitted room.
     const swaps = [];
     const admitted = [];
-    const pairedAdd = Object.create(null);
-
-    function reasonOf(item) {
-        if (roomCap && usedRooms >= roomCap) return 'roomCap';
-        if (sourceCap && usedSources + item.sources > sourceCap) return 'sourceCap';
-        return 'allowance';
-    }
-
-    function pairDisplaced(drop, ceil) {
-        if (!o.colony) return;
-        const reason = reasonOf(drop);
-        for (let i = 0; i < admitted.length; i++) {
-            const add = admitted[i];
-            if (pairedAdd[add.room]) continue;
-            // Counterfactual cause: without this admitted room, the dropped
-            // room would have fit under the same constraint that rejected it.
-            const causedByCpu = reason === 'allowance'
-                && used - add.cpu + drop.cpu <= ceil;
-            const causedByRoomCap = reason === 'roomCap' && !add.addon;
-            const causedBySourceCap = reason === 'sourceCap'
-                && usedSources - add.sources + drop.sources <= sourceCap;
-            if (!(causedByCpu || causedByRoomCap || causedBySourceCap)) continue;
-            if (!(add.epc > drop.epc * (1 + hyst))) continue;
-            pairedAdd[add.room] = 1;
-            swaps.push({
-                colony: o.colony,
-                drop: drop.room,
-                add: add.room,
-                dropEpc: drop.epc,
-                addEpc: add.epc,
-                reason: reason,
-            });
-            return;
-        }
-    }
+    const pairedDrop = Object.create(null);
 
     const addons = [];
     for (let i = 0; i < rest.length; i++) {
@@ -564,9 +561,6 @@ function selectRows(rows, budget, opts) {
         closed = true;
         skip[item.room] = skipKind(item, have, rest, boost);
         if (item.epc > marginal) marginal = item.epc;
-        if (item.held) {
-            pairDisplaced({room: item.room, epc: item.epc, cpu: item.cpu, sources: item.sources}, ceil);
-        }
     }
     for (let i = 0; i < addons.length; i++) {
         const item = addons[i];

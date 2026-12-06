@@ -249,6 +249,23 @@ function noteEdCount(key) {
     ed[key] = (ed[key] || 0) + 1;
 }
 
+// Diagnostic only: records that a live boost haul preempted the current task,
+// with room, resource, and tick, so boost latency (completion - spawn) can be
+// measured from a dojo run. Reuses the per-tick Memory._ed bag.
+function noteBoostPreempt(room, haul, forced) {
+    if (!haul || typeof Memory === 'undefined' || !Memory) return;
+    noteEdCount('boostPreempt');
+    const ed = Memory._ed;
+    if (ed) {
+        ed.lastBoostPreempt = {
+            room: room && room.name,
+            resource: haul.resource,
+            forced: !!forced,
+            tick: Game.time,
+        };
+    }
+}
+
 class RoleLabTech {
     constructor(creep) {
         this.creep = creep;
@@ -352,6 +369,7 @@ class RoleLabTech {
         if (cur && cur.withdrawTarget === haul.withdrawTarget && cur.deliveryTarget === haul.deliveryTarget
             && cur.resource === haul.resource) return false;
         if (cur && !this.haulPreempts(cur, haul)) return false;
+        noteBoostPreempt(this.room, haul, claims.forced);
         this.assignHaul(haul);
         return true;
     }

@@ -55,11 +55,25 @@ const FILL_YIELD = {fillYield: true};
 /** Budget is sampled every N scan iterations so the check itself stays cheap. */
 const FILL_YIELD_CHECK_EVERY = 1;
 
-function fillBudgetTick(o) {
+/** Rate-limited debug log for a CPU-budget yield (no-op if planState is stubbed). */
+function noteYield(room, tag) {
+    if (!room || typeof planStateMod.logPlannerYield !== 'function') return;
+    planStateMod.logPlannerYield(tag, room.name);
+}
+
+function fillBudgetTick(o, needProgress) {
     const b = o && o._budget;
-    if (!b) return;
+    if (!b || typeof b.n !== 'number') return;
     b.n++;
+    if (b.tick !== Game.time) b.tick = Game.time;
+    // Held while one road's candidates are taken: a yield mid-road would
+    // checkpoint a half-processed road (no progress, different layout).
+    if (b.hold) return;
     if (b.n % FILL_YIELD_CHECK_EVERY) return;
+    // A mid-road yield restarts that road on resume. Without at least one road
+    // finished in this call, a small budget would restart the same road every
+    // tick and the fill would never advance.
+    if (needProgress && !b.done) return;
     if (planStateMod.cpuBudgetExhausted(planStateMod.CPU_RESERVE_BFS)) throw FILL_YIELD;
 }
 
@@ -103,6 +117,7 @@ function fillScanSignature(hub, tiles, roadSet, blocked, skipRoads) {
 function saveFillScan(room, sig, next, tiles, haveSet, blocked) {
     room._fillResume = {
         sig,
+        tick: Game.time,
         next,
         tiles: tiles.slice(),
         haveSet: Array.from(haveSet),
@@ -1239,6 +1254,8 @@ function extensionTilesForBunker(room) {
     let extras = [];
     if (legal.length < DYNAMIC_EXTENSION_TARGET) {
         extras = walkableFillTiles(room, hub, excluded, false);
+        // Cut short on CPU: do not cache a partial list for this tick.
+        if (room._fillYieldTick === Game.time) return legal;
     }
     let reserved = reservedAccessKeys(room);
     try {
@@ -1269,7 +1286,7 @@ function topUpExtensionTiles(room, tiles) {
     return filled;
 }
 
-function pruneExtrasEnclosingRoads(tiles, cluster, roadSet, storage, skipRoads) {
+function pruneExtrasEnclosingRoads(tiles, cluster, roadSet, storage, skipRoads, o) {
     if (!storage || !roadSet || !roadSet.size) return tiles;
     const extraSet = new Set();
     for (let i = 0; i < tiles.length; i++) {
@@ -1311,6 +1328,9 @@ function pruneExtrasEnclosingRoads(tiles, cluster, roadSet, storage, skipRoads) 
         const reached = floodRoads();
         const drop = [];
         extraSet.forEach(function (k) {
+            // Needs progress: a yield before this tick finishes a road would
+            // restart the whole prune on every tick and never complete.
+            fillBudgetTick(o, true);
             const comma = k.indexOf(',');
             const x = +k.slice(0, comma);
             const y = +k.slice(comma + 1);
@@ -1540,18 +1560,24 @@ function fillRoadAdjacentExtras(room, tiles, opts) {
  * Internal callers use this shape; the exported wrapper returns the tile array.
  */
 function fillRoadAdjacentExtrasResult(room, tiles, opts) {
-    const o = Object.assign({}, opts || {}, {_budget: {n: 0}});
+    const budget = (room._roadFillBudgetTick === Game.time && room._roadFillBudget)
+        || (room._roadFillBudget = {n: 0, tick: Game.time});
+    room._roadFillBudgetTick = Game.time;
+    const o = Object.assign({}, opts || {}, {_budget: budget});
     try {
         return {tiles: fillRoadAdjacentExtrasCore(room, tiles, o), added: [], shortfall: null};
     } catch (e) {
         if (e !== FILL_YIELD) throw e;
         room._fillYieldTick = Game.time;
+        room._fillYieldHardTick = Game.time;
+        noteYield(room, 'roadFill');
         return {tiles: tiles || [], added: [], shortfall: null};
     }
 }
 
 function fillRoadAdjacentExtrasCore(room, tiles, opts) {
     const o = opts || {};
+    if (room && room._fillYieldHardTick === Game.time) return tiles || [];
     const hub = o.hub || resolveHubXY(room);
     if (!hub || !tiles) return tiles || [];
     let terrain = null;
@@ -1687,6 +1713,7 @@ function fillRoadAdjacentExtrasCore(room, tiles, opts) {
     const reservedWalk = o.reserved !== undefined ? o.reserved : reservedAccessKeys(room);
 
     const extraLegal = (x, y, ignoreHop, ignoreParity, ignoreInterior) => {
+        fillBudgetTick(o);
         if (x < 2 || x > 47 || y < 2 || y > 47) return false;
         const k = x + ',' + y;
         if (haveSet.has(k) || cluster.has(k) || blocked.has(k)) return false;
@@ -1733,7 +1760,19 @@ function fillRoadAdjacentExtrasCore(room, tiles, opts) {
         return true;
     };
 
+    // Budget checks are suspended while one road is processed, so a yield
+    // only happens between roads and every tick completes at least one.
     const takeAround = (rx, ry, cap) => {
+        const b = o._budget;
+        if (b) b.hold = (b.hold || 0) + 1;
+        try {
+            return takeAroundTiles(rx, ry, cap);
+        } finally {
+            if (b) b.hold--;
+        }
+    };
+
+    const takeAroundTiles = (rx, ry, cap) => {
         if (skipRoads.has(rx + ',' + ry)) return 0;
         const around = [];
         for (let dy = -1; dy <= 1; dy++) {
@@ -1741,6 +1780,7 @@ function fillRoadAdjacentExtrasCore(room, tiles, opts) {
                 if (!dx && !dy) continue;
                 const x = rx + dx;
                 const y = ry + dy;
+                fillBudgetTick(o, true);
                 if (!extraLegal(x, y)) continue;
                 around.push({
                     x, y, diag: !!(dx && dy),
@@ -1770,9 +1810,13 @@ function fillRoadAdjacentExtrasCore(room, tiles, opts) {
         const list = roadScanList(room, hub, roadSet, skipRoads);
         let i = from || 0;
         try {
-            for (; i < list.length && tiles.length < DYNAMIC_EXTENSION_TARGET; i++) {
-                fillBudgetTick(o);
+            // Finish a road, advance the index, then check the budget. A yield
+            // therefore always leaves the checkpoint one road further along.
+            while (i < list.length && tiles.length < DYNAMIC_EXTENSION_TARGET) {
                 takeAround(list[i].x, list[i].y, 6);
+                i++;
+                if (o._budget) o._budget.done = (o._budget.done || 0) + 1;
+                fillBudgetTick(o);
             }
         } catch (e) {
             if (e === FILL_YIELD && sig) saveFillScan(room, sig, i, tiles, haveSet, blocked);
@@ -1784,7 +1828,10 @@ function fillRoadAdjacentExtrasCore(room, tiles, opts) {
     const scanSig = fillScanSignature(hub, tiles, roadSet, blocked, skipRoads);
     let scanFrom = 0;
     const resume = room._fillResume;
-    if (resume && resume.sig === scanSig) {
+    // A checkpoint is only honored for a short window so an abandoned scan
+    // cannot pin the room to stale state.
+    if (resume && resume.sig === scanSig
+        && (resume.tick == null || (Game.time - resume.tick >= 0 && Game.time - resume.tick < 50))) {
         tiles.length = 0;
         for (let i = 0; i < resume.tiles.length; i++) tiles.push(resume.tiles[i]);
         for (let i = 0; i < resume.haveSet.length; i++) haveSet.add(resume.haveSet[i]);
@@ -1808,7 +1855,7 @@ function fillRoadAdjacentExtrasCore(room, tiles, opts) {
         current.sort((a, b) => (a.d == null ? 99 : a.d) - (b.d == null ? 99 : b.d)
             || a.y - b.y || a.x - b.x);
         for (let i = 0; i < current.length && tiles.length < DYNAMIC_EXTENSION_TARGET; i++) {
-            fillBudgetTick(o);
+            fillBudgetTick(o, true);
             const r = current[i];
             const rd = hopDist.has(r.x + ',' + r.y) ? hopDist.get(r.x + ',' + r.y) : 0;
             if (rd >= hopCap) continue;
@@ -1837,7 +1884,7 @@ function fillRoadAdjacentExtrasCore(room, tiles, opts) {
         for (let y = 2; y <= 47 && tiles.length < DYNAMIC_EXTENSION_TARGET; y++) {
             fillBudgetTick(o);
             for (let x = 2; x <= 47 && tiles.length < DYNAMIC_EXTENSION_TARGET; x++) {
-                fillBudgetTick(o);
+                fillBudgetTick(o, true);
                 if (!extraLegal(x, y, false, true, false)) continue;
                 const k = x + ',' + y;
                 haveSet.add(k);
@@ -1851,6 +1898,7 @@ function fillRoadAdjacentExtrasCore(room, tiles, opts) {
         // inside the seal. Skipping hop here placed extras at 14–16.
         const excluded = o.excluded || buildLayoutExcluded(room);
         const takeClassified = (x, y) => {
+            fillBudgetTick(o);
             const k = x + ',' + y;
             if (haveSet.has(k) || cluster.has(k) || blocked.has(k) || roadSet.has(k)) return false;
             if (emptyPath.has(k) || harvest.has(k)) return false;
@@ -1879,7 +1927,7 @@ function fillRoadAdjacentExtrasCore(room, tiles, opts) {
             list.push({x: +k.slice(0, comma), y: +k.slice(comma + 1)});
         });
         for (let i = 0; i < list.length && tiles.length < DYNAMIC_EXTENSION_TARGET; i++) {
-            fillBudgetTick(o);
+            fillBudgetTick(o, true);
             const r = list[i];
             for (let dy = -1; dy <= 1; dy++) {
                 fillBudgetTick(o);
@@ -1913,7 +1961,7 @@ function fillRoadAdjacentExtrasCore(room, tiles, opts) {
         }
     }
 
-    const pruned = pruneExtrasEnclosingRoads(tiles, cluster, roadSet, storage, skipRoads);
+    const pruned = pruneExtrasEnclosingRoads(tiles, cluster, roadSet, storage, skipRoads, o);
     if (pruned.length !== tiles.length && pruned.length >= DYNAMIC_EXTENSION_TARGET) {
         tiles.length = 0;
         haveSet.clear();
@@ -2610,7 +2658,7 @@ function towerAnchorList(room) {
     const out = [];
     const seen = new Set();
     const push = (x, y) => {
-        if (x == null || y == null) return;
+        if (x == null || y == null || Number.isNaN(x) || Number.isNaN(y)) return;
         const key = x + ',' + y;
         if (seen.has(key)) return;
         seen.add(key);
@@ -2991,7 +3039,15 @@ function countSealBarriers(room) {
     return n;
 }
 
+/**
+ * Normalise a road key to the "x,y" tile key used everywhere else.
+ * Accepts "x,y" (current format) and the legacy "xAxB" form. Returns null
+ * when the key cannot be read, so callers skip it instead of guessing.
+ */
 function roadKeyToTile(key) {
+    if (typeof key !== 'string' || !key) return null;
+    if (key.indexOf(',') < 0 && key.indexOf('x') < 0) return null;
+    if (key.indexOf(',') >= 0) return key;
     const splitAt = key.indexOf('x');
     if (splitAt < 0) return null;
     return key.slice(0, splitAt) + ',' + key.slice(splitAt + 1);
@@ -3028,7 +3084,7 @@ function extensionRoadAvoid(room) {
     }
     const keys = new Set();
     const addSet = (set) => {
-        if (!set || !set.forEach) return;
+        if (!set || typeof set.forEach !== 'function') return;
         set.forEach(function (key) {
             const tile = roadKeyToTile(key);
             if (tile) keys.add(tile);
@@ -3072,7 +3128,15 @@ function walkableFillTiles(room, hub, excluded, parity) {
     visited.add(start);
     const q = [hub.x, hub.y];
     let qi = 0;
+    let work = 0;
     while (qi < q.length) {
+        // Whole-room flood with a per-tile classify: yield on a spent tick.
+        // Callers see room._fillYieldTick and defer instead of persisting.
+        if ((++work & 31) === 0 && planStateMod.cpuBudgetExhausted(planStateMod.CPU_RESERVE_BFS)) {
+            room._fillYieldTick = Game.time;
+            noteYield(room, 'walkableFill');
+            return out;
+        }
         const x = q[qi++];
         const y = q[qi++];
         for (let i = 0; i < OCTALS.length; i++) {
@@ -3135,9 +3199,14 @@ function auditExtensionClearance(room) {
         if (reason) invalid.push({x: site.pos.x, y: site.pos.y, kind: 'site', reason});
     }
 
-    const rampartSpots = ROOM_RAMPART_SPOTS && ROOM_RAMPART_SPOTS[room.name]
-        ? JSON.parse(ROOM_RAMPART_SPOTS[room.name])
-        : null;
+    let rampartSpots = null;
+    if (typeof ROOM_RAMPART_SPOTS !== 'undefined' && ROOM_RAMPART_SPOTS && ROOM_RAMPART_SPOTS[room.name]) {
+        try {
+            rampartSpots = JSON.parse(ROOM_RAMPART_SPOTS[room.name]);
+        } catch (e) {
+            console.log('auditExtensionClearance', room.name, 'reason=bad ROOM_RAMPART_SPOTS json');
+        }
+    }
 
     return {
         roomName: room.name,
@@ -3811,6 +3880,8 @@ function selectCompactExtensions(room, hub, seeds, groups, blocked, excluded, ke
             const tally = new Map();
             for (let i = 0; i < area.length; i++) {
                 const c = area[i];
+                if (!deferred && (++work & 127) === 0 && compactCpuTripped()) deferred = true;
+                if (deferred) return best;
                 if (!crossFits(c, inArea)) continue;
                 const ph = latticeIdx(LATTICES[li], c.x - hub.x, c.y - hub.y);
                 const cur = tally.get(ph) || {n: 0, walk: 0};
@@ -4288,6 +4359,10 @@ function persistDynamicExtensionPacks(room, extPacked, corrPacked, access) {
  */
 function deferredLayout(room) {
     room._extensionDeferred = Game.time;
+    noteYield(room, 'layoutDeferred');
+    // Shared yield flag: the road planner holds its last plan on a deferred
+    // tick instead of solving against an empty/stale extension list.
+    room._fillYieldTick = Game.time;
     const prev = dynamicLayoutCache[room.name];
     if (prev && prev.extensions) return prev;
     const stored = resolveStoredDynamicPacks(room);
@@ -4308,6 +4383,8 @@ function computeDynamicLayoutTiles(room) {
     // Same-tick only — never reuse a filtered free-tile list across ticks (tiles free up).
     const heapHit = dynamicLayoutCache[room.name];
     if (heapHit && heapHit.tick === Game.time) return heapHit;
+    // Already cut short by the CPU budget this tick: do not repeat the pass.
+    if (room._extensionDeferred === Game.time) return deferredLayout(room);
 
     // When specials are deferred / un-deferred, regen so hub special tiles enter or leave the plan.
     syncDynamicPlanWithSpecialDeferral(room);

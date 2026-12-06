@@ -42,6 +42,7 @@ const {
     clearOwnedMatrixHeap,
     pruneOwnedPlannedBlocked,
     plannerCpuLow,
+    isColdOrRecentlyResetTick,
 } = geom;
 
 const {
@@ -488,11 +489,20 @@ function removeOffPlanOwnedRoads(room, options) {
     const opts = options || {};
     if (!room) return {removed: 0, sites: 0, stray: 0, reason: 'no_room'};
     if (!opts.force && isPlannerShadow(room)) return {removed: 0, sites: 0, stray: 0, reason: 'shadow'};
+    // A plan built on a yielded extension fill/layout is partial: never prune against it.
+    if (room._fillYieldTick === Game.time) return {removed: 0, sites: 0, stray: 0, reason: 'fill_yield'};
     if (!isOwnedRoomRoadEligible(room)) return {removed: 0, sites: 0, stray: 0, reason: 'gated'};
 
     const plan = opts.plan || getRoadPlan(room);
     if (!plan || !plan.desired || !plan.desired.size) {
         return {removed: 0, sites: 0, stray: 0, reason: 'no_desired'};
+    }
+    // A solve cut short by the CPU gate has an incomplete desired set. Roads on
+    // corridors it never searched would read as isolated strays and be destroyed.
+    if (plan.cpuYielded) return {removed: 0, sites: 0, stray: 0, reason: 'cpu_yield'};
+    // A plan served under the CPU guard predates the current inputs; do not prune from it.
+    if (plan.fingerprint && plan.fingerprint !== ownedRoadFingerprint(room)) {
+        return {removed: 0, sites: 0, stray: 0, reason: 'stale_plan'};
     }
     if (plan.layout && plan.layout.size && plan.desired.size < plan.layout.size) {
         return {removed: 0, sites: 0, stray: 0, reason: 'desired_lt_layout'};
@@ -619,6 +629,21 @@ function reportFrom(room, report, extra) {
  */
 function placeOwnedRoads(room, options) {
     const opts = options || {};
+    // Cold/recently-reset tick: defer owned road planning to a warm tick.
+    if (!opts.forceRebuild && isColdOrRecentlyResetTick()) {
+        return {ok: false, placed: 0, cleaned: 0, reason: 'cold-reset'};
+    }
+    // The fill pass yielded this tick: defer road planning to a later tick.
+    if (!opts.forceRebuild && room && room._fillYieldTick === Game.time) {
+        if (Game.time % 100 === 0) {
+            console.log('placeOwnedRoads', room.name, 'reason=fill-yield (extension pass deferred, roads wait)');
+        }
+        return {ok: false, placed: 0, cleaned: 0, reason: 'fill-yield'};
+    }
+    // Tick CPU is spent: leave road planning for a later tick.
+    if (!opts.forceRebuild && plannerCpuLow()) {
+        return {ok: false, placed: 0, cleaned: 0, reason: 'cpu-low'};
+    }
     const layoutPending = opts.layoutPending != null
         ? !!opts.layoutPending
         : computeLayoutPending(room);
@@ -628,10 +653,22 @@ function placeOwnedRoads(room, options) {
     siteBudget.setRoomPolicy(room, {layoutPending});
 
     const fingerprint = ownedRoadFingerprint(room);
+    // Extension fill yielded on the tick CPU budget: the fingerprint and avoid set
+    // came from a partial extension list. Do not prune or persist from it.
+    if (room._fillYieldTick === Game.time) {
+        return {
+            ok: false,
+            placed: 0,
+            cleaned: 0,
+            reason: 'fill-deferred',
+            layoutPending,
+        };
+    }
     const stale = forceRebuild || persistedRoadStale(room, fingerprint);
 
     let cleaned = 0;
-    if (forceRebuild || verify || stale) {
+    // Shadow mode must not mutate the world.
+    if (!isPlannerShadow(room) && (forceRebuild || verify || stale)) {
         cleaned = removeRoadsUnderObstacles(room);
     }
 
@@ -767,6 +804,7 @@ function placeOwnedRoads(room, options) {
 }
 
 function placeOwnedRoadsProgress(room, verify) {
+    if (isColdOrRecentlyResetTick()) return 0;
     const before = countRoadConstructionSites(room);
     placeOwnedRoads(room, {
         layoutPending: computeLayoutPending(room),
@@ -782,6 +820,7 @@ function placeOwnedRoadsProgress(room, verify) {
  */
 function ensureOwnedRoadsProgress() {
     if (Memory.pauseOwnedRoads && Memory.pauseOwnedRoads > Game.time) return 0;
+    if (isColdOrRecentlyResetTick()) return 0;
     if (Game.cpu && typeof Game.cpu.getUsed === 'function' && Game.cpu.limit) {
         const remaining = Game.cpu.limit - Game.cpu.getUsed();
         if (remaining < ROAD_PLAN_CPU_RESERVE) {
@@ -808,6 +847,7 @@ function ensureOwnedRoadsProgress() {
 
     for (let offset = 0; offset < rooms.length && served < maxRooms; offset++) {
         const room = rooms[(start + offset) % rooms.length];
+        if (room._fillYieldTick === Game.time) continue;
         if (!needsOwnedRoadWork(room)) continue;
         // Yield: do not start another room's solve once the tick CPU is spent.
         if (plannerCpuLow()) break;

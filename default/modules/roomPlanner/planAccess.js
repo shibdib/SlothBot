@@ -128,7 +128,9 @@ function planResultKey(hub, template, spec) {
     const mins = (spec && spec.minerals) || [];
     for (let i = 0; i < mins.length; i++) src.push('m' + mins[i].x + ',' + mins[i].y);
     const ctrl = spec && spec.controller ? spec.controller.x + ',' + spec.controller.y : '';
-    const exits = spec && spec.exits ? Object.keys(spec.exits).join(',') : '';
+    const exits = spec && spec.exits
+        ? Object.keys(spec.exits).filter(function (k) { return spec.exits[k]; }).join(',')
+        : '';
     return (hub.x | 0) + ',' + (hub.y | 0) + '|' + types.join(',') + '|' + src.join(';') + '|' + ctrl + '|' + exits;
 }
 
@@ -595,6 +597,8 @@ function cachedAccess(terrain, hub, template, spec) {
         bucket = new Map();
         planCache.set(terrain, bucket);
     }
+    // Bound the per-terrain cache so a long hub search cannot grow it forever.
+    if (bucket.size > 512) bucket.clear();
     const key = planResultKey(hub, template, spec);
     const hit = bucket.get(key);
     if (hit) return hit;
