@@ -719,7 +719,10 @@ function placeOwnedRoads(room, options) {
     }
 
     const plan = getRoadPlan(room, {force: forceRebuild || stale});
-    const pruned = removeOffPlanOwnedRoads(room, {
+    // The extension fill yielded on CPU this tick: the avoid set behind this
+    // plan may be partial, so do not destroy roads on it. Retry next tick.
+    const fillDeferred = !forceRebuild && room._fillYieldTick === Game.time;
+    const pruned = fillDeferred ? {removed: 0, sites: 0} : removeOffPlanOwnedRoads(room, {
         plan,
         isolatedOnly: !plan.complete || layoutPending,
         maxDestroy: verify || stale || forceRebuild
