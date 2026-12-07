@@ -479,30 +479,28 @@ assert(remote.skGuardHealsInMelee(3000, 3000, 1) === false, 'full HP in melee do
 const lone = [{owner: 'Invader', attack: 6, ranged: 0, heal: 0}];
 assert(remote.guardCombatDecision(lone, 3000, 3000) === 'hold', 'a lone melee invader is held');
 const kite = [
-    {owner: 'Invader', attack: 0, ranged: 8, heal: 4},
-    {owner: 'Invader', attack: 0, ranged: 8, heal: 4},
-    {owner: 'Invader', attack: 0, ranged: 6, heal: 2},
+    {owner: 'Invader', attack: 0, ranged: 8, heal: 4, hits: 2400, ticksToLive: 1400},
+    {owner: 'Invader', attack: 0, ranged: 8, heal: 4, hits: 2400, ticksToLive: 1400},
+    {owner: 'Invader', attack: 0, ranged: 6, heal: 2, hits: 1600, ticksToLive: 1400},
 ];
-assert(remote.guardCombatDecision(kite, 3000, 3000) === 'leave', 'a ranged+heal kite squad is left');
 assert(remote.skRangedFleeRange(kite) === 4, 'ranged hostiles are fled to range 4');
 assert(remote.skRangedFleeRange(lone) === 0, 'a melee hold is not a flee');
-assert(remote.skInvadersNeedPatrol(kite) === true, 'a kite wave goes to remote defense');
-assert(remote.skFollowerShouldSpawn(kite, 5600) === false, 'one ranged follower does not take a kite squad');
 const meleePack = [
     {owner: 'Invader', attack: 5, ranged: 0, heal: 0},
     {owner: 'Invader', attack: 4, ranged: 0, heal: 0},
 ];
 assert(remote.guardCombatDecision(meleePack, 3000, 3000) === 'hold', 'a melee group with no heal is held');
 const healedPair = [
-    {owner: 'Invader', attack: 4, ranged: 0, heal: 2},
-    {owner: 'Invader', attack: 4, ranged: 0, heal: 1},
+    {owner: 'Invader', attack: 4, ranged: 0, heal: 2, hits: 1600, ticksToLive: 1400},
+    {owner: 'Invader', attack: 4, ranged: 0, heal: 1, hits: 1600, ticksToLive: 1400},
 ];
-assert(remote.guardCombatDecision(healedPair, 3000, 3000) === 'leave', 'two invaders that heal are not chased');
+assert(remote.guardCombatDecision(healedPair, 3000, 3000) === 'hold',
+    'two melee invaders that heal are held when TTK still wins');
 const boosted = {body: [{type: 'ranged_attack', hits: 100, boost: 'XKHO2'}]};
 global.BOOSTS = {ranged_attack: {XKHO2: {rangedAttack: 4}}};
 assert(remote.skBoostedParts(boosted, 'ranged_attack') === 4, 'a T3 ranged part counts as four');
-assert(remote.guardCombatDecision([{owner: 'Invader', attack: 0, ranged: 4, heal: 0}], 3000, 3000) === 'leave',
-    'boosted ranged parts still count as ranged');
+assert(remote.guardCombatDecision([{owner: 'Invader', attack: 0, ranged: 4, heal: 0, hits: 1600, ticksToLive: 1400}], 3000, 3000) === 'hold',
+    'boosted ranged that cannot break guard heal is still a fight');
 global.Game.time = 30050;
 assert(remote.logSkWave('E24N24', 'leave') === true, 'the first wave decision is logged');
 assert(remote.logSkWave('E24N24', 'leave') === false, 'the same wave is not logged again');
@@ -873,6 +871,40 @@ global.Game.creeps = {
 };
 assert(remote.skShouldPrespawn('invaderKillerSk', guardRoom, 200, 50, hop) === false,
     'a spawning invader follower blocks its own second body');
+
+// Time-to-kill: one rule for the guard and the ranged follower.
+const follower = {ranged: 22, heal: 2};
+const healerPair = [
+    {owner: 'Invader', attack: 0, ranged: 6, heal: 0, hits: 1600, ticksToLive: 1400},
+    {owner: 'Invader', attack: 0, ranged: 0, heal: 2, hits: 1600, ticksToLive: 1400},
+];
+assert(remote.skTimeToKill(1600, 220, 24) === 9, '22 RA vs 2 HEAL drops 1600 hp in 9 ticks');
+assert(remote.skFollowerCanBeat(healerPair, follower, 5000) === true,
+    'a 22/2 follower fights a ranged+heal pair');
+assert(remote.guardCombatDecision(healerPair, 5000, 5000) === 'hold',
+    'the melee guard also fights a pair it out-TTKs');
+assert(remote.skFollowerShouldSpawn(healerPair, 5600) === false,
+    'the follower is not spawned when the guard already wins');
+
+const waitHeal = [{owner: 'Invader', attack: 0, ranged: 6, heal: 25, hits: 1600, ticksToLive: 1400}];
+assert(remote.skShouldFight(waitHeal, follower, 5000) === false,
+    'heal that holds our damage is a wait');
+const waitGuard = [{owner: 'Invader', attack: 0, ranged: 6, heal: 45, hits: 1600, ticksToLive: 1400}];
+assert(remote.guardCombatDecision(waitGuard, 5000, 5000) === 'wait',
+    'a pack we cannot break heal on is a wait, not a leave');
+
+const shortTtl = [{owner: 'Invader', attack: 0, ranged: 6, heal: 2, hits: 1600, ticksToLive: 3}];
+assert(remote.skShouldFight(shortTtl, follower, 5000) === false,
+    'TTK longer than remaining TTL is a wait');
+
+const boostedHeal = [{owner: 'Invader', attack: 0, ranged: 6, heal: 20, hits: 1600, ticksToLive: 1400}];
+assert(remote.skShouldFight(boostedHeal, follower, 5000) === false,
+    'T3-weighted heal that exceeds our shot is a wait');
+const boostedRanger = [{owner: 'Invader', attack: 0, ranged: 16, heal: 0, hits: 1600, ticksToLive: 1400}];
+assert(remote.skShouldFight(boostedRanger, follower, 5000) === true,
+    'boosted ranged we still out-TTK is a fight');
+
+assert(remote.skInvadersNeedPatrol(waitGuard) === true, 'a wait wave can still go to remote defense');
 
 // SK-2: no successor for a parked / unadmitted room. The live body is
 // reassigned or recycled after its current kill, never replaced.
