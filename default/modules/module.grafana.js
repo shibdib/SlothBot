@@ -1252,6 +1252,20 @@ function setEmpireEnergy(empire, sums, gap) {
     return true;
 }
 
+// Last 100-tick window in which an omitted-empire-energy line was logged. Lost on global reset (fine).
+let lastGapLogWindow = -1;
+
+/** Logs once per 100 ticks why the empire energy totals were omitted from the segment. */
+function noteEnergyGap(gapRooms) {
+    const win = Math.floor(Game.time / 100);
+    if (win === lastGapLogWindow) return;
+    lastGapLogWindow = win;
+    const age = resetAge();
+    const reason = age < postResetTicks() ? `postReset age=${age}` : 'missingFields';
+    console.log('grafana', 'empireEnergy omitted', `reason=${reason}`,
+        `rooms=${gapRooms.length ? gapRooms.join(',') : 'none'}`);
+}
+
 /** Console errors since the previous collect (first call after reset: the total so far). */
 function errorGauge() {
     const total = num(global._errTotal);
@@ -1857,6 +1871,7 @@ function collect() {
     let rawSum = 0;
     let lowPowerRooms = 0;
     let energyHole = resetAge() < postResetTicks();
+    const gapRooms = [];
     let offensiveGatedRooms = 0;
     let barrierTarget = null;
     let gateMod = null;
@@ -1888,7 +1903,10 @@ function collect() {
         spareSum += rec.spare || 0;
         stockSum += rec.stockEnergy || 0;
         rawSum += rec.rawEnergy || 0;
-        if (hasEnergyGap(rec)) energyHole = true;
+        if (hasEnergyGap(rec)) {
+            energyHole = true;
+            gapRooms.push(name);
+        }
         if (rec.lowPower) lowPowerRooms++;
         if (gateMod && barrierTarget && Game.rooms[name]) {
             const target = barrierTarget(Game.rooms[name], false) || 0;
@@ -2074,6 +2092,7 @@ function collect() {
         stockEnergy: stockSum,
         rawEnergy: rawSum,
     }, energyHole);
+    if (energyHole) noteEnergyGap(gapRooms);
     const gauge = errorGauge();
     empire.consoleErrors = gauge.consoleErrors;
     empire.consoleErrorsTotal = gauge.consoleErrorsTotal;
