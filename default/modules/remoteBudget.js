@@ -505,6 +505,10 @@ function selectRows(rows, budget, opts) {
                     && (!roomCap || usedRooms < roomCap)
                     && (!sourceCap || usedSources + drop.sources <= sourceCap);
                 if (!wouldFit) continue;
+                // Only a displacement caused by this candidate: the held room
+                // fits without it but cannot co-exist with it under the budget.
+                const blockedByItem = used + item.cpu + drop.cpu > budget;
+                if (!blockedByItem) continue;
                 if (!(item.epc > drop.epc * (1 + hyst))) continue;
                 pairedDrop[drop.room] = 1;
                 swaps.push({
