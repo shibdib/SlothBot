@@ -8,7 +8,7 @@ const {
     routeHasBuiltRoads,
     maxBodyNonMoveParts,
     remoteSourcePadBuilt,
-    remoteHaulerMinCarry,
+    remoteHaulerBodyCarry,
 } = require('bodyHelpers');
 const {reserverClaimFloor} = require('remoteMining');
 const {usableEnergyState} = require('spawnFlow');
@@ -180,54 +180,20 @@ const builders = {
 
         const fullRouteHasRoads = routeHasBuiltRoads(gen.room.name, remoteRoomName);
         const padBuilt = remoteSourcePadBuilt(sourceId);
-        // Until the source pad exists, spawn a drop-scoop body. A 1-CARRY
-        // harvester used to drip the 5k site; haulers were full-size and late.
-        const minCarryParts = remoteHaulerMinCarry(gen.room.level, fullRouteHasRoads, padBuilt);
-        const harvestAmount = gen.creepInfo.other.harvestAmount || 0;
-        const explicitParts = harvestAmount > 0 ? Math.ceil(harvestAmount / CARRY_CAPACITY) : 0;
-        // A top-up is sized to uncovered regen. Flooring it to minCarry made
-        // the body cost more than the energy it would pick up.
-        const topUp = padBuilt && explicitParts > 0 && explicitParts < minCarryParts;
+        const other = gen.creepInfo.other || {};
         // Haulers never repair and carry no WORK. Roads and containers are
-        // maintained by remoteBuilder (planGeomRoads remoteRoomNeedsRoadWork
-        // covers decay) and by the parked harvester on empty-source ticks.
-        // Freed energy goes to CARRY via the sizing below.
+        // maintained by remoteBuilder and by the parked harvester. Queue
+        // accounting uses the same helper so counted carry equals this body.
         const work = 0;
-        let desiredCarry = explicitParts > 0
-            ? (topUp ? Math.max(2, explicitParts) : Math.max(minCarryParts, explicitParts))
-            : minCarryParts;
-        if (!topUp && padBuilt) {
-            const yieldPerCpu = liveYieldPerCpu();
-            const cpuCarry = harvestCpu.transferCarryParts({
-                yieldPerCpu: yieldPerCpu,
-                sourceEnergy: (gen.creepInfo.other && gen.creepInfo.other.harvestRate > 0)
-                    ? gen.creepInfo.other.harvestRate * ENERGY_REGEN_TIME
-                    : SOURCE_ENERGY_CAPACITY,
-                moveRatio: fullRouteHasRoads ? 0.5 : 1,
-                life: CREEP_LIFE_TIME,
-                maxCarry: 32,
-            });
-            if (cpuCarry > desiredCarry) desiredCarry = cpuCarry;
-        }
-
-        let carry, halfMove;
-        if (fullRouteHasRoads) {
-            carry = Math.floor((gen.energyAmount - (work * BODYPART_COST[WORK])) / (BODYPART_COST[CARRY] + (BODYPART_COST[MOVE] * 0.5))) || 1;
-            halfMove = true;
-        } else {
-            carry = Math.floor((gen.energyAmount - (work * BODYPART_COST[WORK])) / (BODYPART_COST[CARRY] + BODYPART_COST[MOVE])) || 1;
-        }
-
-        carry = Math.min(carry, desiredCarry);
-
-        // Affordable carry comes from gen.energyAmount above. A level*2 cap
-        // (10 CARRY at RCL5) spawned extra creeps the room could have merged.
-        const maxNonMove = maxBodyNonMoveParts(!!halfMove);
-        const maxCarry = Math.max(1, maxNonMove - (work || 0));
-        carry = Math.min(carry, maxCarry);
-        if (!padBuilt) carry = Math.min(carry, minCarryParts);
-        if (!topUp) carry = Math.max(minCarryParts, carry);
-        return {work, carry, halfMove};
+        const carry = remoteHaulerBodyCarry(gen.room, sourceId, remoteRoomName, other.harvestAmount || 0, {
+            skRoom: other.skRoom,
+            keeper: isSkRoom(remoteRoomName) || !!other.skRoom,
+            padBuilt: padBuilt,
+            onRoads: fullRouteHasRoads,
+            energyAmount: gen.energyAmount,
+            harvestRate: other.harvestRate,
+        });
+        return {work, carry, halfMove: !!fullRouteHasRoads};
     },
 
 
@@ -245,4 +211,4 @@ function build(role, gen) {
     return fn ? fn(gen) : undefined;
 }
 
-module.exports = {build, builders};
+module.exports = {build, builders, remoteHaulerBodyCarry};

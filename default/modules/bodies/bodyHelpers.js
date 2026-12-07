@@ -921,6 +921,61 @@ function remoteHaulerMinCarry(roomLevel, onRoads, padBuilt) {
     return Math.min(normal, pad);
 }
 
+/**
+ * CARRY parts the live body will spawn with. Queue accounting uses this so a
+ * container-less normal remote with harvestAmount 1200 counts as 4/6, not 24.
+ */
+function remoteHaulerBodyCarry(room, sourceId, remoteRoom, harvestAmount, opts) {
+    const o = opts || {};
+    const onRoads = o.onRoads != null
+        ? !!o.onRoads
+        : routeHasBuiltRoads(room && room.name, remoteRoom);
+    const padBuilt = o.padBuilt != null ? !!o.padBuilt : remoteSourcePadBuilt(sourceId);
+    const keeper = !!(o.skRoom || o.keeper || isSkRoom(remoteRoom));
+    const level = (room && (room.level || (room.controller && room.controller.level))) || o.level || 0;
+    const minCarryParts = remoteHaulerMinCarry(level, onRoads, padBuilt || keeper);
+    const amount = harvestAmount || 0;
+    const explicitParts = amount > 0 ? Math.ceil(amount / CARRY_CAPACITY) : 0;
+    const topUp = padBuilt && explicitParts > 0 && explicitParts < minCarryParts;
+    let desiredCarry = explicitParts > 0
+        ? (topUp ? Math.max(2, explicitParts) : Math.max(minCarryParts, explicitParts))
+        : minCarryParts;
+    if (!topUp && padBuilt) {
+        try {
+            const harvestCpu = require('harvestCpu');
+            let yieldPerCpu = 0;
+            try { yieldPerCpu = require('remoteBudget').yieldPerCpu() || 0; } catch (e) { /* optional */ }
+            const cpuCarry = harvestCpu.transferCarryParts({
+                yieldPerCpu: yieldPerCpu,
+                sourceEnergy: o.harvestRate > 0
+                    ? o.harvestRate * ENERGY_REGEN_TIME
+                    : SOURCE_ENERGY_CAPACITY,
+                moveRatio: onRoads ? 0.5 : 1,
+                life: CREEP_LIFE_TIME,
+                maxCarry: 32,
+            });
+            if (cpuCarry > desiredCarry) desiredCarry = cpuCarry;
+        } catch (e) { /* harvestCpu optional in tests */ }
+    }
+    const energy = o.energyAmount > 0
+        ? o.energyAmount
+        : ((room && room.energyCapacityAvailable) || 0);
+    let carry;
+    if (energy > 0) {
+        const moveCost = onRoads ? BODYPART_COST[MOVE] * 0.5 : BODYPART_COST[MOVE];
+        carry = Math.floor(energy / (BODYPART_COST[CARRY] + moveCost)) || 1;
+    } else {
+        carry = desiredCarry;
+    }
+    carry = Math.min(carry, desiredCarry);
+    if (o.maxCarry > 0) carry = Math.min(carry, o.maxCarry);
+    const maxNonMove = maxBodyNonMoveParts(!!onRoads);
+    carry = Math.min(carry, Math.max(1, maxNonMove));
+    if (!padBuilt && !keeper) carry = Math.min(carry, minCarryParts);
+    if (!topUp) carry = Math.max(minCarryParts, carry);
+    return carry;
+}
+
 function haulerExpiringSoon(creep, remoteRoom) {
     if (!creep || creep.spawning) return false;
     const ttl = creep.ticksToLive;
@@ -1048,6 +1103,7 @@ module.exports = {
     routeHasBuiltRoads,
     remoteSourcePadBuilt,
     remoteHaulerMinCarry,
+    remoteHaulerBodyCarry,
     getHaulersBySource,
     haulerExpiringSoon,
     creepBodyHas,

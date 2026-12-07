@@ -1087,6 +1087,7 @@ function snapshotCoverage() {
     let rhNeed = 0;
     const rhNeedByDest = Object.create(null);
     const rhNeedByColony = Object.create(null);
+    const keeperHaulSeen = Object.create(null);
     try {
         const rm = require('remoteMining');
         const neededFn = rm.sourceHaulersNeeded;
@@ -1103,9 +1104,16 @@ function snapshotCoverage() {
                     if (rm.foreignReservationTicks && rm.foreignReservationTicks(s.room) > 0) continue;
                     if (rm.remoteCombatBlocksMining && rm.remoteCombatBlocksMining(s.room)) continue;
                     if (rm.skGuardBlocksWork && rm.skGuardBlocksWork(home, s.room)) continue;
-                    let n = neededFn(room, s);
-                    if (!(n > 0) || !isFinite(n)) n = 1;
                     const keeper = rm.isKeeperYieldRoom && rm.isKeeperYieldRoom(s.room);
+                    if (keeper) {
+                        const key = home + '|' + s.room;
+                        if (keeperHaulSeen[key]) continue;
+                        keeperHaulSeen[key] = 1;
+                    }
+                    let n = keeper && rm.roomHaulersNeeded
+                        ? rm.roomHaulersNeeded(room, s.room)
+                        : neededFn(room, s);
+                    if (!(n > 0) || !isFinite(n)) n = 1;
                     let hops = 1;
                     if (home && s.room && Game.map.getRoomLinearDistance) {
                         hops = Game.map.getRoomLinearDistance(home, s.room) || 1;
@@ -1115,6 +1123,10 @@ function snapshotCoverage() {
                     let cap = keeper
                         ? (rm.isSectorCenterRoomName(s.room) ? 6 : 4)
                         : (hops >= 3 || (room.level || 0) < 6 ? 3 : 2);
+                    if (keeper) {
+                        const sources = (INTEL[s.room] && INTEL[s.room].sources) || 3;
+                        cap *= Math.max(1, sources);
+                    }
                     if (rm.applyCpuOverageCap) cap = rm.applyCpuOverageCap(room, cap);
                     if (keeper && cap < 2) cap = 2;
                     if (room.memory && room.memory.remotePenalty) cap = 1;

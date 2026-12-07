@@ -15,6 +15,11 @@ const {
     obstaclesBlockMining,
     sourceHaulUrgent,
     bestEnergyPile,
+    isKeeperYieldRoom,
+    peekPooledCarryNeed,
+    poolTrimReady,
+    notePoolTrim,
+    notePoolFill,
 } = require('remoteMining');
 const {getHaulersBySource, remoteSourcePadBuilt, haulerExpiringSoon} = require('bodyHelpers');
 const {travelRouteHops} = require('pathRoute');
@@ -630,7 +635,99 @@ function sourceHasCoveringHarvester(creep) {
     return harvesterCoversSource(getRemoteHarvesterForSource(sourceId));
 }
 
-/** No miner on site: keep one empty body only while a pile is visible or unseen. */
+function poolHaulersFor(remote) {
+    const bySource = getHaulersBySource();
+    const out = [];
+    for (const sid in bySource) {
+        const list = bySource[sid] || [];
+        for (let i = 0; i < list.length; i++) {
+            const h = list[i];
+            if (h && h.memory && h.memory.other && h.memory.other.remoteRoom === remote) out.push(h);
+        }
+    }
+    return out;
+}
+
+function rankHaulersByCarry(list, dest) {
+    const ranked = [];
+    for (let i = 0; i < list.length; i++) {
+        const peer = list[i];
+        if (!peer || haulerExpiringSoon(peer, dest)) continue;
+        ranked.push(peer);
+    }
+    ranked.sort((a, b) => {
+        const d = bodyCarryEnergy(b) - bodyCarryEnergy(a);
+        if (d) return d;
+        if (a.name === b.name) return 0;
+        return a.name < b.name ? -1 : 1;
+    });
+    return ranked;
+}
+
+function poolHaulUrgent(creep, remote) {
+    const colony = creep.memory.colony;
+    const targets = (typeof ROOM_REMOTE_TARGETS !== 'undefined' && ROOM_REMOTE_TARGETS[colony]) || [];
+    for (let i = 0; i < targets.length; i++) {
+        const entry = targets[i];
+        if (!entry || entry.room !== remote || !entry.source) continue;
+        const src = Game.getObjectById(entry.source);
+        if (src && sourceHaulUrgent(src, 1000)) return true;
+    }
+    const src = creep.memory.other && creep.memory.other.source && Game.getObjectById(creep.memory.other.source);
+    return !!(src && sourceHaulUrgent(src, 1000));
+}
+
+function rankPoolTrimVictims(list, dest) {
+    const ranked = [];
+    for (let i = 0; i < list.length; i++) {
+        const peer = list[i];
+        if (!peer || haulerExpiringSoon(peer, dest)) continue;
+        ranked.push(peer);
+    }
+    ranked.sort((a, b) => {
+        const aU = (a.getActiveBodyparts && a.getActiveBodyparts(CARRY) < USEFUL_CARRY_PARTS) ? 0 : 1;
+        const bU = (b.getActiveBodyparts && b.getActiveBodyparts(CARRY) < USEFUL_CARRY_PARTS) ? 0 : 1;
+        if (aU !== bU) return aU - bU;
+        const d = bodyCarryEnergy(a) - bodyCarryEnergy(b);
+        if (d) return d;
+        const ta = a.ticksToLive || 0;
+        const tb = b.ticksToLive || 0;
+        if (ta !== tb) return ta - tb;
+        if (a.name === b.name) return 0;
+        return a.name < b.name ? -1 : 1;
+    });
+    return ranked;
+}
+
+/**
+ * One keeper-pool trim. Spawn sizes from peekPooledCarryNeed. Recycle the
+ * lowest-ranked empty body only when the remainder still covers need plus
+ * a margin (10% or one max body, whichever is larger), and only once per
+ * HAUL_POOL_STEP window. A missing on-site harvester is not a dump-to-one.
+ */
+function shouldTrimPoolHauler(creep, remote) {
+    if (poolHaulUrgent(creep, remote)) return false;
+    const need = peekPooledCarryNeed(remote);
+    if (!(need > 0)) return false;
+    if (!poolTrimReady(remote)) return false;
+    const ranked = rankPoolTrimVictims(poolHaulersFor(remote), remote);
+    if (!ranked.length) return false;
+    const victim = ranked[0];
+    if (!victim || victim.id !== creep.id) return false;
+    let have = 0;
+    let maxBody = 0;
+    for (let i = 0; i < ranked.length; i++) {
+        const c = bodyCarryEnergy(ranked[i]);
+        have += c;
+        if (c > maxBody) maxBody = c;
+    }
+    const one = bodyCarryEnergy(victim);
+    const h = Math.max(0.1, maxBody / need);
+    if (have - one < need * (1 + h)) return false;
+    notePoolTrim(remote);
+    return true;
+}
+
 function emptyHaulerIsSurplus(creep, other) {
     const src = other.source && Game.getObjectById(other.source);
     const keepOne = !src || sourceHaulUrgent(src, 50);
@@ -662,6 +759,8 @@ function shouldRecycleSurplusHauler(creep) {
     if (creep.store && creep.store.getUsedCapacity()) return false;
     const other = creep.memory.other || {};
     if (!other.source) return false;
+    const remote = other.remoteRoom;
+    if (remote && isKeeperYieldRoom(remote)) return shouldTrimPoolHauler(creep, remote);
     if (!sourceHasCoveringHarvester(creep)) return emptyHaulerIsSurplus(creep, other);
     // A full pad means the clock is short. Keep the extra body until it drains.
     const src = Game.getObjectById(other.source);
@@ -670,19 +769,7 @@ function shouldRecycleSurplusHauler(creep) {
     const mem = harvester && harvester.memory.other;
     const need = mem && mem.haulingRequired;
     if (!(need > 0)) return false;
-    const peers = getHaulersBySource()[other.source] || [];
-    const ranked = [];
-    for (let i = 0; i < peers.length; i++) {
-        const peer = peers[i];
-        if (!peer || haulerExpiringSoon(peer, other.remoteRoom)) continue;
-        ranked.push(peer);
-    }
-    ranked.sort((a, b) => {
-        const d = bodyCarryEnergy(b) - bodyCarryEnergy(a);
-        if (d) return d;
-        if (a.name === b.name) return 0;
-        return a.name < b.name ? -1 : 1;
-    });
+    const ranked = rankHaulersByCarry(getHaulersBySource()[other.source] || [], other.remoteRoom);
     let kept = 0;
     for (let i = 0; i < ranked.length; i++) {
         if (ranked[i].id === creep.id) return kept >= need;
@@ -696,6 +783,8 @@ function shouldRecycleUndersizedHauler(creep) {
     if (creep.store && creep.store.getUsedCapacity()) return false;
     const other = creep.memory.other || {};
     if (!other.source) return false;
+    const dest = other.remoteRoom;
+    if (dest && isKeeperYieldRoom(dest)) return shouldTrimPoolHauler(creep, dest);
     const src = Game.getObjectById(other.source);
     if (src && sourceHaulUrgent(src, 1000)) return false;
     const colony = Game.rooms[creep.memory.colony];
@@ -703,7 +792,6 @@ function shouldRecycleUndersizedHauler(creep) {
     if (!remoteSourcePadBuilt(other.source)) return false;
     if (creep.getActiveBodyparts(CARRY) >= USEFUL_CARRY_PARTS) return false;
     const peers = getHaulersBySource()[other.source] || [];
-    const dest = other.remoteRoom;
     let fatCarry = 0;
     let fat = false;
     for (let i = 0; i < peers.length; i++) {
@@ -725,33 +813,71 @@ function shouldRecycleUndersizedHauler(creep) {
     return fatCarry >= need;
 }
 
+const POOL_CROSS_RANGE = 15;
+const POOL_LEAVE_FILL = 0.7;
+
+function pooledKeeperHauler(creep) {
+    const remote = creep.memory.other && creep.memory.other.remoteRoom;
+    return !!(remote && creep.room && creep.room.name === remote && isKeeperYieldRoom(remote));
+}
+
 function shouldDeliver(creep) {
     const used = creep.store.getUsedCapacity();
     if (!used) return false;
-    if (used > (creep.store[RESOURCE_ENERGY] || 0)) return true;
-    if (creep.isFull) return true;
     const cap = (creep.store.getCapacity && creep.store.getCapacity()) || 0;
-    // isFull is 98%. A body a few units under that still leaves.
-    if (cap > 0 && used >= cap * 0.9) return true;
     const remoteRoom = creep.memory.other && creep.memory.other.remoteRoom;
+    let leave = false;
+    if (used > (creep.store[RESOURCE_ENERGY] || 0)) leave = true;
+    else if (creep.isFull) leave = true;
+    // isFull is 98%. A body a few units under that still leaves.
+    else if (cap > 0 && used >= cap * 0.9) leave = true;
     // Off dest (including SK flee): any cargo goes home. Do not scoop in the hallway.
-    if (!remoteRoom || creep.room.name !== remoteRoom) return true;
+    else if (!remoteRoom || creep.room.name !== remoteRoom) leave = true;
     // The budget parked this remote (net or energy-per-CPU floor). Nothing
     // more is staffed here, so a part load does not wait for a pile to fill it.
-    if (remoteParkedByBudget(remoteRoom)) return true;
-    if (ttlTooLowToWait(creep)) return true;
-    // Just entered / still walking to the pad: finish the approach before
-    // dumping a trickle home from the portal. Nothing worth taking is not
-    // a reason to keep walking.
-    // energyWaitingAtAssignment is computed at most once per call, lazily.
-    let waiting;
-    const waitingAtAssignment = () => {
-        if (waiting === undefined) waiting = energyWaitingAtAssignment(creep);
-        return waiting;
-    };
-    if (!nearAssignment(creep) && waitingAtAssignment()) return false;
-    // Source empty / no pile: don't sit a regen cycle on a half load.
-    return used >= CARRY_CAPACITY && !waitingAtAssignment();
+    else if (remoteParkedByBudget(remoteRoom)) leave = true;
+    else if (ttlTooLowToWait(creep)) leave = true;
+    else {
+        // Just entered / still walking to the pad: finish the approach before
+        // dumping a trickle home from the portal. Nothing worth taking is not
+        // a reason to keep walking.
+        const pooled = pooledKeeperHauler(creep);
+        let waiting;
+        const waitingAt = () => {
+            if (waiting === undefined) {
+                waiting = pooled ? energyWaitingInPool(creep) : energyWaitingAtAssignment(creep);
+            }
+            return waiting;
+        };
+        if (!nearAssignment(creep) && waitingAt()) {
+            if (pooled) retargetPoolPickup(creep);
+            leave = false;
+        } else if (pooled && waitingAt()) {
+            const best = bestPoolEnergy(creep);
+            const fill = cap > 0 ? used / cap : 1;
+            const range = best && creep.pos && creep.pos.getRangeTo(best.pos);
+            if (fill >= POOL_LEAVE_FILL && range > POOL_CROSS_RANGE) leave = true;
+            else {
+                retargetPoolPickup(creep, best);
+                leave = false;
+            }
+        } else {
+            // Source empty / no pile: don't sit a regen cycle on a half load.
+            leave = used >= CARRY_CAPACITY && !waitingAt();
+        }
+    }
+    if (leave) noteHaulerDepartFill(creep, used, cap);
+    return leave;
+}
+
+function noteHaulerDepartFill(creep, used, cap) {
+    const other = creep.memory.other;
+    if (!other || other._df) return;
+    const remote = other.remoteRoom;
+    if (!remote || !creep.room || creep.room.name !== remote) return;
+    other._df = 1;
+    const fill = cap > 0 ? used / cap : 1;
+    notePoolFill(remote, fill);
 }
 
 function remoteParkedByBudget(remoteRoom) {
@@ -888,6 +1014,106 @@ function energyWaitingAtAssignment(creep) {
         || (harvester && harvester.pos);
     if (anchor && energyPileAt(anchor, creep.room, 3, worth)) return true;
     return false;
+}
+
+let poolAnchorTick = -1;
+const poolAnchorCache = Object.create(null);
+
+function poolAnchorsFor(creep) {
+    const colony = creep.memory.colony;
+    const remote = creep.memory.other && creep.memory.other.remoteRoom;
+    const room = creep.room;
+    if (!colony || !remote || !room) return [];
+    if (poolAnchorTick !== Game.time) {
+        poolAnchorTick = Game.time;
+        for (const k in poolAnchorCache) delete poolAnchorCache[k];
+    }
+    const key = colony + '|' + remote;
+    let list = poolAnchorCache[key];
+    if (list) return list;
+    list = [];
+    const targets = (typeof ROOM_REMOTE_TARGETS !== 'undefined' && ROOM_REMOTE_TARGETS[colony]) || [];
+    for (let i = 0; i < targets.length; i++) {
+        const entry = targets[i];
+        if (!entry || entry.room !== remote || !entry.source) continue;
+        const src = Game.getObjectById(entry.source);
+        if (src && src.pos && src.pos.roomName === room.name) list.push(src.pos);
+        const hid = src && src.memory && (src.memory.container || src.memory.containerID);
+        const pad = hid && Game.getObjectById(hid);
+        if (pad && pad.pos && pad.pos.roomName === room.name) list.push(pad.pos);
+    }
+    const other = creep.memory.other || {};
+    if (other.pickupX != null && other.pickupY != null) {
+        list.push({x: other.pickupX, y: other.pickupY, roomName: room.name});
+    }
+    poolAnchorCache[key] = list;
+    return list;
+}
+
+function bestPoolEnergy(creep) {
+    const room = creep.room;
+    if (!room) return null;
+    const worth = CARRY_CAPACITY || 50;
+    const anchors = poolAnchorsFor(creep);
+    let best = null;
+    let bestAmount = -1;
+    let bestRange = Infinity;
+    let bestTtl = Infinity;
+    const consider = (obj, amount, pos, ttl) => {
+        if (!(amount >= worth) || !pos) return;
+        const range = creep.pos && creep.pos.getRangeTo ? creep.pos.getRangeTo(pos) : 0;
+        const life = ttl != null ? ttl : Infinity;
+        if (amount > bestAmount
+            || (amount === bestAmount && range < bestRange)
+            || (amount === bestAmount && range === bestRange && life < bestTtl)) {
+            best = obj;
+            bestAmount = amount;
+            bestRange = range;
+            bestTtl = life;
+        }
+    };
+    for (let i = 0; i < anchors.length; i++) {
+        const pos = anchors[i];
+        const pile = energyPileAt(pos, room, 3, worth);
+        if (pile) consider(pile, pile.amount, pile.pos, pile.ticksToLive);
+    }
+    const targets = (typeof ROOM_REMOTE_TARGETS !== 'undefined' && ROOM_REMOTE_TARGETS[creep.memory.colony]) || [];
+    const remote = creep.memory.other && creep.memory.other.remoteRoom;
+    for (let i = 0; i < targets.length; i++) {
+        const entry = targets[i];
+        if (!entry || entry.room !== remote || !entry.source) continue;
+        const src = Game.getObjectById(entry.source);
+        const hid = src && src.memory && (src.memory.container || src.memory.containerID);
+        const pad = hid && Game.getObjectById(hid);
+        if (pad && pad.store && pickupInRoom(pad, room.name)) {
+            consider(pad, pad.store[RESOURCE_ENERGY] || 0, pad.pos, Infinity);
+        }
+    }
+    const assigned = Game.getObjectById(creep.memory.containerID);
+    if (assigned && assigned.store && pickupInRoom(assigned, room.name)) {
+        consider(assigned, assigned.store[RESOURCE_ENERGY] || 0, assigned.pos, Infinity);
+    }
+    return best;
+}
+
+function energyWaitingInPool(creep) {
+    return !!bestPoolEnergy(creep);
+}
+
+function retargetPoolPickup(creep, best) {
+    const hit = best || bestPoolEnergy(creep);
+    if (!hit || !hit.pos) return false;
+    const other = creep.memory.other || (creep.memory.other = {});
+    stampPickup(other, hit.pos);
+    if (hit.structureType === STRUCTURE_CONTAINER) {
+        creep.memory.containerID = hit.id;
+    } else if (hit.id) {
+        if (creep.memory.containerID && creep.memory.containerID !== hit.id) {
+            delete creep.memory.containerID;
+        }
+        aimWithdraw(creep, hit.id);
+    }
+    return true;
 }
 
 function pileAtAssignment(creep, other, harvester) {

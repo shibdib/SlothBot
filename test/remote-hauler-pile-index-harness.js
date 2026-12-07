@@ -23,6 +23,17 @@ function assert(cond, msg) {
 
 const COLONY = 'W1N1';
 const REMOTE = 'W3N1';
+const SK_REMOTE = 'W4N4';
+let keeperRemote = false;
+let poolNeed = 0;
+let noteFills = [];
+let haulersBySource = {};
+let trimAt = 0;
+let coveringHarvester = {
+    spawning: false,
+    room: {name: SK_REMOTE},
+    memory: {destination: SK_REMOTE, recycling: false, other: {source: 'skA', remoteRoom: SK_REMOTE}},
+};
 
 global.RESOURCE_ENERGY = 'energy';
 global.CARRY = 'carry';
@@ -32,6 +43,7 @@ global.FIND_DROPPED_RESOURCES = 106;
 global.STRUCTURE_TERMINAL = 'terminal';
 global.STRUCTURE_STORAGE = 'storage';
 global.STRUCTURE_TOWER = 'tower';
+global.STRUCTURE_CONTAINER = 'container';
 global.STRUCTURE_RAMPART = 'rampart';
 global.TERRAIN_MASK_WALL = 1;
 global.OK = 0;
@@ -60,12 +72,23 @@ global.Game = {
 const stubs = {
     'tools.profiler': {registerClass() {}},
     spawnCounts: {
-        getRemoteHarvesterForSource() { return null; },
+        getRemoteHarvesterForSource() { return coveringHarvester; },
         getColonyRemoteCreepScan() { return null; },
     },
-    remoteMining: {getMiningRouteRooms() { return []; }},
+    remoteMining: {
+        getMiningRouteRooms() { return []; },
+        isKeeperYieldRoom() { return keeperRemote; },
+        notePoolFill(remote, fill) { noteFills.push(fill); },
+        notePoolLap() {},
+        bestEnergyPile() { return null; },
+        peekPooledCarryNeed() { return poolNeed; },
+        poolTrimReady() { return !(trimAt > 0 && Game.time - trimAt < 300); },
+        notePoolTrim() { trimAt = Game.time; },
+        sourceHaulUrgent() { return false; },
+        harvesterCoversSource(h) { return !!(h && h.room && h.room.name === SK_REMOTE); },
+    },
     bodyHelpers: {
-        getHaulersBySource() { return {}; },
+        getHaulersBySource() { return haulersBySource; },
         remoteSourcePadBuilt() { return false; },
         haulerExpiringSoon() { return false; },
     },
@@ -89,7 +112,9 @@ const stubs = {
 
 // Test-only hook appended in memory; the source file itself is not changed.
 const EXPORT_HOOK = '\n;module.exports.__t = {energyPilesFor, energyPileAt, nearestEnergyPile, '
-    + 'energyWaitingAtAssignment, nearAssignment, ttlTooLowToWait, shouldDeliver};\n';
+    + 'energyWaitingAtAssignment, energyWaitingInPool, nearAssignment, ttlTooLowToWait, '
+    + 'shouldDeliver, retargetPoolPickup, bestPoolEnergy, shouldRecycleSurplusHauler, '
+    + 'shouldRecycleUndersizedHauler};\n';
 const source = fs.readFileSync(FILE, 'utf8');
 const wrapper = vm.runInThisContext(
     '(function (exports, require, module, __filename, __dirname) {\n' + source + EXPORT_HOOK + '\n})',
@@ -369,6 +394,210 @@ forEachCombo({
     shouldCases++;
 });
 assert(trues > 0 && falses > 0, 'the shouldDeliver grid covers both outcomes');
+
+// Pooled keeper: leave only when the pool has nothing worth taking.
+global.ROOM_REMOTE_TARGETS = {};
+global.ROOM_REMOTE_TARGETS[COLONY] = [
+    {room: SK_REMOTE, source: 'skA'},
+    {room: SK_REMOTE, source: 'skB'},
+];
+function skSource(id, x, y) {
+    const src = {
+        id, pos: new RoomPosition(x, y, SK_REMOTE),
+        memory: {},
+        room: {name: SK_REMOTE},
+    };
+    objects[id] = src;
+    return src;
+}
+skSource('skA', 10, 10);
+skSource('skB', 30, 30);
+
+function pooledHauler(over) {
+    keeperRemote = true;
+    Game.time += 1;
+    const used = over.used;
+    const cap = over.cap || 1000;
+    const piles = over.piles || [];
+    const room = makeRoom(SK_REMOTE, piles);
+    const other = {remoteRoom: SK_REMOTE, source: 'skA', pickupX: 10, pickupY: 10};
+    const creep = {
+        id: 'pk1',
+        name: 'pk1',
+        room,
+        pos: {
+            x: over.x || 11, y: over.y || 10,
+            getRangeTo(t) {
+                const p = t.pos || t;
+                return Math.max(Math.abs(this.x - p.x), Math.abs(this.y - p.y));
+            },
+        },
+        isFull: !!over.isFull,
+        ticksToLive: over.ttl || 1400,
+        memory: {other, colony: COLONY, containerID: over.containerID},
+        store: {
+            getUsedCapacity() { return used; },
+            getCapacity() { return cap; },
+        },
+    };
+    creep.store[RESOURCE_ENERGY] = used;
+    return creep;
+}
+
+const halfEmpty = pooledHauler({
+    used: 400, cap: 1000,
+    piles: [pile('otherPad', RESOURCE_ENERGY, 1500, 30, 30, SK_REMOTE)],
+});
+assert(T.shouldDeliver(halfEmpty) === false,
+    'a pooled hauler at 40% with 1500 at another pad does not deliver');
+assert(halfEmpty.memory.other.pickupX === 30 && halfEmpty.memory.other.pickupY === 30,
+    'the pooled hauler retargets pickup to the other pad, got '
+        + halfEmpty.memory.other.pickupX + ',' + halfEmpty.memory.other.pickupY);
+
+const fullPooled = pooledHauler({
+    used: 1000, cap: 1000, isFull: true,
+    piles: [pile('otherPad2', RESOURCE_ENERGY, 1500, 30, 30, SK_REMOTE)],
+});
+assert(T.shouldDeliver(fullPooled) === true, 'a full pooled hauler still delivers');
+assert(noteFills.length > 0 && noteFills[noteFills.length - 1] === 1,
+    'an isFull departure in the remote samples fill, got ' + noteFills[noteFills.length - 1]);
+
+keeperRemote = false;
+const normalHalf = buildShouldCase({
+    used: 50, energy: 50, isFull: false, cap: 200, inRemote: true, ttl: 1400,
+    near: true, pickup: true, harvester: false, harvesterEnergy: 0, pile: 0,
+});
+assert(T.shouldDeliver(normalHalf) === true,
+    'a normal remote at 40% with no pile still delivers');
+
+function carryBody(n) {
+    const body = [];
+    for (let i = 0; i < n; i++) body.push({type: CARRY});
+    return body;
+}
+
+function poolHaulerCreep(id, name, source, parts, ttl) {
+    return {
+        id: id,
+        name: name,
+        spawning: false,
+        ticksToLive: ttl || 1400,
+        body: carryBody(parts),
+        store: {getUsedCapacity() { return 0; }},
+        memory: {colony: COLONY, other: {source: source, remoteRoom: SK_REMOTE}},
+        getActiveBodyparts(p) { return p === CARRY ? parts : 0; },
+    };
+}
+
+function recycleOf(list) {
+    const hits = [];
+    for (let i = 0; i < list.length; i++) {
+        if (T.shouldRecycleSurplusHauler(list[i])) hits.push(list[i].id);
+    }
+    return hits;
+}
+
+keeperRemote = true;
+trimAt = 0;
+Game.time = 2000;
+poolNeed = 5500;
+const under = [
+    poolHaulerCreep('u1', 'a', 'skA', 24),
+    poolHaulerCreep('u2', 'b', 'skB', 24),
+    poolHaulerCreep('u3', 'c', 'skC', 24),
+    poolHaulerCreep('u4', 'd', 'skA', 24),
+];
+haulersBySource = {skA: [under[0], under[3]], skB: [under[1]], skC: [under[2]]};
+assert(recycleOf(under).length === 0,
+    'a keeper pool at 4800 carry against measured 5500 does not recycle a fresh empty hauler');
+
+poolNeed = 4800;
+const halfOver = [
+    poolHaulerCreep('h1', 'a', 'skA', 24),
+    poolHaulerCreep('h2', 'b', 'skB', 24),
+    poolHaulerCreep('h3', 'c', 'skC', 24),
+    poolHaulerCreep('h4', 'd', 'skA', 24),
+    poolHaulerCreep('h5', 'e', 'skB', 24),
+];
+haulersBySource = {skA: [halfOver[0], halfOver[3]], skB: [halfOver[1], halfOver[4]], skC: [halfOver[2]]};
+assert(recycleOf(halfOver).length === 0,
+    'a keeper pool at need + 1 body does not recycle (hysteresis)');
+
+const over = [
+    poolHaulerCreep('o1', 'a', 'skA', 24, 1400),
+    poolHaulerCreep('o2', 'b', 'skB', 24, 1400),
+    poolHaulerCreep('o3', 'c', 'skC', 24, 1400),
+    poolHaulerCreep('o4', 'd', 'skA', 24, 1400),
+    poolHaulerCreep('o5', 'e', 'skB', 24, 1400),
+    poolHaulerCreep('o6', 'f', 'skC', 24, 200),
+];
+haulersBySource = {skA: [over[0], over[3]], skB: [over[1], over[4]], skC: [over[2], over[5]]};
+const overHits = recycleOf(over);
+assert(overHits.length === 1 && overHits[0] === 'o6',
+    'need + 2 bodies recycles exactly the oldest extra, got ' + overHits.join(','));
+const overHitsAgain = recycleOf(over);
+assert(overHitsAgain.length === 0,
+    'a second recycle in the same 300-tick window is blocked, got ' + overHitsAgain.join(','));
+Game.time += 300;
+const overHitsNext = recycleOf(over);
+assert(overHitsNext.length === 1 && overHitsNext[0] === 'o6',
+    'the next window recycles one again, got ' + overHitsNext.join(','));
+
+trimAt = 0;
+poolNeed = 3840;
+const stepHits = recycleOf(over);
+assert(stepHits.length === 1,
+    'applied stepping down 20% recycles at most one body in a window, got ' + stepHits.join(','));
+assert(recycleOf(over).length === 0,
+    'a second body does not recycle in the same window after applied drops');
+
+trimAt = 0;
+poolNeed = 4800;
+coveringHarvester = {
+    spawning: true,
+    room: {name: COLONY},
+    memory: {destination: SK_REMOTE, recycling: false, other: {source: 'skA', remoteRoom: SK_REMOTE}},
+};
+haulersBySource = {skA: [halfOver[0], halfOver[3]], skB: [halfOver[1], halfOver[4]], skC: [halfOver[2]]};
+assert(recycleOf(halfOver).length === 0,
+    'a replacement harvester spawning at the colony does not recycle a hauler');
+
+coveringHarvester = null;
+haulersBySource = {skA: [over[0], over[3]], skB: [over[1], over[4]], skC: [over[2], over[5]]};
+const noCoverHits = recycleOf(over);
+assert(noCoverHits.length === 1,
+    'no on-site harvester still trims one per window, not the whole pool, got ' + noCoverHits.join(','));
+
+trimAt = 0;
+const skinny = [
+    poolHaulerCreep('m1', 'a', 'skA', 24, 1400),
+    poolHaulerCreep('m2', 'b', 'skB', 24, 1400),
+    poolHaulerCreep('m3', 'c', 'skC', 24, 1400),
+    poolHaulerCreep('m4', 'd', 'skA', 24, 1400),
+    poolHaulerCreep('m5', 'e', 'skB', 24, 1400),
+    poolHaulerCreep('m6', 'f', 'skC', 8, 1400),
+];
+haulersBySource = {skA: [skinny[0], skinny[3]], skB: [skinny[1], skinny[4]], skC: [skinny[2], skinny[5]]};
+const skinnyHits = recycleOf(skinny);
+assert(skinnyHits.length === 1 && skinnyHits[0] === 'm6',
+    'undersized ranks ahead of fat extras, got ' + skinnyHits.join(','));
+
+coveringHarvester = {
+    spawning: false,
+    room: {name: SK_REMOTE},
+    memory: {destination: SK_REMOTE, recycling: false, other: {source: 'skA', remoteRoom: SK_REMOTE, haulingRequired: 1500}},
+};
+keeperRemote = false;
+const normalPeers = [
+    poolHaulerCreep('n1', 'a', 'src1', 16),
+    poolHaulerCreep('n2', 'b', 'src1', 16),
+    poolHaulerCreep('n3', 'c', 'src1', 16),
+];
+normalPeers.forEach((h) => { h.memory.other.remoteRoom = REMOTE; });
+haulersBySource = {src1: normalPeers};
+const normalHits = recycleOf(normalPeers);
+assert(normalHits.length === 1 && normalHits[0] === 'n3',
+    'a normal remote still recycles per-source surplus, got ' + normalHits.join(','));
 
 if (failed) {
     console.error(failed + ' failed of ' + checks + ' checks');

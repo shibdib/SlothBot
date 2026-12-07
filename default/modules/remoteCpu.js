@@ -184,7 +184,19 @@ function measureHaulerDelivery(creep) {
     let delivered = 0;
     if (colony && remote && here === colony && mem._dR === colony && mem._dE != null) {
         delivered = Math.max(0, mem._dE - energy);
-        if (delivered > 0) noteRemoteDelivery(remote, delivered, creep.name);
+        if (delivered > 0) {
+            noteRemoteDelivery(remote, delivered, creep.name);
+            const other = mem.other;
+            if (other) {
+                const prev = other.lt;
+                const now = (typeof Game !== 'undefined' && Game.time) || 0;
+                if (prev > 0 && now > prev) {
+                    try { require('remoteMining').notePoolLap(remote, now - prev); } catch (e) { /* optional */ }
+                }
+                other.lt = now;
+                delete other._df;
+            }
+        }
     }
     mem._dE = energy;
     mem._dR = here;

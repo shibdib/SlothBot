@@ -30,6 +30,9 @@ function noteKeeperHarvest(creep) {
         const guard = mining.skGuardRoom(creep.memory.colony, dest) || dest;
         if (!mining.hasSkAttackerOnSite(guard)) return;
         require('remoteBudget').noteSkHarvest(dest);
+        const work = creep.getActiveBodyparts ? creep.getActiveBodyparts(WORK) : 0;
+        const taken = work * ((typeof HARVEST_POWER === 'number' && HARVEST_POWER) || 2);
+        if (taken > 0 && mining.noteKeeperHarvest) mining.noteKeeperHarvest(dest, taken);
     } catch (e) { /* optional */
     }
 }

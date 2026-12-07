@@ -227,9 +227,9 @@ assert(Math.abs(share - 8 / 3) < 1e-9, 'tombstone credit is 8 e/t split across s
 const haul = remote.estimateHaulingRequired('E23N24', 'E25N24', 50, 10);
 const sourceOnly = 10;
 const expectedHaulRate = sourceOnly + 8 / 3;
-// Off-road keeper buffer is 1.55. Walk floors at 2 hops * 50.
+// Keeper rooms use the pooled 1.15 margin on the round trip (walk floors at 2 hops * 50).
 const walk = 100;
-const expectedCarry = expectedHaulRate * walk * 2 * 1.55;
+const expectedCarry = remote.carryEnergyForRate(expectedHaulRate, walk, {pooled: true});
 assert(Math.abs(haul - expectedCarry) < 1, 'haulers include tombstone energy, got ' + haul + ' want ' + expectedCarry);
 
 global.Game.time = 30010;
@@ -916,6 +916,141 @@ assert(remote.skShouldPrespawn('SKAttacker', guardRoom, 200, 50, hop) === false,
 assert(remote.skDestinationAdmitted(guardRoom) === false,
     'a floor-parked keeper room is not admitted');
 delete global.Memory._netPark;
+
+// Pooled SK fleet vs per-source top-ups. 3-source keeper, 110-tick one-way
+// (round trip 226 with overhead), RCL8 road body 32 CARRY.
+const fleetHome = colony('E23N44', 8);
+skIntel('E24N44', 3);
+remote.storeMiningRoute('E24N44', 'E23N44', ['E24N44'], true);
+global.ROOM_REMOTE_TARGETS.E23N44 = [
+    {room: 'E24N44', source: 'skA', score: 40},
+    {room: 'E24N44', source: 'skB', score: 40},
+    {room: 'E24N44', source: 'skC', score: 40},
+];
+['skA', 'skB', 'skC'].forEach((id) => {
+    remote.rememberHaulTicks('E23N44', id, true, 110);
+    remote.rememberHaulTicks('E23N44', id, false, 110);
+});
+const skRate = global.SOURCE_ENERGY_KEEPER_CAPACITY / global.ENERGY_REGEN_TIME
+    + remote.keeperTombstoneShare('E24N44');
+const perNeed = remote.carryEnergyForRate(skRate, 110, {keeper: true, onRoads: true});
+const beforeEach = remote.planHaulerCount(skRate, 110, perNeed, 32, true, 8);
+const beforeFleet = beforeEach * 3;
+const pooledNeed = remote.carryEnergyForRate(skRate * 3, 110, {pooled: true, onRoads: true});
+const after32 = remote.planHaulerCount(skRate * 3, 110, pooledNeed, 32, true, 8);
+const afterFleet = remote.roomHaulersNeeded(fleetHome, 'E24N44');
+assert(beforeFleet === 9, 'per-source top-ups field 9 haulers, got ' + beforeFleet + ' (each ' + beforeEach + ')');
+assert(after32 >= 4 && after32 <= 8 && after32 < beforeFleet,
+    'pooled 32-CARRY fleet is 4-8 and under 9, got ' + after32);
+assert(afterFleet === after32 || afterFleet === remote.planHaulerCount(skRate * 3, 110,
+    remote.carryEnergyForRate(skRate * 3, 110, {pooled: true}), 24, false, 8),
+    'roomHaulersNeeded matches the pooled count, got ' + afterFleet);
+
+// Normal remotes stay per-source: a 1-hop reserved pair matches pooling to rounding,
+// a far pair does not, so pooling is keeper-only.
+const nearNeed = remote.carryEnergyForRate(10, 50, {onRoads: true});
+const nearEach = remote.planHaulerCount(10, 50, nearNeed, 32, true, 8);
+const nearPooledNeed = remote.carryEnergyForRate(20, 50, {pooled: true, onRoads: true});
+const nearPooled = remote.planHaulerCount(20, 50, nearPooledNeed, 32, true, 8);
+assert(nearEach * 2 === nearPooled || Math.abs(nearEach * 2 - nearPooled) <= 1,
+    'near normal remotes match pooled counts to rounding, ' + (nearEach * 2) + ' vs ' + nearPooled);
+const midNeedN = remote.carryEnergyForRate(10, 80, {onRoads: true});
+const midEachN = remote.planHaulerCount(10, 80, midNeedN, 32, true, 8);
+const midPooledNeed = remote.carryEnergyForRate(20, 80, {pooled: true, onRoads: true});
+const midPooled = remote.planHaulerCount(20, 80, midPooledNeed, 32, true, 8);
+assert(midEachN * 2 !== midPooled,
+    'a 2-source normal remote at 80-tick walk would change count (' + (midEachN * 2) + ' vs ' + midPooled + '), so pooling stays on keeper rooms');
+
+// Pooled keeper fleet is total CARRY, full-size bodies, never the 4-CARRY scoop.
+const offCarry = remote.maxHaulerCarryParts(8, false, 12900);
+assert(offCarry >= 16, 'RCL8 off-road max carry is a real body, got ' + offCarry);
+assert(remote.pooledHaulerCarryParts(0, 4600, offCarry) === offCarry,
+    'first pooled body is full-size, got ' + remote.pooledHaulerCarryParts(0, 4600, offCarry));
+const remain = remote.pooledHaulerCarryParts(offCarry * global.CARRY_CAPACITY * 3, 4600, offCarry);
+assert(remain > 4 && remain <= offCarry,
+    'last pooled body is the remainder, not the 4-CARRY scoop, got ' + remain);
+assert(remote.pooledHaulerCarryParts(4600, 4600, offCarry) === 0,
+    'pooled spawn stops once live carry meets the target');
+
+const overlap = [
+    {memory: {destination: 'E24N44', other: {source: 'skA', haulingRequired: 1500, harvestRate: 16, haulingWalk: 60}}},
+    {memory: {destination: 'E24N44', other: {source: 'skA', haulingRequired: 1500, harvestRate: 16, haulingWalk: 60}}},
+    {memory: {destination: 'E24N44', other: {source: 'skB', haulingRequired: 1500, harvestRate: 16, haulingWalk: 60}}},
+    {memory: {destination: 'E24N44', other: {source: 'skC', haulingRequired: 1500, harvestRate: 16, haulingWalk: 60}}},
+];
+const folded = remote.pooledHaulFromHarvesters(overlap, 'E24N44');
+assert(folded.sources === 3 && folded.need === 4500 && folded.rate === 48,
+    'overlapping replacement harvesters do not double a source, got sources=' + folded.sources
+        + ' need=' + folded.need + ' rate=' + folded.rate);
+
+const walk60 = 60;
+function pooledFleet(rate) {
+    const need = remote.carryEnergyForRate(rate, walk60, {pooled: true});
+    const n = remote.planHaulerCount(rate, walk60, need, offCarry, false, 8);
+    const first = remote.pooledHaulerCarryParts(0, need, offCarry);
+    let have = 0;
+    const bodies = [];
+    for (let i = 0; i < n; i++) {
+        const parts = remote.pooledHaulerCarryParts(have, need, offCarry);
+        if (!(parts > 0)) break;
+        bodies.push(parts);
+        have += parts * global.CARRY_CAPACITY;
+    }
+    return {need: need, n: n, bodies: bodies, carry: have, first: first};
+}
+const fleet32 = pooledFleet(32);
+const fleet48 = pooledFleet(48);
+assert(fleet32.first === offCarry && fleet32.n >= 3 && fleet32.n <= 5,
+    '32 e/t at 60-tick off-road is a handful of full bodies, got n=' + fleet32.n + ' first=' + fleet32.first);
+assert(fleet48.n >= fleet32.n && fleet48.n <= 6,
+    '48 e/t at 60-tick off-road stays a small full-size fleet, got n=' + fleet48.n);
+assert(fleet32.bodies.every((p) => p > 4) && fleet48.bodies.every((p) => p > 4),
+    'no 4-CARRY scoop in the pooled fleet, bodies ' + fleet32.bodies.join(',') + ' / ' + fleet48.bodies.join(','));
+
+['skA', 'skB', 'skC'].forEach((id) => {
+    remote.rememberHaulTicks('E23N44', id, true, 60);
+    remote.rememberHaulTicks('E23N44', id, false, 60);
+});
+remote.resetPoolHaulStats();
+const paper60 = remote.carryEnergyForRate(skRate * 3, 60, {pooled: true, onRoads: false});
+const coldNeed = remote.roomHaulingRequired(fleetHome, 'E24N44');
+assert(Math.abs(coldNeed - paper60) < 1,
+    'a cold pooled room matches the model, got ' + coldNeed + ' vs ' + paper60);
+
+remote.seedPoolHaul('E24N44', {lap: 153, fill: 0.9, harvest: 31, ticks: 400});
+const measuredNeed = remote.roomHaulingRequired(fleetHome, 'E24N44');
+const expectMeasured = 31 * 153 / 0.9 * remote.HAUL_POOL_MEASURED_MARGIN;
+assert(Math.abs(measuredNeed - expectMeasured) < 1,
+    'a recorded 153/0.9 lap sizes from the measurements, got ' + measuredNeed + ' vs ' + expectMeasured);
+
+remote.resetPoolHaulStats();
+remote.roomHaulingRequired(fleetHome, 'E24N44');
+remote.notePoolLap('E24N44', 800);
+remote.notePoolFill('E24N44', 0.2);
+const outlier = remote.roomHaulingRequired(fleetHome, 'E24N44');
+assert(outlier <= paper60 * remote.HAUL_POOL_BOUND_HI + 1
+    && outlier >= paper60 * remote.HAUL_POOL_BOUND_LO - 1,
+    'one outlier lap stays inside the feedback bound, got ' + outlier + ' model ' + paper60);
+const locked = remote.roomHaulingRequired(fleetHome, 'E24N44');
+remote.notePoolLap('E24N44', 800);
+const stillLocked = remote.roomHaulingRequired(fleetHome, 'E24N44');
+assert(stillLocked === locked, 'a second sample within 300 ticks does not restep the target');
+
+remote.resetPoolHaulStats();
+remote.seedPoolHaul('E24N44', {lap: 153, fill: 0.5});
+const fillBefore = remote.poolHaulFill('E24N44');
+for (let i = 0; i < 12; i++) remote.notePoolFill('E24N44', 1);
+const fillAfter = remote.poolHaulFill('E24N44');
+assert(fillBefore === 0.5 && fillAfter > fillBefore && fillAfter > 0.85,
+    'the fill EMA moves toward 1.0 when all departures are full, got ' + fillBefore + ' -> ' + fillAfter);
+remote.seedPoolHaul('E24N44', {lap: 153, fill: 0.9, applied: 5500, stepAt: global.Game.time});
+global.Game.time += 500;
+assert(remote.peekPooledCarryNeed('E24N44') === 5500,
+    'peekPooledCarryNeed does not step applied, got ' + remote.peekPooledCarryNeed('E24N44'));
+remote.notePoolTrim('E24N44');
+assert(remote.poolTrimReady('E24N44') === false, 'notePoolTrim blocks a second trim in the step window');
+global.Game.time += remote.HAUL_POOL_STEP_TICKS;
+assert(remote.poolTrimReady('E24N44') === true, 'the next step window allows another trim');
 
 if (failed) {
     console.error(failed + ' failed');
