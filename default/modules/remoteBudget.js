@@ -505,10 +505,6 @@ function selectRows(rows, budget, opts) {
                     && (!roomCap || usedRooms < roomCap)
                     && (!sourceCap || usedSources + drop.sources <= sourceCap);
                 if (!wouldFit) continue;
-                // Only a displacement caused by this candidate: the held room
-                // fits without it but cannot co-exist with it under the budget.
-                const blockedByItem = used + item.cpu + drop.cpu > budget;
-                if (!blockedByItem) continue;
                 if (!(item.epc > drop.epc * (1 + hyst))) continue;
                 pairedDrop[drop.room] = 1;
                 swaps.push({
@@ -576,6 +572,14 @@ function selectRows(rows, budget, opts) {
         skip[item.room] = item.parent && have[item.parent] ? 'allowance' : 'allowance';
     }
 
+    // A swap is only real when the displaced held room did not make the final
+    // set. A held room that was kept after all (a later pass of the greedy
+    // fill still had room for it) was not displaced by the candidate.
+    const realSwaps = [];
+    for (let i = 0; i < swaps.length; i++) {
+        if (!have[swaps[i].drop]) realSwaps.push(swaps[i]);
+    }
+
     return {
         rooms: chosen,
         used: used,
@@ -584,7 +588,7 @@ function selectRows(rows, budget, opts) {
         closed: closed,
         skip: skip,
         estEpc: estEpc,
-        swaps: swaps,
+        swaps: realSwaps,
     };
 }
 
