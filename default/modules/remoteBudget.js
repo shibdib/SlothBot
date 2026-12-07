@@ -490,35 +490,25 @@ function selectRows(rows, budget, opts) {
     }
 
     function take(item) {
-        // Record the displacement at the moment a non-held room is admitted:
-        // a held room that is not yet chosen and would still fit under the
-        // final budget (never the per-item hold slack) is displaced by this
-        // room if it beats it by hysteresis.
+        // Remember the displacement when a non-held room is admitted: a held
+        // room that is not yet chosen and still fit under the budget just
+        // before this room (never the per-item hold slack) is displaced by it
+        // if it beats it by hysteresis. The swap is only emitted after the
+        // fill, and only if that held room really ended up outside the set.
         if (!item.held && o.colony && !item.addon) {
             for (let i = 0; i < rest.length; i++) {
                 const drop = rest[i];
                 if (!drop.held || have[drop.room] || drop.addon) continue;
                 // A held room is displaced at most once, by the first
                 // candidate that outranks it.
-                if (pairedDrop[drop.room]) continue;
+                if (displaced[drop.room]) continue;
                 const wouldFit = used + drop.cpu <= budget
                     && (!roomCap || usedRooms < roomCap)
                     && (!sourceCap || usedSources + drop.sources <= sourceCap);
                 if (!wouldFit) continue;
-                // Displaced only when this candidate is what makes the drop unaffordable.
-                if (used + item.cpu + drop.cpu <= budget) continue;
                 if (!(item.epc > drop.epc * (1 + hyst))) continue;
-                pairedDrop[drop.room] = 1;
-                swaps.push({
-                    colony: o.colony,
-                    drop: drop.room,
-                    add: item.room,
-                    dropEpc: drop.epc,
-                    addEpc: item.epc,
-                    reason: roomCap && usedRooms >= roomCap ? 'roomCap'
-                        : sourceCap && usedSources + item.sources > sourceCap ? 'sourceCap'
-                            : 'allowance',
-                });
+                displaced[drop.room] = 1;
+                displacedOrder.push({drop: drop, add: item});
                 break;
             }
         }
@@ -538,14 +528,16 @@ function selectRows(rows, budget, opts) {
         }
     }
 
-    // Swaps are recorded in take(): when a non-held room is admitted, each
-    // held room that is not yet chosen and would still fit under the same
-    // ceiling is displaced if the admitted room outranks it by the hysteresis
-    // (candidate.epc > drop.epc * (1 + hyst)). Add-ons never take part.
-    // Each held room is displaced by at most one admitted room.
+    // Displacements are noted in take(): when a non-held room is admitted, a
+    // held room that is not yet chosen and still fit under the budget just
+    // before it is displaced if the admitted room outranks it by the
+    // hysteresis (candidate.epc > drop.epc * (1 + hyst)). Add-ons never take
+    // part. Each held room is displaced by at most one admitted room, and a
+    // swap is emitted after the fill only for a held room that is not chosen.
     const swaps = [];
     const admitted = [];
-    const pairedDrop = Object.create(null);
+    const displaced = Object.create(null);
+    const displacedOrder = [];
 
     const addons = [];
     for (let i = 0; i < rest.length; i++) {
@@ -572,6 +564,21 @@ function selectRows(rows, budget, opts) {
             continue;
         }
         skip[item.room] = item.parent && have[item.parent] ? 'allowance' : 'allowance';
+    }
+
+    for (let i = 0; i < displacedOrder.length; i++) {
+        const pair = displacedOrder[i];
+        if (have[pair.drop.room]) continue;
+        swaps.push({
+            colony: o.colony,
+            drop: pair.drop.room,
+            add: pair.add.room,
+            dropEpc: pair.drop.epc,
+            addEpc: pair.add.epc,
+            reason: roomCap && usedRooms >= roomCap ? 'roomCap'
+                : sourceCap && usedSources + pair.drop.sources > sourceCap ? 'sourceCap'
+                    : 'allowance',
+        });
     }
 
     return {
