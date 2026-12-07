@@ -505,6 +505,8 @@ function selectRows(rows, budget, opts) {
                     && (!roomCap || usedRooms < roomCap)
                     && (!sourceCap || usedSources + drop.sources <= sourceCap);
                 if (!wouldFit) continue;
+                // Displaced only when this candidate is what makes the drop unaffordable.
+                if (used + item.cpu + drop.cpu <= budget) continue;
                 if (!(item.epc > drop.epc * (1 + hyst))) continue;
                 pairedDrop[drop.room] = 1;
                 swaps.push({
