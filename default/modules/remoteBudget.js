@@ -490,6 +490,36 @@ function selectRows(rows, budget, opts) {
     }
 
     function take(item) {
+        // Record the displacement at the moment a non-held room is admitted:
+        // a held room that is not yet chosen and would still fit under the
+        // final budget (never the per-item hold slack) is displaced by this
+        // room if it beats it by hysteresis.
+        if (!item.held && o.colony && !item.addon) {
+            for (let i = 0; i < rest.length; i++) {
+                const drop = rest[i];
+                if (!drop.held || have[drop.room] || drop.addon) continue;
+                // A held room is displaced at most once, by the first
+                // candidate that outranks it.
+                if (pairedDrop[drop.room]) continue;
+                const wouldFit = used + drop.cpu <= budget
+                    && (!roomCap || usedRooms < roomCap)
+                    && (!sourceCap || usedSources + drop.sources <= sourceCap);
+                if (!wouldFit) continue;
+                if (!(item.epc > drop.epc * (1 + hyst))) continue;
+                pairedDrop[drop.room] = 1;
+                swaps.push({
+                    colony: o.colony,
+                    drop: drop.room,
+                    add: item.room,
+                    dropEpc: drop.epc,
+                    addEpc: item.epc,
+                    reason: roomCap && usedRooms >= roomCap ? 'roomCap'
+                        : sourceCap && usedSources + item.sources > sourceCap ? 'sourceCap'
+                            : 'allowance',
+                });
+                break;
+            }
+        }
         have[item.room] = 1;
         chosen.push(item.room);
         used += item.cpu;
@@ -506,6 +536,13 @@ function selectRows(rows, budget, opts) {
         }
     }
 
+    // Swaps are recorded in take(): when a non-held room is admitted, each
+    // held room that is not yet chosen and would still fit under the same
+    // ceiling is displaced if the admitted room outranks it by the hysteresis
+    // (candidate.epc > drop.epc * (1 + hyst)). Add-ons never take part.
+    // Each held room is displaced by at most one admitted room.
+    const swaps = [];
+    const pairedDrop = Object.create(null);
     const admitted = [];
 
     const addons = [];
@@ -543,6 +580,7 @@ function selectRows(rows, budget, opts) {
         closed: closed,
         skip: skip,
         estEpc: estEpc,
+        swaps: swaps,
     };
 }
 
@@ -1046,6 +1084,13 @@ function colonyCap(mining, homeRoom) {
 }
 
 
+function logSwap(swap) {
+    if (!swap || typeof log === 'undefined' || !log || !log.a) return;
+    const link = typeof roomLink === 'function' ? roomLink : function (n) { return n; };
+    log.a(link(swap.colony) + ' remote swap ' + link(swap.drop) + ' -> ' + link(swap.add)
+        + ' epc ' + round1(swap.addEpc) + '/' + round1(swap.dropEpc), 'REMOTE');
+}
+
 function refresh() {
     if (typeof Game === 'undefined') return null;
     const prev = read();
@@ -1093,6 +1138,8 @@ function refresh() {
             skip: decision.skip || {},
             estEpc: decision.estEpc || {},
         };
+        const swaps = decision.swaps || [];
+        for (let s = 0; s < swaps.length; s++) logSwap(swaps[s]);
         for (const room in decision.skip) skip[room] = decision.skip[room];
         for (const room in decision.estEpc) estEpc[room] = round1(decision.estEpc[room]);
         for (let j = 0; j < decision.rooms.length; j++) chosen.push(decision.rooms[j]);
