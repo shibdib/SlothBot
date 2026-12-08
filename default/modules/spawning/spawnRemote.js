@@ -1632,7 +1632,8 @@ function shouldSkipRemoteUncached(room, remoteName) {
             if (avoid[i] === remoteName) return true;
         }
     }
-    if (Memory._cpuDrop && Memory._cpuDrop[remoteName] > Game.time) return true;
+    const cpuDrop = Memory._cpuDrop && Memory._cpuDrop[remoteName];
+    if (cpuDrop && (cpuDrop.until || cpuDrop) > Game.time) return true;
     try {
         if (require('remoteBudget').netHeld(remoteName)) return true;
     } catch (e) { /* budget module optional */

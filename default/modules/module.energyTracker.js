@@ -1175,7 +1175,8 @@ function expectedSuspendBits(name) {
     if (!name) return out;
     try {
         const drops = typeof Memory !== 'undefined' && Memory ? Memory._cpuDrop : null;
-        const until = drops ? drops[name] : undefined;
+        const entry = drops ? drops[name] : undefined;
+        const until = entry && (entry.until || entry);
         if (until > Game.time) out.push('cd');
     } catch (e) { /* optional */
     }

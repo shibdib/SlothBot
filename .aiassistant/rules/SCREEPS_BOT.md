@@ -655,9 +655,11 @@ expensive operations in frequently called code.
 - `Memory._quadFace` — set to `1` to say and draw a packed quad's facing
   (`cw` / `ccw` / `flip` / `face` / `back` / `pad`). Not a combat decision.
   The last inland square used to reform after an unpack is on the heap.
-- `Memory._cpuDrop` — `{roomName: untilTick}` far remotes dropped for poor
-  energy per CPU. Spawn skips them and haulers/miners recycle. Cleared after
-  CPU pressure has been gone for 500 ticks. Not the manual `avoidRemotes` list.
+- `Memory._cpuDrop` — `{roomName: {until, since}}` far remotes dropped for poor
+  energy per CPU. Spawn skips them and haulers/miners recycle. A full bucket
+  (≥9000) clears the map immediately. Holds do not extend past `2 * HOLD_TICKS`
+  from `since`. Legacy `{roomName: untilTick}` entries have no `since` and are
+  dropped on the next refresh. Not the manual `avoidRemotes` list.
 - Haul paths — `global._haulPaths` only (packed `dirs~origin~rooms~hash` lifted
   off `Memory._haul`). A leftover `Memory._haul` is copied once and deleted.
   A global reset rebuilds a path when CPU headroom allows. Invalid when the
@@ -1796,7 +1798,14 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   existing floor hold. A leftover guard is reassigned or recycled after its
   current kill, never immediately at home. Seg30/seg33 publish the state.
   `test/sk-lifecycle-harness.js`, `test/remote-sk-autoprune-harness.js`.
+- **2026-12-08** — CPU-drop holds expire. `cpuUnderPressure` is false at
+  bucket ≥ 9000; typical CPU is a median after dropping samples above the
+  limit. `refreshHolds` does not ratchet forever, caps hold age at 6000 ticks,
+  and migrates legacy `_cpuDrop` numbers off. `netHeld` / `admit` check
+  `_cpuDrop` before the net-park map. Budget rows follow
+  `pickColonyForAdjacentRemote` and veto a foreign reservation.
+  `test/cpu-drop-hold-harness.js`.
 
 ---
 
-**Last updated:** 2026-11-30
+**Last updated:** 2026-12-08

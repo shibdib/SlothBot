@@ -12,8 +12,9 @@
  * A far remote is dropped only while the account is under CPU pressure, only
  * after its energy per CPU has stayed under REMOTE_CPU_DROP_RATIO of the
  * empire median for a long window. Exit neighbors and keeper rooms use the
- * same floor and median math. One drop per cooldown. Holds stay until
- * pressure has been gone.
+ * same floor and median math. One drop per cooldown. Holds expire at
+ * MAX_HOLD_AGE, clear immediately when the bucket is full, and do not
+ * extend forever while spike ticks keep a raw mean hot.
  */
 
 const WINDOW_TICKS = 100;
@@ -23,11 +24,13 @@ const MIN_ROOMS = 3;
 const MIN_CPU = 0.15;
 const PRESSURE_RATIO = 0.9;
 const PRESSURE_BUCKET = 5000;
+const PRESSURE_CLEAR_BUCKET = 9000;
 const PRESSURE_SAMPLES = 10;
 const DEFAULT_DROP_RATIO = 0.5;
 const HYSTERESIS_TICKS = 800;
 const DROP_COOLDOWN = 1500;
 const HOLD_TICKS = 3000;
+const MAX_HOLD_AGE = HOLD_TICKS * 2;
 const CALM_TICKS = 500;
 const SAMPLE_CAP = 30;
 // Absolute energy-per-CPU floor (net energy/tick per CPU/tick, the same unit as
@@ -376,7 +379,41 @@ function foldTick() {
     refreshHolds(b);
 }
 
+function cpuDropUntil(entry) {
+    if (entry == null) return 0;
+    if (typeof entry === 'number') return entry;
+    return entry.until || 0;
+}
+
+function cpuDropSince(entry) {
+    if (!entry || typeof entry !== 'object') return 0;
+    return entry.since || 0;
+}
+
+/**
+ * Typical CPU from the rolling sample. Spikes above the 20ms limit are
+ * dropped (a full bucket paid for them). The rest is a median so a few
+ * high-but-legal ticks cannot pin pressure on.
+ */
+function typicalCpu(samples, limit) {
+    if (!samples || !samples.length) return 0;
+    const cap = limit > 0 ? limit : 0;
+    const vals = [];
+    for (let i = 0; i < samples.length; i++) {
+        const v = samples[i];
+        if (!(v > 0)) continue;
+        if (cap && v > cap) continue;
+        vals.push(v);
+    }
+    const n = vals.length;
+    if (!n) return 0;
+    vals.sort(function (a, b) { return a - b; });
+    const mid = n >> 1;
+    return n % 2 ? vals[mid] : (vals[mid - 1] + vals[mid]) / 2;
+}
+
 function cpuUnderPressure(avgCpu, limit, bucket) {
+    if (bucket != null && bucket >= PRESSURE_CLEAR_BUCKET) return false;
     if (bucket != null && bucket < PRESSURE_BUCKET) return true;
     if (!(limit > 0) || !(avgCpu > 0)) return false;
     return avgCpu > limit * PRESSURE_RATIO;
@@ -384,30 +421,56 @@ function cpuUnderPressure(avgCpu, limit, bucket) {
 
 function pressureNow(b) {
     const cpu = (typeof Game !== 'undefined' && Game.cpu) || {};
-    let sum = 0;
-    const samples = b.samples;
+    const samples = (b && b.samples) || [];
     if (samples.length >= PRESSURE_SAMPLES) {
-        for (let i = 0; i < samples.length; i++) sum += samples[i];
-        if (cpuUnderPressure(sum / samples.length, cpu.limit || 0, cpu.bucket)) return true;
+        const typical = typicalCpu(samples, cpu.limit || 0);
+        if (cpuUnderPressure(typical, cpu.limit || 0, cpu.bucket)) return true;
     }
     return cpu.bucket != null && cpu.bucket < PRESSURE_BUCKET;
 }
 
+function writeCpuDrop(roomName, until, since) {
+    Memory._cpuDrop[roomName] = {until: until, since: since};
+}
+
 function refreshHolds(b) {
     if (typeof Memory === 'undefined') return;
+    const cpu = (typeof Game !== 'undefined' && Game.cpu) || {};
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (cpu.bucket != null && cpu.bucket >= PRESSURE_CLEAR_BUCKET) {
+        if (Memory._cpuDrop) Memory._cpuDrop = {};
+        b.calmSince = now;
+        return;
+    }
     const hot = pressureNow(b);
+    const hold = Memory._cpuDrop;
     if (hot) {
         b.calmSince = 0;
-        const hold = Memory._cpuDrop;
         if (!hold) return;
-        const extend = Game.time + CALM_TICKS;
+        const extend = now + CALM_TICKS;
         for (const room in hold) {
-            if (hold[room] < extend) hold[room] = extend;
+            const entry = hold[room];
+            const since = cpuDropSince(entry);
+            // Live entries were a bare until-tick. No set time: drop them
+            // so a ratcheted hold cannot outlive this deploy.
+            if (!(since > 0) || now - since >= MAX_HOLD_AGE) {
+                delete hold[room];
+                continue;
+            }
+            const capUntil = since + MAX_HOLD_AGE;
+            const until = cpuDropUntil(entry);
+            let next = until > extend ? until : extend;
+            if (next > capUntil) next = capUntil;
+            if (next <= now) {
+                delete hold[room];
+                continue;
+            }
+            if (until !== next || typeof entry === 'number') writeCpuDrop(room, next, since);
         }
         return;
     }
-    if (!b.calmSince) b.calmSince = Game.time;
-    if (Game.time - b.calmSince >= CALM_TICKS && Memory._cpuDrop) Memory._cpuDrop = {};
+    if (!b.calmSince) b.calmSince = now;
+    if (now - b.calmSince >= CALM_TICKS && Memory._cpuDrop) Memory._cpuDrop = {};
 }
 
 function windowStats(room) {
@@ -626,7 +689,9 @@ function ownerOf(remoteName) {
 function applyDrop(roomName) {
     if (typeof Memory !== 'undefined') {
         if (!Memory._cpuDrop) Memory._cpuDrop = {};
-        Memory._cpuDrop[roomName] = Game.time + HOLD_TICKS;
+        const prev = Memory._cpuDrop[roomName];
+        const since = cpuDropSince(prev) || Game.time;
+        writeCpuDrop(roomName, Game.time + HOLD_TICKS, since);
     }
     const owner = ownerOf(roomName);
     if (owner) {
@@ -669,8 +734,9 @@ function maybeDropOne(colonyName) {
 
 function cpuDropActive(roomName) {
     if (!roomName || typeof Memory === 'undefined' || !Memory._cpuDrop) return false;
-    const until = Memory._cpuDrop[roomName];
-    return !!(until && until > Game.time);
+    const until = cpuDropUntil(Memory._cpuDrop[roomName]);
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    return until > now;
 }
 
 if (typeof global !== 'undefined') {
@@ -697,6 +763,10 @@ module.exports = {
     costKind,
     remoteRoomOf,
     cpuUnderPressure,
+    typicalCpu,
+    pressureNow,
+    refreshHolds,
+    cpuDropUntil,
     pickRemoteToDrop,
     maybeDropOne,
     underPressure,
@@ -704,6 +774,10 @@ module.exports = {
     exitNeighborOfOwned,
     PRESSURE_RATIO,
     PRESSURE_BUCKET,
+    PRESSURE_CLEAR_BUCKET,
+    HOLD_TICKS,
+    MAX_HOLD_AGE,
+    CALM_TICKS,
     DEFAULT_DROP_RATIO,
     MIN_WINDOW,
     HYSTERESIS_TICKS,
