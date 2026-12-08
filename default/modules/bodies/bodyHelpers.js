@@ -951,7 +951,7 @@ function remoteHaulerCap(room, home, destName) {
         if (route && route.length) hops = Math.max(hops, route.length);
     }
     let cap = keeper
-        ? (rm.isSectorCenterRoomName(destName) ? 6 : 4)
+        ? ((rm.isSectorCenterRoomName && rm.isSectorCenterRoomName(destName)) ? 6 : 4)
         : (hops >= 3 || (room.level || 0) < 6 ? 3 : 2);
     if (rm.applyCpuOverageCap) cap = rm.applyCpuOverageCap(room, cap);
     if (keeper && cap < 2) cap = 2;

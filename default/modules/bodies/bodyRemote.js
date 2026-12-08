@@ -36,7 +36,7 @@ function remoteHaulerBodyCarry(opts) {
     const onRoads = !!opts.onRoads;
     const padBuilt = !!opts.padBuilt;
     const work = 0;
-    const minCarryParts = remoteHaulerMinCarry(opts.roomLevel, onRoads, padBuilt);
+    const minCarryParts = remoteHaulerMinCarry(opts.roomLevel || 0, onRoads, padBuilt);
     const harvestAmount = opts.harvestAmount || 0;
     const explicitParts = harvestAmount > 0 ? Math.ceil(harvestAmount / CARRY_CAPACITY) : 0;
     // A top-up is sized to uncovered regen. Flooring it to minCarry made

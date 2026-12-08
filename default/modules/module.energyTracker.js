@@ -1090,6 +1090,7 @@ function snapshotCoverage() {
     try {
         const rm = require('remoteMining');
         const neededFn = rm.sourceHaulersNeeded;
+        const bodyHelpers = require('bodyHelpers');
         const targets = global.ROOM_REMOTE_TARGETS;
         if (neededFn && targets) {
             for (let i = 0; i < homes.length; i++) {
@@ -1106,7 +1107,7 @@ function snapshotCoverage() {
                     let n = neededFn(room, s);
                     if (!(n > 0) || !isFinite(n)) n = 1;
                     // One cap rule shared with the spawn side (bodyHelpers).
-                    n = Math.min(n, require('bodyHelpers').remoteHaulerCap(room, home, s.room));
+                    n = Math.min(n, bodyHelpers.remoteHaulerCap(room, home, s.room));
                     rhNeed += n;
                     rhNeedByDest[s.room] = (rhNeedByDest[s.room] || 0) + n;
                     rhNeedByColony[home] = (rhNeedByColony[home] || 0) + n;
