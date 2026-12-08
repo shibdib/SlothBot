@@ -921,6 +921,67 @@ function remoteHaulerMinCarry(roomLevel, onRoads, padBuilt) {
     return Math.min(normal, pad);
 }
 
+/**
+ * Single carry-sizing path for a remote hauler body. Spawn bodies and any
+ * caller that needs "how much CARRY would this room build" use this, so the
+ * pad / top-up / CPU-carry rules cannot drift apart.
+ *
+ * opts: energyAmount, roomLevel, onRoads, padBuilt, harvestAmount, cpuCarry
+ * Returns {work, carry, halfMove}. Haulers never carry WORK.
+ */
+function remoteHaulerBodyCarry(opts) {
+    const energyAmount = opts.energyAmount || 0;
+    const onRoads = !!opts.onRoads;
+    const padBuilt = !!opts.padBuilt;
+    const work = 0;
+    const minCarryParts = remoteHaulerMinCarry(opts.roomLevel, onRoads, padBuilt);
+    const harvestAmount = opts.harvestAmount || 0;
+    const explicitParts = harvestAmount > 0 ? Math.ceil(harvestAmount / CARRY_CAPACITY) : 0;
+    // A top-up is sized to uncovered regen. Flooring it to minCarry made
+    // the body cost more than the energy it would pick up.
+    const topUp = padBuilt && explicitParts > 0 && explicitParts < minCarryParts;
+    let desiredCarry = explicitParts > 0
+        ? (topUp ? Math.max(2, explicitParts) : Math.max(minCarryParts, explicitParts))
+        : minCarryParts;
+    if (!topUp && padBuilt && opts.cpuCarry > desiredCarry) desiredCarry = opts.cpuCarry;
+
+    const moveCost = onRoads ? BODYPART_COST[MOVE] * 0.5 : BODYPART_COST[MOVE];
+    const halfMove = onRoads ? true : undefined;
+    let carry = Math.floor((energyAmount - (work * BODYPART_COST[WORK])) / (BODYPART_COST[CARRY] + moveCost)) || 1;
+    carry = Math.min(carry, desiredCarry);
+
+    // Affordable carry comes from energyAmount above. A level*2 cap
+    // (10 CARRY at RCL5) spawned extra creeps the room could have merged.
+    const maxCarry = Math.max(1, maxBodyNonMoveParts(!!halfMove) - work);
+    carry = Math.min(carry, maxCarry);
+    if (!padBuilt) carry = Math.min(carry, minCarryParts);
+    if (!topUp) carry = Math.max(minCarryParts, carry);
+    return {work, carry, halfMove};
+}
+
+/**
+ * Max concurrent remote haulers for one source of destName served by `room`.
+ * Shared by the spawn queue accounting and the energy digest so both read the
+ * same cap.
+ */
+function remoteHaulerCap(room, home, destName) {
+    const rm = require('remoteMining');
+    const keeper = rm.isKeeperYieldRoom && rm.isKeeperYieldRoom(destName);
+    let hops = 1;
+    if (home && destName && Game.map.getRoomLinearDistance) {
+        hops = Game.map.getRoomLinearDistance(home, destName) || 1;
+        const route = rm.getMiningRouteRooms && rm.getMiningRouteRooms(home, destName);
+        if (route && route.length) hops = Math.max(hops, route.length);
+    }
+    let cap = keeper
+        ? (rm.isSectorCenterRoomName(destName) ? 6 : 4)
+        : (hops >= 3 || (room.level || 0) < 6 ? 3 : 2);
+    if (rm.applyCpuOverageCap) cap = rm.applyCpuOverageCap(room, cap);
+    if (keeper && cap < 2) cap = 2;
+    if (room.memory && room.memory.remotePenalty) cap = 1;
+    return cap;
+}
+
 function haulerExpiringSoon(creep, remoteRoom) {
     if (!creep || creep.spawning) return false;
     const ttl = creep.ticksToLive;
@@ -1048,6 +1109,8 @@ module.exports = {
     routeHasBuiltRoads,
     remoteSourcePadBuilt,
     remoteHaulerMinCarry,
+    remoteHaulerBodyCarry,
+    remoteHaulerCap,
     getHaulersBySource,
     haulerExpiringSoon,
     creepBodyHas,
