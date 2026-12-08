@@ -921,6 +921,7 @@ function remoteHaulerMinCarry(roomLevel, onRoads, padBuilt) {
     return Math.min(normal, pad);
 }
 
+
 /**
  * Single carry-sizing path for a remote hauler body. Spawn bodies and any
  * caller that needs "how much CARRY would this room build" use this, so the
