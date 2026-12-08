@@ -931,33 +931,9 @@ function remoteHaulerMinCarry(roomLevel, onRoads, padBuilt) {
  * Returns {work, carry, halfMove}. Haulers never carry WORK.
  */
 function remoteHaulerBodyCarry(opts) {
-    const energyAmount = opts.energyAmount || 0;
-    const onRoads = !!opts.onRoads;
-    const padBuilt = !!opts.padBuilt;
-    const work = 0;
-    const minCarryParts = remoteHaulerMinCarry(opts.roomLevel, onRoads, padBuilt);
-    const harvestAmount = opts.harvestAmount || 0;
-    const explicitParts = harvestAmount > 0 ? Math.ceil(harvestAmount / CARRY_CAPACITY) : 0;
-    // A top-up is sized to uncovered regen. Flooring it to minCarry made
-    // the body cost more than the energy it would pick up.
-    const topUp = padBuilt && explicitParts > 0 && explicitParts < minCarryParts;
-    let desiredCarry = explicitParts > 0
-        ? (topUp ? Math.max(2, explicitParts) : Math.max(minCarryParts, explicitParts))
-        : minCarryParts;
-    if (!topUp && padBuilt && opts.cpuCarry > desiredCarry) desiredCarry = opts.cpuCarry;
-
-    const moveCost = onRoads ? BODYPART_COST[MOVE] * 0.5 : BODYPART_COST[MOVE];
-    const halfMove = onRoads ? true : undefined;
-    let carry = Math.floor((energyAmount - (work * BODYPART_COST[WORK])) / (BODYPART_COST[CARRY] + moveCost)) || 1;
-    carry = Math.min(carry, desiredCarry);
-
-    // Affordable carry comes from energyAmount above. A level*2 cap
-    // (10 CARRY at RCL5) spawned extra creeps the room could have merged.
-    const maxCarry = Math.max(1, maxBodyNonMoveParts(!!halfMove) - work);
-    carry = Math.min(carry, maxCarry);
-    if (!padBuilt) carry = Math.min(carry, minCarryParts);
-    if (!topUp) carry = Math.max(minCarryParts, carry);
-    return {work, carry, halfMove};
+    // The implementation lives in bodyRemote (the only body builder that sizes
+    // remote haulers). Lazy require: bodyRemote itself requires this module.
+    return require('bodyRemote').remoteHaulerBodyCarry(opts);
 }
 
 /**
