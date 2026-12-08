@@ -113,8 +113,9 @@ class RoleRemoteHauler {
         if (Game.time % 30 === 0 && remoteRoom && INTEL[remoteRoom]) {
             const intel = INTEL[remoteRoom];
             const hostile = remoteClosedToCivilians(intel);
+            const drop = Memory._cpuDrop && Memory._cpuDrop[remoteRoom];
             const dropped = (Memory.avoidRemotes && Memory.avoidRemotes.includes(remoteRoom))
-                || (Memory._cpuDrop && Memory._cpuDrop[remoteRoom] > Game.time);
+                || !!(drop && (drop.until || drop) > Game.time);
             if (hostile || obstaclesBlockMining(intel, this.memory.colony, remoteRoom) || dropped) {
                 return this.creep.recycleCreep();
             }

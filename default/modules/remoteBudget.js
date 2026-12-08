@@ -451,8 +451,9 @@ function selectRows(rows, budget, opts) {
         if (!row || !row.room) continue;
         const epc = +row.energyPerCpu || 0;
         estEpc[row.room] = epc;
-        if (row.veto) {
-            skip[row.room] = row.vetoReason || 'floor';
+        const dropHeld = cpuDropHeld(row.room);
+        if (row.veto || dropHeld) {
+            skip[row.room] = row.vetoReason || (dropHeld ? 'cpu' : 'floor');
             continue;
         }
         const measured = !!row.measured && row.cpu > 0;
@@ -877,6 +878,9 @@ function safetySkip(mining, colonyRoom, remoteName) {
     if (!mining) return null;
     const colony = colonyRoom && colonyRoom.name;
     try {
+        if (mining.foreignReservationTicks && mining.foreignReservationTicks(remoteName) > 0) {
+            return 'safety';
+        }
         if (mining.allyHoldsRemote && mining.allyHoldsRemote(remoteName)) return 'safety';
         if (mining.remotePersistentBlock && mining.remotePersistentBlock(remoteName)) return 'safety';
         if (mining.remoteEconomySuspended && mining.remoteEconomySuspended(remoteName)) return 'safety';
@@ -894,6 +898,21 @@ function safetySkip(mining, colonyRoom, remoteName) {
         return null;
     }
     return null;
+}
+
+/** Adjacent remotes follow pickColonyForAdjacentRemote. Null means nobody staffs. */
+function colonyForBudgetRow(mining, home, remoteName, hops) {
+    let adjacent = hops === 1;
+    if (!adjacent && mining && mining.isExitNeighbor) {
+        try { adjacent = !!mining.isExitNeighbor(home, remoteName); } catch (e) { adjacent = false; }
+    }
+    if (!adjacent) return home;
+    if (!mining || !mining.pickColonyForAdjacentRemote) return home;
+    try {
+        return mining.pickColonyForAdjacentRemote(remoteName) || null;
+    } catch (e) {
+        return home;
+    }
 }
 
 function collectRows(prev) {
@@ -996,7 +1015,9 @@ function collectRows(prev) {
             writeIdlePasses(name, decision.passes, now);
         }
         const safety = o.safety || null;
-        const skipReason = safety || (decision.veto ? (decision.parkReason || (decision.hold && decision.hold.reason) || 'floor') : undefined);
+        const skipReason = safety
+            || (blocked ? 'cpu' : undefined)
+            || (decision.veto ? (decision.parkReason || (decision.hold && decision.hold.reason) || 'floor') : undefined);
         // A held room with no full staffed window ranks on the corrected
         // estimate, never on the residual.
         const pick = estimateOnly ? corr : mix;
@@ -1007,7 +1028,7 @@ function collectRows(prev) {
             energyPerCpu: pick ? pick.epc : (measured && keeperMeasured && stat ? stat.energyPerCpu : 0),
             measured: measured && keeperMeasured,
             held: !!held[name] || !!o.held,
-            veto: !!safety || decision.veto,
+            veto: !!safety || !!blocked || decision.veto,
             vetoReason: skipReason,
             keeper: keeper,
             sources: mix && mix.sources > 0 ? mix.sources : 0,
@@ -1045,13 +1066,20 @@ function collectRows(prev) {
         for (let j = 0; j < list.length; j++) {
             const name = list[j] && list[j].room;
             if (!name || seen[name]) continue;
+            const owner = colonyForBudgetRow(mining, homes[i], name, 0);
+            if (!owner) {
+                seen[name] = 1;
+                continue;
+            }
+            if (owner !== homes[i]) continue;
             seen[name] = 1;
             // A recovering colony does not take a new remote into the set.
             // One it already holds stays, so the next pass does not forget it.
             if (homeRecovery && !held[name]) continue;
             const keeper = !!(mining && mining.isKeeperYieldRoom(name));
-            judgeRow(homeRoom, homes[i], name, {keeper: keeper});
-            if (keeper) maybeAddon(homeRoom, homes[i], name);
+            const safety = safetySkip(mining, homeRoom, name);
+            judgeRow(homeRoom, owner, name, {keeper: keeper, safety: safety});
+            if (keeper) maybeAddon(homeRoom, owner, name);
         }
         if (homeRecovery) continue;
         // Unheld exit neighbors and SK rooms out to 2 hops compete on epc.
@@ -1067,12 +1095,18 @@ function collectRows(prev) {
             if (typeof isHighwayRoomName === 'function' && isHighwayRoomName(name)) continue;
             const intel = typeof INTEL !== 'undefined' && INTEL[name];
             if (intel && intel.sources === 0 && !keeper) continue;
+            const owner = colonyForBudgetRow(mining, homes[i], name, hops);
+            if (!owner) {
+                seen[name] = 1;
+                continue;
+            }
+            if (owner !== homes[i]) continue;
             seen[name] = 1;
             const safety = safetySkip(mining, homeRoom, name);
-            judgeRow(homeRoom, homes[i], name, {
+            judgeRow(homeRoom, owner, name, {
                 keeper: keeper, safety: safety, held: false, unheld: true,
             });
-            if (keeper && !safety) maybeAddon(homeRoom, homes[i], name);
+            if (keeper && !safety) maybeAddon(homeRoom, owner, name);
         }
     }
     return rows;
@@ -1209,19 +1243,25 @@ function writeHold(roomName, hold) {
     Memory._netPark[roomName] = row;
 }
 
+function cpuDropUntil(entry) {
+    if (entry == null) return 0;
+    if (typeof entry === 'number') return entry;
+    return entry.until || 0;
+}
+
 /** True while the room is under a CPU drop (Memory._cpuDrop) and the drop has not expired. */
 function cpuDropHeld(roomName) {
     if (!roomName || typeof Memory === 'undefined' || !Memory._cpuDrop) return false;
-    const until = Memory._cpuDrop[roomName];
+    const until = cpuDropUntil(Memory._cpuDrop[roomName]);
     const now = (typeof Game !== 'undefined' && Game.time) || 0;
-    return !!(until && until > now);
+    return until > now;
 }
 
 /** True while the remote is dropped and its probe window has not opened. */
 function netHeld(roomName) {
+    if (cpuDropHeld(roomName)) return true;
     const hold = holdOf(roomName);
     if (!hold) return false;
-    if (cpuDropHeld(roomName)) return true;
     const now = (typeof Game !== 'undefined' && Game.time) || 0;
     return hold.probe > now;
 }
@@ -1239,6 +1279,7 @@ function netHeldBlocksRole(role, roomName) {
 }
 
 function admit(roomName) {
+    if (cpuDropHeld(roomName)) return false;
     if (netHeld(roomName)) return false;
     // A parked room whose probe is due but whose corrected estimate is still
     // under restore stays out until the budget pass decides (or it fades).

@@ -155,8 +155,10 @@ function row(room, epc, extra) {
 }
 
 function testPressure() {
-    assert(remoteCpu.cpuUnderPressure(270, 292, 10000) === true, '270/292 is above 90%');
-    assert(remoteCpu.cpuUnderPressure(260, 292, 10000) === false, '260/292 stays under 90%');
+    assert(remoteCpu.cpuUnderPressure(267, 292, 10000) === false, 'a full bucket is not pressure at 267/292');
+    assert(remoteCpu.cpuUnderPressure(267, 292, 4000) === true, '267/292 is pressure at bucket 4000');
+    assert(remoteCpu.cpuUnderPressure(270, 292, 8000) === true, '270/292 is above 90% when the bucket is not full');
+    assert(remoteCpu.cpuUnderPressure(260, 292, 8000) === false, '260/292 stays under 90%');
     assert(remoteCpu.cpuUnderPressure(100, 292, 4999) === true, 'bucket under 5000 is pressure');
     assert(remoteCpu.cpuUnderPressure(100, 292, 5000) === false, 'bucket 5000 is not the floor');
     assert(remoteCpu.cpuUnderPressure(0, 292, 10000) === false, 'no average is not pressure');
