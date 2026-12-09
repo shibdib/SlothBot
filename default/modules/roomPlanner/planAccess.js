@@ -801,6 +801,7 @@ function takeTiles(preferred, extras, reserved, limit) {
     const cap = limit || 60;
     const push = (t) => {
         if (!t || t.x == null || out.length >= cap) return;
+        if (!inBounds(t.x, t.y)) return;
         const k = keyOf(t.x, t.y);
         if (seen.has(k) || (reserved && reserved.has(k))) return;
         seen.add(k);
