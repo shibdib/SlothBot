@@ -52,6 +52,15 @@ function threatHolds(intel, now, floor, span) {
 }
 
 /**
+ * Inverse of threatHolds: true once nothing live is left and the decay line
+ * has fallen below `floor`, so it is safe to stand down (for example, a
+ * rambo en route to a room that has gone quiet).
+ */
+function threatClear(intel, now, floor, span) {
+    return !threatHolds(intel, now, floor, span);
+}
+
+/**
  * Record a sighting. live > 0 snaps the anchor to this tick. live 0 leaves
  * the anchor alone until the line reaches 0, then drops the keys. Same-value
  * writes are skipped so a quiet room does not dirty intel.
@@ -74,5 +83,6 @@ module.exports = {
     observeThreat,
     readThreat,
     threatHolds,
+    threatClear,
     writeThreatAnchor,
 };
