@@ -24,6 +24,8 @@ require('module.pathFinder');
 const ROLE_RETRY_TICKS = 25;
 const roleCache = Object.create(null);
 const roleFailures = Object.create(null);
+// Roles currently mid-load. A role that requires itself through a cycle gets undefined instead of recursing.
+const roleLoading = Object.create(null);
 
 function normalizeRoleName(name) {
     if (typeof name !== 'string') return null;
@@ -44,18 +46,24 @@ function safeLoadRole(name) {
     const failure = roleFailures[role];
     if (failure && now - failure.tick < ROLE_RETRY_TICKS) return undefined;
     const candidates = role.indexOf('role.') === 0 ? [role] : ['role.' + role, role];
+    if (roleLoading[role]) return undefined;
+    roleLoading[role] = true;
     let lastError;
-    for (let i = 0; i < candidates.length; i++) {
-        try {
-            const mod = require(candidates[i]);
-            if (mod) {
-                roleCache[role] = mod;
-                delete roleFailures[role];
-                return mod;
+    try {
+        for (let i = 0; i < candidates.length; i++) {
+            try {
+                const mod = require(candidates[i]);
+                if (mod) {
+                    roleCache[role] = mod;
+                    delete roleFailures[role];
+                    return mod;
+                }
+            } catch (e) {
+                lastError = e;
             }
-        } catch (e) {
-            lastError = e;
         }
+    } finally {
+        delete roleLoading[role];
     }
     // Do not cache the failure as a module: remember only when to retry.
     const firstReport = !failure;

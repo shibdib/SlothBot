@@ -16,12 +16,27 @@
  * Console: grafanaStatus()  grafanaTest()
  */
 
+// Lazy module proxy: the dependency is required on first property access, not at load time,
+// so a dependency that requires module.grafana back cannot create a load-time cycle.
+function lazyModule(name) {
+    let mod = null;
+    return new Proxy({}, {
+        get: function (_target, key) {
+            if (!mod) mod = require(name);
+            return mod[key];
+        },
+    });
+}
+
 const profiler = require('tools.profiler');
-const energyTracker = require('module.energyTracker');
-const {getEmpireReadiness} = require('hcReadiness');
-const state = require('hcState');
-const cpuPhases = require('cpuPhases');
-const memoryPersist = require('module.memoryPersist');
+const energyTracker = lazyModule('module.energyTracker');
+const readinessMod = lazyModule('hcReadiness');
+const getEmpireReadiness = function () {
+    return readinessMod.getEmpireReadiness.apply(null, arguments);
+};
+const state = lazyModule('hcState');
+const cpuPhases = lazyModule('cpuPhases');
+const memoryPersist = lazyModule('module.memoryPersist');
 
 const ROLE_CODE = {core: 0, frontier: 1, launch: 2, outpost: 3};
 const OP_CODE = {
