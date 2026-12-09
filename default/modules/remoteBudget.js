@@ -35,16 +35,18 @@
  * untouched. Memory._netPark[room] = {probe, reset, floor, reason}.
  * Memory._skLife[room] = {state, staffingSince, firstHarvestTick,
  * windowStart, parkReason, guard} is the keeper remote state machine:
- * candidate -> staffing (guard + miners + haulers together) -> measured
+ * candidate -> staffing (guard + miners; haulers once a miner covers) -> measured
  * -> kept | parked. The budget window starts at firstHarvestTick, the
  * first tick a harvester works a source with the guard on site. Before
  * that the room is staffing and is not judged. A staffing timeout parks
  * with reason `staff` (not floor) so the next probe is one fair trial.
  *
- * A keeper remote that has harvested, then lost its harvester, with a
- * full empty negative window is judged like a measured one (dead).
- * One blocked for IDLE_BLOCKED_PASSES consecutive budget passes with no
- * harvester is parked with the floor flag so dropUnchosen removes it.
+ * A remote that has a full empty negative window and no harvester is
+ * judged like a measured one (dead): reserver/hauler/guard cost with no
+ * delivery. Keepers use that path only after firstHarvestTick; the
+ * staffing ramp is judged separately. One blocked for IDLE_BLOCKED_PASSES
+ * consecutive budget passes with no harvester is parked with the floor
+ * flag so dropUnchosen removes it.
  *
  * An energy-per-CPU floor (remoteCpu.ENERGY_PER_CPU_FLOOR, 1.5) parks any
  * remote whose blended figure is under it, estimate or measured. It
@@ -259,7 +261,7 @@ function floorBelow(wasOut, opts) {
     return (+o.epc || 0) < line;
 }
 
-// A keeper remote with no staffed harvester is dead, not merely unmeasured,
+// A remote with no staffed harvester is dead, not merely unmeasured,
 // when a full window delivered less than this many energy per tick and the
 // net is negative. Such a window is judged like a measured one.
 const DEAD_DELIVERED = 0.5;
@@ -285,12 +287,12 @@ function netStaff(wasOut, net, opts) {
  * that has come due resets the sample so the old negative window cannot
  * veto the remote again before it has run.
  *
- * Source-keeper remotes are not left out when they die. row.dead (a keeper
- * remote with no staffed harvester and a full, empty, negative window) is
- * judged like a measured window and parked with the floor flag. While a CPU
- * drop blocks the room, row.keeper && row.unstaffed counts consecutive passes
- * (row.heldPasses in, result.passes out); after IDLE_BLOCKED_PASSES the room
- * is parked with the floor flag so dropUnchosen removes it.
+ * Remotes are not left out when they die. row.dead (no staffed harvester
+ * and a full, empty, negative window) is judged like a measured window
+ * and parked with the floor flag. While a CPU drop blocks the room,
+ * row.keeper && row.unstaffed counts consecutive passes (row.heldPasses
+ * in, result.passes out); after IDLE_BLOCKED_PASSES the room is parked
+ * with the floor flag so dropUnchosen removes it.
  *
  * row.staffing is a keeper that has not yet reached firstHarvestTick. That
  * ramp is not judged. A full empty negative window, or staffingSince plus
@@ -388,7 +390,7 @@ function applyNetDecision(held, row, now) {
     if (!staff || low) {
         const renew = !held || (probing && measured);
         const next = renew ? {probe: now + MIN_SAMPLE, reset: 0} : {probe: probe, reset: reset};
-        // A dead keeper window (measured here only after a probe reset has
+        // A dead window (measured here only after a probe reset has
         // been ruled out above) is parked with the floor flag too.
         if (low || (o.dead && measured) || (!renew && held && held.floor)) {
             next.floor = 1;
@@ -619,14 +621,13 @@ function yieldPerCpu() {
 }
 
 /**
- * A keeper remote nobody is mining: no live remoteHarvester, a full window,
- * almost nothing delivered home and a negative net (the SKAttacker upkeep).
- * Without this it is never "measured", so no veto ever runs on it.
- * Only a room that has already harvested is judged this way; a staffing
- * ramp uses applyNetDecision's staffing path instead.
+ * No live remoteHarvester, a full tick window, almost nothing delivered
+ * and a negative net. energyTicks is not required: a room that delivers
+ * nothing never accumulates them. Keepers still need firstHarvestTick at
+ * the call site so a guard-only ramp uses the staffing timeout instead.
  */
 function deadWindow(stat, full, staffed, keeper) {
-    if (!keeper || staffed || !full || !stat) return false;
+    if (staffed || !full || !stat) return false;
     return (+stat.delivered || 0) < DEAD_DELIVERED && (+stat.net || 0) < 0;
 }
 
@@ -955,14 +956,22 @@ function collectRows(prev) {
         const stat = ignoreLive ? null : rawStat;
         const mix = blendedRow(homeRoom, name, stat);
         const harvestReady = !keeper || skWindowReady(firstHarvest, now, rawStat && rawStat.ticks);
-        const measured = !!(stat && stat.ticks >= MIN_SAMPLE && stat.energyTicks >= MIN_SAMPLE);
+        const fullTicks = !!(stat && stat.ticks >= MIN_SAMPLE);
+        const measured = !!(fullTicks && stat.energyTicks >= MIN_SAMPLE);
         const keeperMeasured = !keeper || harvestReady;
-        // Staffed, unblocked, full measured window that is bad. Judged on the
-        // live window itself, not on any blended or cached estimate.
-        const hardFail = !!(measured && keeperMeasured && isStaffed && !blocked
-            && estimator().measuredBad(stat));
-        const dead = !!(keeper && firstHarvest && deadWindow(stat, measured && keeperMeasured, isStaffed, keeper));
         const staffing = !!(keeper && !firstHarvest && !blocked && !parked);
+        if (staffing) beginStaffing(name, now);
+        const lifeNow = staffing ? (skLifeOf(name) || life) : life;
+        // Cost with no delivery, even when energyTicks never fill. Keepers
+        // only after harvest so a guard-only ramp is not floor-judged.
+        const dead = !!(deadWindow(stat, fullTicks && keeperMeasured, isStaffed, keeper)
+            && (!keeper || firstHarvest));
+        let measuredBad = false;
+        try {
+            measuredBad = !!(keeperMeasured && isStaffed && estimator().measuredBad(stat));
+        } catch (e) { /* node harness: remoteEstimate is not resolvable by name */
+        }
+        const hardFail = !blocked && !staffing && (dead || measuredBad);
         // Only a full staffed window outside a park or a CPU drop is an
         // actual. It feeds the decayed actual/estimate correction.
         if (!o.unheld && measured && keeperMeasured && isStaffed && !blocked) noteActive(name, stat, mix, now);
@@ -989,7 +998,7 @@ function collectRows(prev) {
             parked: parked,
             corrected: parked ? corr : null,
             staffing: staffing,
-            staffingSince: life && life.staffingSince,
+            staffingSince: lifeNow && lifeNow.staffingSince,
             staffTimeout: keeper ? skStaffTimeout(name, colony) : 0,
             windowTicks: rawStat ? rawStat.ticks : 0,
             windowNet: rawStat ? rawStat.net : 0,

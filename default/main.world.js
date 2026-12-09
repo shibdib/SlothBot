@@ -307,7 +307,7 @@ class World {
 
     militaryCreepManager() {
         const creeps = sortCreepsForMovement(this.militaryCreeps);
-        if (Game.time % 50 === 0) creepFault.prune(Game.creeps);
+        if (Game.time % 50 === 17) creepFault.prune(Game.creeps);
 
         for (const creep of creeps) {
             if (creepFault.parked(creep.name, Game.time)) continue;

@@ -95,8 +95,8 @@ function hasBunkerHub(room) {
 /**
  * Hub-phase memo fingerprint. Covers the inputs planAnchors reads for a bunker
  * room: controller level, plan mode + hub anchor + authority, legacy bunkerHub /
- * dynamicLayout memory, and owned structure/site/spawn counts. Storage and
- * terminal presence are included because the collar moves with them.
+ * dynamicLayout memory, and spawn/storage/terminal presence. Roads and sites
+ * are not layout inputs. The collar moves with storage and terminal.
  * plan.meta.lastSyncTick is left out on purpose: ensurePlan rewrites it on every
  * sync, so including it would never match.
  */
@@ -113,8 +113,6 @@ function hubMemoFingerprint(room) {
         plan ? plan.mode : '-',
         plan && plan.meta ? plan.meta.authority : '-',
         hub ? hub.x + ',' + hub.y : '-',
-        room.structures ? room.structures.length : 0,
-        room.constructionSites ? room.constructionSites.length : 0,
         room.spawns ? room.spawns.length : 0,
         room.storage ? 1 : 0,
         room.terminal ? 1 : 0,
@@ -1105,7 +1103,7 @@ function buildRoom() {
     // Every-tick forceAll rewrote plan.meta.lastSyncTick for every room → massive
     // Memory serialize cost and bucket drain.
     safeRun(PHASE.PLAN_SYNC, () => {
-        if (Game.time % 50 === 0) {
+        if (Game.time % 50 === 13) {
             ensurePlansForOwnedRooms({forceAll: true});
             report.empirePlanSync = true;
         } else {
