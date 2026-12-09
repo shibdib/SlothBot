@@ -947,6 +947,7 @@ function collectRows(prev) {
         let firstHarvest = life && life.firstHarvestTick;
         const keeper = o.keeper != null ? !!o.keeper : !!(mining && mining.isKeeperYieldRoom(name));
         const isStaffed = !!staffed[name];
+        const staffable = isStaffed || harvesterQueuedFor(name, now);
         const blocked = cpuDropHeld(name);
         const rawStat = cpuMod ? cpuMod.windowStats(name) : null;
         // A parked residual (tiny CPU, leftover decay) is not evidence.
@@ -1040,6 +1041,7 @@ function collectRows(prev) {
             veto: !!safety || !!blocked || decision.veto,
             vetoReason: skipReason,
             keeper: keeper,
+            staffable: staffable,
             sources: mix && mix.sources > 0 ? mix.sources : 0,
             addon: !!o.addon,
             parent: o.parent || null,
@@ -1282,9 +1284,56 @@ function netHeld(roomName) {
  * roles for owned rooms are not this function. Commodity miners and
  * haulers stay parked too.
  */
+const STAFF_GATED_ROLES = {hauler: 1, reserver: 1, builder: 1};
+const HARVEST_QUEUE_TTL = 150;
+
+/** True when a remoteHarvester is alive with this room as its destination. */
+function liveHarvesterFor(roomName) {
+    if (!roomName || typeof Game === 'undefined' || !Game.creeps) return false;
+    for (const cname in Game.creeps) {
+        const mem = Game.creeps[cname] && Game.creeps[cname].memory;
+        if (mem && mem.role === 'remoteHarvester' && mem.destination === roomName) return true;
+    }
+    return false;
+}
+
+/** True when a harvester for this room was queued within HARVEST_QUEUE_TTL ticks. */
+function harvesterQueuedFor(roomName, now) {
+    if (!roomName || typeof Memory === 'undefined' || !Memory._harvestQueued) return false;
+    const at = Memory._harvestQueued[roomName];
+    if (!(at > 0)) return false;
+    const t = now != null ? now : ((typeof Game !== 'undefined' && Game.time) || 0);
+    return t - at <= HARVEST_QUEUE_TTL;
+}
+
+/** Records that a harvester for this room has been queued. Called by the spawn path. */
+function noteHarvesterQueued(roomName, now) {
+    if (!roomName || typeof Memory === 'undefined') return;
+    const at = now || ((typeof Game !== 'undefined' && Game.time) || 0);
+    if (!Memory._harvestQueued) Memory._harvestQueued = {};
+    Memory._harvestQueued[roomName] = at;
+}
+
+/**
+ * A remote source is staffed when a harvester is live or queued for it.
+ * Owned rooms are not remotes and always pass.
+ */
+function sourceStaffed(roomName) {
+    if (!roomName) return false;
+    if (isOwnedName(roomName)) return true;
+    if (liveHarvesterFor(roomName)) return true;
+    return harvesterQueuedFor(roomName);
+}
+
+/**
+ * Parked remotes skip civilian staff and the SKAttacker. A hauler, reserver
+ * or builder also waits until a harvester is live or queued for the room, so
+ * a released room cannot re-cost before its miner exists.
+ */
 function netHeldBlocksRole(role, roomName) {
-    if (!netHeld(roomName)) return false;
-    return true;
+    if (netHeld(roomName)) return true;
+    if (STAFF_GATED_ROLES[role] && !sourceStaffed(roomName)) return true;
+    return false;
 }
 
 function admit(roomName) {
@@ -1389,6 +1438,8 @@ module.exports = {
     netHeld: netHeld,
     cpuDropHeld: cpuDropHeld,
     netHeldBlocksRole: netHeldBlocksRole,
+    sourceStaffed: sourceStaffed,
+    noteHarvesterQueued: noteHarvesterQueued,
     empireBudget: empireBudget,
     refresh: refresh,
     yieldPerCpu: yieldPerCpu,
