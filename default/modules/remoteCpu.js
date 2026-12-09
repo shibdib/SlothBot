@@ -429,8 +429,29 @@ function pressureNow(b) {
     return cpu.bucket != null && cpu.bucket < PRESSURE_BUCKET;
 }
 
-function writeCpuDrop(roomName, until, since) {
-    Memory._cpuDrop[roomName] = {until: until, since: since};
+function writeCpuDrop(roomName, until, since, floor) {
+    const entry = {until: until, since: since};
+    if (floor) entry.floor = 1;
+    Memory._cpuDrop[roomName] = entry;
+}
+
+function cpuDropFloor(entry) {
+    return !!(entry && typeof entry === 'object' && entry.floor);
+}
+
+/**
+ * Clear pressure holds. A floor hold is an absolute efficiency verdict, not a
+ * CPU-pressure one, so it stays until its own expiry (no flapping when the
+ * bucket refills).
+ */
+function clearPressureHolds(now) {
+    const hold = Memory._cpuDrop;
+    if (!hold) return;
+    for (const room in hold) {
+        const entry = hold[room];
+        if (cpuDropFloor(entry) && cpuDropUntil(entry) > now) continue;
+        delete hold[room];
+    }
 }
 
 function refreshHolds(b) {
@@ -438,7 +459,7 @@ function refreshHolds(b) {
     const cpu = (typeof Game !== 'undefined' && Game.cpu) || {};
     const now = (typeof Game !== 'undefined' && Game.time) || 0;
     if (cpu.bucket != null && cpu.bucket >= PRESSURE_CLEAR_BUCKET) {
-        if (Memory._cpuDrop) Memory._cpuDrop = {};
+        clearPressureHolds(now);
         b.calmSince = now;
         return;
     }
@@ -450,6 +471,11 @@ function refreshHolds(b) {
         const extend = now + CALM_TICKS;
         for (const room in hold) {
             const entry = hold[room];
+            if (cpuDropFloor(entry)) {
+                // Floor holds expire on their own; pressure never extends them.
+                if (cpuDropUntil(entry) <= now) delete hold[room];
+                continue;
+            }
             const since = cpuDropSince(entry);
             // Live entries were a bare until-tick. No set time: drop them
             // so a ratcheted hold cannot outlive this deploy.
@@ -470,7 +496,7 @@ function refreshHolds(b) {
         return;
     }
     if (!b.calmSince) b.calmSince = now;
-    if (now - b.calmSince >= CALM_TICKS && Memory._cpuDrop) Memory._cpuDrop = {};
+    if (now - b.calmSince >= CALM_TICKS) clearPressureHolds(now);
 }
 
 function windowStats(room) {
@@ -605,7 +631,7 @@ function pickRemoteToDrop(rows, opts) {
     // The absolute floor needs no CPU pressure. It runs before the pressure
     // gate, after the same cooldown that limits every drop.
     const low = belowFloorWorst(rows, minTicks, minCpu);
-    if (low) return {room: low.room, updates: updates, median: 0, cut: ENERGY_PER_CPU_FLOOR};
+    if (low) return {room: low.room, updates: updates, median: 0, cut: ENERGY_PER_CPU_FLOOR, floor: true};
     if (!o.pressure) return {room: null, updates: updates, median: 0, cut: 0};
     const scored = [];
     for (let i = 0; i < rows.length; i++) {
@@ -686,13 +712,16 @@ function ownerOf(remoteName) {
     return null;
 }
 
-function applyDrop(roomName) {
+function applyDrop(roomName, floor) {
     if (typeof Memory !== 'undefined') {
         if (!Memory._cpuDrop) Memory._cpuDrop = {};
         const prev = Memory._cpuDrop[roomName];
         const since = cpuDropSince(prev) || Game.time;
-        writeCpuDrop(roomName, Game.time + HOLD_TICKS, since);
+        writeCpuDrop(roomName, Game.time + HOLD_TICKS, since, floor || cpuDropFloor(prev));
     }
+    // A floor drop judged the old window; start fresh so the remote is not
+    // dropped again from stale samples the moment the hold ends.
+    if (floor) resetWindow(roomName);
     const owner = ownerOf(roomName);
     if (owner) {
         try {
@@ -729,7 +758,7 @@ function maybeDropOne(colonyName) {
     if (!decision || !decision.room || decision.applied) return null;
     if (ownerOf(decision.room) !== colonyName) return null;
     decision.applied = true;
-    return applyDrop(decision.room) ? decision.room : null;
+    return applyDrop(decision.room, !!decision.floor) ? decision.room : null;
 }
 
 function cpuDropActive(roomName) {
