@@ -3,9 +3,11 @@
 /*
  * Planner hub memo: the HUB phase skips syncAnchorsToPlan and
  * maybePromoteUnfitStampToDynamic when the room fingerprint is unchanged
- * (heap memo, 1500-tick ceiling). The hubExtensionValidateTick cooldown and
+ * (heap memo, 1500-tick ceiling). Roads and construction sites are not
+ * fingerprint inputs. The hubExtensionValidateTick cooldown and
  * the ensureCoreHub branch still run every visit, and a room without a hub
- * is never memoized. No Screeps VM. Run: node test/planner-hub-memo-harness.js
+ * is never memoized. Hub search results are heap-cached by layout.
+ * No Screeps VM. Run: node test/planner-hub-memo-harness.js
  */
 
 const assert = require('assert');
@@ -246,14 +248,23 @@ function assertForcesSync(label, mutate) {
 
 function testFingerprintInputsForceSync() {
     assertForcesSync('controller level', function (r) { r.controller.level = 6; });
-    assertForcesSync('structure count', function (r) { r.structures.push({structureType: 'road'}); });
-    assertForcesSync('construction site count', function (r) {
-        r.constructionSites.push({structureType: 'road'});
-    });
+    assertForcesSync('spawn count', function (r) { r.spawns.push({structureType: 'spawn'}); });
     assertForcesSync('dynamicLayout flag', function (r) { r.memory.dynamicLayout = true; });
     assertForcesSync('legacy bunkerHub', function (r) { r.memory.bunkerHub = {x: 21, y: 20}; });
     assertForcesSync('plan revision (mode)', function (r) { r.memory.plan.mode = 'dynamic'; });
     assertForcesSync('plan hub anchor', function (r) { r.memory.plan.anchors.hub = {x: 22, y: 21}; });
+}
+
+function testRoadsDoNotForceSync() {
+    reset();
+    const room = addRoom('W3N3', 5);
+    visit(room);
+    visit(room);
+    assert.strictEqual(counts.sync, 1, 'baseline is one sync');
+    room.structures.push({structureType: 'road'});
+    room.constructionSites.push({structureType: 'road'});
+    visit(room);
+    assert.strictEqual(counts.sync, 1, 'roads and sites do not invalidate the hub memo');
 }
 
 function testCeilingForcesSync() {
@@ -287,7 +298,7 @@ function testRoomsKeepSeparateFingerprints() {
     assert.strictEqual(counts.sync, 2, 'each room syncs once on its first visit');
     visit(a);
     assert.strictEqual(counts.sync, 2, 'room A memo survives a room B visit');
-    b.structures.push({structureType: 'road'});
+    b.controller.level = 7;
     visit(b);
     assert.strictEqual(counts.sync, 3, 'room B change resyncs only room B');
     visit(a);
@@ -303,6 +314,16 @@ function testFingerprintDiffersOnDynamicLayout() {
     room.memory.dynamicLayout = true;
     const after = orch.hubMemoFingerprint(room);
     assert.notStrictEqual(before, after, 'dynamicLayout is part of the fingerprint');
+}
+
+function testHubSearchIsCached() {
+    const src = fs.readFileSync(ANCHORS_SRC, 'utf8');
+    assert.ok(src.indexOf('function hubSearchStore') !== -1, 'hub search results live on the heap');
+    assert.ok(src.indexOf('global._hubSearchCache') !== -1, 'hub search cache is heap-only');
+    const searchAt = src.indexOf('function searchDynamicHub');
+    const searchFn = searchAt >= 0 ? src.slice(searchAt, searchAt + 1600) : '';
+    assert.ok(searchFn.indexOf('cacheKey') !== -1 && searchFn.indexOf('hubSearchStore') !== -1,
+        'searchDynamicHub returns a cached tile on a later visit');
 }
 
 function functionBody(src, name) {
@@ -344,10 +365,12 @@ function main() {
     testUnchangedSkipsSync();
     testCooldownStillHonoured();
     testFingerprintInputsForceSync();
+    testRoadsDoNotForceSync();
     testCeilingForcesSync();
     testNoHubAlwaysEnsures();
     testRoomsKeepSeparateFingerprints();
     testFingerprintDiffersOnDynamicLayout();
+    testHubSearchIsCached();
     testFingerprintCoversAnchorMemory();
     console.log('planner-hub-memo-harness: ok');
 }

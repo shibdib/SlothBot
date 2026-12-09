@@ -110,7 +110,7 @@ try {
     assert(rb.DEAD_DELIVERED === 0.5 && rb.IDLE_BLOCKED_PASSES === 3, 'dead-window thresholds are exported');
     assert(rb.deadWindow({delivered: 0, net: -1}, true, false, true) === true, 'deadWindow: empty negative unstaffed keeper');
     assert(rb.deadWindow({delivered: 0, net: -1}, true, true, true) === false, 'deadWindow: staffed is not dead');
-    assert(rb.deadWindow({delivered: 0, net: -1}, true, false, false) === false, 'deadWindow: non-keeper is not dead');
+    assert(rb.deadWindow({delivered: 0, net: -1}, true, false, false) === true, 'deadWindow: non-keeper empty negative is dead');
     assert(rb.deadWindow({delivered: 0, net: -1}, false, false, true) === false, 'deadWindow: short window is not dead');
     assert(rb.deadWindow({delivered: 3, net: -1}, true, false, true) === false, 'deadWindow: delivering room is not dead');
     assert(rb.deadWindow({delivered: 0, net: 0}, true, false, true) === false, 'deadWindow: flat net is not dead');
@@ -273,12 +273,20 @@ try {
     assert(rb.floorBelow(true, {measured: true, epc: 2.0, keeper: true}) === false, '(g) epc 2.0 clears the restore line');
     assert(rb.floorBelow(false, {measured: true, epc: 1.49, keeper: true}) === true, '(g) a keeper under 1.5 is below the floor');
 
-    // (h) non-keeper dead windows are not judged; neighbors use the same floor.
+    // (h) non-keeper blocked passes are not counted; neighbors use the same floor.
+    // Cost with no delivery (energyTicks 0 so blend stays on the estimate) is
+    // still a dead window and floor-parks.
     const h1 = rb.applyNetDecision(null,
         {blocked: true, keeper: false, unstaffed: true, heldPasses: 5, net: 0, measured: false}, 1200);
     assert(h1.veto === false && h1.hold === null && !h1.passes, '(h) a non-keeper is never counted blocked');
     keeperRooms = {};
     neighborRooms = {};
+    world({time: 20000, staffed: false});
+    stat = {ticks: 1500, energyTicks: 0, cpu: 0.6, energyPerCpu: 0, net: -16, delivered: 0};
+    rb.refresh();
+    park = global.Memory._netPark && global.Memory._netPark.E2S1;
+    assert(park && park.floor === 1,
+        '(h) an unstaffed non-keeper with 0 delivery over a full window is floor-parked');
     world({time: 20000, staffed: false});
     stat = {ticks: 1500, energyTicks: 1500, cpu: 0.6, energyPerCpu: -8, net: -4.8, delivered: 0};
     rb.refresh();
