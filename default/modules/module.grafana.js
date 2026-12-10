@@ -821,7 +821,7 @@ function reservationTicks(roomName) {
         return 0;
     }
     const intel = typeof INTEL !== 'undefined' && INTEL[roomName];
-    if (!intel || intel.reservation !== MY_USERNAME) return 0;
+    if (!intel || typeof MY_USERNAME === 'undefined' || intel.reservation !== MY_USERNAME) return 0;
     if (!intel.reservationExpires) return 0;
     return Math.max(0, intel.reservationExpires - Game.time);
 }

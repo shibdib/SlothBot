@@ -213,9 +213,10 @@ const builders = {
     },
 
     remoteHauler(gen) {
-        const remoteRoomName = gen.creepInfo.other.remoteRoom;
+        const haulOther = gen.creepInfo.other || {};
+        const remoteRoomName = haulOther.remoteRoom;
         if (!remoteRoomName) return false;
-        const sourceId = gen.creepInfo.other.source;
+        const sourceId = haulOther.source;
 
         const fullRouteHasRoads = routeHasBuiltRoads(gen.room.name, remoteRoomName);
         const padBuilt = remoteSourcePadBuilt(sourceId);
@@ -229,8 +230,8 @@ const builders = {
         if (padBuilt) {
             cpuCarry = harvestCpu.transferCarryParts({
                 yieldPerCpu: liveYieldPerCpu(),
-                sourceEnergy: (gen.creepInfo.other && gen.creepInfo.other.harvestRate > 0)
-                    ? gen.creepInfo.other.harvestRate * ENERGY_REGEN_TIME
+                sourceEnergy: (haulOther.harvestRate > 0)
+                    ? haulOther.harvestRate * ENERGY_REGEN_TIME
                     : SOURCE_ENERGY_CAPACITY,
                 moveRatio: fullRouteHasRoads ? 0.5 : 1,
                 life: CREEP_LIFE_TIME,
@@ -242,7 +243,7 @@ const builders = {
             roomLevel: gen.room.level,
             onRoads: fullRouteHasRoads,
             padBuilt: padBuilt,
-            harvestAmount: gen.creepInfo.other.harvestAmount || 0,
+            harvestAmount: haulOther.harvestAmount || 0,
             cpuCarry: cpuCarry,
         });
     },

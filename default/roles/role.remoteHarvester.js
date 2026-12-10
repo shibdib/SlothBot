@@ -27,7 +27,7 @@ function noteKeeperHarvest(creep) {
     try {
         const mining = require('remoteMining');
         if (!mining.isKeeperYieldRoom || !mining.isKeeperYieldRoom(dest)) return;
-        const guard = mining.skGuardRoom(creep.memory.colony, dest) || dest;
+        const guard = skGuardRoom(creep.memory.colony, dest) || dest;
         if (!mining.hasSkAttackerOnSite(guard)) return;
         require('remoteBudget').noteSkHarvest(dest);
     } catch (e) { /* optional */

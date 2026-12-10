@@ -945,8 +945,8 @@ function snapshotCoverage() {
     };
     try {
         const rm = require('remoteMining');
-        skGuard = rm.skGuardBlocksWork;
-        combatBlocks = rm.remoteCombatBlocksMining;
+        skGuard = rm.skGuardBlocksWork || skGuard;
+        combatBlocks = rm.remoteCombatBlocksMining || combatBlocks;
     } catch (e) { /* optional */
     }
 
