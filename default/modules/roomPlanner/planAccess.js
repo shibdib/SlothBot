@@ -15,6 +15,13 @@ const OCT = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1
 const SPAWN_LEAVE_CHEBY = 3;
 const UPGRADE_RANGE = 3;
 const TOWER_SEPARATION = 2;
+const ACCESS_CPU_LOG_MS = 5;
+let accessCpuLogTick = -1;
+
+/** CPU used so far this tick, or 0 when Game.cpu is unavailable. */
+function cpuUsed() {
+    return typeof Game !== 'undefined' && Game.cpu && Game.cpu.getUsed ? Game.cpu.getUsed() : 0;
+}
 
 function keyOf(x, y) {
     return x + ',' + y;
@@ -607,9 +614,16 @@ function cachedAccess(terrain, hub, template, spec) {
         bucket.set(key, blocked);
         return blocked;
     }
+    const t0 = cpuUsed();
     const obstacles = obstacleKeys(terrain, hub, template);
     const plan = reservePaths(terrain, hub, obstacles, spec);
     const egress = plan.ok && spawnsCanLeave(terrain, hub, template, obstacles, spec);
+    const spent = cpuUsed() - t0;
+    if (spent > ACCESS_CPU_LOG_MS && typeof Game !== 'undefined' && accessCpuLogTick !== Game.time) {
+        accessCpuLogTick = Game.time;
+        console.log('planAccess', 'hub=' + (hub.x | 0) + ',' + (hub.y | 0), 'cpu=' + spent.toFixed(2),
+            'groups=' + (plan.groups ? plan.groups.length : 0), 'ok=' + !!egress);
+    }
     const stored = {
         ok: !!(plan.ok && egress),
         failed: plan.ok && !egress ? ['spawn-egress'] : plan.failed,
