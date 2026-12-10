@@ -181,25 +181,20 @@ function holdParked(hold, now) {
     return !(hold.reset && hold.probe <= now);
 }
 
-// The estimator module is resolved once it loads. A failed lookup is retried.
-let estimatorMod = null;
-
+// The estimator module is looked up by name on each call. The engine's own
+// require cache makes this cheap, and nothing is pinned in module scope, so a
+// stubbed or reloaded module is always seen.
 function estimator() {
-    if (!estimatorMod) estimatorMod = require('remoteEstimate');
-    return estimatorMod;
+    return require('remoteEstimate');
 }
 
-// Optional modules are resolved once per global and kept after a successful
-// lookup. A failed lookup returns null and is retried on the next call, so a
-// circular or not-yet-loaded module is not re-required on every tick.
-const optionalModules = Object.create(null);
-
+// Optional modules are looked up by name on each call (the engine caches the
+// compiled module). A failed lookup returns null and is retried on the next
+// call. Nothing is held in module scope, so a stubbed or reloaded module is
+// always the one that is seen.
 function loadOptional(name) {
-    if (optionalModules[name]) return optionalModules[name];
     try {
-        const mod = require(name);
-        if (mod) optionalModules[name] = mod;
-        return mod || null;
+        return require(name) || null;
     } catch (e) {
         return null;
     }
