@@ -23,6 +23,16 @@ function cpuUsed() {
     return typeof Game !== 'undefined' && Game.cpu && Game.cpu.getUsed ? Game.cpu.getUsed() : 0;
 }
 
+/** True while the tick CPU budget is spent. Fails open (no gate) if planState is absent. */
+function budgetTripped() {
+    try {
+        const ps = require('planState');
+        return ps.cpuBudgetExhausted(ps.CPU_RESERVE_BFS);
+    } catch (e) {
+        return false;
+    }
+}
+
 function keyOf(x, y) {
     return x + ',' + y;
 }
@@ -609,6 +619,10 @@ function cachedAccess(terrain, hub, template, spec) {
     const key = planResultKey(hub, template, spec);
     const hit = bucket.get(key);
     if (hit) return hit;
+    // Not cached: the next tick retries with a fresh budget.
+    if (budgetTripped()) {
+        return {ok: false, failed: ['budget'], reserved: new Set(), groups: [], deferred: true};
+    }
     if (hubSitsOnHarvest(hub, spec)) {
         const blocked = {ok: false, failed: ['harvest'], reserved: new Set(), groups: []};
         bucket.set(key, blocked);
@@ -673,6 +687,11 @@ function keyPathsStayOpen(terrain, hub, obstacles, spec, slack) {
     const cap = slack != null ? slack : KEY_PATH_SLACK;
     const empty = {ok: false, failed: ['no-hub'], groups: []};
     if (!terrain || !hub) return empty;
+    // Out of CPU: report ok so the caller keeps its tiles and does not relocate on a partial walk.
+    if (budgetTripped()) {
+        return {ok: true, failed: [], groups: [], deferred: true,
+            emptyPath: new Set(), harvestPath: new Set(), plannedPath: new Set()};
+    }
     const index = terrainAccess(terrain);
     const all = accessGroups(terrain, spec);
     const groups = [];

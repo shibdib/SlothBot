@@ -61,6 +61,20 @@ function noteYield(room, tag) {
     planStateMod.logPlannerYield(tag, room.name);
 }
 
+/**
+ * Planner-wide CPU gate. A tripped budget marks the room as yielded for this
+ * tick (callers already defer on _fillYieldTick) and is counted for grafana.
+ */
+function planBudgetTripped(room, tag) {
+    if (!planStateMod.cpuBudgetExhausted(planStateMod.CPU_RESERVE_BFS)) return false;
+    if (room) {
+        room._fillYieldTick = Game.time;
+        noteYield(room, tag);
+    }
+    global._plannerYieldTotal = (global._plannerYieldTotal || 0) + 1;
+    return true;
+}
+
 function fillBudgetTick(o, needProgress) {
     const b = o && o._budget;
     if (!b || typeof b.n !== 'number') return;
@@ -1038,6 +1052,7 @@ function touchesKey(keys, x, y) {
 }
 
 function computeDynamicSpecialSlotTiles(room) {
+    if (planBudgetTripped(room, 'specials')) return [];
     const hub = resolveHubXY(room);
     if (!hub || hub.x === undefined) return [];
     const excluded = specialsExcludedSet(hub, room);
@@ -1361,8 +1376,9 @@ function pruneExtrasEnclosingRoads(tiles, cluster, roadSet, storage, skipRoads, 
     return out;
 }
 
-function pruneEnclosedWalkables(extensions, hub, terrain, blockedBase) {
+function pruneEnclosedWalkables(extensions, hub, terrain, blockedBase, room) {
     if (!hub || !terrain || !extensions || !extensions.length) return extensions;
+    if (room && planBudgetTripped(room, 'prune')) return extensions;
     const wall = typeof TERRAIN_MASK_WALL === 'number' ? TERRAIN_MASK_WALL : 1;
     const extSet = new Set();
     for (let i = 0; i < extensions.length; i++) {
@@ -1680,6 +1696,7 @@ function fillRoadAdjacentExtrasCore(room, tiles, opts) {
     }
     const storage = {x: sx, y: sy};
     const interior = o.interior !== undefined ? o.interior : sealInteriorKeySet(room);
+    if (room._fillYieldTick === Game.time) return tiles;
     const exitDist = ensureTerrainExitDist(terrain);
     const fastfill = roomLayoutMode(room) === 'fastfill';
     const parity = o.parity != null ? o.parity : !fastfill;
@@ -2400,6 +2417,7 @@ function pushKey(set, x, y) {
  * Null until that ring exists, so backfill waits instead of guessing.
  */
 function sealInteriorKeySet(room) {
+    if (planBudgetTripped(room, 'seal')) return null;
     const terrain = Game.map.getRoomTerrain(room.name);
     const barriers = new Set();
     const take = (x, y, type) => {
@@ -4501,7 +4519,7 @@ function computeDynamicLayoutTiles(room) {
         if (more.length > extensions.length) extensions = more;
     }
     if (!compact) {
-        extensions = pruneEnclosedWalkables(extensions, hub, terrain, blocked);
+        extensions = pruneEnclosedWalkables(extensions, hub, terrain, blocked, room);
         const blockedFill = new Set(blocked);
         excluded.forEach(function (k) { blockedFill.add(k); });
         extensions = applyRoadAdjacentFill(room, extensions, hub, blockedFill);

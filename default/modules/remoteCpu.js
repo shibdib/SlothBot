@@ -75,6 +75,22 @@ function bag() {
     return global._remoteCpu;
 }
 
+/** Colony decisions run on a per-room phase so N rooms spread across the cycle. */
+const CADENCE_PERIOD = 5;
+
+/** Stable offset in [0, CADENCE_PERIOD) from the room name. */
+function roomPhase(roomName) {
+    const s = String(roomName || '');
+    let h = 0;
+    for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
+    return Math.abs(h) % CADENCE_PERIOD;
+}
+
+function cadenceDue(roomName) {
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    return (now + roomPhase(roomName)) % CADENCE_PERIOD === 0;
+}
+
 function dropRatio() {
     const v = typeof REMOTE_CPU_DROP_RATIO === 'number' ? REMOTE_CPU_DROP_RATIO : DEFAULT_DROP_RATIO;
     return v > 0 && v < 1 ? v : DEFAULT_DROP_RATIO;
@@ -754,6 +770,7 @@ function underPressure() {
 
 function maybeDropOne(colonyName) {
     if (!colonyName || typeof Game === 'undefined') return null;
+    if (!cadenceDue(colonyName)) return null;
     const decision = decisionThisTick();
     if (!decision || !decision.room || decision.applied) return null;
     if (ownerOf(decision.room) !== colonyName) return null;
@@ -797,6 +814,8 @@ module.exports = {
     refreshHolds,
     cpuDropUntil,
     pickRemoteToDrop,
+    roomPhase,
+    cadenceDue,
     maybeDropOne,
     underPressure,
     cpuDropActive,
