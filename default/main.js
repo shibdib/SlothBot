@@ -38,6 +38,14 @@ function loadLoopModules() {
     // mid-creep via a lazy require in role.longbowSquad (that first
     // evaluation after a global reset produced Circular reference errors).
     require('squadEngine');
+    // Preload optional/telemetry modules on the load tick so a circular or failed
+    // require surfaces once here, not on every tick. Per-tick call sites stay unchanged
+    // and hit the module cache.
+    require('remoteBudget');
+    require('module.grafana');
+    require('invariants');
+    require('planStore');
+    require('snapStore');
     tools = require("tools.misc");
     world = require('main.world');
     cleanUp = require('module.cleanup');
