@@ -101,6 +101,8 @@ const HUB_COLLAR_SNAP_COOLDOWN = 50;
 const HUB_SEARCH_MIN = 7;
 const HUB_SEARCH_MAX = 42;
 const HUB_SEARCH_FAIL_COOLDOWN = 500;
+// A hub search yields (and resumes next tick) after this share of Game.cpu.limit.
+const HUB_SEARCH_SLICE_FRAC = 0.25;
 const FASTFILL_SEARCH_TILES = 120;
 const FASTFILL_SEARCH_KEEP = 16;
 const FASTFILL_PICK_PER_TICK = 2;
@@ -1041,6 +1043,8 @@ function hubCompactness(room, hub, terrainIn, sources, opts) {
 function rankCompactHubs(room, ranked, sources, opts) {
     if (!ranked.length) return ranked;
     const band = ranked[0]._band;
+    // Fresh (uncached) flood + min-cut evaluations done in this call.
+    let fresh = 0;
     const terrain = Game.map.getRoomTerrain(room.name);
     const picked = [];
     for (let i = 0; i < ranked.length && picked.length < COMPACT_TOPK; i++) {
@@ -1054,6 +1058,14 @@ function rankCompactHubs(room, ranked, sources, opts) {
             }
         }
         if (near) continue;
+        if (opts && opts.deadline != null && !opts.live) {
+            // hubCompactness caches per hub, so a yielded rank resumes from
+            // the cache and picks the same hub as an uninterrupted one.
+            if (!hubSearchStore()[compactCacheKey(room, c, sources)]) {
+                if (fresh >= 1 && hubSearchOverDeadline(opts.deadline)) return {pending: true};
+                fresh++;
+            }
+        }
         c._compact = hubCompactness(room, c, terrain, sources, opts);
         picked.push(c);
     }
@@ -1081,6 +1093,23 @@ const NEW_HUB_MIN_SHIFT = 2;
 
 function hubSearchStore() {
     return global._hubSearchCache || (global._hubSearchCache = {});
+}
+
+/** CPU reading at which a hub search should yield. Infinity = never yield. */
+function hubSearchDeadline(t0) {
+    const limit = Game.cpu && Game.cpu.limit;
+    if (!limit) return Infinity;
+    return t0 + limit * HUB_SEARCH_SLICE_FRAC;
+}
+
+function hubSearchOverDeadline(deadline) {
+    if (deadline == null || deadline === Infinity) return false;
+    if (!Game.cpu || typeof Game.cpu.getUsed !== 'function') return false;
+    return Game.cpu.getUsed() > deadline;
+}
+
+function compactCacheKey(room, hub, sources) {
+    return 'c|' + hubLayoutKey(room, sources) + '|' + hub.x + ',' + hub.y;
 }
 
 function hubLayoutKey(room, sources) {
@@ -1130,7 +1159,11 @@ function searchDynamicHub(room, sourcesIn, anchorsIn, options) {
         if (cacheKey) hubSearchStore()[cacheKey] = null;
         return null;
     }
-    if (!(options && options.compact === false)) ranked = rankCompactHubs(room, ranked, sources, options);
+    if (!(options && options.compact === false)) {
+        ranked = rankCompactHubs(room, ranked, sources, options);
+        // Yielded mid-rank: nothing is cached for the result, resume next tick.
+        if (ranked && ranked.pending) return {pending: true};
+    }
     const best = ranked[0];
     best._candidates = possiblePos.length;
     if (options && options.list) best._ranked = ranked.slice(0, options.list);
@@ -1153,7 +1186,10 @@ function findCoreHub(room, options) {
         }
         return true;
     }
-    const bestPos = searchDynamicHub(room, sources, anchors);
+    const deadline = options && options.deadline;
+    const bestPos = searchDynamicHub(room, sources, anchors,
+        deadline != null ? {deadline: deadline} : undefined);
+    if (bestPos && bestPos.pending) return 'pending';
     if (!bestPos) return false;
     commitCoreHub(room, bestPos, {dynamicLayout: true});
     if (bestPos._compactPick && room.memory) room.memory.compactPack = 1;
@@ -1845,6 +1881,8 @@ function findHub(room, isHubCheck) {
     if (!isHubCheck && hubSearchCoolingDown(room)) return false;
 
     const t0 = Game.cpu.getUsed();
+    // Searches yield past this CPU reading and resume next tick from cached state.
+    const deadline = constructionLayoutRun() ? Infinity : hubSearchDeadline(t0);
     // Spawn collar that only fits dynamic. Held until the bunker search has failed.
     let deferredCollar = null;
 
@@ -1954,15 +1992,26 @@ function findHub(room, isHubCheck) {
     const bunkerKey = !isHubCheck ? 'b|' + hubLayoutKey(room, sources) : '';
     let possiblePos = bunkerKey ? hubSearchStore()[bunkerKey] : null;
     if (!possiblePos) {
-        possiblePos = [];
-        for (let y = HUB_SEARCH_MIN; y <= HUB_SEARCH_MAX; y++) {
+        // Resumable grid scan: cursor is the next row; the partial list is kept.
+        // Rows are scanned whole, so the result does not depend on where it yields.
+        const scanKey = bunkerKey ? 'bs|' + bunkerKey : '';
+        const scan = (scanKey && hubSearchStore()[scanKey]) || {y: HUB_SEARCH_MIN, list: []};
+        possiblePos = scan.list;
+        for (let y = scan.y; y <= HUB_SEARCH_MAX; y++) {
             for (let x = HUB_SEARCH_MIN; x <= HUB_SEARCH_MAX; x++) {
                 if (terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
                 if (!isValidHubPosition({x, y}, room, sources, anchors)) continue;
                 if (isHubCheck) return finishHubSearch(room, t0, true, false);
                 possiblePos.push({x, y});
             }
+            scan.y = y + 1;
+            if (scanKey && y < HUB_SEARCH_MAX && hubSearchOverDeadline(deadline)) {
+                hubSearchStore()[scanKey] = scan;
+                // Deferred, not a miss: no fail cooldown, the scan resumes next tick.
+                return finishHubSearch(room, t0, false, false);
+            }
         }
+        if (scanKey) delete hubSearchStore()[scanKey];
         if (bunkerKey) hubSearchStore()[bunkerKey] = possiblePos;
     }
 
@@ -2015,7 +2064,10 @@ function findHub(room, isHubCheck) {
         validateHubExtensionCapacity(room);
         return finishHubSearch(room, t0, true, false);
     }
-    if (findCoreHub(room)) return finishHubSearch(room, t0, true, false);
+    const coreFound = findCoreHub(room, {deadline: deadline});
+    // Compactness ranking yielded: resume next tick, do not stamp the fail cooldown.
+    if (coreFound === 'pending') return finishHubSearch(room, t0, false, false);
+    if (coreFound) return finishHubSearch(room, t0, true, false);
     if (typeof log !== 'undefined' && log.a) {
         log.a(room.name + ' has been abandoned due to being unable to find a suitable layout.');
     }
