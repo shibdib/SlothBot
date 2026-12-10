@@ -79,12 +79,11 @@ Creep.prototype.harass = function () {
 
     // A remote that got claimed is not a target. A fight already in the room
     // still uses the rotate timer; cooldown only blocks the next pick.
-    if (roomOwnedBySomeoneElse(this.room) && this.memory.targetRoom === this.room.name) {
+    const owner = harassOwnerOf(this.memory);
+    if (this.memory.targetRoom && !remoteEligible(owner, this.memory.targetRoom)) {
         this.memory.targetRoom = undefined;
     }
-    const owner = harassOwnerOf(this.memory);
-    if (this.memory.targetRoom && this.room.name !== this.memory.targetRoom
-        && !remoteEligible(owner, this.memory.targetRoom)) {
+    if (roomOwnedBySomeoneElse(this.room) && this.memory.targetRoom === this.room.name) {
         this.memory.targetRoom = undefined;
     }
 
