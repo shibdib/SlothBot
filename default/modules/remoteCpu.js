@@ -249,6 +249,16 @@ function harvestRate(room) {
     }
 }
 
+/**
+ * Load the modules this file reaches lazily, on the caller's load tick. A
+ * circular or missing require then throws once there, not on the first
+ * bucket close or drop decision.
+ */
+function preloadDeps() {
+    require('module.energyTracker');
+    require('remoteMining');
+}
+
 function emptyCur() {
     return {cpu: 0, spawn: 0, haul: 0, defense: 0, delivered: 0, decay: 0, decayN: 0, n: 0};
 }
@@ -814,4 +824,5 @@ module.exports = {
     ENERGY_PER_CPU_FLOOR,
     ENERGY_PER_CPU_RESTORE,
     belowFloorWorst,
+    preloadDeps,
 };
