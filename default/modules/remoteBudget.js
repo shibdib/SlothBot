@@ -613,6 +613,14 @@ function accountHot() {
     }
 }
 
+function spareCpuOf() {
+    try {
+        return require('remoteCpu').spareCpu();
+    } catch (e) {
+        return 0;
+    }
+}
+
 function yieldPerCpu() {
     const saved = read();
     if (saved && saved.yieldPerCPU > 0) return saved.yieldPerCPU;
@@ -1174,18 +1182,48 @@ function refresh() {
     let used = 0;
     let closed = false;
     let marginal = 0;
+
+    // First pass: each colony fills its own share of the empire budget.
+    const pass = [];
+    let sumUsed = 0;
     for (let i = 0; i < homes.length; i++) {
         const home = homes[i];
         const homeRoom = Game.rooms ? Game.rooms[home] : null;
         const cap = colonyCap(mining, homeRoom);
-        const decision = selectRows(byColony[home] || [], share, {
+        const opts = {
             hysteresis: HYSTERESIS,
             holdSlack: HOLD_SLACK,
             defaultCpu: DEFAULT_CPU,
             roomCap: cap.roomCap,
             sourceCap: cap.sourceCap,
             colony: home,
-        });
+        };
+        const decision = selectRows(byColony[home] || [], share, opts);
+        pass.push({home: home, opts: opts, decision: decision});
+        sumUsed += decision.used;
+    }
+
+    // Unused empire budget is handed to colonies that closed. The extra is
+    // capped by the real CPU headroom so it never spends past the account.
+    const closedCount = pass.filter(function (p) { return p.decision.closed; }).length;
+    let spare = budget - sumUsed;
+    const headroom = spareCpuOf();
+    if (spare > headroom) spare = headroom;
+    if (closedCount && spare > 0) {
+        const extra = Math.round(spare / closedCount * 10) / 10;
+        for (let i = 0; i < pass.length; i++) {
+            const p = pass[i];
+            if (!p.decision.closed) continue;
+            p.decision = selectRows(byColony[p.home] || [], share + extra, p.opts);
+        }
+    }
+
+    // Apply the final decisions. Closed is set from the empire remainder,
+    // not from any single colony share.
+    let anyClosed = false;
+    for (let i = 0; i < pass.length; i++) {
+        const home = pass[i].home;
+        const decision = pass[i].decision;
         colonies[home] = {
             rooms: decision.rooms,
             skip: decision.skip || {},
@@ -1195,11 +1233,12 @@ function refresh() {
         for (const room in decision.estEpc) estEpc[room] = round1(decision.estEpc[room]);
         for (let j = 0; j < decision.rooms.length; j++) chosen.push(decision.rooms[j]);
         used += decision.used;
-        if (decision.closed) closed = true;
+        if (decision.closed) anyClosed = true;
         if (decision.yieldPerCPU > marginal) marginal = decision.yieldPerCPU;
         const swaps = decision.swaps || [];
         for (let s = 0; s < swaps.length; s++) logSwap(swaps[s]);
     }
+    closed = anyClosed && used > budget;
     // Harnesses with no MY_ROOMS still rank the collected rows as one colony.
     if (!homes.length && allRows.length) {
         const decision = selectRows(allRows, budget, {

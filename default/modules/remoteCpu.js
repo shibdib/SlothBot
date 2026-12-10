@@ -752,6 +752,21 @@ function underPressure() {
     return pressureNow(bag());
 }
 
+/**
+ * CPU the account can still spend on remotes: the typical-tick headroom below
+ * the pressure line, or 0 while the account is under pressure. remoteBudget
+ * caps its redistributed budget by this value.
+ */
+function spareCpu() {
+    const b = bag();
+    if (pressureNow(b)) return 0;
+    const cpu = (typeof Game !== 'undefined' && Game.cpu) || {};
+    if (!(cpu.limit > 0)) return 0;
+    const typical = typicalCpu(b.samples || [], cpu.limit);
+    const room = cpu.limit * PRESSURE_RATIO - typical;
+    return room > 0 ? room : 0;
+}
+
 function maybeDropOne(colonyName) {
     if (!colonyName || typeof Game === 'undefined') return null;
     const decision = decisionThisTick();
@@ -799,6 +814,7 @@ module.exports = {
     pickRemoteToDrop,
     maybeDropOne,
     underPressure,
+    spareCpu,
     cpuDropActive,
     exitNeighborOfOwned,
     PRESSURE_RATIO,
