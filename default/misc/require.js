@@ -82,3 +82,8 @@ global.safeLoadRole = safeLoadRole;
 // Operations attach Creep/Observer prototypes used by military roles.
 // Loaded from main.js loadLoopModules() so a global-reset parse tick does not
 // also compile high-command + siege code. Boot tick does not run creeps.
+//
+// Verification note (bug-20261208-162227510): to confirm a CPU fix, compare the
+// per-module means slothbot.cpu.byModule.* (Graphite) before and after the shipped
+// commit over the same room set and tick window. If the mean does not drop by a
+// clear margin, reopen the bug and target the top modules in byModule next.
