@@ -75,7 +75,8 @@ function ownedColonyAllowsHalfMove(colonyName) {
 }
 
 function isSkRoom(roomName) {
-    return !!(INTEL[roomName] && INTEL[roomName].sk)
+    const intel = typeof INTEL !== 'undefined' ? INTEL[roomName] : undefined;
+    return !!(intel && intel.sk)
         || (global.isSourceKeeperRoomName && global.isSourceKeeperRoomName(roomName));
 }
 
