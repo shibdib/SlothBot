@@ -1259,6 +1259,14 @@ function startTick() {
     resetHookStats();
 }
 
+// Quiet ticks keep no text snapshot. Touch Memory only when a stale one exists.
+function clearSnapshot(watch) {
+    if (watch.prevHooks !== undefined) delete watch.prevHooks;
+    if (watch.prevSub !== undefined) delete watch.prevSub;
+    if (watch.prevPhases !== undefined) delete watch.prevPhases;
+    if (watch.prevRooms !== undefined) delete watch.prevRooms;
+}
+
 function endTick() {
     const h = heap();
     if (h.ended === Game.time) return;
@@ -1286,10 +1294,7 @@ function endTick() {
         watch.prevPhases = formatPhases(h.phases);
         watch.prevRooms = topRooms(4);
     } else {
-        delete watch.prevHooks;
-        delete watch.prevSub;
-        delete watch.prevPhases;
-        delete watch.prevRooms;
+        clearSnapshot(watch);
     }
     noteSample(used);
     foldHour(used, limit, tickLimit, h.phases, kind);
