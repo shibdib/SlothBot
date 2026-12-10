@@ -4,6 +4,7 @@
 
 const profiler = require("tools.profiler");
 const homeDefense = require('module.homeDefense');
+const {threatClear} = require('module.threatDecay');
 
 // Recycle refunds remaining life, so an idle defender goes back once the room has been quiet this long.
 const DEFENDER_QUIET_RECYCLE = 300;
@@ -72,6 +73,16 @@ class RoleDefender {
     travelToAssist() {
         const dest = this.creep.memory.destination;
         if (!dest || dest === this.room.name || this.creep.memory.operation !== 'rambo') return false;
+        const destRoom = Game.rooms[dest];
+        const intel = typeof INTEL !== 'undefined' ? INTEL[dest] : null;
+        const clearVisible = destRoom && destRoom.hostileCreeps && destRoom.hostileCreeps.length === 0;
+        const clearIntel = !destRoom && intel && threatClear(intel, Game.time, 3);
+        if (clearVisible && !(intel && intel.threatLevel) || clearIntel) {
+            this.creep.memory.operation = undefined;
+            this.creep.memory.destination = undefined;
+            this.creep.recycleCreep();
+            return true;
+        }
         this.creep.shibMove(new RoomPosition(25, 25, dest), {range: 22});
         return true;
     }
