@@ -1262,7 +1262,6 @@ function startTick() {
 // Quiet ticks keep no text snapshot. Touch Memory only when a stale one exists.
 function clearSnapshot(watch) {
     if (watch.prevHooks !== undefined) delete watch.prevHooks;
-    if (watch.prevSub !== undefined) delete watch.prevSub;
     if (watch.prevPhases !== undefined) delete watch.prevPhases;
     if (watch.prevRooms !== undefined) delete watch.prevRooms;
 }
@@ -1287,10 +1286,13 @@ function endTick() {
     }
 
     const kind = classify(used, limit, tickLimit);
-    // Format the text snapshot only where a spike or timeout report could use it.
+    // The sub-step summary is cheap and a timeout on the next tick reports it, so keep it every tick.
+    const sub = subSummary();
+    if (sub) watch.prevSub = sub;
+    else if (watch.prevSub !== undefined) delete watch.prevSub;
+    // Format the rest of the text snapshot only where a spike or timeout report could use it.
     if (kind || used >= limit * WARM_TICK_RATIO) {
         watch.prevHooks = hookBits();
-        watch.prevSub = subSummary() || undefined;
         watch.prevPhases = formatPhases(h.phases);
         watch.prevRooms = topRooms(4);
     } else {
