@@ -181,12 +181,23 @@ function holdParked(hold, now) {
     return !(hold.reset && hold.probe <= now);
 }
 
-// The estimator module is resolved once it loads. A failed lookup is retried.
-let estimatorMod = null;
-
+// The estimator module is looked up by name on each call. The engine's own
+// require cache makes this cheap, and nothing is pinned in module scope, so a
+// stubbed or reloaded module is always seen.
 function estimator() {
-    if (!estimatorMod) estimatorMod = require('remoteEstimate');
-    return estimatorMod;
+    return require('remoteEstimate');
+}
+
+// Optional modules are looked up by name on each call (the engine caches the
+// compiled module). A failed lookup returns null and is retried on the next
+// call. Nothing is held in module scope, so a stubbed or reloaded module is
+// always the one that is seen.
+function loadOptional(name) {
+    try {
+        return require(name) || null;
+    } catch (e) {
+        return null;
+    }
 }
 
 function cachedEstimate(roomName) {
@@ -607,7 +618,8 @@ function round1(v) {
 
 function accountHot() {
     try {
-        return require('remoteCpu').underPressure();
+        const cpu = loadOptional('remoteCpu');
+        return cpu ? !!cpu.underPressure() : false;
     } catch (e) {
         return false;
     }
@@ -676,7 +688,7 @@ function skState(roomName) {
 function skStaffTimeout(remoteName, colonyName) {
     let travel = SK_STAFF_TRAVEL_DEFAULT;
     try {
-        const mining = require('remoteMining');
+        const mining = loadOptional('remoteMining');
         const measured = mining.skMeasuredTravel && mining.skMeasuredTravel(remoteName);
         if (measured > 0) travel = measured;
         else if (mining.skRouteHops && colonyName) {
@@ -722,7 +734,7 @@ function noteSkHarvest(roomName, now) {
     if (!life.staffingSince) life.staffingSince = at;
     writeSkLife(roomName, life);
     try {
-        const cpuMod = require('remoteCpu');
+        const cpuMod = loadOptional('remoteCpu');
         if (cpuMod && cpuMod.resetWindow) cpuMod.resetWindow(roomName);
     } catch (e) { /* optional */
     }
@@ -804,7 +816,7 @@ function writeIdlePasses(roomName, n, now) {
 function blendedRow(colonyRoom, name, stat) {
     let est = null;
     try {
-        est = require('remoteEstimate').forRemote(colonyRoom, name, {stat: stat || null});
+        est = estimator().forRemote(colonyRoom, name, {stat: stat || null});
     } catch (e) {
         est = null;
     }
@@ -933,10 +945,8 @@ function collectRows(prev) {
             if (mem && mem.role === 'remoteHarvester' && mem.destination) staffed[mem.destination] = 1;
         }
     }
-    let cpuMod = null;
-    let mining = null;
-    try { cpuMod = require('remoteCpu'); } catch (e) { cpuMod = null; }
-    try { mining = require('remoteMining'); } catch (e) { mining = null; }
+    const cpuMod = loadOptional('remoteCpu');
+    const mining = loadOptional('remoteMining');
 
     function judgeRow(homeRoom, colony, name, opts) {
         const o = opts || {};
@@ -1069,7 +1079,8 @@ function collectRows(prev) {
         let homeRecovery = false;
         try {
             const home = typeof Game !== 'undefined' && Game.rooms && Game.rooms[homes[i]];
-            homeRecovery = !!(home && require('module.energyGovernor').roomInEnergyRecovery(home));
+            const governor = loadOptional('module.energyGovernor');
+            homeRecovery = !!(home && governor && governor.roomInEnergyRecovery(home));
         } catch (e) {
             homeRecovery = false;
         }
@@ -1165,8 +1176,7 @@ function refresh() {
         if (!byColony[col]) byColony[col] = [];
         byColony[col].push(row);
     }
-    let mining = null;
-    try { mining = require('remoteMining'); } catch (e) { mining = null; }
+    const mining = loadOptional('remoteMining');
     const chosen = [];
     const colonies = Object.create(null);
     const skip = Object.create(null);
@@ -1396,7 +1406,7 @@ function stats() {
     const saved = read();
     let recovery = 0;
     try {
-        recovery = require('module.energyGovernor').recoveryCount();
+        recovery = loadOptional('module.energyGovernor').recoveryCount();
     } catch (e) {
         recovery = 0;
     }
