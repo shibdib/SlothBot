@@ -189,6 +189,22 @@ function estimator() {
     return estimatorMod;
 }
 
+// Optional modules are resolved once per global and kept after a successful
+// lookup. A failed lookup returns null and is retried on the next call, so a
+// circular or not-yet-loaded module is not re-required on every tick.
+const optionalModules = Object.create(null);
+
+function loadOptional(name) {
+    if (optionalModules[name]) return optionalModules[name];
+    try {
+        const mod = require(name);
+        if (mod) optionalModules[name] = mod;
+        return mod || null;
+    } catch (e) {
+        return null;
+    }
+}
+
 function cachedEstimate(roomName) {
     try {
         return estimator().cached(roomName);
@@ -607,7 +623,8 @@ function round1(v) {
 
 function accountHot() {
     try {
-        return require('remoteCpu').underPressure();
+        const cpu = loadOptional('remoteCpu');
+        return cpu ? !!cpu.underPressure() : false;
     } catch (e) {
         return false;
     }
@@ -676,7 +693,7 @@ function skState(roomName) {
 function skStaffTimeout(remoteName, colonyName) {
     let travel = SK_STAFF_TRAVEL_DEFAULT;
     try {
-        const mining = require('remoteMining');
+        const mining = loadOptional('remoteMining');
         const measured = mining.skMeasuredTravel && mining.skMeasuredTravel(remoteName);
         if (measured > 0) travel = measured;
         else if (mining.skRouteHops && colonyName) {
@@ -722,7 +739,7 @@ function noteSkHarvest(roomName, now) {
     if (!life.staffingSince) life.staffingSince = at;
     writeSkLife(roomName, life);
     try {
-        const cpuMod = require('remoteCpu');
+        const cpuMod = loadOptional('remoteCpu');
         if (cpuMod && cpuMod.resetWindow) cpuMod.resetWindow(roomName);
     } catch (e) { /* optional */
     }
@@ -804,7 +821,7 @@ function writeIdlePasses(roomName, n, now) {
 function blendedRow(colonyRoom, name, stat) {
     let est = null;
     try {
-        est = require('remoteEstimate').forRemote(colonyRoom, name, {stat: stat || null});
+        est = estimator().forRemote(colonyRoom, name, {stat: stat || null});
     } catch (e) {
         est = null;
     }
@@ -933,10 +950,8 @@ function collectRows(prev) {
             if (mem && mem.role === 'remoteHarvester' && mem.destination) staffed[mem.destination] = 1;
         }
     }
-    let cpuMod = null;
-    let mining = null;
-    try { cpuMod = require('remoteCpu'); } catch (e) { cpuMod = null; }
-    try { mining = require('remoteMining'); } catch (e) { mining = null; }
+    const cpuMod = loadOptional('remoteCpu');
+    const mining = loadOptional('remoteMining');
 
     function judgeRow(homeRoom, colony, name, opts) {
         const o = opts || {};
@@ -1069,7 +1084,8 @@ function collectRows(prev) {
         let homeRecovery = false;
         try {
             const home = typeof Game !== 'undefined' && Game.rooms && Game.rooms[homes[i]];
-            homeRecovery = !!(home && require('module.energyGovernor').roomInEnergyRecovery(home));
+            const governor = loadOptional('module.energyGovernor');
+            homeRecovery = !!(home && governor && governor.roomInEnergyRecovery(home));
         } catch (e) {
             homeRecovery = false;
         }
@@ -1165,8 +1181,7 @@ function refresh() {
         if (!byColony[col]) byColony[col] = [];
         byColony[col].push(row);
     }
-    let mining = null;
-    try { mining = require('remoteMining'); } catch (e) { mining = null; }
+    const mining = loadOptional('remoteMining');
     const chosen = [];
     const colonies = Object.create(null);
     const skip = Object.create(null);
@@ -1389,7 +1404,7 @@ function stats() {
     const saved = read();
     let recovery = 0;
     try {
-        recovery = require('module.energyGovernor').recoveryCount();
+        recovery = loadOptional('module.energyGovernor').recoveryCount();
     } catch (e) {
         recovery = 0;
     }
