@@ -24,6 +24,16 @@ function tickLimitHeadroom() {
     return limit - Game.cpu.getUsed();
 }
 
+// Preload an optional/telemetry module on the load tick. A circular or failed
+// require is logged once here and must not stop the required loop modules from loading.
+function preloadOptional(name) {
+    try {
+        require(name);
+    } catch (e) {
+        log.e(`preload ${name}: ${e && e.message || e}`);
+    }
+}
+
 function loadLoopModules() {
     if (world) return;
     require('remoteCpu');
@@ -41,11 +51,11 @@ function loadLoopModules() {
     // Preload optional/telemetry modules on the load tick so a circular or failed
     // require surfaces once here, not on every tick. Per-tick call sites stay unchanged
     // and hit the module cache.
-    require('remoteBudget');
-    require('module.grafana');
-    require('invariants');
-    require('planStore');
-    require('snapStore');
+    preloadOptional('remoteBudget');
+    if (typeof GRAFANA_STATS !== 'undefined' && GRAFANA_STATS) preloadOptional('module.grafana');
+    preloadOptional('invariants');
+    preloadOptional('planStore');
+    preloadOptional('snapStore');
     tools = require("tools.misc");
     world = require('main.world');
     cleanUp = require('module.cleanup');
