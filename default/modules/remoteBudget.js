@@ -1209,7 +1209,7 @@ function refresh() {
         });
         for (let j = 0; j < decision.rooms.length; j++) chosen.push(decision.rooms[j]);
         used = decision.used;
-        closed = decision.closed;
+        if (decision.closed) closed = true;
         marginal = decision.yieldPerCPU;
         for (const room in decision.skip) skip[room] = decision.skip[room];
         for (const room in decision.estEpc) estEpc[room] = round1(decision.estEpc[room]);
