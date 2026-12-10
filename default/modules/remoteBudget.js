@@ -1284,17 +1284,24 @@ function netHeld(roomName) {
  * roles for owned rooms are not this function. Commodity miners and
  * haulers stay parked too.
  */
-const STAFF_GATED_ROLES = {hauler: 1, reserver: 1, builder: 1};
+const STAFF_GATED_ROLES = {
+    hauler: 1,
+    remoteHauler: 1,
+    reserver: 1,
+    builder: 1,
+    remoteBuilder: 1,
+    roadBuilder: 1,
+};
 const HARVEST_QUEUE_TTL = 150;
 
-/** True when a remoteHarvester is alive with this room as its destination. */
+/** True when a remoteHarvester is alive with this room as its destination (per-tick map). */
 function liveHarvesterFor(roomName) {
-    if (!roomName || typeof Game === 'undefined' || !Game.creeps) return false;
-    for (const cname in Game.creeps) {
-        const mem = Game.creeps[cname] && Game.creeps[cname].memory;
-        if (mem && mem.role === 'remoteHarvester' && mem.destination === roomName) return true;
+    if (!roomName) return false;
+    try {
+        return !!require('module.energyTracker').liveRemoteHarvesterRooms()[roomName];
+    } catch (e) {
+        return false;
     }
-    return false;
 }
 
 /** True when a harvester for this room was queued within HARVEST_QUEUE_TTL ticks. */
