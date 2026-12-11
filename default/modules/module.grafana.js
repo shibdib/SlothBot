@@ -1527,6 +1527,11 @@ function collectRemote(roomName) {
         out.estEpc = est.estEpc;
     }
     try {
+        const roleCpu = require('remoteCpu').roleStatsFor(roomName);
+        if (roleCpu) out.roleCpu = roleCpu;
+    } catch (e) { /* boot */
+    }
+    try {
         const saved = typeof Memory !== 'undefined' && Memory._remoteBudget;
         if (saved && saved.estEpc && saved.estEpc[roomName] != null && out.estEpc == null) {
             out.estEpc = saved.estEpc[roomName];
@@ -1535,6 +1540,7 @@ function collectRemote(roomName) {
         if (saved && saved.rooms && saved.rooms.indexOf(roomName) !== -1) out.held = 1;
     } catch (e) { /* optional */
     }
+    if (out.estEpc != null) out.drift = round1(out.energyPerCpu - out.estEpc);
     try {
         const sk = require('remoteBudget').skLifePublish(roomName);
         if (sk && sk.state) {
