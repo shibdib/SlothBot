@@ -20,8 +20,10 @@ const scheduler = require('module.scheduler');
 const memoryPersist = require('module.memoryPersist');
 
 function tickLimitHeadroom() {
-    const limit = (Game.cpu && Game.cpu.tickLimit) || 500;
-    return limit - Game.cpu.getUsed();
+    const cpu = Game.cpu || {};
+    const limit = cpu.tickLimit || 500;
+    const used = cpu.getUsed ? cpu.getUsed() : 0;
+    return limit - used;
 }
 
 // Preload an optional/telemetry module on the load tick. A circular or failed
