@@ -111,6 +111,12 @@ function cpuShare(limit, ratio) {
     return Math.round(total * ratio * 10) / 10;
 }
 
+// Budget plus the limit it was cut from, so logs show both together.
+function cpuBudgetLine(limit, ratio) {
+    const total = cpuLimitOrDefault(limit);
+    return {limit: total, ratio: ratio, budget: cpuShare(total, ratio)};
+}
+
 // Flat share of the account limit. militaryBudget reads CPU_TASK_LIMITS.military.
 const MILITARY_CPU_SHARE = 0.15;
 
@@ -121,6 +127,7 @@ function militaryCpuLimit(totalLimit) {
 module.exports.DEFAULT_CPU_LIMIT = DEFAULT_CPU_LIMIT;
 module.exports.cpuLimitOrDefault = cpuLimitOrDefault;
 module.exports.cpuShare = cpuShare;
+module.exports.cpuBudgetLine = cpuBudgetLine;
 module.exports.MILITARY_CPU_SHARE = MILITARY_CPU_SHARE;
 module.exports.militaryCpuLimit = militaryCpuLimit;
 

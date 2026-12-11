@@ -14,7 +14,14 @@
 
 'use strict';
 
-const SHARE = 0.15;
+// The military ratio lives in tools.misc (MILITARY_CPU_SHARE). Read it from
+// there so the 15% is defined once. 0.15 is the harness fallback.
+let SHARE = 0.15;
+try {
+    const tools = require('tools.misc');
+    if (tools && tools.MILITARY_CPU_SHARE) SHARE = tools.MILITARY_CPU_SHARE;
+} catch (e) { /* harness has no screeps require map */
+}
 const SQUAD_CAP = 16;
 const WINDOW = 25;
 const BUCKET_MIN = 7000;
