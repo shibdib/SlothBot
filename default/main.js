@@ -37,13 +37,15 @@ function preloadOptional(name) {
 function loadLoopModules() {
     if (world) return;
     require('remoteCpu');
-    require("operation.scout");
-    require("operation.guard");
-    require("operation.roomDenial");
-    require("operation.borderPatrol");
-    require("operation.harass");
-    require("operation.remoteDenial");
-    require("operation.stronghold");
+    // Each operation module is preloaded in isolation: one failed or circular require
+    // is logged once by name and must not block the other operations or the world load.
+    preloadOptional("operation.scout");
+    preloadOptional("operation.guard");
+    preloadOptional("operation.roomDenial");
+    preloadOptional("operation.borderPatrol");
+    preloadOptional("operation.harass");
+    preloadOptional("operation.remoteDenial");
+    preloadOptional("operation.stronghold");
     // Compile the squad movement engine on the deferred load tick, not
     // mid-creep via a lazy require in role.longbowSquad (that first
     // evaluation after a global reset produced Circular reference errors).

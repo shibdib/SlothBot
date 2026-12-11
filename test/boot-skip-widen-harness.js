@@ -31,6 +31,7 @@ function loadMain(opts) {
         towerCalls: 0,
         worldRuns: 0,
         worldFailures: o.worldFailures || 0,
+        failNames: o.failNames || [],
         requires: Object.create(null),
     };
     const room = {
@@ -108,6 +109,7 @@ function loadMain(opts) {
     sandbox.require = function (name) {
         if (!(name in stubs)) throw new Error('require not stubbed: ' + name);
         state.requires[name] = (state.requires[name] || 0) + 1;
+        if (state.failNames.indexOf(name) !== -1) throw new Error(name + ' load failed');
         if (name === 'main.world' && state.worldFailures > 0) {
             state.worldFailures--;
             throw new Error('main.world load failed');
@@ -199,9 +201,33 @@ function testLoadFailureRetries() {
     assert(s.worldRuns === 1, 'load failure: full loop runs after the post-retry defer');
 }
 
+// A throwing operation module is logged by name and must not block the other
+// operations or the world load.
+function testOperationFailureIsIsolated() {
+    const ctx = loadMain({failNames: ['operation.harass']});
+    const s = ctx.state;
+
+    for (let t = 100; t < 103; t++) tick(ctx, t);
+    tick(ctx, 103);
+
+    assert(s.logs.some((l) => l.indexOf('ERR preload operation.harass') === 0),
+        'op failure: the failing operation is logged by name');
+    assert(s.requires['operation.stronghold'] === 1,
+        'op failure: operations after the failing one still load');
+    assert(s.requires['main.world'] === 1, 'op failure: main.world still loads on the load tick');
+    assert(!s.logs.some((l) => l.indexOf('ERR loadLoopModules') === 0),
+        'op failure: loadLoopModules itself does not fail');
+    assert(s.worldRuns === 0, 'op failure: load tick still defers the loop');
+
+    tick(ctx, 104);
+    assert(s.requires['main.world'] === 1, 'op failure: no reload on the next tick');
+    assert(s.worldRuns === 1, 'op failure: full loop runs after the defer');
+}
+
 testWidenedBootSkip();
 testWindowIsBounded();
 testLoadFailureRetries();
+testOperationFailureIsIsolated();
 
 if (failed) {
     console.error(`boot-skip-widen-harness: ${failed} failure(s)`);
