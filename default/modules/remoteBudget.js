@@ -200,6 +200,15 @@ function loadOptional(name) {
     }
 }
 
+// Shared CPU-share helper from tools.misc. The local formula is only a
+// fallback for harnesses where tools.misc cannot be resolved by name.
+function cpuShare(limit, ratio) {
+    const tools = loadOptional('tools.misc');
+    if (tools && tools.cpuShare) return tools.cpuShare(limit, ratio);
+    const lim = limit > 0 ? limit : 20;
+    return Math.round(lim * ratio * 10) / 10;
+}
+
 function cachedEstimate(roomName) {
     try {
         return estimator().cached(roomName);
@@ -419,10 +428,9 @@ function applyNetDecision(held, row, now) {
 }
 
 function empireBudget(limit, bucket) {
-    const lim = limit > 0 ? limit : 20;
     let share = BUDGET_SHARE;
     if (bucket != null && bucket < LOW_BUCKET) share = LOW_BUCKET_SHARE;
-    return Math.round(lim * share * 10) / 10;
+    return cpuShare(limit, share);
 }
 
 function skipKind(item, have, rest, boost) {

@@ -27,14 +27,25 @@ let gateTick = -1;
 let gateCache = null;
 let tally = null;
 
-function cpuBudget(limit) {
+// Shared CPU-share helper from tools.misc. The local formula is only a
+// fallback for harnesses where tools.misc cannot be resolved by name.
+function cpuShare(limit, ratio) {
+    try {
+        const tools = require('tools.misc');
+        if (tools && tools.cpuShare) return tools.cpuShare(limit, ratio);
+    } catch (e) { /* harness has no screeps require map */
+    }
     const total = limit > 0 ? limit : 20;
-    return Math.round(total * SHARE * 10) / 10;
+    return Math.round(total * ratio * 10) / 10;
+}
+
+function cpuBudget(limit) {
+    return cpuShare(limit, SHARE);
 }
 
 // Write the 15% limit, then return the value the rest of the tick reads.
 function readLimit(cpuLimit) {
-    const lim = cpuLimit > 0 ? cpuLimit : 20;
+    const lim = cpuLimit;
     let value = cpuBudget(lim);
     try {
         const tools = require('tools.misc');
