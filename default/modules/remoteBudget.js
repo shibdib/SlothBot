@@ -607,6 +607,14 @@ function selectRows(rows, budget, opts) {
         });
     }
 
+    // A swap is only real when the displaced held room did not make the final
+    // set. A held room that was kept after all (a later pass of the greedy
+    // fill still had room for it) was not displaced by the candidate.
+    const realSwaps = [];
+    for (let i = 0; i < swaps.length; i++) {
+        if (!have[swaps[i].drop]) realSwaps.push(swaps[i]);
+    }
+
     return {
         rooms: chosen,
         used: used,
@@ -615,7 +623,7 @@ function selectRows(rows, budget, opts) {
         closed: closed,
         skip: skip,
         estEpc: estEpc,
-        swaps: swaps,
+        swaps: realSwaps,
     };
 }
 
