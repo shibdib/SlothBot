@@ -141,6 +141,7 @@ function buildThreat(room) {
     pruneKeeperSeen(liveIds, room.name);
     threat.keeperAlive = threat.keepers.length > 0;
     threat.keeperAliveTicks = maxAlive;
+    if (threat.keeperAlive) noteSkAvoid(room.name, 1);
 
     const hostiles = room.hostileCreeps || [];
     for (let i = 0; i < hostiles.length; i++) {
@@ -439,12 +440,47 @@ function skRoleCpu(role) {
     return v > 0 ? v : null;
 }
 
+// Measured per-room "avoid" ticks: ticks workers could not harvest because a
+// keeper was alive or the guard was missing. Decayed sum (time constant ~ one
+// source regen window). Module-level only; lost on global reset, which just
+// falls back to the plain saturation floor.
+const AVOID_TAU = 300;
+const avoidState = Object.create(null);
+
+function decayedAvoid(row, now) {
+    return row.v * Math.exp(-(now - row.t) / AVOID_TAU);
+}
+
+/** Record avoided ticks for a room. At most one sample per room per tick. */
+function noteSkAvoid(roomName, ticks) {
+    if (!roomName || !(ticks > 0)) return;
+    const now = Game.time;
+    const row = avoidState[roomName];
+    if (!row) {
+        avoidState[roomName] = {v: ticks, t: now, last: now};
+        return;
+    }
+    if (row.last === now) return;
+    row.v = decayedAvoid(row, now) + ticks;
+    row.t = now;
+    row.last = now;
+}
+
+/** Decayed avoid ticks (about per regen window) for a room. 0 until sampled. */
+function skAvoidTicks(roomName) {
+    const row = avoidState[roomName];
+    if (!row) return 0;
+    const v = decayedAvoid(row, Game.time);
+    return v > 0.5 ? v : 0;
+}
+
 function reset() {
     cacheTick = -1;
     for (const key in cache) delete cache[key];
     for (const key in roleAvg) delete roleAvg[key];
     for (const key in keeperSeen) delete keeperSeen[key];
     for (const key in keeperSeenRoom) delete keeperSeenRoom[key];
+    for (const key in avoidState) delete avoidState[key];
     computeCount = 0;
 }
 
@@ -468,6 +504,8 @@ module.exports = {
     creepUnderFire,
     noteSkRoleCpu,
     noteSkIdle,
+    noteSkAvoid,
+    skAvoidTicks,
     skRoleCpu,
     reset,
     computeCalls,

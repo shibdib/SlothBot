@@ -328,7 +328,9 @@ class RoleRemoteHarvester {
 
             if (this.creep.room.name !== dest) {
                 setHarvestLock(this.creep, false, false);
-                if (remoteCombatBlocksMining(dest) || skGuardBlocksWork(this.creep.memory.colony, dest)) {
+                const guardBlocks = skGuardBlocksWork(this.creep.memory.colony, dest);
+                if (guardBlocks) skThreat.noteSkAvoid(dest, 1);
+                if (remoteCombatBlocksMining(dest) || guardBlocks) {
                     if (this.creep.room.name === this.creep.memory.colony) {
                         waitOffSpawn(this.creep);
                         return;
