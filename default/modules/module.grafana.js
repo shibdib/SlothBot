@@ -449,6 +449,8 @@ function deathRoom(mem) {
     return '';
 }
 
+// Counts creep deaths only. Harass target-room drops are not deaths; they are
+// logged through dojoDebug on the 'harass' channel.
 function noteCreepDeath(mem) {
     if (!enabled() || !mem) return;
     const ev = getWin().events;

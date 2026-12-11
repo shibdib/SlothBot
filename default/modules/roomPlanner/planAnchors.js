@@ -1995,10 +1995,11 @@ function findHub(room, isHubCheck) {
         // Resumable grid scan: cursor is the next row; the partial list is kept.
         // Rows are scanned whole, so the result does not depend on where it yields.
         const scanKey = bunkerKey ? 'bs|' + bunkerKey : '';
-        // Heap cache first; the memory mirror survives a global reset mid-scan.
+        // Heap cache first; a global reset drops it, so fall back to the
+        // cursor mirrored in room.memory.hubScan.
         let scan = (scanKey && hubSearchStore()[scanKey]) || null;
         if (!scan && room.memory && room.memory.hubScan && room.memory.hubScan.key === bunkerKey) {
-            scan = {y: room.memory.hubScan.y, list: room.memory.hubScan.list.slice()};
+            scan = {y: room.memory.hubScan.y, list: (room.memory.hubScan.list || []).slice()};
         }
         if (!scan) scan = {y: HUB_SEARCH_MIN, list: []};
         possiblePos = scan.list;
@@ -2023,7 +2024,7 @@ function findHub(room, isHubCheck) {
             }
         }
         if (scanKey) delete hubSearchStore()[scanKey];
-        if (room.memory && room.memory.hubScan) delete room.memory.hubScan;
+        if (room.memory) delete room.memory.hubScan;
         if (bunkerKey) hubSearchStore()[bunkerKey] = possiblePos;
     }
 

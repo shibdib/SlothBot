@@ -6,6 +6,9 @@
  *   dbg(channel, () => obj)   // built only when the flag is on
  *
  * Rings live at Memory._dbg[channel], oldest dropped past 2000.
+ *
+ * Channels in use: assert (assertDojo), errors (failed builders),
+ * harass (operation.harass dropping a target room).
  */
 
 'use strict';

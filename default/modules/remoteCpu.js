@@ -132,13 +132,32 @@ function amortizedPerTick(memory, cost) {
     return cost / spawnLifeTicks(memory);
 }
 
+/** Harvester-gated remote staffing for a room (remoteBudget owns the gate). */
+function remoteStaffed(room) {
+    try {
+        return !!require('remoteBudget').sourceStaffed(room);
+    } catch (e) {
+        return true;
+    }
+}
+
 function noteRemoteSpawn(memory, cost) {
     const b = bag();
     const room = remoteRoomOf(memory);
     if (!room || isOwnedRoom(room) || !(cost > 0)) return;
     const life = spawnLifeTicks(memory);
     const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    // Reservers, haulers, and builders should not spawn into a room with no
+    // harvester. Count any that do, so a gate leak shows up in stats.
+    if (costKind(memory) !== 'spawn' && !remoteStaffed(room)) {
+        b.unstaffed = (b.unstaffed || 0) + 1;
+    }
     b.spawns.push({r: room, per: cost / life, until: now + life, k: costKind(memory)});
+}
+
+/** Count of non-miner remote spawns that landed in an unstaffed room (global reset clears it). */
+function unstaffedSpawnCount() {
+    return bag().unstaffed || 0;
 }
 
 function activeSpawnPerTick(room) {
@@ -777,6 +796,7 @@ if (typeof global !== 'undefined') {
 module.exports = {
     noteRemoteCreepCpu,
     noteRemoteSpawn,
+    unstaffedSpawnCount,
     noteRemoteDelivery,
     measureHaulerDelivery,
     rebuildSpawnLedger,

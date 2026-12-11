@@ -78,11 +78,22 @@ function writeThreatAnchor(intel, live, now, span) {
     return next.level;
 }
 
+/**
+ * Single predicate for "this room still needs a defender". A visible hostile
+ * always counts. Otherwise the decay line decides. The planner and the creep
+ * both call this so they agree on the same tick.
+ */
+function roomStillThreatened(room, intel, now, floor, span) {
+    if (room && room.hostileCreeps && room.hostileCreeps.length > 0) return true;
+    return threatHolds(intel, now, floor, span);
+}
+
 module.exports = {
     THREAT_DECAY_TICKS,
     observeThreat,
     readThreat,
     threatHolds,
     threatClear,
+    roomStillThreatened,
     writeThreatAnchor,
 };

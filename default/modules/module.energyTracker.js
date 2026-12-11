@@ -241,6 +241,27 @@ function sourceAudit(room, harvestedIds, assignedIds) {
     return {pot, idle, waste, cont, padFull};
 }
 
+let liveHarvesterTick = -1;
+let liveHarvesterMemo = null;
+
+/**
+ * Remote rooms that have a live (not spawning) remoteHarvester whose
+ * destination is that room. Memoized per tick so spawn-side gates read one
+ * map instead of walking Game.creeps once per candidate.
+ */
+function liveRemoteHarvesterRooms() {
+    if (liveHarvesterTick === Game.time && liveHarvesterMemo) return liveHarvesterMemo;
+    const map = Object.create(null);
+    liveHarvesterTick = Game.time;
+    liveHarvesterMemo = map;
+    eachWorldCreep((c) => {
+        if (!c || c.spawning) return;
+        const mem = c.memory;
+        if (mem && mem.role === 'remoteHarvester' && mem.destination) map[mem.destination] = 1;
+    });
+    return map;
+}
+
 let remoteAssignedTick = -1;
 let remoteAssignedMemo = null;
 
@@ -1650,5 +1671,5 @@ profiler.registerObject({
 module.exports = {
     tickRoom, snapshot, colonySnapshot, colonyTrend, runAll, roomSlot, finishTick,
     noteSpawn, status, testNotify, remoteLeakReason,
-    sourceAudit, upgraderWorkIn,
+    sourceAudit, upgraderWorkIn, liveRemoteHarvesterRooms,
 };

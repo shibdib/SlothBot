@@ -199,6 +199,8 @@ the streak. Suicide or recycle happens only after four cooldowns still throw.
 
 Before a spawn spends energy on a new body, it can hand the job to an idle creep of a compatible role. The body must match (live part counts and boosts, including tier) and `ticksToLive` must cover the plains trip plus time to work. Donors are haulers, remote haulers, remote harvesters, shuttles, drones, builders, wallers, and mineral harvesters. A colony hauler does not fill a remote haul: that body is sized from `yieldPerCPU`. A miner or remote hauler that still has a source assignment stays there, including the burst sleep between refills. A creep whose colony is in low power stays there too, unless it is already recycling. A recycling one can take a new job only when its part counts match the body that yield would spawn. Defense, squads, operations, upgraders, lab techs, and stationary harvesters are never taken. A 5-tick pause between loads is not idle; the creep has to have been idle for 25 ticks, or be on its way to recycle. The idle list lives on the heap and is updated from `idleFor` / `recycleCreep`, so a spawn request does not scan `Game.creeps`. `creep.memory._reuseTo` is set only while that creep still has to walk to the job room, then deleted. A remote that has shown 0 income, a lost reservation, or has been hostile or denied for 500 ticks stops spawning haulers and builders until it produces again. An active claim keeps one of each. Reservers stay when a reservation would restore income. Defenders stay while the room is hostile. Harvesters are unchanged. The timer is a heap row updated from the existing remote spawn pass.
 
+Reservers, remote haulers, and remote builders are gated on a live remote harvester for the room (`remoteBudget.netHeldBlocksRole`, per-tick map from `energyTracker.liveRemoteHarvesterRooms`). `remoteCpu.unstaffedSpawnCount()` counts any non-miner remote spawn that still lands in an unstaffed room.
+
 ### Defense
 
 Combination of tower focus, rampart planning, and active defensive creeps (`role.defender.js` style). Proper threat
@@ -855,6 +857,8 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   keep the diff small.
 
 ## Changelog
+
+- **2026-12-10** — Remote non-miner spawn gate. Reservers, remote haulers, and remote builders are gated on a live remote harvester for the room. The gate now uses the real role names (`remoteHauler`, `remoteBuilder`, `roadBuilder`), which were missing from the old list. Live-harvester lookup uses a per-tick map from `energyTracker.liveRemoteHarvesterRooms`. `remoteCpu.unstaffedSpawnCount()` counts gate leaks.
 
 - **2026-12-01** — After a new layout is produced, `planValidate` runs the
   hop-12, seal, lab range-2, traffic unique-cut, and key-path checks once
@@ -1808,4 +1812,4 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
 
 ---
 
-**Last updated:** 2026-12-08
+**Last updated:** 2026-12-10
