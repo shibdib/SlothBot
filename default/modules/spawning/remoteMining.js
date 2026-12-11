@@ -948,10 +948,9 @@ const LIVE_REMOTE_ROLES = {
     commodityMiner: true,
 };
 // Paper claims with only a reserver/builder sat in [Er] for hours (E37s11).
+// A hauler or guard without a harvester is cost, not staffing.
 const LIVE_REMOTE_STAFF_ROLES = {
     remoteHarvester: true,
-    remoteHauler: true,
-    SKAttacker: true,
 };
 
 function markLiveWork(colony, remote) {
@@ -2418,7 +2417,7 @@ function harvesterCoversSource(harvester) {
 }
 
 /**
- * Adjacent paper with no harvester/hauler/SKAttacker (or queue). Keep through a
+ * Adjacent paper with no harvester (or queue). Keep through a
  * live invader TTL; drop towers, cores, foreign res, and idle unstaffed neighbors.
  * A neighbor stronghold is not idle — keep the claim and restaff when it ends.
  */

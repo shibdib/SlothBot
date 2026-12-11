@@ -27,7 +27,7 @@ function noteKeeperHarvest(creep) {
     try {
         const mining = require('remoteMining');
         if (!mining.isKeeperYieldRoom || !mining.isKeeperYieldRoom(dest)) return;
-        const guard = mining.skGuardRoom(creep.memory.colony, dest) || dest;
+        const guard = skGuardRoom(creep.memory.colony, dest) || dest;
         if (!mining.hasSkAttackerOnSite(guard)) return;
         require('remoteBudget').noteSkHarvest(dest);
     } catch (e) { /* optional */
@@ -260,8 +260,9 @@ class RoleRemoteHarvester {
             const intel = INTEL[this.creep.memory.destination];
             const colony = Game.rooms[this.creep.memory.colony];
             const hostile = remoteClosedToCivilians(intel);
+            const drop = Memory._cpuDrop && Memory._cpuDrop[this.creep.memory.destination];
             const dropped = (Memory.avoidRemotes && Memory.avoidRemotes.includes(this.creep.memory.destination))
-                || (Memory._cpuDrop && Memory._cpuDrop[this.creep.memory.destination] > Game.time);
+                || !!(drop && (drop.until || drop) > Game.time);
             const destIsSk = intel.sk || (global.isSourceKeeperRoomName && global.isSourceKeeperRoomName(this.creep.memory.destination));
             const destIsCenter = global.isSectorCenterRoomName && global.isSectorCenterRoomName(this.creep.memory.destination);
             const skUnsafe = (destIsSk || destIsCenter) && (!SK_MINING || !colony || colony.level < SK_MINING_LEVEL);

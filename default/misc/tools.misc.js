@@ -97,14 +97,37 @@ module.exports.cleanMemory = function () {
 }
 
 
+// Single source of truth for CPU shares of the account limit.
+// Callers keep their own ratios in config and pass them in.
+const DEFAULT_CPU_LIMIT = 20;
+
+// The one place the "no limit available" fallback is applied.
+function cpuLimitOrDefault(limit) {
+    return limit > 0 ? limit : DEFAULT_CPU_LIMIT;
+}
+
+function cpuShare(limit, ratio) {
+    const total = cpuLimitOrDefault(limit);
+    return Math.round(total * ratio * 10) / 10;
+}
+
+// Budget plus the limit it was cut from, so logs show both together.
+function cpuBudgetLine(limit, ratio) {
+    const total = cpuLimitOrDefault(limit);
+    return {limit: total, ratio: ratio, budget: cpuShare(total, ratio)};
+}
+
 // Flat share of the account limit. militaryBudget reads CPU_TASK_LIMITS.military.
 const MILITARY_CPU_SHARE = 0.15;
 
 function militaryCpuLimit(totalLimit) {
-    const total = totalLimit > 0 ? totalLimit : 20;
-    return Math.round(total * MILITARY_CPU_SHARE * 10) / 10;
+    return cpuShare(totalLimit, MILITARY_CPU_SHARE);
 }
 
+module.exports.DEFAULT_CPU_LIMIT = DEFAULT_CPU_LIMIT;
+module.exports.cpuLimitOrDefault = cpuLimitOrDefault;
+module.exports.cpuShare = cpuShare;
+module.exports.cpuBudgetLine = cpuBudgetLine;
 module.exports.MILITARY_CPU_SHARE = MILITARY_CPU_SHARE;
 module.exports.militaryCpuLimit = militaryCpuLimit;
 

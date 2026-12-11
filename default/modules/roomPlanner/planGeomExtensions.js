@@ -243,7 +243,9 @@ function reservedAccessKeys(room) {
     // committed; an empty cache would hide the paths for the rest of the tick.
     if (!hub || !room.name) return empty;
     const mode = room.memory && room.memory.plan && room.memory.plan.mode;
-    const cacheKey = hub.x + ',' + hub.y + ':' + (mode || '');
+    // The layout version is part of the key so a bump cannot keep serving
+    // reserved walk tiles persisted by an older layout.
+    const cacheKey = hub.x + ',' + hub.y + ':' + (mode || '') + ':v' + EXTENSION_LAYOUT_VERSION;
     if (room._reservedAccessHub === cacheKey && room._reservedAccessKeys) {
         return room._reservedAccessKeys;
     }

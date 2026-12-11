@@ -241,6 +241,27 @@ function sourceAudit(room, harvestedIds, assignedIds) {
     return {pot, idle, waste, cont, padFull};
 }
 
+let liveHarvesterTick = -1;
+let liveHarvesterMemo = null;
+
+/**
+ * Remote rooms that have a live (not spawning) remoteHarvester whose
+ * destination is that room. Memoized per tick so spawn-side gates read one
+ * map instead of walking Game.creeps once per candidate.
+ */
+function liveRemoteHarvesterRooms() {
+    if (liveHarvesterTick === Game.time && liveHarvesterMemo) return liveHarvesterMemo;
+    const map = Object.create(null);
+    liveHarvesterTick = Game.time;
+    liveHarvesterMemo = map;
+    eachWorldCreep((c) => {
+        if (!c || c.spawning) return;
+        const mem = c.memory;
+        if (mem && mem.role === 'remoteHarvester' && mem.destination) map[mem.destination] = 1;
+    });
+    return map;
+}
+
 let remoteAssignedTick = -1;
 let remoteAssignedMemo = null;
 
@@ -945,8 +966,8 @@ function snapshotCoverage() {
     };
     try {
         const rm = require('remoteMining');
-        skGuard = rm.skGuardBlocksWork;
-        combatBlocks = rm.remoteCombatBlocksMining;
+        skGuard = rm.skGuardBlocksWork || skGuard;
+        combatBlocks = rm.remoteCombatBlocksMining || combatBlocks;
     } catch (e) { /* optional */
     }
 
@@ -1090,6 +1111,7 @@ function snapshotCoverage() {
     try {
         const rm = require('remoteMining');
         const neededFn = rm.sourceHaulersNeeded;
+        const bodyHelpers = require('bodyHelpers');
         const targets = global.ROOM_REMOTE_TARGETS;
         if (neededFn && targets) {
             for (let i = 0; i < homes.length; i++) {
@@ -1105,20 +1127,8 @@ function snapshotCoverage() {
                     if (rm.skGuardBlocksWork && rm.skGuardBlocksWork(home, s.room)) continue;
                     let n = neededFn(room, s);
                     if (!(n > 0) || !isFinite(n)) n = 1;
-                    const keeper = rm.isKeeperYieldRoom && rm.isKeeperYieldRoom(s.room);
-                    let hops = 1;
-                    if (home && s.room && Game.map.getRoomLinearDistance) {
-                        hops = Game.map.getRoomLinearDistance(home, s.room) || 1;
-                        const route = rm.getMiningRouteRooms && rm.getMiningRouteRooms(home, s.room);
-                        if (route && route.length) hops = Math.max(hops, route.length);
-                    }
-                    let cap = keeper
-                        ? (rm.isSectorCenterRoomName(s.room) ? 6 : 4)
-                        : (hops >= 3 || (room.level || 0) < 6 ? 3 : 2);
-                    if (rm.applyCpuOverageCap) cap = rm.applyCpuOverageCap(room, cap);
-                    if (keeper && cap < 2) cap = 2;
-                    if (room.memory && room.memory.remotePenalty) cap = 1;
-                    n = Math.min(n, cap);
+                    // One cap rule shared with the spawn side (bodyHelpers).
+                    n = Math.min(n, bodyHelpers.remoteHaulerCap(room, home, s.room));
                     rhNeed += n;
                     rhNeedByDest[s.room] = (rhNeedByDest[s.room] || 0) + n;
                     rhNeedByColony[home] = (rhNeedByColony[home] || 0) + n;
@@ -1186,7 +1196,8 @@ function expectedSuspendBits(name) {
     if (!name) return out;
     try {
         const drops = typeof Memory !== 'undefined' && Memory ? Memory._cpuDrop : null;
-        const until = drops ? drops[name] : undefined;
+        const entry = drops ? drops[name] : undefined;
+        const until = entry && (entry.until || entry);
         if (until > Game.time) out.push('cd');
     } catch (e) { /* optional */
     }
@@ -1660,5 +1671,5 @@ profiler.registerObject({
 module.exports = {
     tickRoom, snapshot, colonySnapshot, colonyTrend, runAll, roomSlot, finishTick,
     noteSpawn, status, testNotify, remoteLeakReason,
-    sourceAudit, upgraderWorkIn,
+    sourceAudit, upgraderWorkIn, liveRemoteHarvesterRooms,
 };

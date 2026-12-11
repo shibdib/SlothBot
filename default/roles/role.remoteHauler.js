@@ -67,8 +67,7 @@ class RoleRemoteHauler {
             const spent = Game.cpu.getUsed() - t0;
             if (typeof noteSubStep === 'function') noteSubStep(tag, this.room.name, spent);
             if (spent >= 6 && typeof noteHot === 'function') noteHot(tag, this.room.name, spent);
-            if ((this.room.memory && this.room.memory.sk)
-                || (INTEL[this.room.name] && INTEL[this.room.name].sk)) {
+            if (roomIsSk(this.room)) {
                 skThreat.noteSkRoleCpu('remoteHauler', spent);
             }
         }
@@ -81,7 +80,7 @@ class RoleRemoteHauler {
     }
 
     housekeeping() {
-        if (this.room.memory.sk || (INTEL[this.room.name] && INTEL[this.room.name].sk)) {
+        if (roomIsSk(this.room)) {
             const carrying = this.store.getUsedCapacity() > 0;
             if (this.creep.skSafety({keepMoving: carrying})) return true;
         }
@@ -113,8 +112,9 @@ class RoleRemoteHauler {
         if (Game.time % 30 === 0 && remoteRoom && INTEL[remoteRoom]) {
             const intel = INTEL[remoteRoom];
             const hostile = remoteClosedToCivilians(intel);
+            const drop = Memory._cpuDrop && Memory._cpuDrop[remoteRoom];
             const dropped = (Memory.avoidRemotes && Memory.avoidRemotes.includes(remoteRoom))
-                || (Memory._cpuDrop && Memory._cpuDrop[remoteRoom] > Game.time);
+                || !!(drop && (drop.until || drop) > Game.time);
             if (hostile || obstaclesBlockMining(intel, this.memory.colony, remoteRoom) || dropped) {
                 return this.creep.recycleCreep();
             }
@@ -555,6 +555,12 @@ class RoleRemoteHauler {
         }
         if (best) this.memory.exitLink = best.id;
     }
+}
+
+function roomIsSk(room) {
+    if (!room) return false;
+    return !!((room.memory && room.memory.sk)
+        || (typeof INTEL !== 'undefined' && INTEL[room.name] && INTEL[room.name].sk));
 }
 
 function storeHasWalkableApproach(structure) {
