@@ -3512,9 +3512,56 @@ function testFormOriginFollowsJoiner() {
     assert(o2 && o2.x === 30 && o2.y === 26, 'with no new body the origin is kept, got ' + JSON.stringify(o2));
 }
 
+// CPU work units: a 2x2 held for 30 ticks with no sidestep available. Every
+// formedDirOk on this grid costs exactly one room.find, so the find count is the
+// number of direction evaluations. Before the shared per-call memo this was 394 (the
+// stall breaker re-ran every direction once the hold passed 8 ticks); with it each
+// direction is evaluated once per tick, 240 for 30 ticks. The search still runs every
+// tick, so a sidestep that opens is taken on the same tick as before.
+function testLockFormedSquareCpu() {
+    const prevGame = global.Game;
+    const prevFind = global.FIND_CREEPS;
+    global.FIND_CREEPS = 101;
+    let finds = 0;
+    const room = {name: 'W0N1', find: function () { finds++; return []; }};
+    global.Game = {time: 1, rooms: {W0N1: room}};
+    engine.resetHeap();
+    const bodies = [
+        {name: 'hq0', x: 20, y: 20, room: 'W0N1'},
+        {name: 'hq1', x: 21, y: 20, room: 'W0N1'},
+        {name: 'hq2', x: 20, y: 21, room: 'W0N1'},
+        {name: 'hq3', x: 21, y: 21, room: 'W0N1'},
+    ];
+    const cost = function (x, y) {
+        if (x >= 20 && x <= 21 && y >= 20 && y <= 21) return engine.PLAIN;
+        return engine.BLOCKED;
+    };
+    const goal = {x: 20, y: 5, range: 0};
+    let last = null;
+    for (let t = 1; t <= 30; t++) {
+        global.Game.time = t;
+        const intents = {};
+        for (let i = 0; i < bodies.length; i++) {
+            intents[bodies[i].name] = {dir: 1, source: 'pack', action: 'square'};
+        }
+        engine.lockFormedSquare(intents, bodies, cost, false, goal);
+        last = intents;
+    }
+    global.Game = prevGame;
+    global.FIND_CREEPS = prevFind;
+    assert(last && bodies.every(function (b) { return last[b.name].dir === 0; }),
+        'a fully walled held square still holds, got ' + JSON.stringify(last));
+    assert(finds > 0 && finds <= 8 * 30,
+        'a held square evaluates each direction once per tick, find calls ' + finds);
+    const text = require('fs').readFileSync(path.join(__dirname, '../default/modules/squadEngine.js'), 'utf8');
+    const body = /function lockFormedSquare[\s\S]*?\n\}\n/.exec(text);
+    assert(body && body[0].indexOf('.sort(') < 0, 'lockFormedSquare builds no sorted key per call');
+}
+
 testFormOriginFollowsJoiner();
 testFormedLandingYield();
 testR18FormingOneIntent();
+testLockFormedSquareCpu();
 
 // A2 is tired on the landing column. A0 waits at y=48 instead of stepping
 // onto the exit. Once A0 is on y=0, both it and the body on y=1 roll inland.

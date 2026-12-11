@@ -1890,10 +1890,8 @@ function collect() {
     let energyHole = resetAge() < postResetTicks();
     const gapRooms = [];
     let offensiveGatedRooms = 0;
-    let barrierTarget = null;
     let gateMod = null;
     try {
-        barrierTarget = require('spawnFlow').barrierHitsTarget;
         gateMod = require('offensiveGate');
     } catch (e) { /* boot */
     }
@@ -1925,11 +1923,8 @@ function collect() {
             gapRooms.push(name);
         }
         if (rec.lowPower) lowPowerRooms++;
-        if (gateMod && barrierTarget && Game.rooms[name]) {
-            const target = barrierTarget(Game.rooms[name], false) || 0;
-            const stored = gateMod.storedEnergy(Game.rooms[name]);
-            const minHits = rec.defense ? rec.defense.rampartMin : 0;
-            if (!gateMod.roomEligible({energy: stored, rampartMin: minHits, rampartTarget: target})) offensiveGatedRooms++;
+        if (gateMod && Game.rooms[name]) {
+            if (!gateMod.roomEligible(gateMod.roomView(Game.rooms[name]))) offensiveGatedRooms++;
         }
         if (remoteCount >= MAX_REMOTES) continue;
         const list = global.ROOM_REMOTE_TARGETS && global.ROOM_REMOTE_TARGETS[name];

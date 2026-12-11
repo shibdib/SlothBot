@@ -68,6 +68,7 @@ const heap = {
 
 function resetHeap() {
     heap.plans = Object.create(null);
+    heap.holdRun = Object.create(null);
     heap.paths = Object.create(null);
     heap.tiles = Object.create(null);
 }
@@ -3161,6 +3162,15 @@ function threatsOn(members, tiles) {
             if ((dx > dy ? dx : dy) <= 1) close = true;
         }
         if (!close || seen[c.id || c.name]) continue;
+        // SB-63 qbf s3: a tired creep cannot step this tick, so beside a landing it is no threat;
+        // only one standing ON a landing blocks it. (A tired drone parked next to the lane held the 2x2 for 25+ ticks.)
+        if ((c.fatigue || 0) > 0) {
+            let onLanding = false;
+            for (let t = 0; t < tiles.length; t++) {
+                if (c.pos.x === tiles[t].x && c.pos.y === tiles[t].y) onLanding = true;
+            }
+            if (!onLanding) continue;
+        }
         seen[c.id || c.name] = 1;
         out.push(c);
     }
@@ -3270,6 +3280,50 @@ function yieldThreats(members, dir) {
     return yieldTiles(members, landingTiles(members, dir));
 }
 
+// Diagnostic mirror of formedDirOk. Names the first reason a dir fails.
+// Pure: reads only, never throws.
+function formedDirWhy(members, dir, costAt, stayInRoom) {
+    try {
+        if (!dir) return 'dir0';
+        const list = members || [];
+        const vacated = Object.create(null);
+        for (let i = 0; i < list.length; i++) {
+            const m = list[i];
+            if (m) vacated[m.x + ',' + m.y] = 1;
+        }
+        for (let i = 0; i < list.length; i++) {
+            const m = list[i];
+            const creep = m && m.creep;
+            if (!m) return 'tired:?';
+            if ((m.fatigue || 0) !== 0 || (creep && (creep.fatigue || 0) !== 0)) return 'tired:' + m.name;
+            if (creep && typeof Game !== 'undefined' && creep._movedThisTick === Game.time) return 'already:' + m.name;
+            const nx = m.x + DX[dir];
+            const ny = m.y + DY[dir];
+            if (!edgeExitStep(m.x, m.y, dir) && (nx < 0 || ny < 0 || nx > 49 || ny > 49)) return 'oob:' + m.name;
+            if (stayInRoom && onEdge(nx, ny)) return 'edge:' + m.name;
+            const blocked = !edgeExitStep(m.x, m.y, dir) && costAt && costAt(nx, ny) >= BLOCKED && !vacated[nx + ',' + ny];
+            if (blocked && !yieldableOn(m.room, nx, ny, list)) return 'blocked:' + nx + ',' + ny;
+            if (!blocked && !memberCanDelta(m, dir, costAt, stayInRoom)) return 'delta:' + m.name;
+        }
+        const threats = threatsNear(list, dir);
+        for (let i = 0; i < threats.length; i++) {
+            const c = threats[i];
+            if (!canShove(c)) {
+                const mem = c.memory || {};
+                return 'threat:' + (c.name || c.id) + '@' + c.pos.x + ',' + c.pos.y
+                    + ' shove=' + canShove(c)
+                    + ' mine=' + c.my
+                    + ' stat=' + !!(mem.other && mem.other.stationary)
+                    + ' grp=' + !!mem.grouped
+                    + ' fat=' + c.fatigue;
+            }
+        }
+        return 'ok';
+    } catch (e) {
+        return 'err';
+    }
+}
+
 function formedDirOk(members, dir, costAt, stayInRoom) {
     if (!dir) return false;
     const vacated = Object.create(null);
@@ -3309,12 +3363,21 @@ function yieldableOn(room, x, y, members) {
     return false;
 }
 
-function otherClearDir(members, shared, costAt, stayInRoom, goal) {
+// memo: optional dir -> formedDirOk result shared by the strict and relaxed passes of one
+// lockFormedSquare call. Same members, same tick, so the answer cannot differ.
+function otherClearDir(members, shared, costAt, stayInRoom, goal, relaxed, memo) {
     let best = 0;
     let bestScore = -1e9;
     for (let dir = 1; dir <= 8; dir++) {
         if (dir === shared) continue;
-        if (!formedDirOk(members, dir, costAt, stayInRoom)) continue;
+        let clear;
+        if (memo) {
+            clear = memo[dir];
+            if (clear === undefined) clear = memo[dir] = formedDirOk(members, dir, costAt, stayInRoom);
+        } else {
+            clear = formedDirOk(members, dir, costAt, stayInRoom);
+        }
+        if (!clear) continue;
         let score = 0;
         if (goal && goal.x != null) {
             const min = squareMin(members);
@@ -3330,14 +3393,33 @@ function otherClearDir(members, shared, costAt, stayInRoom, goal) {
     // Dojo SB-24 seeds 1/4/6/8: a sidestep that does not get closer is an A-B-A-B wobble
     // across the swamp band while a creep sits on the landing. Only a clear step that makes
     // progress is worth taking; otherwise the square holds and the shove clears the tile.
-    if (goal && goal.x != null && bestScore <= 0) return 0;
+    // Relaxed levels (stall breaker only): 0 or falsy is strict. 1 (or true) allows a
+    // lateral step that keeps distance. 2 also allows one tile farther from the goal, a
+    // back-step that opens the lane when a creep blocks the forward landing.
+    const level = relaxed === true ? 1 : (relaxed || 0);
+    const floor = level >= 2 ? -1 : (level === 1 ? 0 : 1);
+    if (goal && goal.x != null && bestScore < floor) return 0;
     return best;
+}
+
+// Order-independent squad id without map/sort: the smallest member name.
+function squadKey(list) {
+    let key = '';
+    for (let i = 0; i < list.length; i++) {
+        const name = list[i] && list[i].name;
+        if (name == null) continue;
+        const text = String(name);
+        if (key === '' || text < key) key = text;
+    }
+    return key;
 }
 
 // Open-ground 2×2. Edge squares belong to the exit cross. A rotate/slip
 // uses a different dir per body on purpose. Any other mix, or a shared
 // step one body cannot take, becomes a hold for all four.
 function lockFormedSquare(intents, members, costAt, stayInRoom, goal) {
+    const HOLD_BREAK_TICKS = 8;
+    const HOLD_BREAK_STEPS = 6;
     const list = members || [];
     if (list.length !== 4 || !isSquare(list)) return;
     let shared = null;
@@ -3359,16 +3441,62 @@ function lockFormedSquare(intents, members, costAt, stayInRoom, goal) {
     // A column through a gap uses a different file step per body.
     if (filing && mixed) return;
     const ok = !mixed && !!shared && formedDirOk(list, shared, costAt, stayInRoom);
-    if (ok) return;
+    const key = squadKey(list);
+    const now = (typeof Game !== 'undefined' && Game && Game.time != null) ? Game.time : null;
+    if (!heap.holdRun) heap.holdRun = Object.create(null);
+    if (ok) {
+        if (heap.holdRun[key]) delete heap.holdRun[key];
+        return;
+    }
+    let alt = 0;
+    // One formedDirOk per direction for the strict and the stall-breaker pass.
+    const dirMemo = Object.create(null);
     if (!mixed && shared) {
-        const alt = otherClearDir(list, shared, costAt, stayInRoom, goal);
+        alt = otherClearDir(list, shared, costAt, stayInRoom, goal, 0, dirMemo);
         if (alt) {
+            delete heap.holdRun[key];
             for (let i = 0; i < list.length; i++) {
                 if (!list[i]) continue;
                 intents[list[i].name] = {dir: alt, source: 'pack', action: 'square', reason: 'clear'};
             }
             return;
         }
+    }
+    // Stall breaker: a 2x2 held more than HOLD_BREAK_TICKS ticks in a row may take
+    // one lateral zero-progress sidestep. Without Game.time nothing is counted.
+    let run = null;
+    if (now !== null) {
+        run = heap.holdRun[key];
+        if (run && run.last === now - 1) run.n++;
+        else if (!(run && run.last === now)) run = {n: 1};
+        run.last = now;
+        heap.holdRun[key] = run;
+        if (run.n > HOLD_BREAK_TICKS && !mixed && shared && (run.steps || 0) < HOLD_BREAK_STEPS) {
+            const level = run.n > 2 * HOLD_BREAK_TICKS ? 2 : 1;
+            const relaxedAlt = otherClearDir(list, shared, costAt, stayInRoom, goal, level, dirMemo);
+            if (relaxedAlt) {
+                for (let i = 0; i < list.length; i++) {
+                    if (!list[i]) continue;
+                    intents[list[i].name] = {dir: relaxedAlt, source: 'pack', action: 'square', reason: 'clear'};
+                }
+                run.steps = (run.steps || 0) + 1;
+                return;
+            }
+        }
+    }
+    if (typeof Memory !== 'undefined' && Memory && Memory.dojoDebug === true) {
+        const why = Object.create(null);
+        for (let d = 1; d <= 8; d++) why[d] = formedDirWhy(list, d, costAt, stayInRoom);
+        dbg('square', {
+            shared: shared,
+            mixed: mixed,
+            ok: ok,
+            alt: alt,
+            run: run ? run.n : 0,
+            steps: run ? (run.steps || 0) : 0,
+            pos: list.map(function (m) { return m ? m.x + ',' + m.y : '?'; }).join(' '),
+            why: why,
+        });
     }
     for (let i = 0; i < list.length; i++) {
         if (!list[i]) continue;

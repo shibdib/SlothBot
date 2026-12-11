@@ -2254,6 +2254,10 @@ function squadDestExitSlide(creep) {
 
 function forceOffExit(creep) {
     if (stepInlandOffExit(creep)) return;
+    // stepInlandOffExit already tried every inland tile, shoved a friendly
+    // occupant and issued nothing when none could be freed. A raw move here
+    // would fail silently and the engine would carry the creep back across.
+    if (creep.fatigue || creep._inlandStepBlocked === Game.time) return;
     const {x, y} = creep.pos;
     creep._moveIssuer = 'forceOffExit';
     if (x === 0 && y === 0) creep.move(BOTTOM_RIGHT);
