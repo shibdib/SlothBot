@@ -561,9 +561,9 @@ function selectRows(rows, budget, opts) {
     // part. Each held room is displaced by at most one admitted room, and a
     // swap is emitted after the fill only for a held room that is not chosen.
     const swaps = [];
-    const admitted = [];
     const displaced = Object.create(null);
     const displacedOrder = [];
+    const admitted = [];
 
     const addons = [];
     for (let i = 0; i < rest.length; i++) {
@@ -1160,6 +1160,7 @@ function colonyCap(mining, homeRoom) {
     return out;
 }
 
+
 function logSwap(swap) {
     if (!swap || typeof log === 'undefined' || !log || !log.a) return;
     const link = typeof roomLink === 'function' ? roomLink : function (n) { return n; };
@@ -1213,14 +1214,14 @@ function refresh() {
             skip: decision.skip || {},
             estEpc: decision.estEpc || {},
         };
+        const swaps = decision.swaps || [];
+        for (let s = 0; s < swaps.length; s++) logSwap(swaps[s]);
         for (const room in decision.skip) skip[room] = decision.skip[room];
         for (const room in decision.estEpc) estEpc[room] = round1(decision.estEpc[room]);
         for (let j = 0; j < decision.rooms.length; j++) chosen.push(decision.rooms[j]);
         used += decision.used;
         if (decision.closed) closed = true;
         if (decision.yieldPerCPU > marginal) marginal = decision.yieldPerCPU;
-        const swaps = decision.swaps || [];
-        for (let s = 0; s < swaps.length; s++) logSwap(swaps[s]);
     }
     // Harnesses with no MY_ROOMS still rank the collected rows as one colony.
     if (!homes.length && allRows.length) {
