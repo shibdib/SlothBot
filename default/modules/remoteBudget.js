@@ -205,7 +205,9 @@ function loadOptional(name) {
 function cpuShare(limit, ratio) {
     const tools = loadOptional('tools.misc');
     if (tools && tools.cpuShare) return tools.cpuShare(limit, ratio);
-    const lim = limit > 0 ? limit : 20;
+    const lim = tools && tools.cpuLimitOrDefault
+        ? tools.cpuLimitOrDefault(limit)
+        : (limit > 0 ? limit : 20);
     return Math.round(lim * ratio * 10) / 10;
 }
 

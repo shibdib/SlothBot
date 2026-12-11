@@ -29,14 +29,25 @@ let tally = null;
 
 // Shared CPU-share helper from tools.misc. The local formula is only a
 // fallback for harnesses where tools.misc cannot be resolved by name.
+const FALLBACK_CPU_LIMIT = 20;
+
+// Account limit, or the shared default when none is available.
+function effectiveLimit(limit) {
+    try {
+        const tools = require('tools.misc');
+        if (tools && tools.cpuLimitOrDefault) return tools.cpuLimitOrDefault(limit);
+    } catch (e) { /* harness has no screeps require map */
+    }
+    return limit > 0 ? limit : FALLBACK_CPU_LIMIT;
+}
+
 function cpuShare(limit, ratio) {
     try {
         const tools = require('tools.misc');
         if (tools && tools.cpuShare) return tools.cpuShare(limit, ratio);
     } catch (e) { /* harness has no screeps require map */
     }
-    const total = limit > 0 ? limit : 20;
-    return Math.round(total * ratio * 10) / 10;
+    return Math.round(effectiveLimit(limit) * ratio * 10) / 10;
 }
 
 function cpuBudget(limit) {
@@ -61,7 +72,7 @@ function readLimit(cpuLimit) {
 
 function assess(view) {
     const v = view || {};
-    const limit = v.cpuLimit > 0 ? v.cpuLimit : 20;
+    const limit = effectiveLimit(v.cpuLimit);
     const budget = v.militaryBudget > 0 ? v.militaryBudget : cpuBudget(limit);
     const used = +v.militaryAvg || 0;
     const squads = v.squads || 0;
@@ -170,7 +181,7 @@ function squads() {
 }
 
 function liveView() {
-    const limit = (typeof Game !== 'undefined' && Game.cpu && Game.cpu.limit) || 20;
+    const limit = effectiveLimit(typeof Game !== 'undefined' && Game.cpu ? Game.cpu.limit : 0);
     const bucket = (typeof Game !== 'undefined' && Game.cpu && Game.cpu.bucket) || 0;
     let avgCpu = 0;
     try {

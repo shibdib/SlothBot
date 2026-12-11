@@ -101,8 +101,13 @@ module.exports.cleanMemory = function () {
 // Callers keep their own ratios in config and pass them in.
 const DEFAULT_CPU_LIMIT = 20;
 
+// The one place the "no limit available" fallback is applied.
+function cpuLimitOrDefault(limit) {
+    return limit > 0 ? limit : DEFAULT_CPU_LIMIT;
+}
+
 function cpuShare(limit, ratio) {
-    const total = limit > 0 ? limit : DEFAULT_CPU_LIMIT;
+    const total = cpuLimitOrDefault(limit);
     return Math.round(total * ratio * 10) / 10;
 }
 
@@ -114,6 +119,7 @@ function militaryCpuLimit(totalLimit) {
 }
 
 module.exports.DEFAULT_CPU_LIMIT = DEFAULT_CPU_LIMIT;
+module.exports.cpuLimitOrDefault = cpuLimitOrDefault;
 module.exports.cpuShare = cpuShare;
 module.exports.MILITARY_CPU_SHARE = MILITARY_CPU_SHARE;
 module.exports.militaryCpuLimit = militaryCpuLimit;
