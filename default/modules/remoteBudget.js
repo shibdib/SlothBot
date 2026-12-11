@@ -35,16 +35,18 @@
  * untouched. Memory._netPark[room] = {probe, reset, floor, reason}.
  * Memory._skLife[room] = {state, staffingSince, firstHarvestTick,
  * windowStart, parkReason, guard} is the keeper remote state machine:
- * candidate -> staffing (guard + miners + haulers together) -> measured
+ * candidate -> staffing (guard + miners; haulers once a miner covers) -> measured
  * -> kept | parked. The budget window starts at firstHarvestTick, the
  * first tick a harvester works a source with the guard on site. Before
  * that the room is staffing and is not judged. A staffing timeout parks
  * with reason `staff` (not floor) so the next probe is one fair trial.
  *
- * A keeper remote that has harvested, then lost its harvester, with a
- * full empty negative window is judged like a measured one (dead).
- * One blocked for IDLE_BLOCKED_PASSES consecutive budget passes with no
- * harvester is parked with the floor flag so dropUnchosen removes it.
+ * A remote that has a full empty negative window and no harvester is
+ * judged like a measured one (dead): reserver/hauler/guard cost with no
+ * delivery. Keepers use that path only after firstHarvestTick; the
+ * staffing ramp is judged separately. One blocked for IDLE_BLOCKED_PASSES
+ * consecutive budget passes with no harvester is parked with the floor
+ * flag so dropUnchosen removes it.
  *
  * An energy-per-CPU floor (remoteCpu.ENERGY_PER_CPU_FLOOR, 1.5) parks any
  * remote whose blended figure is under it, estimate or measured. It
@@ -179,12 +181,36 @@ function holdParked(hold, now) {
     return !(hold.reset && hold.probe <= now);
 }
 
-// The estimator module is resolved once it loads. A failed lookup is retried.
-let estimatorMod = null;
-
+// The estimator module is looked up by name on each call. The engine's own
+// require cache makes this cheap, and nothing is pinned in module scope, so a
+// stubbed or reloaded module is always seen.
 function estimator() {
-    if (!estimatorMod) estimatorMod = require('remoteEstimate');
-    return estimatorMod;
+    return require('remoteEstimate');
+}
+
+// Optional modules are looked up by name on each call (the engine caches the
+// compiled module). A failed lookup returns null and is retried on the next
+// call. Nothing is held in module scope, so a stubbed or reloaded module is
+// always the one that is seen.
+function loadOptional(name) {
+    try {
+        return require(name) || null;
+    } catch (e) {
+        return null;
+    }
+}
+
+// Same default as tools.misc DEFAULT_CPU_LIMIT. Used only when tools.misc
+// cannot be resolved by name (node harness).
+const FALLBACK_CPU_LIMIT = 20;
+
+// Shared CPU-share helper from tools.misc. The local formula is only a
+// fallback for harnesses where tools.misc cannot be resolved by name.
+function cpuShare(limit, ratio) {
+    const tools = loadOptional('tools.misc');
+    if (tools && tools.cpuShare) return tools.cpuShare(limit, ratio);
+    const lim = limit > 0 ? limit : FALLBACK_CPU_LIMIT;
+    return Math.round(lim * ratio * 10) / 10;
 }
 
 function cachedEstimate(roomName) {
@@ -259,7 +285,7 @@ function floorBelow(wasOut, opts) {
     return (+o.epc || 0) < line;
 }
 
-// A keeper remote with no staffed harvester is dead, not merely unmeasured,
+// A remote with no staffed harvester is dead, not merely unmeasured,
 // when a full window delivered less than this many energy per tick and the
 // net is negative. Such a window is judged like a measured one.
 const DEAD_DELIVERED = 0.5;
@@ -285,12 +311,12 @@ function netStaff(wasOut, net, opts) {
  * that has come due resets the sample so the old negative window cannot
  * veto the remote again before it has run.
  *
- * Source-keeper remotes are not left out when they die. row.dead (a keeper
- * remote with no staffed harvester and a full, empty, negative window) is
- * judged like a measured window and parked with the floor flag. While a CPU
- * drop blocks the room, row.keeper && row.unstaffed counts consecutive passes
- * (row.heldPasses in, result.passes out); after IDLE_BLOCKED_PASSES the room
- * is parked with the floor flag so dropUnchosen removes it.
+ * Remotes are not left out when they die. row.dead (no staffed harvester
+ * and a full, empty, negative window) is judged like a measured window
+ * and parked with the floor flag. While a CPU drop blocks the room,
+ * row.keeper && row.unstaffed counts consecutive passes (row.heldPasses
+ * in, result.passes out); after IDLE_BLOCKED_PASSES the room is parked
+ * with the floor flag so dropUnchosen removes it.
  *
  * row.staffing is a keeper that has not yet reached firstHarvestTick. That
  * ramp is not judged. A full empty negative window, or staffingSince plus
@@ -388,7 +414,7 @@ function applyNetDecision(held, row, now) {
     if (!staff || low) {
         const renew = !held || (probing && measured);
         const next = renew ? {probe: now + MIN_SAMPLE, reset: 0} : {probe: probe, reset: reset};
-        // A dead keeper window (measured here only after a probe reset has
+        // A dead window (measured here only after a probe reset has
         // been ruled out above) is parked with the floor flag too.
         if (low || (o.dead && measured) || (!renew && held && held.floor)) {
             next.floor = 1;
@@ -406,10 +432,9 @@ function applyNetDecision(held, row, now) {
 }
 
 function empireBudget(limit, bucket) {
-    const lim = limit > 0 ? limit : 20;
     let share = BUDGET_SHARE;
     if (bucket != null && bucket < LOW_BUCKET) share = LOW_BUCKET_SHARE;
-    return Math.round(lim * share * 10) / 10;
+    return cpuShare(limit, share);
 }
 
 function skipKind(item, have, rest, boost) {
@@ -451,8 +476,9 @@ function selectRows(rows, budget, opts) {
         if (!row || !row.room) continue;
         const epc = +row.energyPerCpu || 0;
         estEpc[row.room] = epc;
-        if (row.veto) {
-            skip[row.room] = row.vetoReason || 'floor';
+        const dropHeld = cpuDropHeld(row.room);
+        if (row.veto || dropHeld) {
+            skip[row.room] = row.vetoReason || (dropHeld ? 'cpu' : 'floor');
             continue;
         }
         const measured = !!row.measured && row.cpu > 0;
@@ -490,33 +516,25 @@ function selectRows(rows, budget, opts) {
     }
 
     function take(item) {
-        // Record the displacement at the moment a non-held room is admitted:
-        // a held room that is not yet chosen and would still fit under the
-        // final budget (never the per-item hold slack) is displaced by this
-        // room if it beats it by hysteresis.
+        // Remember the displacement when a non-held room is admitted: a held
+        // room that is not yet chosen and still fit under the budget just
+        // before this room (never the per-item hold slack) is displaced by it
+        // if it beats it by hysteresis. The swap is only emitted after the
+        // fill, and only if that held room really ended up outside the set.
         if (!item.held && o.colony && !item.addon) {
             for (let i = 0; i < rest.length; i++) {
                 const drop = rest[i];
                 if (!drop.held || have[drop.room] || drop.addon) continue;
                 // A held room is displaced at most once, by the first
                 // candidate that outranks it.
-                if (pairedDrop[drop.room]) continue;
+                if (displaced[drop.room]) continue;
                 const wouldFit = used + drop.cpu <= budget
                     && (!roomCap || usedRooms < roomCap)
                     && (!sourceCap || usedSources + drop.sources <= sourceCap);
                 if (!wouldFit) continue;
                 if (!(item.epc > drop.epc * (1 + hyst))) continue;
-                pairedDrop[drop.room] = 1;
-                swaps.push({
-                    colony: o.colony,
-                    drop: drop.room,
-                    add: item.room,
-                    dropEpc: drop.epc,
-                    addEpc: item.epc,
-                    reason: roomCap && usedRooms >= roomCap ? 'roomCap'
-                        : sourceCap && usedSources + item.sources > sourceCap ? 'sourceCap'
-                            : 'allowance',
-                });
+                displaced[drop.room] = 1;
+                displacedOrder.push({drop: drop, add: item});
                 break;
             }
         }
@@ -536,14 +554,16 @@ function selectRows(rows, budget, opts) {
         }
     }
 
-    // Swaps are recorded in take(): when a non-held room is admitted, each
-    // held room that is not yet chosen and would still fit under the same
-    // ceiling is displaced if the admitted room outranks it by the hysteresis
-    // (candidate.epc > drop.epc * (1 + hyst)). Add-ons never take part.
-    // Each held room is displaced by at most one admitted room.
+    // Displacements are noted in take(): when a non-held room is admitted, a
+    // held room that is not yet chosen and still fit under the budget just
+    // before it is displaced if the admitted room outranks it by the
+    // hysteresis (candidate.epc > drop.epc * (1 + hyst)). Add-ons never take
+    // part. Each held room is displaced by at most one admitted room, and a
+    // swap is emitted after the fill only for a held room that is not chosen.
     const swaps = [];
     const admitted = [];
-    const pairedDrop = Object.create(null);
+    const displaced = Object.create(null);
+    const displacedOrder = [];
 
     const addons = [];
     for (let i = 0; i < rest.length; i++) {
@@ -570,6 +590,21 @@ function selectRows(rows, budget, opts) {
             continue;
         }
         skip[item.room] = item.parent && have[item.parent] ? 'allowance' : 'allowance';
+    }
+
+    for (let i = 0; i < displacedOrder.length; i++) {
+        const pair = displacedOrder[i];
+        if (have[pair.drop.room]) continue;
+        swaps.push({
+            colony: o.colony,
+            drop: pair.drop.room,
+            add: pair.add.room,
+            dropEpc: pair.drop.epc,
+            addEpc: pair.add.epc,
+            reason: roomCap && usedRooms >= roomCap ? 'roomCap'
+                : sourceCap && usedSources + pair.drop.sources > sourceCap ? 'sourceCap'
+                    : 'allowance',
+        });
     }
 
     // A swap is only real when the displaced held room did not make the final
@@ -603,7 +638,8 @@ function round1(v) {
 
 function accountHot() {
     try {
-        return require('remoteCpu').underPressure();
+        const cpu = loadOptional('remoteCpu');
+        return cpu ? !!cpu.underPressure() : false;
     } catch (e) {
         return false;
     }
@@ -617,14 +653,13 @@ function yieldPerCpu() {
 }
 
 /**
- * A keeper remote nobody is mining: no live remoteHarvester, a full window,
- * almost nothing delivered home and a negative net (the SKAttacker upkeep).
- * Without this it is never "measured", so no veto ever runs on it.
- * Only a room that has already harvested is judged this way; a staffing
- * ramp uses applyNetDecision's staffing path instead.
+ * No live remoteHarvester, a full tick window, almost nothing delivered
+ * and a negative net. energyTicks is not required: a room that delivers
+ * nothing never accumulates them. Keepers still need firstHarvestTick at
+ * the call site so a guard-only ramp uses the staffing timeout instead.
  */
 function deadWindow(stat, full, staffed, keeper) {
-    if (!keeper || staffed || !full || !stat) return false;
+    if (staffed || !full || !stat) return false;
     return (+stat.delivered || 0) < DEAD_DELIVERED && (+stat.net || 0) < 0;
 }
 
@@ -673,7 +708,7 @@ function skState(roomName) {
 function skStaffTimeout(remoteName, colonyName) {
     let travel = SK_STAFF_TRAVEL_DEFAULT;
     try {
-        const mining = require('remoteMining');
+        const mining = loadOptional('remoteMining');
         const measured = mining.skMeasuredTravel && mining.skMeasuredTravel(remoteName);
         if (measured > 0) travel = measured;
         else if (mining.skRouteHops && colonyName) {
@@ -719,7 +754,7 @@ function noteSkHarvest(roomName, now) {
     if (!life.staffingSince) life.staffingSince = at;
     writeSkLife(roomName, life);
     try {
-        const cpuMod = require('remoteCpu');
+        const cpuMod = loadOptional('remoteCpu');
         if (cpuMod && cpuMod.resetWindow) cpuMod.resetWindow(roomName);
     } catch (e) { /* optional */
     }
@@ -801,7 +836,7 @@ function writeIdlePasses(roomName, n, now) {
 function blendedRow(colonyRoom, name, stat) {
     let est = null;
     try {
-        est = require('remoteEstimate').forRemote(colonyRoom, name, {stat: stat || null});
+        est = estimator().forRemote(colonyRoom, name, {stat: stat || null});
     } catch (e) {
         est = null;
     }
@@ -876,6 +911,9 @@ function safetySkip(mining, colonyRoom, remoteName) {
     if (!mining) return null;
     const colony = colonyRoom && colonyRoom.name;
     try {
+        if (mining.foreignReservationTicks && mining.foreignReservationTicks(remoteName) > 0) {
+            return 'safety';
+        }
         if (mining.allyHoldsRemote && mining.allyHoldsRemote(remoteName)) return 'safety';
         if (mining.remotePersistentBlock && mining.remotePersistentBlock(remoteName)) return 'safety';
         if (mining.remoteEconomySuspended && mining.remoteEconomySuspended(remoteName)) return 'safety';
@@ -895,6 +933,21 @@ function safetySkip(mining, colonyRoom, remoteName) {
     return null;
 }
 
+/** Adjacent remotes follow pickColonyForAdjacentRemote. Null means nobody staffs. */
+function colonyForBudgetRow(mining, home, remoteName, hops) {
+    let adjacent = hops === 1;
+    if (!adjacent && mining && mining.isExitNeighbor) {
+        try { adjacent = !!mining.isExitNeighbor(home, remoteName); } catch (e) { adjacent = false; }
+    }
+    if (!adjacent) return home;
+    if (!mining || !mining.pickColonyForAdjacentRemote) return home;
+    try {
+        return mining.pickColonyForAdjacentRemote(remoteName) || null;
+    } catch (e) {
+        return home;
+    }
+}
+
 function collectRows(prev) {
     const held = Object.create(null);
     if (prev && prev.rooms) {
@@ -912,10 +965,8 @@ function collectRows(prev) {
             if (mem && mem.role === 'remoteHarvester' && mem.destination) staffed[mem.destination] = 1;
         }
     }
-    let cpuMod = null;
-    let mining = null;
-    try { cpuMod = require('remoteCpu'); } catch (e) { cpuMod = null; }
-    try { mining = require('remoteMining'); } catch (e) { mining = null; }
+    const cpuMod = loadOptional('remoteCpu');
+    const mining = loadOptional('remoteMining');
 
     function judgeRow(homeRoom, colony, name, opts) {
         const o = opts || {};
@@ -926,6 +977,7 @@ function collectRows(prev) {
         let firstHarvest = life && life.firstHarvestTick;
         const keeper = o.keeper != null ? !!o.keeper : !!(mining && mining.isKeeperYieldRoom(name));
         const isStaffed = !!staffed[name];
+        const staffable = isStaffed || harvesterQueuedFor(name, now);
         const blocked = cpuDropHeld(name);
         const rawStat = cpuMod ? cpuMod.windowStats(name) : null;
         // A parked residual (tiny CPU, leftover decay) is not evidence.
@@ -935,14 +987,22 @@ function collectRows(prev) {
         const stat = ignoreLive ? null : rawStat;
         const mix = blendedRow(homeRoom, name, stat);
         const harvestReady = !keeper || skWindowReady(firstHarvest, now, rawStat && rawStat.ticks);
-        const measured = !!(stat && stat.ticks >= MIN_SAMPLE && stat.energyTicks >= MIN_SAMPLE);
+        const fullTicks = !!(stat && stat.ticks >= MIN_SAMPLE);
+        const measured = !!(fullTicks && stat.energyTicks >= MIN_SAMPLE);
         const keeperMeasured = !keeper || harvestReady;
-        // Staffed, unblocked, full measured window that is bad. Judged on the
-        // live window itself, not on any blended or cached estimate.
-        const hardFail = !!(measured && keeperMeasured && isStaffed && !blocked
-            && estimator().measuredBad(stat));
-        const dead = !!(keeper && firstHarvest && deadWindow(stat, measured && keeperMeasured, isStaffed, keeper));
         const staffing = !!(keeper && !firstHarvest && !blocked && !parked);
+        if (staffing) beginStaffing(name, now);
+        const lifeNow = staffing ? (skLifeOf(name) || life) : life;
+        // Cost with no delivery, even when energyTicks never fill. Keepers
+        // only after harvest so a guard-only ramp is not floor-judged.
+        const dead = !!(deadWindow(stat, fullTicks && keeperMeasured, isStaffed, keeper)
+            && (!keeper || firstHarvest));
+        let measuredBad = false;
+        try {
+            measuredBad = !!(keeperMeasured && isStaffed && estimator().measuredBad(stat));
+        } catch (e) { /* node harness: remoteEstimate is not resolvable by name */
+        }
+        const hardFail = !blocked && !staffing && (dead || measuredBad);
         // Only a full staffed window outside a park or a CPU drop is an
         // actual. It feeds the decayed actual/estimate correction.
         if (!o.unheld && measured && keeperMeasured && isStaffed && !blocked) noteActive(name, stat, mix, now);
@@ -969,7 +1029,7 @@ function collectRows(prev) {
             parked: parked,
             corrected: parked ? corr : null,
             staffing: staffing,
-            staffingSince: life && life.staffingSince,
+            staffingSince: lifeNow && lifeNow.staffingSince,
             staffTimeout: keeper ? skStaffTimeout(name, colony) : 0,
             windowTicks: rawStat ? rawStat.ticks : 0,
             windowNet: rawStat ? rawStat.net : 0,
@@ -995,7 +1055,9 @@ function collectRows(prev) {
             writeIdlePasses(name, decision.passes, now);
         }
         const safety = o.safety || null;
-        const skipReason = safety || (decision.veto ? (decision.parkReason || (decision.hold && decision.hold.reason) || 'floor') : undefined);
+        const skipReason = safety
+            || (blocked ? 'cpu' : undefined)
+            || (decision.veto ? (decision.parkReason || (decision.hold && decision.hold.reason) || 'floor') : undefined);
         // A held room with no full staffed window ranks on the corrected
         // estimate, never on the residual.
         const pick = estimateOnly ? corr : mix;
@@ -1006,9 +1068,10 @@ function collectRows(prev) {
             energyPerCpu: pick ? pick.epc : (measured && keeperMeasured && stat ? stat.energyPerCpu : 0),
             measured: measured && keeperMeasured,
             held: !!held[name] || !!o.held,
-            veto: !!safety || decision.veto,
+            veto: !!safety || !!blocked || decision.veto,
             vetoReason: skipReason,
             keeper: keeper,
+            staffable: staffable,
             sources: mix && mix.sources > 0 ? mix.sources : 0,
             addon: !!o.addon,
             parent: o.parent || null,
@@ -1036,7 +1099,8 @@ function collectRows(prev) {
         let homeRecovery = false;
         try {
             const home = typeof Game !== 'undefined' && Game.rooms && Game.rooms[homes[i]];
-            homeRecovery = !!(home && require('module.energyGovernor').roomInEnergyRecovery(home));
+            const governor = loadOptional('module.energyGovernor');
+            homeRecovery = !!(home && governor && governor.roomInEnergyRecovery(home));
         } catch (e) {
             homeRecovery = false;
         }
@@ -1044,13 +1108,20 @@ function collectRows(prev) {
         for (let j = 0; j < list.length; j++) {
             const name = list[j] && list[j].room;
             if (!name || seen[name]) continue;
+            const owner = colonyForBudgetRow(mining, homes[i], name, 0);
+            if (!owner) {
+                seen[name] = 1;
+                continue;
+            }
+            if (owner !== homes[i]) continue;
             seen[name] = 1;
             // A recovering colony does not take a new remote into the set.
             // One it already holds stays, so the next pass does not forget it.
             if (homeRecovery && !held[name]) continue;
             const keeper = !!(mining && mining.isKeeperYieldRoom(name));
-            judgeRow(homeRoom, homes[i], name, {keeper: keeper});
-            if (keeper) maybeAddon(homeRoom, homes[i], name);
+            const safety = safetySkip(mining, homeRoom, name);
+            judgeRow(homeRoom, owner, name, {keeper: keeper, safety: safety});
+            if (keeper) maybeAddon(homeRoom, owner, name);
         }
         if (homeRecovery) continue;
         // Unheld exit neighbors and SK rooms out to 2 hops compete on epc.
@@ -1066,12 +1137,18 @@ function collectRows(prev) {
             if (typeof isHighwayRoomName === 'function' && isHighwayRoomName(name)) continue;
             const intel = typeof INTEL !== 'undefined' && INTEL[name];
             if (intel && intel.sources === 0 && !keeper) continue;
+            const owner = colonyForBudgetRow(mining, homes[i], name, hops);
+            if (!owner) {
+                seen[name] = 1;
+                continue;
+            }
+            if (owner !== homes[i]) continue;
             seen[name] = 1;
             const safety = safetySkip(mining, homeRoom, name);
-            judgeRow(homeRoom, homes[i], name, {
+            judgeRow(homeRoom, owner, name, {
                 keeper: keeper, safety: safety, held: false, unheld: true,
             });
-            if (keeper && !safety) maybeAddon(homeRoom, homes[i], name);
+            if (keeper && !safety) maybeAddon(homeRoom, owner, name);
         }
     }
     return rows;
@@ -1119,8 +1196,7 @@ function refresh() {
         if (!byColony[col]) byColony[col] = [];
         byColony[col].push(row);
     }
-    let mining = null;
-    try { mining = require('remoteMining'); } catch (e) { mining = null; }
+    const mining = loadOptional('remoteMining');
     const chosen = [];
     const colonies = Object.create(null);
     const skip = Object.create(null);
@@ -1208,19 +1284,25 @@ function writeHold(roomName, hold) {
     Memory._netPark[roomName] = row;
 }
 
+function cpuDropUntil(entry) {
+    if (entry == null) return 0;
+    if (typeof entry === 'number') return entry;
+    return entry.until || 0;
+}
+
 /** True while the room is under a CPU drop (Memory._cpuDrop) and the drop has not expired. */
 function cpuDropHeld(roomName) {
     if (!roomName || typeof Memory === 'undefined' || !Memory._cpuDrop) return false;
-    const until = Memory._cpuDrop[roomName];
+    const until = cpuDropUntil(Memory._cpuDrop[roomName]);
     const now = (typeof Game !== 'undefined' && Game.time) || 0;
-    return !!(until && until > now);
+    return until > now;
 }
 
 /** True while the remote is dropped and its probe window has not opened. */
 function netHeld(roomName) {
+    if (cpuDropHeld(roomName)) return true;
     const hold = holdOf(roomName);
     if (!hold) return false;
-    if (cpuDropHeld(roomName)) return true;
     const now = (typeof Game !== 'undefined' && Game.time) || 0;
     return hold.probe > now;
 }
@@ -1232,12 +1314,67 @@ function netHeld(roomName) {
  * roles for owned rooms are not this function. Commodity miners and
  * haulers stay parked too.
  */
+const STAFF_GATED_ROLES = {
+    hauler: 1,
+    remoteHauler: 1,
+    reserver: 1,
+    builder: 1,
+    remoteBuilder: 1,
+    roadBuilder: 1,
+};
+const HARVEST_QUEUE_TTL = 150;
+
+/** True when a remoteHarvester is alive with this room as its destination (per-tick map). */
+function liveHarvesterFor(roomName) {
+    if (!roomName) return false;
+    try {
+        return !!require('module.energyTracker').liveRemoteHarvesterRooms()[roomName];
+    } catch (e) {
+        return false;
+    }
+}
+
+/** True when a harvester for this room was queued within HARVEST_QUEUE_TTL ticks. */
+function harvesterQueuedFor(roomName, now) {
+    if (!roomName || typeof Memory === 'undefined' || !Memory._harvestQueued) return false;
+    const at = Memory._harvestQueued[roomName];
+    if (!(at > 0)) return false;
+    const t = now != null ? now : ((typeof Game !== 'undefined' && Game.time) || 0);
+    return t - at <= HARVEST_QUEUE_TTL;
+}
+
+/** Records that a harvester for this room has been queued. Called by the spawn path. */
+function noteHarvesterQueued(roomName, now) {
+    if (!roomName || typeof Memory === 'undefined') return;
+    const at = now || ((typeof Game !== 'undefined' && Game.time) || 0);
+    if (!Memory._harvestQueued) Memory._harvestQueued = {};
+    Memory._harvestQueued[roomName] = at;
+}
+
+/**
+ * A remote source is staffed when a harvester is live or queued for it.
+ * Owned rooms are not remotes and always pass.
+ */
+function sourceStaffed(roomName) {
+    if (!roomName) return false;
+    if (isOwnedName(roomName)) return true;
+    if (liveHarvesterFor(roomName)) return true;
+    return harvesterQueuedFor(roomName);
+}
+
+/**
+ * Parked remotes skip civilian staff and the SKAttacker. A hauler, reserver
+ * or builder also waits until a harvester is live or queued for the room, so
+ * a released room cannot re-cost before its miner exists.
+ */
 function netHeldBlocksRole(role, roomName) {
-    if (!netHeld(roomName)) return false;
-    return true;
+    if (netHeld(roomName)) return true;
+    if (STAFF_GATED_ROLES[role] && !sourceStaffed(roomName)) return true;
+    return false;
 }
 
 function admit(roomName) {
+    if (cpuDropHeld(roomName)) return false;
     if (netHeld(roomName)) return false;
     // A parked room whose probe is due but whose corrected estimate is still
     // under restore stays out until the budget pass decides (or it fades).
@@ -1289,7 +1426,7 @@ function stats() {
     const saved = read();
     let recovery = 0;
     try {
-        recovery = require('module.energyGovernor').recoveryCount();
+        recovery = loadOptional('module.energyGovernor').recoveryCount();
     } catch (e) {
         recovery = 0;
     }
@@ -1338,6 +1475,8 @@ module.exports = {
     netHeld: netHeld,
     cpuDropHeld: cpuDropHeld,
     netHeldBlocksRole: netHeldBlocksRole,
+    sourceStaffed: sourceStaffed,
+    noteHarvesterQueued: noteHarvesterQueued,
     empireBudget: empireBudget,
     refresh: refresh,
     yieldPerCpu: yieldPerCpu,

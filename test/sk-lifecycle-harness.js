@@ -31,6 +31,7 @@ Module._load = function (request) {
     if (request === 'remoteMining' && remoteImpl) return remoteImpl;
     if (request === 'pathRoute') return {getRoute() { return null; }, nativeFindRoute() { return []; }};
     if (request === 'spawnFlow') return {ENERGY_ACCRUAL_FLOOR: 4, usableEnergyState() { return 2; }};
+    if (request === 'skThreat') return origLoad.apply(this, [path.join(MOD, 'skThreat.js')]);
     if (request === 'remoteCpu') return {
         ENERGY_PER_CPU_FLOOR: 1.5, ENERGY_PER_CPU_RESTORE: 2.0,
         windowStats() { return null; },
@@ -132,8 +133,15 @@ try {
     assert(staffAt >= 0, '(2) staffSkRoom exists');
     assert(staffFn.indexOf("'SKAttacker'") !== -1 || staffFn.indexOf('handleSkCreeps') !== -1,
         '(2) staffing queues the guard first');
-    assert(staffFn.indexOf('remoteHarvester') !== -1 && staffFn.indexOf('remoteHauler') !== -1,
-        '(2) admitted SK room queues harvesters and haulers in the same staffing pass');
+    assert(staffFn.indexOf('remoteHarvester') !== -1, '(2) admitted SK room queues harvesters in the staffing pass');
+    assert(staffFn.indexOf("role: 'remoteHauler'") === -1,
+        '(2) haulers wait for handleRemoteHaulers once a harvester covers the source');
+    const resAt = spawnSrc.indexOf('function handleReservation');
+    const resFn = resAt >= 0 ? spawnSrc.slice(resAt, resAt + 1400) : '';
+    assert(resFn.indexOf("getCreepCount(undefined, 'remoteHarvester', remoteName)") !== -1,
+        '(2) a reserver waits for a live harvester');
+    assert(resFn.indexOf("countQueuedRole(room.name, 'remoteHarvester'") === -1,
+        '(2) a queued harvester is not staffing for a reserver');
     assert(spawnSrc.indexOf('guardOnly') === -1 || spawnSrc.indexOf('skShouldQueueGuard') !== -1,
         '(2) guard-only parked restaff is gone; admission gates the attacker');
 

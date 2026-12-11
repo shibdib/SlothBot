@@ -16,12 +16,27 @@
  * Console: grafanaStatus()  grafanaTest()
  */
 
+// Lazy module proxy: the dependency is required on first property access, not at load time,
+// so a dependency that requires module.grafana back cannot create a load-time cycle.
+function lazyModule(name) {
+    let mod = null;
+    return new Proxy({}, {
+        get: function (_target, key) {
+            if (!mod) mod = require(name);
+            return mod[key];
+        },
+    });
+}
+
 const profiler = require('tools.profiler');
-const energyTracker = require('module.energyTracker');
-const {getEmpireReadiness} = require('hcReadiness');
-const state = require('hcState');
-const cpuPhases = require('cpuPhases');
-const memoryPersist = require('module.memoryPersist');
+const energyTracker = lazyModule('module.energyTracker');
+const readinessMod = lazyModule('hcReadiness');
+const getEmpireReadiness = function () {
+    return readinessMod.getEmpireReadiness.apply(null, arguments);
+};
+const state = lazyModule('hcState');
+const cpuPhases = lazyModule('cpuPhases');
+const memoryPersist = lazyModule('module.memoryPersist');
 
 const ROLE_CODE = {core: 0, frontier: 1, launch: 2, outpost: 3};
 const OP_CODE = {
@@ -434,6 +449,8 @@ function deathRoom(mem) {
     return '';
 }
 
+// Counts creep deaths only. Harass target-room drops are not deaths; they are
+// logged through dojoDebug on the 'harass' channel.
 function noteCreepDeath(mem) {
     if (!enabled() || !mem) return;
     const ev = getWin().events;
@@ -806,7 +823,7 @@ function reservationTicks(roomName) {
         return 0;
     }
     const intel = typeof INTEL !== 'undefined' && INTEL[roomName];
-    if (!intel || intel.reservation !== MY_USERNAME) return 0;
+    if (!intel || typeof MY_USERNAME === 'undefined' || intel.reservation !== MY_USERNAME) return 0;
     if (!intel.reservationExpires) return 0;
     return Math.max(0, intel.reservationExpires - Game.time);
 }
@@ -1250,6 +1267,20 @@ function setEmpireEnergy(empire, sums, gap) {
     empire.stockEnergy = Math.round(sums.stockEnergy);
     empire.rawEnergy = Math.round(sums.rawEnergy);
     return true;
+}
+
+// Last 100-tick window in which an omitted-empire-energy line was logged. Lost on global reset (fine).
+let lastGapLogWindow = -1;
+
+/** Logs once per 100 ticks why the empire energy totals were omitted from the segment. */
+function noteEnergyGap(gapRooms) {
+    const win = Math.floor(Game.time / 100);
+    if (win === lastGapLogWindow) return;
+    lastGapLogWindow = win;
+    const age = resetAge();
+    const reason = age < postResetTicks() ? `postReset age=${age}` : 'missingFields';
+    console.log('grafana', 'empireEnergy omitted', `reason=${reason}`,
+        `rooms=${gapRooms.length ? gapRooms.join(',') : 'none'}`);
 }
 
 /** Console errors since the previous collect (first call after reset: the total so far). */
@@ -1857,6 +1888,7 @@ function collect() {
     let rawSum = 0;
     let lowPowerRooms = 0;
     let energyHole = resetAge() < postResetTicks();
+    const gapRooms = [];
     let offensiveGatedRooms = 0;
     let barrierTarget = null;
     let gateMod = null;
@@ -1888,7 +1920,10 @@ function collect() {
         spareSum += rec.spare || 0;
         stockSum += rec.stockEnergy || 0;
         rawSum += rec.rawEnergy || 0;
-        if (hasEnergyGap(rec)) energyHole = true;
+        if (hasEnergyGap(rec)) {
+            energyHole = true;
+            gapRooms.push(name);
+        }
         if (rec.lowPower) lowPowerRooms++;
         if (gateMod && barrierTarget && Game.rooms[name]) {
             const target = barrierTarget(Game.rooms[name], false) || 0;
@@ -2074,6 +2109,7 @@ function collect() {
         stockEnergy: stockSum,
         rawEnergy: rawSum,
     }, energyHole);
+    if (energyHole) noteEnergyGap(gapRooms);
     const gauge = errorGauge();
     empire.consoleErrors = gauge.consoleErrors;
     empire.consoleErrorsTotal = gauge.consoleErrorsTotal;

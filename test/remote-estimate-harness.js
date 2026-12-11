@@ -66,8 +66,39 @@ const unreserved = est.estimate({
     roads: false, level: 3, energy: 800, threat: 0,
 });
 assert(unreserved.reserved === 0, '(a) RCL3 does not plan a reserver');
+assert(unreserved.reserverBodies === 0, '(a) RCL3 plans no reserver body');
 assert(unreserved.epc >= FLOOR || unreserved.net > 0,
     '(a) an unreserved neighbor still has a positive plan, epc ' + unreserved.epc);
+
+const unreservedRcl7 = est.estimate({
+    sources: 1, keeper: false, reserved: false, hops: 1, walk: 50,
+    roads: false, level: 7, energy: 5600, threat: 0,
+});
+assert(unreservedRcl7.reserved === 0, '(a) RCL7 unreserved is 1500-cap, not 3000');
+assert(unreservedRcl7.reserverBodies === 0, '(a) RCL7 unreserved does not plan a reserver');
+assert(unreservedRcl7.gross < near1.gross, '(a) unreserved gross is half the reserved neighbor');
+
+(function unreservedIntel() {
+    delete global._remoteEst;
+    const prevGame = global.Game;
+    const prevIntel = global.INTEL;
+    const prevUser = global.MY_USERNAME;
+    global.MY_USERNAME = 'Sloth';
+    global.INTEL = {E9N9: {name: 'E9N9', sources: 1}};
+    global.Game = {
+        time: 800,
+        cpu: {bucket: 10000, limit: 20, getUsed() { return 0; }},
+        rooms: {},
+        map: {getRoomLinearDistance() { return 1; }},
+    };
+    const room = {name: 'E1S1', level: 7, energyCapacityAvailable: 5600, controller: {level: 7}};
+    const row = est.forRemote(room, 'E9N9', {force: true, hops: 1, walk: 50, roads: false});
+    assert(row && row.reserved === 0, '(a) forRemote does not treat RCL4+ as reserved');
+    assert(row.reserverBodies === 0, '(a) forRemote does not plan a reserver on an unreserved room');
+    if (prevGame === undefined) delete global.Game; else global.Game = prevGame;
+    if (prevIntel === undefined) delete global.INTEL; else global.INTEL = prevIntel;
+    if (prevUser === undefined) delete global.MY_USERNAME; else global.MY_USERNAME = prevUser;
+})();
 
 const keeper = est.estimate({
     sources: 3, keeper: true, reserved: false, hops: 1, walk: 50,
@@ -348,6 +379,8 @@ assert(noSticky.rooms.indexOf('W9N9') === -1,
 // (g) dead keeper window and long-blocked keeper are floor-parked (sk autoprune).
 assert(rb.deadWindow({delivered: 0.2, net: -4}, true, false, true) === true,
     '(g) an unstaffed keeper with a full empty negative window is dead');
+assert(rb.deadWindow({delivered: 0, net: -4}, true, false, false) === true,
+    '(g) an unstaffed non-keeper with a full empty negative window is dead');
 assert(rb.deadWindow({delivered: 3, net: -1}, true, false, true) === false,
     '(g) delivered energy means the keeper window is not dead');
 const dead = rb.applyNetDecision(null, {

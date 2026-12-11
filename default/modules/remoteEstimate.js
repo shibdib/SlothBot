@@ -226,7 +226,7 @@ function estimate(p) {
     const road = ROAD_E * Math.max(1, hops) * TILES_PER_HOP * (sources >= 2 ? 0.75 : 1);
     const container = CONTAINER_E * sources;
     const invader = invaderLoss(o.threat, keeper, reserved);
-    const reserver = !keeper && level >= 4;
+    const reserver = !keeper && reserved && level >= 4;
     const reserverBodies = reserver ? (o.reserverBodies > 1 ? 2 : 1) : 0;
     const base = {
         produced: produced,
@@ -411,8 +411,7 @@ function inputsOf(colonyRoom, remoteName, opts) {
     const level = (colonyRoom && (colonyRoom.level || (colonyRoom.controller && colonyRoom.controller.level))) || 0;
     const reserved = o.reserved != null
         ? !!o.reserved
-        : (!keeper && (!!(intel && intel.reservation === (typeof MY_USERNAME !== 'undefined' ? MY_USERNAME : ''))
-            || level >= 4));
+        : (!keeper && !!(intel && intel.reservation === (typeof MY_USERNAME !== 'undefined' ? MY_USERNAME : '')));
     return {
         sources: o.sources > 0 ? o.sources : sourceCount(remoteName, o.sources),
         keeper: keeper,

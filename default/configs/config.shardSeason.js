@@ -13,6 +13,7 @@ global.SELL_PIXELS = true; // Sell pixels
 global.PIXEL_BUFFER = 1000; // Sell any pixels above this amount
 global.DESIRED_LOGGING_LEVEL = 4; //Set level 1-5 (5 being most info)
 global.TOWER_FIRST = false; // Set to true to have towers built before spawns
+global.S12_SEND_GUARD_LOG = true; // Log terminal sends blocked by the Season 12 send guard (rate-limited)
 global.FORCE_CLAIM = undefined;
 global.CPU_SPIKE_NOTIFY = false; // Email Game.notify on tick timeouts and abnormal CPU spikes
 global.CPU_HOURLY_NOTIFY = false; // Email Game.notify hourly CPU average/role/hot-tag audit

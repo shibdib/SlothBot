@@ -24,6 +24,16 @@ function tickLimitHeadroom() {
     return limit - Game.cpu.getUsed();
 }
 
+// Preload an optional/telemetry module on the load tick. A circular or failed
+// require is logged once here and must not stop the required loop modules from loading.
+function preloadOptional(name) {
+    try {
+        require(name);
+    } catch (e) {
+        log.e(`preload ${name}: ${e && e.message || e}`);
+    }
+}
+
 function loadLoopModules() {
     if (world) return;
     require('remoteCpu');
@@ -38,6 +48,14 @@ function loadLoopModules() {
     // mid-creep via a lazy require in role.longbowSquad (that first
     // evaluation after a global reset produced Circular reference errors).
     require('squadEngine');
+    // Preload optional/telemetry modules on the load tick so a circular or failed
+    // require surfaces once here, not on every tick. Per-tick call sites stay unchanged
+    // and hit the module cache.
+    preloadOptional('remoteBudget');
+    if (typeof GRAFANA_STATS !== 'undefined' && GRAFANA_STATS) preloadOptional('module.grafana');
+    preloadOptional('invariants');
+    preloadOptional('planStore');
+    preloadOptional('snapStore');
     tools = require("tools.misc");
     world = require('main.world');
     cleanUp = require('module.cleanup');
