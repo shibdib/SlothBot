@@ -14,6 +14,8 @@ Creep.prototype.guardRoom = function () {
 
         // Become idle for highCommand reassignment; fall back toward colony
         // (same pattern as borderPatrol when destination is lost)
+        this.memory.targetRoom = undefined;
+        this.memory.target = undefined;
         this.memory.awaitingOrders = true;
         destination = this.memory.colony;
         if (destination) {
