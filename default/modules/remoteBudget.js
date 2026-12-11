@@ -81,6 +81,9 @@ const SIZING_YIELD_SEED = 12;
 // A parked remote is staffed again only after a full sample clears this
 // many energy per tick. Zero would flap on a single quiet bucket.
 const NET_RESTORE = 2;
+// A live window blends into the estimate only once hauling has caught up
+// with harvest: haul have/need at or above this ratio.
+const MATURE_HAUL_RATIO = 0.8;
 
 // Re-admission of a parked remote never reads its residual live window (a
 // parked room keeps a tiny-CPU, negative-net window that can never reach
@@ -833,6 +836,16 @@ function writeIdlePasses(roomName, n, now) {
     Memory._netIdle[roomName] = {n: n, tick: now};
 }
 
+/**
+ * A live window is evidence for the blend only once hauling has caught up.
+ * No haulRatio published means no maturity data, so the window is used as before.
+ */
+function windowMature(stat) {
+    if (!stat) return false;
+    if (stat.haulRatio == null) return true;
+    return stat.haulRatio >= MATURE_HAUL_RATIO;
+}
+
 function blendedRow(colonyRoom, name, stat) {
     let est = null;
     try {
@@ -985,7 +998,7 @@ function collectRows(prev) {
         // measured window starts when a harvester works with the guard on site.
         const ignoreLive = parked || !!(keeper && !firstHarvest);
         const stat = ignoreLive ? null : rawStat;
-        const mix = blendedRow(homeRoom, name, stat);
+        const mix = blendedRow(homeRoom, name, windowMature(stat) ? stat : null);
         const harvestReady = !keeper || skWindowReady(firstHarvest, now, rawStat && rawStat.ticks);
         const fullTicks = !!(stat && stat.ticks >= MIN_SAMPLE);
         const measured = !!(fullTicks && stat.energyTicks >= MIN_SAMPLE);
