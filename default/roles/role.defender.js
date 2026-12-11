@@ -75,8 +75,15 @@ class RoleDefender {
         if (!dest || dest === this.room.name || this.creep.memory.operation !== 'rambo') return false;
         const destRoom = Game.rooms[dest];
         const intel = typeof INTEL !== 'undefined' ? INTEL[dest] : null;
+        if (!destRoom && !intel) {
+            console.log('defender-assist', this.creep.name, 'dest=' + dest, 'reason=no-visibility');
+            this.creep.memory.operation = undefined;
+            this.creep.memory.destination = undefined;
+            this.creep.recycleCreep();
+            return true;
+        }
         const threatened = roomStillThreatened(destRoom, intel, Game.time, 3);
-        if (!threatened && (destRoom || intel)) {
+        if (!threatened) {
             this.creep.memory.operation = undefined;
             this.creep.memory.destination = undefined;
             this.creep.recycleCreep();
