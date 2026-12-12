@@ -70,6 +70,8 @@ function bag() {
             decision: null,
             rebuilt: false,
             deliveredSeen: new Set(),
+            roleCpu: Object.create(null),
+            roleAvg: Object.create(null),
         };
     }
     return global._remoteCpu;
@@ -117,6 +119,10 @@ function noteRemoteCreepCpu(creep, spent) {
     if (!room || isOwnedRoom(room)) return;
     const b = bag();
     b.tickCpu[room] = (b.tickCpu[room] || 0) + spent;
+    if (!b.roleCpu) b.roleCpu = Object.create(null);
+    const roles = b.roleCpu[room] || (b.roleCpu[room] = Object.create(null));
+    const role = creep.memory.role || 'unknown';
+    roles[role] = (roles[role] || 0) + spent;
 }
 
 function costKind(memory) {
@@ -418,10 +424,48 @@ function foldTick() {
         rec.cur.n++;
         if (rec.cur.n >= WINDOW_TICKS) closeBucket(room, rec);
     }
+    foldRoleCpu(b);
     b.tickCpu = Object.create(null);
     b.delivered = Object.create(null);
     b.deliveredSeen = new Set();
     refreshHolds(b);
+}
+
+const ROLE_CPU_ALPHA = 1 / WINDOW_TICKS;
+
+/**
+ * Smooths this tick's per-role remote CPU into a rolling per-tick average
+ * (same WINDOW_TICKS horizon), then clears the per-tick accumulator. Read-only
+ * for admission: windowStats and the drop logic never touch these numbers.
+ */
+function foldRoleCpu(b) {
+    const cur = b.roleCpu || Object.create(null);
+    const avg = b.roleAvg || (b.roleAvg = Object.create(null));
+    for (const room in cur) {
+        if (!avg[room]) avg[room] = Object.create(null);
+    }
+    for (const room in avg) {
+        const roles = avg[room];
+        const now = cur[room] || Object.create(null);
+        for (const role in now) {
+            if (roles[role] == null) roles[role] = 0;
+        }
+        for (const role in roles) {
+            roles[role] = roles[role] * (1 - ROLE_CPU_ALPHA) + (now[role] || 0) * ROLE_CPU_ALPHA;
+        }
+    }
+    b.roleCpu = Object.create(null);
+}
+
+function roleStatsFor(room) {
+    const b = bag();
+    const roles = b.roleAvg && b.roleAvg[room];
+    if (!roles) return null;
+    const out = Object.create(null);
+    for (const role in roles) {
+        out[role] = Math.round(roles[role] * 1000) / 1000;
+    }
+    return out;
 }
 
 function cpuDropUntil(entry) {
@@ -834,6 +878,7 @@ module.exports = {
     activeSpawnPerTick,
     foldTick,
     statsFor,
+    roleStatsFor,
     windowStats,
     resetWindow,
     costKind,
