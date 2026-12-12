@@ -1364,13 +1364,50 @@ function noteHarvesterQueued(roomName, now) {
     Memory._harvestQueued[roomName] = at;
 }
 
+// A harvested source stays staffed for this many ticks after its last harvest.
+const SOURCE_HARVEST_TTL = 150;
+
+function srcHarvestedAt(sourceId) {
+    if (!sourceId || typeof Memory === 'undefined' || !Memory._srcHarvest) return 0;
+    return Memory._srcHarvest[sourceId] || 0;
+}
+
+/** Records a successful harvest on an assigned remote source. Called by the harvester role. */
+function noteSourceHarvest(sourceId, now) {
+    if (!sourceId || typeof Memory === 'undefined') return;
+    const at = now || ((typeof Game !== 'undefined' && Game.time) || 0);
+    if (!Memory._srcHarvest) Memory._srcHarvest = {};
+    Memory._srcHarvest[sourceId] = at;
+}
+
+/** True when a live, on-site harvester is working this source. */
+function liveStaffedSourceFor(sourceId) {
+    if (!sourceId) return false;
+    try {
+        return !!require('module.energyTracker').liveStaffedSourceIds()[sourceId];
+    } catch (e) {
+        return false;
+    }
+}
+
+/** Per-source staffing: harvested recently, or a live harvester is on site. */
+function sourceStaffedById(sourceId) {
+    if (!sourceId) return false;
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    const at = srcHarvestedAt(sourceId);
+    if (at > 0 && now - at <= SOURCE_HARVEST_TTL) return true;
+    return liveStaffedSourceFor(sourceId);
+}
+
 /**
- * A remote source is staffed when a harvester is live or queued for it.
+ * A remote source is staffed when a harvester is on site for it. With a
+ * source id the check is per source. Without one it falls back to the room.
  * Owned rooms are not remotes and always pass.
  */
-function sourceStaffed(roomName) {
+function sourceStaffed(roomName, sourceId) {
     if (!roomName) return false;
     if (isOwnedName(roomName)) return true;
+    if (sourceId) return sourceStaffedById(sourceId);
     if (liveHarvesterFor(roomName)) return true;
     return harvesterQueuedFor(roomName);
 }
@@ -1380,9 +1417,9 @@ function sourceStaffed(roomName) {
  * or builder also waits until a harvester is live or queued for the room, so
  * a released room cannot re-cost before its miner exists.
  */
-function netHeldBlocksRole(role, roomName) {
+function netHeldBlocksRole(role, roomName, sourceId) {
     if (netHeld(roomName)) return true;
-    if (STAFF_GATED_ROLES[role] && !sourceStaffed(roomName)) return true;
+    if (STAFF_GATED_ROLES[role] && !sourceStaffed(roomName, sourceId)) return true;
     return false;
 }
 
@@ -1489,6 +1526,8 @@ module.exports = {
     cpuDropHeld: cpuDropHeld,
     netHeldBlocksRole: netHeldBlocksRole,
     sourceStaffed: sourceStaffed,
+    sourceStaffedById: sourceStaffedById,
+    noteSourceHarvest: noteSourceHarvest,
     noteHarvesterQueued: noteHarvesterQueued,
     empireBudget: empireBudget,
     refresh: refresh,

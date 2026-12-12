@@ -257,7 +257,31 @@ function liveRemoteHarvesterRooms() {
     eachWorldCreep((c) => {
         if (!c || c.spawning) return;
         const mem = c.memory;
+        if (!c.pos || c.pos.roomName !== (mem && mem.destination)) return;
         if (mem && mem.role === 'remoteHarvester' && mem.destination) map[mem.destination] = 1;
+    });
+    return map;
+}
+
+let liveStaffedTick = -1;
+let liveStaffedMemo = null;
+
+/**
+ * Source ids with a live, non-spawning remoteHarvester standing in its
+ * destination room for that source. Memoized per tick.
+ */
+function liveStaffedSourceIds() {
+    if (liveStaffedTick === Game.time && liveStaffedMemo) return liveStaffedMemo;
+    const map = Object.create(null);
+    liveStaffedTick = Game.time;
+    liveStaffedMemo = map;
+    eachWorldCreep((c) => {
+        if (!c || c.spawning || !c.pos) return;
+        const mem = c.memory;
+        if (!mem || mem.role !== 'remoteHarvester' || !mem.destination) return;
+        if (c.pos.roomName !== mem.destination) return;
+        const sid = mem.other && mem.other.source;
+        if (sid) map[sid] = 1;
     });
     return map;
 }
@@ -1671,5 +1695,5 @@ profiler.registerObject({
 module.exports = {
     tickRoom, snapshot, colonySnapshot, colonyTrend, runAll, roomSlot, finishTick,
     noteSpawn, status, testNotify, remoteLeakReason,
-    sourceAudit, upgraderWorkIn, liveRemoteHarvesterRooms,
+    sourceAudit, upgraderWorkIn, liveRemoteHarvesterRooms, liveStaffedSourceIds,
 };
