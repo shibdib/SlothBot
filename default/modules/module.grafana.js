@@ -2112,6 +2112,7 @@ function collect() {
     const gauge = errorGauge();
     empire.consoleErrors = gauge.consoleErrors;
     empire.consoleErrorsTotal = gauge.consoleErrorsTotal;
+    empire.plannerYields = num(global._plannerYieldTotal);
     Object.assign(empire, memoryGauge());
     const boostsReady = collectBoostsReady();
     if (countKeys(boostsReady)) empire.boostsReady = boostsReady;
