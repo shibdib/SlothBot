@@ -13,6 +13,16 @@ let tools, world, cleanUp;
 // Ticks after a global reset that skip the heavy loop (parse/boot + load tick
 // budget). The load tick after loadLoopModules() always defers one more tick.
 const BOOT_SKIP_TICKS = 3;
+// Multi-room operations compiled on the load tick (isolated from the core loop modules).
+const OPERATION_MODULES = [
+    'operation.scout',
+    'operation.guard',
+    'operation.roomDenial',
+    'operation.borderPatrol',
+    'operation.harass',
+    'operation.remoteDenial',
+    'operation.stronghold',
+];
 const segments = require('module.segmentManager');
 const profiler = require('tools.profiler');
 const cpuWatch = require('module.cpuWatch');
@@ -37,13 +47,9 @@ function preloadOptional(name) {
 function loadLoopModules() {
     if (world) return;
     require('remoteCpu');
-    require("operation.scout");
-    require("operation.guard");
-    require("operation.roomDenial");
-    require("operation.borderPatrol");
-    require("operation.harass");
-    require("operation.remoteDenial");
-    require("operation.stronghold");
+    // An operation module that fails to load (e.g. operation.harass) is logged by
+    // preloadOptional and must not keep main.world and module.cleanup from loading.
+    for (let i = 0; i < OPERATION_MODULES.length; i++) preloadOptional(OPERATION_MODULES[i]);
     // Compile the squad movement engine on the deferred load tick, not
     // mid-creep via a lazy require in role.longbowSquad (that first
     // evaluation after a global reset produced Circular reference errors).
