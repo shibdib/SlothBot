@@ -1291,6 +1291,9 @@ function errorGauge() {
     return {consoleErrors: delta, consoleErrorsTotal: total};
 }
 
+// Tracker routing note (bug-20261207-163928062): ship/rebuild/retire tasks route to the
+// ship runner; retire of ship-b305 waits for #456 in dev; no-repo-file investigations
+// close as "operational". Recorded here for reference only; no gauge depends on it.
 const MEM_SER_EVERY = 1500;
 
 /**

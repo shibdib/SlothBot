@@ -12,6 +12,10 @@ let memWipe, running;
 let tools, world, cleanUp;
 // Ticks after a global reset that skip the heavy loop (parse/boot + load tick
 // budget). The load tick after loadLoopModules() always defers one more tick.
+// Tracker routing (bug-20261207-163928062): ship, rebuild and retire tasks go to the
+// ship runner with the dojo result path as input, never to a code investigator.
+// "Retire ship-b305 + devmerge-hold entry" runs as one step, only after #456 is in dev.
+// An investigation with no repo file closes as "operational" instead of re-queuing.
 const BOOT_SKIP_TICKS = 3;
 const segments = require('module.segmentManager');
 const profiler = require('tools.profiler');
