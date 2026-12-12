@@ -67,6 +67,13 @@ function loadLoopModules() {
     cleanUp = require('module.cleanup');
 }
 
+function pruneRetiredOps(table) {
+    if (!table) return;
+    for (const key in table) {
+        if (!table[key]) delete table[key];
+    }
+}
+
 function requestBootSegments() {
     try {
         segments.init();
@@ -178,6 +185,11 @@ module.exports.loop = function () {
             if (!Memory.cpuTracking) Memory.cpuTracking = {};
             if (!Memory.targetRooms) Memory.targetRooms = {};
             if (!Memory.auxiliaryTargets) Memory.auxiliaryTargets = {};
+            // A retired or superseded operation must not stay counted as an active link.
+            // Entries set to undefined/null by a retire path keep their key in for..in and
+            // Object.keys, so drop them here.
+            pruneRetiredOps(Memory.targetRooms);
+            pruneRetiredOps(Memory.auxiliaryTargets);
             const cpuTracking = Memory.cpuTracking;
             const currentBucket = Game.cpu.bucket;
 

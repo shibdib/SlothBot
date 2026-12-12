@@ -72,8 +72,8 @@ Creep.prototype.remoteDenial = function () {
                 this.memory.other.visited = undefined;
             }
             // Companion raiders on a roomDenial dest must not delete the siege.
-            const op = dest && Memory.targetRooms[dest];
-            if (op && op.type === 'remoteDenial') Memory.targetRooms[dest] = undefined;
+            const op = dest && Memory.targetRooms && Memory.targetRooms[dest];
+            if (op && op.type === 'remoteDenial') delete Memory.targetRooms[dest];
             log.a('Operation cancelled due to target room no longer being hostile or no longer existing', 'REMOTE-DENIAL: ');
             return this.fleeHome();
         }
@@ -85,7 +85,7 @@ Creep.prototype.remoteDenial = function () {
         highCommand.operationSustainability(this.room, dest);
 
         if ((this.room.hostileCreeps.length || this.room.hostileStructures.length) && this.canIWin(50)) {
-            const destOp = dest && Memory.targetRooms[dest];
+            const destOp = dest && Memory.targetRooms && Memory.targetRooms[dest];
             if (destOp && destOp.type === 'remoteDenial') {
                 destOp.level = this.room.hostileCreeps.length ? 2 : 1;
             }

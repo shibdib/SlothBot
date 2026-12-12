@@ -49,10 +49,23 @@ Creep.prototype.pickStrongholdTarget = function () {
 Creep.prototype.strongholdAttack = function (options = {}) {
     let destination = this.memory.destination;
 
+    // A retired or superseded operation no longer exists in either table.
+    // Release the creep instead of walking to a dead target.
+    let retired = false;
+    if (destination && Memory.targetRooms && Memory.auxiliaryTargets &&
+        !Memory.targetRooms[destination] && !Memory.auxiliaryTargets[destination] &&
+        this.room.name !== destination) {
+        retired = true;
+        this.memory.destination = undefined;
+        this.memory.target = undefined;
+        destination = undefined;
+    }
+
     // Destination can be cleared by path failures or reassignment races.
     // RoomPosition throws if roomName is undefined (roomNameToXY → substr).
     if (!destination) {
-        destination = recoverStrongholdDestination(this);
+        // A retired destination must not be recovered from a stale partner.
+        destination = retired ? undefined : recoverStrongholdDestination(this);
         if (!destination) {
             if (this.handleMilitaryCreep()) return;
             if (this.memory.colony && this.room.name !== this.memory.colony) {
