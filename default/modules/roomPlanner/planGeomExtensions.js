@@ -3811,7 +3811,7 @@ function selectCompactExtensions(room, hub, seeds, groups, blocked, excluded, ke
     })();
     let reached = floodWalkReached(seeds, blocked, chosenSet);
     const tryAdd = (tiles) => {
-        if (!deferred && (++work & 127) === 0 && compactCpuTripped()) deferred = true;
+        if (!deferred && (++work & 7) === 0 && compactCpuTripped()) deferred = true;
         if (deferred) return false;
         for (let i = 0; i < tiles.length; i++) chosenSet.add(tiles[i].key);
         let ok = true;
