@@ -22,7 +22,13 @@ const {
 const {travelRouteHops} = require('pathRoute');
 
 function noteKeeperHarvest(creep) {
-    const dest = creep && creep.memory && creep.memory.destination;
+    if (!creep || !creep.memory) return;
+    // Per-source staffing truth: every successful harvest refreshes the source.
+    try {
+        require('remoteBudget').noteSourceHarvest(creep.memory.other && creep.memory.other.source);
+    } catch (e) { /* optional */
+    }
+    const dest = creep.memory.destination;
     if (!dest) return;
     try {
         const mining = require('remoteMining');
@@ -218,6 +224,7 @@ class RoleRemoteHarvester {
         }
         if (this.handleContainer()) return true;
         const result = this.creep.harvest(this.source);
+        if (result === OK) noteKeeperHarvest(this.creep);
         if (result === ERR_NOT_IN_RANGE) {
             setHarvestLock(this.creep, false, false);
         } else if (result === ERR_NOT_ENOUGH_RESOURCES) {
