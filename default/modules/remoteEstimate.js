@@ -560,6 +560,16 @@ function cached(remoteName) {
     return bag().rooms[remoteName] || null;
 }
 
+/**
+ * Planned hauler count for one remote, from the same cached estimate that
+ * judges it. 0 when there is no estimate, so callers can skip the clamp.
+ */
+function plannedHaulers(colonyRoom, remoteName) {
+    if (!remoteName) return 0;
+    const row = forRemote(colonyRoom, remoteName);
+    return row && row.haulers > 0 ? row.haulers : 0;
+}
+
 /** Compact numbers for segment 30. Cache read only; never recomputes. */
 function statsFor(remoteName) {
     const row = cached(remoteName);
@@ -592,6 +602,7 @@ module.exports = {
     estimateKey: estimateKey,
     forRemote: forRemote,
     cached: cached,
+    plannedHaulers: plannedHaulers,
     statsFor: statsFor,
     invalidate: invalidate,
     heavyCount: heavyCount,

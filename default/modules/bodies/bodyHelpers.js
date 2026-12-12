@@ -955,6 +955,12 @@ function remoteHaulerCap(room, home, destName) {
         ? ((rm.isSectorCenterRoomName && rm.isSectorCenterRoomName(destName)) ? 6 : 4)
         : (hops >= 3 || (room.level || 0) < 6 ? 3 : 2);
     if (rm.applyCpuOverageCap) cap = rm.applyCpuOverageCap(room, cap);
+    // Same estimator plan as maxHaulersForSource so the digest and spawn agree.
+    try {
+        const plan = require('remoteEstimate').plannedHaulers(Game.rooms[home] || room, destName);
+        if (plan > 0) cap = Math.min(cap, plan);
+    } catch (e) { /* estimator optional */
+    }
     if (keeper && cap < 2) cap = 2;
     if (room.memory && room.memory.remotePenalty) cap = 1;
     return cap;

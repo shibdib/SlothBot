@@ -219,6 +219,10 @@ function maxHaulersForSource(room, dest, keeperYield, sourceId) {
         max = remoteMining.isSectorCenterRoomName(dest) ? 6 : 4;
     }
     max = remoteMining.applyCpuOverageCap(room, max);
+    // The estimator's planned count is the single source of the cap. Clamp
+    // only when a plan exists; the keeper floor and urgent bump still apply.
+    const plan = require('remoteEstimate').plannedHaulers(Game.rooms[room.name] || room, dest);
+    if (plan > 0) max = Math.min(max, plan);
     // Floor, not a quota. A 2-hop or off-road keeper still needs a second body
     // when one max body cannot hold regen. An adjacent road keeper fits in one.
     if (keeperYield && max < 2) max = 2;
