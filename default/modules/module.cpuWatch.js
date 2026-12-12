@@ -39,6 +39,9 @@ const HOT_HOUR_AVG_LIMIT = 12;
 const HOT_HOUR_SPIKE_MIN = 12;
 const HOT_HOUR_SPIKE_EXTRA = 8;
 const HOT_ACCUM_MIN = 0.15;
+// Ticks at or above this share of the CPU limit keep a formatted snapshot for
+// a possible timeout report. Quieter ticks skip the string formatting entirely.
+const WARM_TICK_RATIO = 0.5;
 // Unused: the old PathFinder.search hook never installed (non-writable on the engine).
 const PF_RESERVE = 40;
 const PF_CPU_CAP = 50;
@@ -1256,6 +1259,13 @@ function startTick() {
     resetHookStats();
 }
 
+// Quiet ticks keep no text snapshot. Touch Memory only when a stale one exists.
+function clearSnapshot(watch) {
+    if (watch.prevHooks !== undefined) delete watch.prevHooks;
+    if (watch.prevPhases !== undefined) delete watch.prevPhases;
+    if (watch.prevRooms !== undefined) delete watch.prevRooms;
+}
+
 function endTick() {
     const h = heap();
     if (h.ended === Game.time) return;
@@ -1269,10 +1279,6 @@ function endTick() {
     watch.completedTick = Game.time;
     watch.lastCpu = used;
     watch.lastBucket = Game.cpu.bucket;
-    watch.prevHooks = hookBits();
-    watch.prevSub = subSummary() || undefined;
-    watch.prevPhases = formatPhases(h.phases);
-    watch.prevRooms = topRooms(4);
     if (h.lastPf && h.lastPf.r) {
         watch.prevPf = `${h.lastPf.r} ops${h.lastPf.ops || 0} u${h.lastPf.u || 0}`;
     } else {
@@ -1280,6 +1286,18 @@ function endTick() {
     }
 
     const kind = classify(used, limit, tickLimit);
+    // The sub-step summary is cheap and a timeout on the next tick reports it, so keep it every tick.
+    const sub = subSummary();
+    if (sub) watch.prevSub = sub;
+    else if (watch.prevSub !== undefined) delete watch.prevSub;
+    // Format the rest of the text snapshot only where a spike or timeout report could use it.
+    if (kind || used >= limit * WARM_TICK_RATIO) {
+        watch.prevHooks = hookBits();
+        watch.prevPhases = formatPhases(h.phases);
+        watch.prevRooms = topRooms(4);
+    } else {
+        clearSnapshot(watch);
+    }
     noteSample(used);
     foldHour(used, limit, tickLimit, h.phases, kind);
     if (kind) {
