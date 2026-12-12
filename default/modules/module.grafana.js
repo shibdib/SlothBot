@@ -1713,6 +1713,10 @@ function marketOrders() {
     return {count, remaining};
 }
 
+// Per-module CPU means over the sample window, exported as cpu.byModule
+// (Graphite: slothbot.cpu.byModule.*). Keys are MODULE_NAMES plus any other
+// phase averaging at least 0.05 CPU/tick. Use it for before/after comparisons
+// of CPU fixes (same room set, same tick window), e.g. bug-20261208-162227510.
 function collectByModule(win) {
     const n = win.n > 0 ? win.n : 1;
     const byModule = Object.create(null);
