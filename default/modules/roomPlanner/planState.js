@@ -67,6 +67,9 @@ function noteMinCut() {
 // remains of tickLimit. The reserve covers one more heavy BFS or min-cut.
 const CPU_RESERVE_BFS = 60;
 const CPU_RESERVE_MINCUT = 160;
+// Flood passes (key-path checks, access floods) are retried from scratch on a
+// later tick, so they only need headroom for one BFS chunk.
+const CPU_RESERVE_FLOOD = 90;
 
 function cpuTickLimit() {
     if (typeof Game === 'undefined' || !Game.cpu) return 500;
@@ -96,6 +99,19 @@ function constructionLayoutRun() {
 function cpuBudgetExhausted(reserve) {
     if (constructionLayoutRun()) return false;
     return cpuTickRemaining() <= (reserve != null ? reserve : CPU_RESERVE_BFS);
+}
+
+/**
+ * Gate for planner flood passes. Returns true when the pass should yield this
+ * tick and be retried later, and logs the yield (rate-limited per tag and room).
+ * Inherits cpuBudgetExhausted, so construction-direct runs never yield here and
+ * layout stays deterministic. Callers must not cache or persist a yielded pass.
+ * @returns {boolean} true when the caller should return its previous result
+ */
+function floodBudgetExhausted(tag, roomName) {
+    if (!cpuBudgetExhausted(CPU_RESERVE_FLOOD)) return false;
+    logPlannerYield(tag, roomName);
+    return true;
 }
 
 // Rate-limited yield log. Module-level only (lost on global reset, by design).
@@ -136,6 +152,8 @@ module.exports = {
     cpuBudgetExhausted,
     logPlannerYield,
     constructionLayoutRun,
+    floodBudgetExhausted,
     CPU_RESERVE_BFS,
     CPU_RESERVE_MINCUT,
+    CPU_RESERVE_FLOOD,
 };
