@@ -10,6 +10,8 @@ require("require");
 if (global.installSeason12SendGuard) global.installSeason12SendGuard();
 let memWipe, running;
 let tools, world, cleanUp;
+// Grafana module, loaded on the load tick and retried on a throttled cadence if it fails.
+let grafana = null;
 // Ticks after a global reset that skip the heavy loop (parse/boot + load tick
 // budget). The load tick after loadLoopModules() always defers one more tick.
 const BOOT_SKIP_TICKS = 3;
@@ -34,13 +36,15 @@ function tickLimitHeadroom() {
     return limit - Game.cpu.getUsed();
 }
 
-// Preload an optional/telemetry module on the load tick. A circular or failed
-// require is logged once here and must not stop the required loop modules from loading.
+// Preload an optional/telemetry module on the load tick. Returns the module, or null when
+// the require fails. A circular or failed require is logged once here and must not stop
+// the required loop modules from loading.
 function preloadOptional(name) {
     try {
-        require(name);
+        return require(name);
     } catch (e) {
         log.e(`preload ${name}: ${e && e.message || e}`);
+        return null;
     }
 }
 
@@ -58,7 +62,7 @@ function loadLoopModules() {
     // require surfaces once here, not on every tick. Per-tick call sites stay unchanged
     // and hit the module cache.
     preloadOptional('remoteBudget');
-    if (typeof GRAFANA_STATS !== 'undefined' && GRAFANA_STATS) preloadOptional('module.grafana');
+    if (typeof GRAFANA_STATS !== 'undefined' && GRAFANA_STATS) grafana = preloadOptional('module.grafana');
     preloadOptional('invariants');
     preloadOptional('planStore');
     preloadOptional('snapStore');
@@ -411,11 +415,14 @@ module.exports.loop = function () {
             }
             if (typeof GRAFANA_STATS !== 'undefined' && GRAFANA_STATS) {
                 try {
-                    const grafana = require('module.grafana');
-                    grafana.sample();
-                    if (grafana.shouldRun()) {
-                        cpuWatch.mark('graf');
-                        grafana.run();
+                    // A failed load is retried by safeRequireOptional at most once per window, not every tick.
+                    if (!grafana) grafana = global.safeRequireOptional('module.grafana');
+                    if (grafana) {
+                        grafana.sample();
+                        if (grafana.shouldRun()) {
+                            cpuWatch.mark('graf');
+                            grafana.run();
+                        }
                     }
                 } catch (e) {
                     log.e(`grafana: ${e && e.message || e}`);

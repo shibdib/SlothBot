@@ -79,6 +79,37 @@ function safeLoadRole(name) {
 if (typeof global.loadRole !== 'function') global.loadRole = safeLoadRole;
 global.safeLoadRole = safeLoadRole;
 
+// Optional module loader for telemetry. Returns null on failure and never caches the failure.
+// Failures are logged at most once per OPTIONAL_RETRY_TICKS per module, then retried.
+const OPTIONAL_RETRY_TICKS = 100;
+const optionalFailures = Object.create(null);
+
+function safeRequireOptional(name) {
+    if (typeof name !== 'string' || !name) return null;
+    const now = typeof Game !== 'undefined' && Game ? Game.time : 0;
+    const failure = optionalFailures[name];
+    if (failure && now - failure.tick < OPTIONAL_RETRY_TICKS) return null;
+    let lastError;
+    try {
+        const mod = require(name);
+        if (mod) {
+            delete optionalFailures[name];
+            return mod;
+        }
+    } catch (e) {
+        lastError = e;
+    }
+    optionalFailures[name] = {tick: now};
+    if (!failure) {
+        const msg = `safeRequireOptional: could not load '${name}'${lastError ? ': ' + (lastError.message || lastError) : ''}`;
+        if (typeof log !== 'undefined' && log && log.e) log.e(msg);
+        else console.log(msg);
+    }
+    return null;
+}
+
+global.safeRequireOptional = safeRequireOptional;
+
 // Operations attach Creep/Observer prototypes used by military roles.
 // Loaded from main.js loadLoopModules() so a global-reset parse tick does not
 // also compile high-command + siege code. Boot tick does not run creeps.
