@@ -478,7 +478,14 @@ function finishMemory() {
             ),
             rawMemory: typeof RawMemory !== 'undefined' ? RawMemory : null,
         });
-    } catch (e) { /* leave _parsed set so the engine still saves */
+    } catch (e) {
+        // Leave _parsed set so the engine still saves, but surface the failure
+        // instead of swallowing it silently.
+        try {
+            log.e(`finishMemory: ${e && e.message || e}`);
+            if (e && e.stack) log.d(e.stack);
+        } catch (ignore) { /* logging must not change the tick */
+        }
     }
 }
 
