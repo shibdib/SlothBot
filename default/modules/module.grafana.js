@@ -2386,7 +2386,12 @@ function publishMonitor(stats) {
             RawMemory.segments[id] = JSON.stringify({t: Game.time, v: 'm32', err: msg});
         } catch (e2) { /* segment rejected the string */
         }
-        log.e(`monitor: ${msg}`);
+        // Same failure repeats on every stats tick: log it when it changes or every 500 ticks.
+        if (global._grafanaMonErr !== msg || Game.time - (global._grafanaMonErrAt || 0) >= 500) {
+            global._grafanaMonErr = msg;
+            global._grafanaMonErrAt = Game.time;
+            log.e(`monitor: ${msg}`);
+        }
     }
 }
 

@@ -403,7 +403,12 @@ function collect(now, deps) {
   const cb = {};
   let tc = Game.cpu.getUsed();
   for (let i = 0; i < COUNTERS.length; i++) {
-    COUNTERS[i](ctx);
+    try {
+      COUNTERS[i](ctx);
+    } catch (e) {
+      // One failing counter must not discard the rest of the report.
+      global._invErr = { t: now, k: KEYS[i], m: String(e && e.message || e).slice(0, 120) };
+    }
     const tn = Game.cpu.getUsed();
     cb[KEYS[i]] = Math.round((tn - tc) * 100) / 100;
     tc = tn;

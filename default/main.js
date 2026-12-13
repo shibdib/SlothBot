@@ -12,6 +12,9 @@ let memWipe, running;
 let tools, world, cleanUp;
 // Grafana module, loaded on the load tick and retried on a throttled cadence if it fails.
 let grafana = null;
+// Next tick at which a failed grafana load may be retried, and the gap between retries.
+let grafanaRetryAt = 0;
+const GRAFANA_RETRY_TICKS = 100;
 // Ticks after a global reset that skip the heavy loop (parse/boot + load tick
 // budget). The load tick after loadLoopModules() always defers one more tick.
 const BOOT_SKIP_TICKS = 3;
@@ -416,7 +419,11 @@ module.exports.loop = function () {
             if (typeof GRAFANA_STATS !== 'undefined' && GRAFANA_STATS) {
                 try {
                     // A failed load is retried by safeRequireOptional at most once per window, not every tick.
-                    if (!grafana) grafana = global.safeRequireOptional('module.grafana');
+                    if (!grafana && Game.time >= grafanaRetryAt) {
+                        grafana = global.safeRequireOptional('module.grafana');
+                        // Cache the failed load so it is not retried every tick.
+                        if (!grafana) grafanaRetryAt = Game.time + GRAFANA_RETRY_TICKS;
+                    }
                     if (grafana) {
                         grafana.sample();
                         if (grafana.shouldRun()) {

@@ -101,7 +101,8 @@ Creep.prototype.strongholdAttack = function (options = {}) {
             if (choice) {
                 if (choice.rampart) this.memory.target = choice.rampart.id;
                 else {
-                    const op = Memory.targetRooms[this.room.name] || Memory.auxiliaryTargets[this.room.name];
+                    const op = (Memory.targetRooms && Memory.targetRooms[this.room.name]) ||
+                        (Memory.auxiliaryTargets && Memory.auxiliaryTargets[this.room.name]);
                     if (op) op.loot = true;
                 }
             }
