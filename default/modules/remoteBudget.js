@@ -49,7 +49,10 @@
  * flag so dropUnchosen removes it.
  *
  * An energy-per-CPU floor (remoteCpu.ENERGY_PER_CPU_FLOOR, 1.5) parks any
- * remote whose blended figure is under it, estimate or measured. It
+ * remote whose blended figure is under it, estimate or measured, once the
+ * window is mature. A room with a prior actual-versus-estimate snapshot
+ * also needs FLOOR_STREAK_PARK consecutive samples and drift above
+ * DRIFT_PARK; a room with no prior snapshot parks on its first sample. It
  * returns only at ENERGY_PER_CPU_RESTORE (2.0). A floor hold is marked
  * floor:1, so dropUnchosen drops that remote through dropRemoteFromColony
  * and the remoteMining prune does not re-keep it.
@@ -1080,6 +1083,10 @@ function collectRows(prev) {
         } catch (e) { /* node harness: remoteEstimate is not resolvable by name */
         }
         const hardFail = !blocked && !staffing && (dead || measuredBad);
+        // Drift is read from the snapshot taken BEFORE this window is recorded.
+        // Comparing a window with the snapshot it just wrote would measure it
+        // against its own estimate and block the first floor park.
+        const priorDrift = driftOf(name);
         // Only a full staffed window outside a park or a CPU drop is an
         // actual. It feeds the decayed actual/estimate correction.
         if (!o.unheld && measured && keeperMeasured && isStaffed && !blocked) noteActive(name, stat, mix, now);
@@ -1114,7 +1121,7 @@ function collectRows(prev) {
             firstHarvestTick: firstHarvest,
             hardFail: hardFail,
             mature: !!(measured && keeperMeasured && windowMature(stat)),
-            drift: driftOf(name),
+            drift: priorDrift,
             streak: streakOf(name),
         }, now);
         if (!o.unheld) writeStreak(name, decision.streak || 0);

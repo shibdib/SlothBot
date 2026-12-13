@@ -692,7 +692,8 @@ function exitNeighborOfOwned(remoteName) {
 /**
  * Absolute floor pick: the lowest-energy-per-CPU remote whose full window
  * sits under ENERGY_PER_CPU_FLOOR. Exit neighbors and keeper rooms are
- * judged the same way as every other remote.
+ * judged the same way as every other remote. Rows flagged budgetGoverned
+ * are skipped: remoteBudget is the single authority for their floor parks.
  */
 function belowFloorWorst(rows, minTicks, minCpu) {
     let worst = null;
