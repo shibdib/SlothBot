@@ -1458,6 +1458,10 @@ function dropUnchosen(colonyName) {
         seen[name] = 1;
         const park = typeof Memory !== 'undefined' && Memory._netPark ? Memory._netPark[name] : null;
         const floorLow = !!(park && park.floor);
+        // An unparked remote whose estimate clears the restore line stays,
+        // even when the set closed without it.
+        const estEpc = saved.estEpc ? saved.estEpc[name] : undefined;
+        if (!park && estEpc != null && estEpc >= ENERGY_PER_CPU_RESTORE) continue;
         // A net-parked room keeps its paper so the probe can run. An unchosen
         // room drops only when the set closed. A floor-parked remote always
         // drops, exit neighbors and keeper rooms included.
