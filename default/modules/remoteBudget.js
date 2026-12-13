@@ -1233,6 +1233,11 @@ function refresh() {
             rooms: decision.rooms,
             skip: decision.skip || {},
             estEpc: decision.estEpc || {},
+            used: round1(decision.used),
+            share: share,
+            roomCap: cap.roomCap,
+            sourceCap: cap.sourceCap,
+            closed: decision.closed ? 1 : 0,
         };
         for (const room in decision.skip) skip[room] = decision.skip[room];
         for (const room in decision.estEpc) estEpc[room] = round1(decision.estEpc[room]);
