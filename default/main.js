@@ -408,10 +408,14 @@ module.exports.loop = function () {
             // module.monitor writes the compact health summary to segment 32 on this same tick.
             // After world + energy snapshots; before endTick so the phase is billed.
             // sample() is cheap (phase deltas / spawn busy / spend); collect stays on the write tick.
+            // A failure here is logged, not swallowed: a silent throw would stop
+            // the budget pass and leave remote holds stale.
             try {
                 require('remoteCpu').foldTick();
                 require('remoteBudget').refresh();
-            } catch (e) { /* ledger is optional until the module loads */
+            } catch (e) {
+                log.e('remoteBudget/remoteCpu: ' + (e && e.message || e));
+                if (e && e.stack) log.d(e.stack);
             }
             if (typeof GRAFANA_STATS !== 'undefined' && GRAFANA_STATS) {
                 try {
