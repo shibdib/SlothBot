@@ -474,7 +474,7 @@ function rank(mem) {
 }
 
 function fillAmount(mem) {
-    if (mem && mem.amount > 0) return mem.amount;
+    if (mem && typeof mem.amount === 'number' && mem.amount > 0) return mem.amount;
     return (typeof LAB_BOOST_MINERAL === 'number' && LAB_BOOST_MINERAL) || 30;
 }
 

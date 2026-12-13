@@ -157,8 +157,10 @@ function needSame(a, b) {
 }
 
 function readHold() {
-    if (typeof Memory === 'undefined' || !Memory._boostHold) return null;
-    return Memory._boostHold;
+    if (typeof Memory === 'undefined') return null;
+    const hold = Memory._boostHold;
+    if (!hold || typeof hold !== 'object') return null;
+    return hold;
 }
 
 function dropHoldCaches() {
