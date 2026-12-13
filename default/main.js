@@ -15,6 +15,8 @@ let grafana = null;
 // Ticks after a global reset that skip the heavy loop (parse/boot + load tick
 // budget). The load tick after loadLoopModules() always defers one more tick.
 const BOOT_SKIP_TICKS = 3;
+// After a failed grafana load, the tick path skips the loader until this many ticks pass.
+const GRAFANA_RETRY_TICKS = 1000;
 // Multi-room operations compiled on the load tick (isolated from the core loop modules).
 const OPERATION_MODULES = [
     'operation.scout',
@@ -62,7 +64,11 @@ function loadLoopModules() {
     // require surfaces once here, not on every tick. Per-tick call sites stay unchanged
     // and hit the module cache.
     preloadOptional('remoteBudget');
-    if (typeof GRAFANA_STATS !== 'undefined' && GRAFANA_STATS) grafana = preloadOptional('module.grafana');
+    if (typeof GRAFANA_STATS !== 'undefined' && GRAFANA_STATS) {
+        grafana = preloadOptional('module.grafana');
+        // Cache the failed load so the tick path does not call the loader every tick.
+        if (!grafana) global._grafanaDisabledUntil = Game.time + GRAFANA_RETRY_TICKS;
+    }
     preloadOptional('invariants');
     preloadOptional('planStore');
     preloadOptional('snapStore');
@@ -420,7 +426,11 @@ module.exports.loop = function () {
             if (typeof GRAFANA_STATS !== 'undefined' && GRAFANA_STATS) {
                 try {
                     // A failed load is retried by safeRequireOptional at most once per window, not every tick.
-                    if (!grafana) grafana = global.safeRequireOptional('module.grafana');
+                    const grafanaRetryOpen = (global._grafanaDisabledUntil || 0) <= Game.time;
+                    if (!grafana && grafanaRetryOpen) {
+                        grafana = global.safeRequireOptional('module.grafana');
+                        if (!grafana) global._grafanaDisabledUntil = Game.time + GRAFANA_RETRY_TICKS;
+                    }
                     if (grafana) {
                         grafana.sample();
                         if (grafana.shouldRun()) {

@@ -2483,11 +2483,15 @@ if (typeof global !== 'undefined') {
     global.grafanaTest = test;
 }
 
+// Load marker: main.js can tell a completed module load from a cached failure.
+const loadedTick = typeof Game !== 'undefined' ? Game.time : 0;
+
 profiler.registerFN(run, 'grafana.run');
 profiler.registerFN(writeNow, 'grafana.write');
 profiler.registerFN(sample, 'grafana.sample');
 
 module.exports = {
+    loadedTick,
     shouldRun,
     run,
     sample,
