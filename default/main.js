@@ -64,6 +64,7 @@ function loadLoopModules() {
     preloadOptional('remoteBudget');
     if (typeof GRAFANA_STATS !== 'undefined' && GRAFANA_STATS) grafana = preloadOptional('module.grafana');
     preloadOptional('invariants');
+    preloadOptional('harassUtils');
     preloadOptional('planStore');
     preloadOptional('snapStore');
     tools = require("tools.misc");
