@@ -1540,7 +1540,6 @@ function collectRemote(roomName) {
         if (saved && saved.rooms && saved.rooms.indexOf(roomName) !== -1) out.held = 1;
     } catch (e) { /* optional */
     }
-    if (out.estEpc != null) out.drift = round1(out.energyPerCpu - out.estEpc);
     try {
         const sk = require('remoteBudget').skLifePublish(roomName);
         if (sk && sk.state) {
@@ -1552,6 +1551,9 @@ function collectRemote(roomName) {
         }
     } catch (e) { /* optional */
     }
+    // Drift is meaningful only for a measured, actively staffed remote.
+    const parked = !cpuStat || !!out.skip || !!out.parkReason;
+    if (out.estEpc != null && !parked) out.drift = round1(out.energyPerCpu - out.estEpc);
     return out;
 }
 
