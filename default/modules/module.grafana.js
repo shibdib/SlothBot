@@ -1528,8 +1528,16 @@ function collectRemote(roomName) {
     }
     try {
         const roleCpu = require('remoteCpu').roleStatsFor(roomName);
-        if (roleCpu) out.roleCpu = roleCpu;
+        if (roleCpu && countKeys(roleCpu)) out.roleCpu = roleCpu;
     } catch (e) { /* boot */
+    }
+    try {
+        const drift = require('remoteBudget').driftFor(roomName);
+        if (drift) {
+            out.ratioNet = drift.net;
+            out.ratioCpu = drift.cpu;
+        }
+    } catch (e) { /* optional */
     }
     try {
         const saved = typeof Memory !== 'undefined' && Memory._remoteBudget;

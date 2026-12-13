@@ -154,6 +154,19 @@ function round3(v) {
     return Math.round((+v || 0) * 1000) / 1000;
 }
 
+/**
+ * Actual/estimate ratios from the last active snapshot, for the stats segment.
+ * Null when the room has no snapshot. Reads the heap only; never calls the estimator.
+ */
+function driftFor(roomName) {
+    const snap = snapOf(roomName);
+    if (!snap) return null;
+    return {
+        net: round3(ratioOf(snap.an, snap.en, NET_RATIO_MIN, NET_RATIO_MAX)),
+        cpu: round3(ratioOf(snap.ac, snap.ec, CPU_RATIO_MIN, CPU_RATIO_MAX)),
+    };
+}
+
 function writeSnap(roomName, snap) {
     if (!roomName || !snap || typeof Memory === 'undefined') return;
     if (!Memory._netPark) Memory._netPark = {};
@@ -1520,6 +1533,7 @@ module.exports = {
     CORRECTION_HALF_LIFE: CORRECTION_HALF_LIFE,
     correctedEstimate: correctedEstimate,
     snapOf: snapOf,
+    driftFor: driftFor,
     writeSnap: writeSnap,
     holdParked: holdParked,
     readmitOk: readmitOk,

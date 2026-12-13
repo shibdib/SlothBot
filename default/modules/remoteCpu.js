@@ -433,6 +433,9 @@ function foldTick() {
 }
 
 const ROLE_CPU_ALPHA = 1 / WINDOW_TICKS;
+// Below this rolling per-tick average a role is dropped from the map, so
+// roleAvg only holds roles that still cost CPU (keeps the walk O(active)).
+const ROLE_CPU_PRUNE = 0.001;
 
 /**
  * Smooths this tick's per-role remote CPU into a rolling per-tick average
@@ -453,7 +456,14 @@ function foldRoleCpu(b) {
         }
         for (const role in roles) {
             roles[role] = roles[role] * (1 - ROLE_CPU_ALPHA) + (now[role] || 0) * ROLE_CPU_ALPHA;
+            if (roles[role] < ROLE_CPU_PRUNE) delete roles[role];
         }
+        let live = false;
+        for (const role in roles) {
+            live = true;
+            break;
+        }
+        if (!live) delete avg[room];
     }
     b.roleCpu = Object.create(null);
 }
