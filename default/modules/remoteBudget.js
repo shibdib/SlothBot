@@ -1434,6 +1434,9 @@ function admit(roomName) {
     // A parked room whose probe is due but whose corrected estimate is still
     // under restore stays out until the budget pass decides (or it fades).
     if (!readmitOk(roomName)) return false;
+    // An unstaffed remote (no live or recently queued harvester) is never
+    // admitted to the budget set. Owned rooms always pass sourceStaffed.
+    if (!sourceStaffed(roomName)) return false;
     const saved = read();
     if (!saved || !saved.closed || !saved.rooms || !roomName) return true;
     for (let i = 0; i < saved.rooms.length; i++) {
