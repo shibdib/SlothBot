@@ -11,9 +11,11 @@ const LOW_TTL = 150;
 
 // Lazy accessors: resolved on first use, not at load, so a circular require
 // on the load tick cannot leave these modules half-initialised.
-function highCommand() {
-    return require('module.highCommand');
-}
+const highCommand = {
+    generateThreat(creep) {
+        return require('module.highCommand').generateThreat(creep);
+    },
+};
 
 function harassUtils() {
     return require('harassUtils');
@@ -109,7 +111,7 @@ Creep.prototype.harass = function () {
         return this.shibMove(new RoomPosition(25, 25, this.memory.targetRoom), {range: 22});
     }
 
-    highCommand().generateThreat(this);
+    highCommand.generateThreat(this);
 
     if (shouldRotateRemote(this, this.room)) {
         if (hasArmedHostile(this.room)) harassUtils().noteHarassDrivenOut(owner, this.room.name);
