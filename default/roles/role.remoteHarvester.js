@@ -3,7 +3,7 @@
  */
 
 const profiler = require("tools.profiler");
-const {routeHasBuiltRoads} = require('bodyHelpers');
+const {routeHasBuiltRoads, isSkRoom} = require('bodyHelpers');
 const {
     haulWalkTicks,
     noteHaulPath,
@@ -842,7 +842,7 @@ function updateHaulingRequired(creep, sourceInfo, onlyIfChanged) {
     const power = creep.getActiveBodyparts(WORK) * HARVEST_POWER;
     const destIntel = INTEL[creep.memory.destination];
     const reserved = destIntel && destIntel.reservation === MY_USERNAME;
-    const keeperYield = (destIntel && destIntel.sk)
+    const keeperYield = isSkRoom(creep.memory.destination)
         || (global.isSectorCenterRoomName && global.isSectorCenterRoomName(creep.memory.destination));
     // Actual regen. Sizing for a future reservation doubled carry while the
     // source was still on the neutral 1500 cap.
