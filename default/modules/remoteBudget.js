@@ -842,6 +842,13 @@ function writeIdlePasses(roomName, n, now) {
  */
 function windowMature(stat) {
     if (!stat) return false;
+    // remoteEstimate owns the rule and enforces it in forRemote for every
+    // caller. Use it so the two gates cannot drift apart.
+    try {
+        const est = estimator();
+        if (est && typeof est.windowMature === 'function') return !!est.windowMature(stat);
+    } catch (e) { /* node harness: remoteEstimate is not resolvable by name */
+    }
     if (stat.haulRatio == null) return true;
     return stat.haulRatio >= MATURE_HAUL_RATIO;
 }

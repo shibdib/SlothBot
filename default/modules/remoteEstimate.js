@@ -622,6 +622,8 @@ module.exports = {
     roleCpu: roleCpu,
     noteRoleCpu: noteRoleCpu,
     coverHaulers: coverHaulers,
+    windowMature: windowMature,
+    MATURE_HAUL_RATIO: MATURE_HAUL_RATIO,
     uptime: uptime,
     defaultKeeperSources: defaultKeeperSources,
     sourceCount: sourceCount,
