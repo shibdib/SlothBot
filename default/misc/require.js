@@ -118,3 +118,4 @@ global.safeRequireOptional = safeRequireOptional;
 // per-module means slothbot.cpu.byModule.* (Graphite) before and after the shipped
 // commit over the same room set and tick window. If the mean does not drop by a
 // clear margin, reopen the bug and target the top modules in byModule next.
+// The grafana shrink change is output-neutral; judge its CPU effect with the same method.
