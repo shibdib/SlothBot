@@ -718,11 +718,11 @@ function pickRemoteToDrop(rows, opts) {
     if (o.lastDrop && now - o.lastDrop < (o.cooldown || DROP_COOLDOWN)) {
         return {room: null, updates: updates, median: 0, cut: 0};
     }
-    // The absolute floor needs no CPU pressure. It runs before the pressure
-    // gate, after the same cooldown that limits every drop.
+    // The absolute floor is evidence only. remoteBudget parks a floor remote
+    // (two mature windows plus drift), so this pick never drops it here.
     const low = belowFloorWorst(rows, minTicks, minCpu);
-    if (low) return {room: low.room, updates: updates, median: 0, cut: ENERGY_PER_CPU_FLOOR, floor: true};
-    if (!o.pressure) return {room: null, updates: updates, median: 0, cut: 0};
+    const floorRoom = low ? low.room : null;
+    if (!o.pressure) return {room: null, updates: updates, median: 0, cut: 0, floorRoom: floorRoom};
     const scored = [];
     for (let i = 0; i < rows.length; i++) {
         const row = rows[i];

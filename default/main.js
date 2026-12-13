@@ -411,7 +411,8 @@ module.exports.loop = function () {
             try {
                 require('remoteCpu').foldTick();
                 require('remoteBudget').refresh();
-            } catch (e) { /* ledger is optional until the module loads */
+            } catch (e) {
+                log.e('remoteBudget/remoteCpu: ' + (e && e.message || e));
             }
             if (typeof GRAFANA_STATS !== 'undefined' && GRAFANA_STATS) {
                 try {

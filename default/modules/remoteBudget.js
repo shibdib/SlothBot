@@ -84,6 +84,10 @@ const NET_RESTORE = 2;
 // A live window blends into the estimate only once hauling has caught up
 // with harvest: haul have/need at or above this ratio.
 const MATURE_HAUL_RATIO = 0.8;
+// A floor park needs this many consecutive mature full windows under the
+// floor, and an actual-versus-estimate drift above DRIFT_PARK.
+const FLOOR_STREAK_PARK = 2;
+const DRIFT_PARK = 0.3;
 
 // Re-admission of a parked remote never reads its residual live window (a
 // parked room keeps a tiny-CPU, negative-net window that can never reach
@@ -182,6 +186,44 @@ function noteActive(roomName, stat, mix, now) {
 function holdParked(hold, now) {
     if (!hold) return false;
     return !(hold.reset && hold.probe <= now);
+}
+
+/** Max relative actual/estimate deviation from the _act snapshot (0 when none). */
+function driftOf(roomName) {
+    const snap = snapOf(roomName);
+    if (!snap) return 0;
+    const dNet = Math.abs(ratioOf(snap.an, snap.en, NET_RATIO_MIN, NET_RATIO_MAX) - 1);
+    const dCpu = Math.abs(ratioOf(snap.ac, snap.ec, CPU_RATIO_MIN, CPU_RATIO_MAX) - 1);
+    return dNet > dCpu ? dNet : dCpu;
+}
+
+/** Consecutive floor-evidence count. Memory._floorStreak[room] = n. */
+function streakOf(roomName) {
+    if (!roomName || typeof Memory === 'undefined' || !Memory._floorStreak) return 0;
+    return +Memory._floorStreak[roomName] || 0;
+}
+
+function writeStreak(roomName, n) {
+    if (!roomName || typeof Memory === 'undefined') return;
+    if (!(n > 0)) {
+        if (Memory._floorStreak) {
+            delete Memory._floorStreak[roomName];
+            if (!Object.keys(Memory._floorStreak).length) delete Memory._floorStreak;
+        }
+        return;
+    }
+    if (!Memory._floorStreak) Memory._floorStreak = {};
+    Memory._floorStreak[roomName] = n;
+}
+
+/**
+ * One floor evidence sample. Park needs FLOOR_STREAK_PARK consecutive
+ * samples and drift above DRIFT_PARK. The caller resets the streak on any
+ * non-evidence pass.
+ */
+function floorVerdict(prevStreak, drift) {
+    const streak = (prevStreak > 0 ? prevStreak : 0) + 1;
+    return {streak: streak, park: streak >= FLOOR_STREAK_PARK && (+drift || 0) > DRIFT_PARK};
 }
 
 // The estimator module is looked up by name on each call. The engine's own
@@ -353,8 +395,10 @@ function applyNetDecision(held, row, now) {
     // Measured bad performance overrides any estimate. A full staffed window
     // with net <= 0 or energy per CPU under the floor parks the remote now.
     if (o.hardFail) {
+        const v = floorVerdict(o.streak, o.drift);
+        if (!v.park) return {veto: !!held, hold: held || null, resetWindow: true, streak: v.streak};
         const hard = {probe: now + MIN_SAMPLE, reset: 0, floor: 1, reason: 'floor'};
-        return {veto: true, hold: hard, resetWindow: true};
+        return {veto: true, hold: hard, resetWindow: true, streak: 0};
     }
     // A parked room's residual window is ignored entirely (o.net / o.epc /
     // o.measured are not read). Its decision comes from the corrected
@@ -414,7 +458,20 @@ function applyNetDecision(held, row, now) {
         probing: probing && !measured,
         keeper: o.keeper,
     });
-    if (!staff || low) {
+    // Floor evidence needs a mature measured window. An immature or
+    // estimate-only low figure keeps the room out of the set without parking.
+    if (low && !o.mature) return {veto: true, hold: held || null, resetWindow: false, streak: 0};
+    if (low && staff) {
+        const v = floorVerdict(o.streak, o.drift);
+        if (!v.park) return {veto: true, hold: held || null, resetWindow: false, streak: v.streak};
+        return {
+            veto: true,
+            hold: {probe: now + MIN_SAMPLE, reset: 0, floor: 1, reason: 'floor'},
+            resetWindow: false,
+            streak: 0,
+        };
+    }
+    if (!staff) {
         const renew = !held || (probing && measured);
         const next = renew ? {probe: now + MIN_SAMPLE, reset: 0} : {probe: probe, reset: reset};
         // A dead window (measured here only after a probe reset has
@@ -1049,7 +1106,11 @@ function collectRows(prev) {
             delivered: rawStat ? rawStat.delivered : 0,
             firstHarvestTick: firstHarvest,
             hardFail: hardFail,
+            mature: !!(measured && keeperMeasured && windowMature(stat)),
+            drift: driftOf(name),
+            streak: streakOf(name),
         }, now);
+        if (!o.unheld) writeStreak(name, decision.streak || 0);
         if (decision.resetWindow && cpuMod && cpuMod.resetWindow) cpuMod.resetWindow(name);
         if (keeper && decision.resetWindow && !decision.parkReason) startProbeTrial(name, now);
         if (keeper && decision.parkReason) {
