@@ -1434,9 +1434,10 @@ function admit(roomName) {
     // A parked room whose probe is due but whose corrected estimate is still
     // under restore stays out until the budget pass decides (or it fades).
     if (!readmitOk(roomName)) return false;
-    // An unstaffed remote (no live or recently queued harvester) is never
-    // admitted to the budget set. Owned rooms always pass sourceStaffed.
-    if (!sourceStaffed(roomName)) return false;
+    // Staffing is deliberately not an admission gate: harvesters are queued
+    // only for admitted rooms, so requiring one here would deadlock a new
+    // remote. Civilian roles are gated on staffing by netHeldBlocksRole, and
+    // an unstaffed dead window is parked by the budget pass (applyNetDecision).
     const saved = read();
     if (!saved || !saved.closed || !saved.rooms || !roomName) return true;
     for (let i = 0; i < saved.rooms.length; i++) {
