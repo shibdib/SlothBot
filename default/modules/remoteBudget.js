@@ -188,10 +188,14 @@ function holdParked(hold, now) {
     return !(hold.reset && hold.probe <= now);
 }
 
-/** Max relative actual/estimate deviation from the _act snapshot (0 when none). */
+/**
+ * Max relative actual/estimate deviation from the _act snapshot. Null when
+ * there is no snapshot: nothing to compare against, so the measured window
+ * is the only evidence.
+ */
 function driftOf(roomName) {
     const snap = snapOf(roomName);
-    if (!snap) return 0;
+    if (!snap) return null;
     const dNet = Math.abs(ratioOf(snap.an, snap.en, NET_RATIO_MIN, NET_RATIO_MAX) - 1);
     const dCpu = Math.abs(ratioOf(snap.ac, snap.ec, CPU_RATIO_MIN, CPU_RATIO_MAX) - 1);
     return dNet > dCpu ? dNet : dCpu;
@@ -222,6 +226,9 @@ function writeStreak(roomName, n) {
  * non-evidence pass.
  */
 function floorVerdict(prevStreak, drift) {
+    // No snapshot (drift null/undefined): there is no estimate to doubt the
+    // measured window against, so it parks on its own.
+    if (drift == null) return {streak: 0, park: true};
     const streak = (prevStreak > 0 ? prevStreak : 0) + 1;
     return {streak: streak, park: streak >= FLOOR_STREAK_PARK && (+drift || 0) > DRIFT_PARK};
 }
@@ -460,7 +467,8 @@ function applyNetDecision(held, row, now) {
     });
     // Floor evidence needs a mature measured window. An immature or
     // estimate-only low figure keeps the room out of the set without parking.
-    if (low && !o.mature) return {veto: true, hold: held || null, resetWindow: false, streak: 0};
+    // A caller that does not report maturity (o.mature undefined) is not gated.
+    if (low && o.mature === false) return {veto: true, hold: held || null, resetWindow: false, streak: 0};
     if (low && staff) {
         const v = floorVerdict(o.streak, o.drift);
         if (!v.park) return {veto: true, hold: held || null, resetWindow: false, streak: v.streak};

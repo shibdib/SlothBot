@@ -699,6 +699,9 @@ function belowFloorWorst(rows, minTicks, minCpu) {
     for (let i = 0; i < rows.length; i++) {
         const row = rows[i];
         if (!row || !row.room) continue;
+        // remoteBudget owns floor parks for the rooms it judges (mature
+        // windows, streak and drift). Do not race it with a second authority.
+        if (row.budgetGoverned) continue;
         if (!(row.ticks >= minTicks) || !(row.energyTicks >= minTicks)) continue;
         if (!(row.cpu >= minCpu)) continue;
         if (!(row.energyPerCpu < ENERGY_PER_CPU_FLOOR)) continue;
@@ -718,11 +721,12 @@ function pickRemoteToDrop(rows, opts) {
     if (o.lastDrop && now - o.lastDrop < (o.cooldown || DROP_COOLDOWN)) {
         return {room: null, updates: updates, median: 0, cut: 0};
     }
-    // The absolute floor is evidence only. remoteBudget parks a floor remote
-    // (two mature windows plus drift), so this pick never drops it here.
+    // The absolute floor needs no CPU pressure. It runs before the pressure
+    // gate, after the same cooldown that limits every drop. Rooms that
+    // remoteBudget already governs are skipped (see belowFloorWorst).
     const low = belowFloorWorst(rows, minTicks, minCpu);
-    const floorRoom = low ? low.room : null;
-    if (!o.pressure) return {room: null, updates: updates, median: 0, cut: 0, floorRoom: floorRoom};
+    if (low) return {room: low.room, updates: updates, median: 0, cut: ENERGY_PER_CPU_FLOOR, floor: true};
+    if (!o.pressure) return {room: null, updates: updates, median: 0, cut: 0};
     const scored = [];
     for (let i = 0; i < rows.length; i++) {
         const row = rows[i];
@@ -755,6 +759,11 @@ function pickRemoteToDrop(rows, opts) {
     return {room: worst ? worst.room : null, updates: updates, median: median, cut: cut};
 }
 
+/** True once remoteBudget has run a pass: it is then the authority for floor parks. */
+function budgetGoverns() {
+    return typeof Memory !== 'undefined' && !!(Memory._remoteBudget && Memory._remoteBudget.tick > 0);
+}
+
 function assignedRows() {
     const rows = [];
     const seen = Object.create(null);
@@ -771,6 +780,7 @@ function assignedRows() {
                 const stat = windowStats(name);
                 if (!stat) continue;
                 stat.exitNeighbor = exitNeighborOfOwned(name);
+                stat.budgetGoverned = budgetGoverns();
                 rows.push(stat);
             }
         }

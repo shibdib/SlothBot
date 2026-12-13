@@ -413,6 +413,7 @@ module.exports.loop = function () {
                 require('remoteBudget').refresh();
             } catch (e) {
                 log.e('remoteBudget/remoteCpu: ' + (e && e.message || e));
+                if (e && e.stack) log.d(e.stack);
             }
             if (typeof GRAFANA_STATS !== 'undefined' && GRAFANA_STATS) {
                 try {
