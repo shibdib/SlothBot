@@ -2329,37 +2329,53 @@ function dropRoomKey(stats, key) {
     }
 }
 
+function hasField(obj, key) {
+    return !!obj && obj[key] !== undefined;
+}
+
+// Each helper returns true only if it removed something.
+function removeField(obj, key) {
+    if (!hasField(obj, key)) return false;
+    delete obj[key];
+    return true;
+}
+
+function removeRoomKeyAny(stats, key) {
+    const rooms = stats.rooms;
+    if (!rooms) return false;
+    let removed = false;
+    for (const name in rooms) {
+        if (removeField(rooms[name], key)) removed = true;
+    }
+    return removed;
+}
+
+function anyTrue() {
+    for (let i = 0; i < arguments.length; i++) {
+        if (arguments[i]) return true;
+    }
+    return false;
+}
+
+// Optional blocks dropped by shrink, in order. Each step returns true only if it
+// removed something, so shrink can skip the re-stringify after a no-op step.
+const SHRINK_STEPS = [
+    (s) => removeField(s, 'remotes'),
+    (s) => removeField(s.combat, 'targets'),
+    (s) => anyTrue(removeRoomKeyAny(s, 'minerals'), removeField(s.empire, 'minerals')),
+    (s) => anyTrue(removeRoomKeyAny(s, 'roles'), removeField(s.empire, 'roles')),
+    (s) => anyTrue(removeRoomKeyAny(s, 'defense'), removeRoomKeyAny(s, 'repairBacklog')),
+    (s) => anyTrue(removeField(s, 'trade'), removeField(s, 'allies'), removeField(s, 'requests')),
+    (s) => anyTrue(removeField(s.market, 'book'), removeField(s.market, 'prices'), removeField(s.market, 'dealsToday')),
+];
+
 function shrink(stats, json) {
     if (json.length <= MAX_SEGMENT) return json;
-    delete stats.remotes;
-    json = JSON.stringify(stats);
-    if (json.length <= MAX_SEGMENT) return json;
-    if (stats.combat) delete stats.combat.targets;
-    json = JSON.stringify(stats);
-    if (json.length <= MAX_SEGMENT) return json;
-    dropRoomKey(stats, 'minerals');
-    if (stats.empire) delete stats.empire.minerals;
-    json = JSON.stringify(stats);
-    if (json.length <= MAX_SEGMENT) return json;
-    dropRoomKey(stats, 'roles');
-    if (stats.empire) delete stats.empire.roles;
-    json = JSON.stringify(stats);
-    if (json.length <= MAX_SEGMENT) return json;
-    dropRoomKey(stats, 'defense');
-    dropRoomKey(stats, 'repairBacklog');
-    json = JSON.stringify(stats);
-    if (json.length <= MAX_SEGMENT) return json;
-    delete stats.trade;
-    delete stats.allies;
-    delete stats.requests;
-    json = JSON.stringify(stats);
-    if (json.length <= MAX_SEGMENT) return json;
-    if (stats.market) {
-        delete stats.market.book;
-        delete stats.market.prices;
-        delete stats.market.dealsToday;
+    for (let i = 0; i < SHRINK_STEPS.length; i++) {
+        if (!SHRINK_STEPS[i](stats)) continue;
+        json = JSON.stringify(stats);
+        if (json.length <= MAX_SEGMENT) return json;
     }
-    json = JSON.stringify(stats);
     return json;
 }
 
