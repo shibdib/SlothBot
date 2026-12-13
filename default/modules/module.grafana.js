@@ -2467,9 +2467,14 @@ if (typeof global !== 'undefined') {
     global.grafanaTest = test;
 }
 
-profiler.registerFN(run, 'grafana.run');
-profiler.registerFN(writeNow, 'grafana.write');
-profiler.registerFN(sample, 'grafana.sample');
+// Profiler registration is telemetry only. A failed profiler load must not break the module load.
+try {
+    profiler.registerFN(run, 'grafana.run');
+    profiler.registerFN(writeNow, 'grafana.write');
+    profiler.registerFN(sample, 'grafana.sample');
+} catch (e) {
+    log.e(`grafana profiler: ${e && e.message || e}`);
+}
 
 module.exports = {
     shouldRun,
