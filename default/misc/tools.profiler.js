@@ -219,7 +219,7 @@ function wrapFunction(name, originalFunction) {
 }
 
 function hookUpPrototypes() {
-    Profiler.prototypes.forEach(proto => {
+    Profiler.prototypes().forEach(proto => {
         profileObjectFunctions(proto.val, proto.name);
     });
 }
@@ -370,7 +370,9 @@ const Profiler = {
         return lines;
     },
 
-    prototypes: [
+    // A function, not an array: the game globals are read when hooking starts,
+    // not when this module loads.
+    prototypes: () => [
         {name: 'Game', val: Game},
         // InterShardMemory
         {name: 'Map', val: Game.map},

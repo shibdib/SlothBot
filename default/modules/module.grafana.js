@@ -28,7 +28,6 @@ function lazyModule(name) {
     });
 }
 
-const profiler = require('tools.profiler');
 const energyTracker = lazyModule('module.energyTracker');
 const readinessMod = lazyModule('hcReadiness');
 const getEmpireReadiness = function () {
@@ -2467,9 +2466,8 @@ if (typeof global !== 'undefined') {
     global.grafanaTest = test;
 }
 
-profiler.registerFN(run, 'grafana.run');
-profiler.registerFN(writeNow, 'grafana.write');
-profiler.registerFN(sample, 'grafana.sample');
+// No load-time profiler registration: registerFN returned a wrapper that was
+// never used, and requiring tools.profiler here added a load-time edge.
 
 module.exports = {
     shouldRun,

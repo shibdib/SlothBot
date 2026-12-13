@@ -8,6 +8,9 @@
  * that gap reloads the last string that was actually saved.
  *
  * Segments are not part of this. pinActive and segments 30-32 are untouched.
+ *
+ * Load-time pure: no requires, and globals (GRAFANA_PHASE, global) are read
+ * only inside functions.
  */
 
 'use strict';
