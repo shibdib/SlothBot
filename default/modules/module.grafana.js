@@ -2455,6 +2455,29 @@ function status() {
     return last;
 }
 
+/**
+ * Resolves each lazy dependency once (load tick), so a circular or failed require
+ * surfaces at boot instead of on the first stats tick. Returns failure strings.
+ */
+function warmDeps() {
+    const failed = [];
+    const deps = {
+        energyTracker: energyTracker,
+        readinessMod: readinessMod,
+        state: state,
+        cpuPhases: cpuPhases,
+        memoryPersist: memoryPersist,
+    };
+    for (const name in deps) {
+        try {
+            void deps[name].__warm;
+        } catch (e) {
+            failed.push(`${name}: ${e && e.message || e}`);
+        }
+    }
+    return failed;
+}
+
 function test() {
     sample();
     const ok = writeNow();
@@ -2477,6 +2500,7 @@ module.exports = {
     sample,
     status,
     test,
+    warmDeps,
     noteCreepDeath,
     noteAllyDecline,
     resetWin,

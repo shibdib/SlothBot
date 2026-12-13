@@ -62,7 +62,14 @@ function loadLoopModules() {
     // require surfaces once here, not on every tick. Per-tick call sites stay unchanged
     // and hit the module cache.
     preloadOptional('remoteBudget');
-    if (typeof GRAFANA_STATS !== 'undefined' && GRAFANA_STATS) grafana = preloadOptional('module.grafana');
+    if (typeof GRAFANA_STATS !== 'undefined' && GRAFANA_STATS) {
+        grafana = preloadOptional('module.grafana');
+        // Resolve grafana's lazy dependencies here so a cycle is logged once at boot, not every stats tick.
+        if (grafana) {
+            const failed = grafana.warmDeps();
+            if (failed.length) log.e(`grafana deps: ${failed.join('; ')}`);
+        }
+    }
     preloadOptional('invariants');
     preloadOptional('planStore');
     preloadOptional('snapStore');
