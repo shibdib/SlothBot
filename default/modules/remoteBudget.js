@@ -223,11 +223,10 @@ function writeStreak(roomName, n) {
 /**
  * One floor evidence sample. Park needs FLOOR_STREAK_PARK consecutive
  * samples and drift above DRIFT_PARK. The caller resets the streak on any
- * non-evidence pass.
+ * non-evidence pass. With no snapshot (drift null) there is no estimate to
+ * doubt the measured window against, so it parks on its own.
  */
 function floorVerdict(prevStreak, drift) {
-    // No snapshot (drift null/undefined): there is no estimate to doubt the
-    // measured window against, so it parks on its own.
     if (drift == null) return {streak: 0, park: true};
     const streak = (prevStreak > 0 ? prevStreak : 0) + 1;
     return {streak: streak, park: streak >= FLOOR_STREAK_PARK && (+drift || 0) > DRIFT_PARK};
