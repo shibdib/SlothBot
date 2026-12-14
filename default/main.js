@@ -69,6 +69,15 @@ function loadLoopModules() {
     preloadOptional('harassUtils');
     preloadOptional('planStore');
     preloadOptional('snapStore');
+    // One shared SK sizing helper: the spawn-need check and the body builder must
+    // both use these so the needed count and the body size cannot drift apart.
+    const skSizing = preloadOptional('skSizing');
+    if (skSizing) {
+        global.skAvoidTicks = skSizing.skAvoidTicks;
+        global.skHarvesterWork = skSizing.skHarvesterWork;
+        global.skHaulerCarry = skSizing.skHaulerCarry;
+        global.skHaulerCarryChunks = skSizing.skHaulerCarryChunks;
+    }
     tools = require("tools.misc");
     world = require('main.world');
     cleanUp = require('module.cleanup');
