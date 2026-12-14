@@ -67,6 +67,8 @@ const INVADER_THREAT = 0.5;
 const KEEPER_LOSS = 0.4;
 const PATH_CPU = 0.03;
 const MAX_HAULERS = 6;
+// Same ratio remoteBudget uses to decide a live window is mature enough to blend.
+const MATURE_HAUL_RATIO = 0.8;
 
 // Same floor remoteCpu owns. Fallback matches remoteCpu's value.
 let ENERGY_PER_CPU_FLOOR_EST = 1.5;
@@ -446,6 +448,16 @@ function residualParked(remoteName) {
     return !(hold.reset && hold.probe <= now);
 }
 
+/**
+ * A live window is evidence for the blend only once hauling has caught up.
+ * No haulRatio published means no maturity data, so the window is used.
+ */
+function windowMature(stat) {
+    if (!stat) return false;
+    if (stat.haulRatio == null) return true;
+    return stat.haulRatio >= MATURE_HAUL_RATIO;
+}
+
 /** The four window fields blend() reads. Nothing else in the window is keyed. */
 const WINDOW_FIELDS = ['energyTicks', 'ticks', 'net', 'cpu'];
 
@@ -519,7 +531,7 @@ function forRemote(colonyRoom, remoteName, opts) {
     const prev = bag().rooms[remoteName];
     // A parked room's residual window is not blended in.
     const parked = residualParked(remoteName);
-    const stat = parked ? null : o.stat;
+    const stat = parked || !windowMature(o.stat) ? null : o.stat;
     const wkey = windowKey(stat);
     // A parked room that already holds a fresh row reuses it. Gathering every
     // estimator input (route hops, walk ticks, road flags, reserver slots) and
@@ -610,6 +622,8 @@ module.exports = {
     roleCpu: roleCpu,
     noteRoleCpu: noteRoleCpu,
     coverHaulers: coverHaulers,
+    windowMature: windowMature,
+    MATURE_HAUL_RATIO: MATURE_HAUL_RATIO,
     uptime: uptime,
     defaultKeeperSources: defaultKeeperSources,
     sourceCount: sourceCount,

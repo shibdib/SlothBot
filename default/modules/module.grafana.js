@@ -18,16 +18,33 @@
 
 // Lazy module proxy: the dependency is required on first property access, not at load time,
 // so a dependency that requires module.grafana back cannot create a load-time cycle.
+const LAZY_RETRY_TICKS = 100;
+
 function lazyModule(name) {
     let mod = null;
+    let lastErr = null;
+    let failTick = -1;
     return new Proxy({}, {
         get: function (_target, key) {
-            if (!mod) mod = require(name);
+            if (!mod) {
+                const now = typeof Game !== 'undefined' && Game ? Game.time : 0;
+                // Within the window, rethrow the cached failure instead of re-requiring every tick.
+                if (lastErr && now - failTick < LAZY_RETRY_TICKS) throw lastErr;
+                try {
+                    mod = require(name);
+                    lastErr = null;
+                } catch (e) {
+                    lastErr = e;
+                    failTick = now;
+                    throw e;
+                }
+            }
             return mod[key];
         },
     });
 }
 
+const profiler = require('tools.profiler');
 const energyTracker = lazyModule('module.energyTracker');
 const readinessMod = lazyModule('hcReadiness');
 const getEmpireReadiness = function () {
@@ -1527,8 +1544,16 @@ function collectRemote(roomName) {
     }
     try {
         const roleCpu = require('remoteCpu').roleStatsFor(roomName);
-        if (roleCpu) out.roleCpu = roleCpu;
+        if (roleCpu && countKeys(roleCpu)) out.roleCpu = roleCpu;
     } catch (e) { /* boot */
+    }
+    try {
+        const drift = require('remoteBudget').driftFor(roomName);
+        if (drift) {
+            out.ratioNet = drift.net;
+            out.ratioCpu = drift.cpu;
+        }
+    } catch (e) { /* optional */
     }
     try {
         const saved = typeof Memory !== 'undefined' && Memory._remoteBudget;
@@ -1539,7 +1564,6 @@ function collectRemote(roomName) {
         if (saved && saved.rooms && saved.rooms.indexOf(roomName) !== -1) out.held = 1;
     } catch (e) { /* optional */
     }
-    if (out.estEpc != null) out.drift = round1(out.energyPerCpu - out.estEpc);
     try {
         const sk = require('remoteBudget').skLifePublish(roomName);
         if (sk && sk.state) {
@@ -1551,6 +1575,9 @@ function collectRemote(roomName) {
         }
     } catch (e) { /* optional */
     }
+    // Drift is meaningful only for a measured, actively staffed remote.
+    const parked = !cpuStat || !!out.skip || !!out.parkReason;
+    if (out.estEpc != null && !parked) out.drift = round1(out.energyPerCpu - out.estEpc);
     return out;
 }
 
@@ -2328,37 +2355,53 @@ function dropRoomKey(stats, key) {
     }
 }
 
+function hasField(obj, key) {
+    return !!obj && obj[key] !== undefined;
+}
+
+// Each helper returns true only if it removed something.
+function removeField(obj, key) {
+    if (!hasField(obj, key)) return false;
+    delete obj[key];
+    return true;
+}
+
+function removeRoomKeyAny(stats, key) {
+    const rooms = stats.rooms;
+    if (!rooms) return false;
+    let removed = false;
+    for (const name in rooms) {
+        if (removeField(rooms[name], key)) removed = true;
+    }
+    return removed;
+}
+
+function anyTrue() {
+    for (let i = 0; i < arguments.length; i++) {
+        if (arguments[i]) return true;
+    }
+    return false;
+}
+
+// Optional blocks dropped by shrink, in order. Each step returns true only if it
+// removed something, so shrink can skip the re-stringify after a no-op step.
+const SHRINK_STEPS = [
+    (s) => removeField(s, 'remotes'),
+    (s) => removeField(s.combat, 'targets'),
+    (s) => anyTrue(removeRoomKeyAny(s, 'minerals'), removeField(s.empire, 'minerals')),
+    (s) => anyTrue(removeRoomKeyAny(s, 'roles'), removeField(s.empire, 'roles')),
+    (s) => anyTrue(removeRoomKeyAny(s, 'defense'), removeRoomKeyAny(s, 'repairBacklog')),
+    (s) => anyTrue(removeField(s, 'trade'), removeField(s, 'allies'), removeField(s, 'requests')),
+    (s) => anyTrue(removeField(s.market, 'book'), removeField(s.market, 'prices'), removeField(s.market, 'dealsToday')),
+];
+
 function shrink(stats, json) {
     if (json.length <= MAX_SEGMENT) return json;
-    delete stats.remotes;
-    json = JSON.stringify(stats);
-    if (json.length <= MAX_SEGMENT) return json;
-    if (stats.combat) delete stats.combat.targets;
-    json = JSON.stringify(stats);
-    if (json.length <= MAX_SEGMENT) return json;
-    dropRoomKey(stats, 'minerals');
-    if (stats.empire) delete stats.empire.minerals;
-    json = JSON.stringify(stats);
-    if (json.length <= MAX_SEGMENT) return json;
-    dropRoomKey(stats, 'roles');
-    if (stats.empire) delete stats.empire.roles;
-    json = JSON.stringify(stats);
-    if (json.length <= MAX_SEGMENT) return json;
-    dropRoomKey(stats, 'defense');
-    dropRoomKey(stats, 'repairBacklog');
-    json = JSON.stringify(stats);
-    if (json.length <= MAX_SEGMENT) return json;
-    delete stats.trade;
-    delete stats.allies;
-    delete stats.requests;
-    json = JSON.stringify(stats);
-    if (json.length <= MAX_SEGMENT) return json;
-    if (stats.market) {
-        delete stats.market.book;
-        delete stats.market.prices;
-        delete stats.market.dealsToday;
+    for (let i = 0; i < SHRINK_STEPS.length; i++) {
+        if (!SHRINK_STEPS[i](stats)) continue;
+        json = JSON.stringify(stats);
+        if (json.length <= MAX_SEGMENT) return json;
     }
-    json = JSON.stringify(stats);
     return json;
 }
 
@@ -2466,8 +2509,14 @@ if (typeof global !== 'undefined') {
     global.grafanaTest = test;
 }
 
-// No load-time profiler registration: registerFN returned a wrapper that was
-// never used, and requiring tools.profiler here added a load-time edge.
+// Profiler registration is telemetry only. A failed profiler load must not break the module load.
+try {
+    profiler.registerFN(run, 'grafana.run');
+    profiler.registerFN(writeNow, 'grafana.write');
+    profiler.registerFN(sample, 'grafana.sample');
+} catch (e) {
+    log.e(`grafana profiler: ${e && e.message || e}`);
+}
 
 module.exports = {
     shouldRun,

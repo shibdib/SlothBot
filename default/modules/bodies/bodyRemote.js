@@ -149,7 +149,8 @@ const builders = {
         const double = !!other.double;
         let sourceEnergy;
         const keeperYield = isSkRoom(destName)
-            || (global.isSectorCenterRoomName && global.isSectorCenterRoomName(destName));
+            || !!(destIntel && destIntel.sk)
+            || !!(global.isSectorCenterRoomName && global.isSectorCenterRoomName(destName));
         if (keeperYield) {
             sourceEnergy = SOURCE_ENERGY_KEEPER_CAPACITY;
         } else if ((destIntel && destIntel.reservation === MY_USERNAME) || gen.room.level >= 4) {

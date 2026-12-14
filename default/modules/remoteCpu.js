@@ -433,6 +433,9 @@ function foldTick() {
 }
 
 const ROLE_CPU_ALPHA = 1 / WINDOW_TICKS;
+// Below this rolling per-tick average a role is dropped from the map, so
+// roleAvg only holds roles that still cost CPU (keeps the walk O(active)).
+const ROLE_CPU_PRUNE = 0.001;
 
 /**
  * Smooths this tick's per-role remote CPU into a rolling per-tick average
@@ -453,7 +456,14 @@ function foldRoleCpu(b) {
         }
         for (const role in roles) {
             roles[role] = roles[role] * (1 - ROLE_CPU_ALPHA) + (now[role] || 0) * ROLE_CPU_ALPHA;
+            if (roles[role] < ROLE_CPU_PRUNE) delete roles[role];
         }
+        let live = false;
+        for (const role in roles) {
+            live = true;
+            break;
+        }
+        if (!live) delete avg[room];
     }
     b.roleCpu = Object.create(null);
 }
@@ -692,13 +702,17 @@ function exitNeighborOfOwned(remoteName) {
 /**
  * Absolute floor pick: the lowest-energy-per-CPU remote whose full window
  * sits under ENERGY_PER_CPU_FLOOR. Exit neighbors and keeper rooms are
- * judged the same way as every other remote.
+ * judged the same way as every other remote. Rows flagged budgetGoverned
+ * are skipped: remoteBudget is the single authority for their floor parks.
  */
 function belowFloorWorst(rows, minTicks, minCpu) {
     let worst = null;
     for (let i = 0; i < rows.length; i++) {
         const row = rows[i];
         if (!row || !row.room) continue;
+        // remoteBudget owns floor parks for the rooms it judges (mature
+        // windows, streak and drift). Do not race it with a second authority.
+        if (row.budgetGoverned) continue;
         if (!(row.ticks >= minTicks) || !(row.energyTicks >= minTicks)) continue;
         if (!(row.cpu >= minCpu)) continue;
         if (!(row.energyPerCpu < ENERGY_PER_CPU_FLOOR)) continue;
@@ -719,7 +733,8 @@ function pickRemoteToDrop(rows, opts) {
         return {room: null, updates: updates, median: 0, cut: 0};
     }
     // The absolute floor needs no CPU pressure. It runs before the pressure
-    // gate, after the same cooldown that limits every drop.
+    // gate, after the same cooldown that limits every drop. Rooms that
+    // remoteBudget already governs are skipped (see belowFloorWorst).
     const low = belowFloorWorst(rows, minTicks, minCpu);
     if (low) return {room: low.room, updates: updates, median: 0, cut: ENERGY_PER_CPU_FLOOR, floor: true};
     if (!o.pressure) return {room: null, updates: updates, median: 0, cut: 0};
@@ -755,6 +770,11 @@ function pickRemoteToDrop(rows, opts) {
     return {room: worst ? worst.room : null, updates: updates, median: median, cut: cut};
 }
 
+/** True once remoteBudget has run a pass: it is then the authority for floor parks. */
+function budgetGoverns() {
+    return typeof Memory !== 'undefined' && !!(Memory._remoteBudget && Memory._remoteBudget.tick > 0);
+}
+
 function assignedRows() {
     const rows = [];
     const seen = Object.create(null);
@@ -771,6 +791,7 @@ function assignedRows() {
                 const stat = windowStats(name);
                 if (!stat) continue;
                 stat.exitNeighbor = exitNeighborOfOwned(name);
+                stat.budgetGoverned = budgetGoverns();
                 rows.push(stat);
             }
         }
