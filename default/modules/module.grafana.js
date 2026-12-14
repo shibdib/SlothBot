@@ -1548,14 +1548,6 @@ function collectRemote(roomName) {
     } catch (e) { /* boot */
     }
     try {
-        const drift = require('remoteBudget').driftFor(roomName);
-        if (drift) {
-            out.ratioNet = drift.net;
-            out.ratioCpu = drift.cpu;
-        }
-    } catch (e) { /* optional */
-    }
-    try {
         const saved = typeof Memory !== 'undefined' && Memory._remoteBudget;
         if (saved && saved.estEpc && saved.estEpc[roomName] != null && out.estEpc == null) {
             out.estEpc = saved.estEpc[roomName];
@@ -1577,6 +1569,17 @@ function collectRemote(roomName) {
     }
     // Drift is meaningful only for a measured, actively staffed remote.
     const parked = !cpuStat || !!out.skip || !!out.parkReason;
+    // Drift ratios are not emitted for a parked remote, so the same gate covers them.
+    if (!parked) {
+        try {
+            const drift = require('remoteBudget').driftFor(roomName);
+            if (drift) {
+                out.ratioNet = drift.net;
+                out.ratioCpu = drift.cpu;
+            }
+        } catch (e) { /* optional */
+        }
+    }
     if (out.estEpc != null && !parked) out.drift = round1(out.energyPerCpu - out.estEpc);
     return out;
 }
