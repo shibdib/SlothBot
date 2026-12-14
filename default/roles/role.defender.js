@@ -83,11 +83,20 @@ class RoleDefender {
             this.creep.recycleCreep();
             return true;
         }
-        const threatened = roomStillThreatened(destRoom, intel, Game.time, 3);
+        // A visible room with no hostiles ends the assist now. The decay tail only
+        // holds a room we cannot see, where the line is the only evidence left.
+        const visibleEmpty = !!destRoom && !!destRoom.hostileCreeps && destRoom.hostileCreeps.length === 0;
+        const threatened = visibleEmpty ? false : roomStillThreatened(destRoom, intel, Game.time, 3);
         if (!threatened) {
             console.log('defender', this.creep.name, 'assist dest=' + dest + ' reason=not-threatened');
             this.creep.memory.operation = undefined;
             this.creep.memory.destination = undefined;
+            // Stand down by heading home rather than recycling a boosted body far away.
+            const home = this.creep.memory.colony;
+            if (home && home !== this.room.name) {
+                this.creep.shibMove(new RoomPosition(25, 25, home), {range: 22});
+                return true;
+            }
             this.creep.recycleCreep();
             return true;
         }
