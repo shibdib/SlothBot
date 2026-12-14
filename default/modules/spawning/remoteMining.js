@@ -565,10 +565,34 @@ function keeperTombstoneShare(remoteName) {
     return SK_TOMBSTONE_E_PER_TICK / sources;
 }
 
+/**
+ * Single source of truth for keeper-source sizing and haul rate.
+ * sourceEnergy: source capacity. avoidTicks: regen window lost to keeper avoidance
+ * (capped at 25% of regen). power: harvest power of the WORK fielded (omit for
+ * capacity-only). tombShare: tombstone energy per tick.
+ * Returns {saturationWork, maxRate, actualRate}.
+ */
+function keeperSourceRate(opts) {
+    const o = opts || {};
+    const sourceEnergy = o.sourceEnergy > 0 ? o.sourceEnergy : 0;
+    const regen = ENERGY_REGEN_TIME;
+    const avoid = Math.min(Math.max(0, o.avoidTicks || 0), regen * 0.25);
+    const effectiveRegen = regen - avoid;
+    const minSaturation = Math.ceil(sourceEnergy / (HARVEST_POWER * regen));
+    const saturationWork = Math.max(minSaturation,
+        Math.ceil(sourceEnergy / (HARVEST_POWER * effectiveRegen)));
+    const maxRate = sourceEnergy / regen;
+    const capped = o.power == null ? maxRate : Math.min(o.power, maxRate);
+    const actualRate = capped + (o.tombShare || 0);
+    return {saturationWork: saturationWork, maxRate: maxRate, actualRate: actualRate};
+}
+
 function sourceHarvestRate(colonyRoom, sourceEntry, planned) {
     const remoteName = sourceEntry && sourceEntry.room;
     let rate;
-    if (isKeeperYieldRoom(remoteName)) rate = SOURCE_ENERGY_KEEPER_CAPACITY / ENERGY_REGEN_TIME;
+    if (isKeeperYieldRoom(remoteName)) {
+        rate = keeperSourceRate({sourceEnergy: SOURCE_ENERGY_KEEPER_CAPACITY}).maxRate;
+    }
     else {
         const level = (colonyRoom && colonyRoom.level) || 0;
         const reserved = INTEL[remoteName] && INTEL[remoteName].reservation === MY_USERNAME;
@@ -688,7 +712,11 @@ function estimateHaulingRequired(colonyName, destName, score, harvestPower, opts
     // Tombstone energy is not mined by WORK. A live harvester still has to
     // haul it on top of whatever the source itself is regenerating.
     const sourceOnly = Math.max(0, rateCap - share);
-    const actualRate = harvestPower > 0 ? Math.min(harvestPower, sourceOnly) + share : rateCap;
+    const actualRate = keeperSourceRate({
+        sourceEnergy: sourceOnly * ENERGY_REGEN_TIME,
+        power: harvestPower > 0 ? harvestPower : undefined,
+        tombShare: share,
+    }).actualRate;
     const keeper = isKeeperYieldRoom(destName);
     if (measured > 0) {
         return carryEnergyForRate(actualRate, walk, {keeper: keeper, onRoads: roads});
@@ -4136,6 +4164,7 @@ module.exports = {
     remoteBuilderRooms,
     remoteReserverKept,
     keeperTombstoneShare,
+    keeperSourceRate,
     skRoomPickable,
     skRouteHops,
     skWithinHopRange,

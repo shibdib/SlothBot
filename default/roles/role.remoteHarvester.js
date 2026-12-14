@@ -18,6 +18,7 @@ const {
     remoteClosedToCivilians,
     civilianShouldFlee,
     obstaclesBlockMining,
+    keeperSourceRate,
 } = require('remoteMining');
 const {travelRouteHops} = require('pathRoute');
 
@@ -860,8 +861,9 @@ function updateHaulingRequired(creep, sourceInfo, onlyIfChanged) {
         && creep.memory.other.haulingTomb === tombShare) {
         return;
     }
-    const maxRate = sourceCap / ENERGY_REGEN_TIME;
-    const actualRate = Math.min(power, maxRate) + tombShare;
+    const rate = keeperSourceRate({sourceEnergy: sourceCap, power: power, tombShare: tombShare});
+    const maxRate = rate.maxRate;
+    const actualRate = rate.actualRate;
     creep.memory.other.haulingScore = sourceInfo.score;
     creep.memory.other.haulingWalk = walk;
     creep.memory.other.haulingRoads = roadsBuilt;
