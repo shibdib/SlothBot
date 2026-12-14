@@ -578,9 +578,12 @@ function keeperSourceRate(opts) {
     const regen = ENERGY_REGEN_TIME;
     const avoid = Math.min(Math.max(0, o.avoidTicks || 0), regen * 0.25);
     const effectiveRegen = regen - avoid;
-    const minSaturation = Math.ceil(sourceEnergy / (HARVEST_POWER * regen));
+    // Game constant is 2 energy/tick per WORK. Guarded so the offline harness,
+    // which does not define HARVEST_POWER, can still load and size sources.
+    const perWork = typeof HARVEST_POWER === 'number' ? HARVEST_POWER : 2;
+    const minSaturation = Math.ceil(sourceEnergy / (perWork * regen));
     const saturationWork = Math.max(minSaturation,
-        Math.ceil(sourceEnergy / (HARVEST_POWER * effectiveRegen)));
+        Math.ceil(sourceEnergy / (perWork * effectiveRegen)));
     const maxRate = sourceEnergy / regen;
     const capped = o.power == null ? maxRate : Math.min(o.power, maxRate);
     const actualRate = capped + (o.tombShare || 0);
