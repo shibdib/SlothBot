@@ -422,11 +422,17 @@ module.exports.loop = function () {
             // sample() is cheap (phase deltas / spawn busy / spend); collect stays on the write tick.
             // A failure here is logged, not swallowed: a silent throw would stop
             // the budget pass and leave remote holds stale.
+            // Separate guards: a foldTick failure must not skip the budget pass.
             try {
                 require('remoteCpu').foldTick();
+            } catch (e) {
+                log.e('remoteCpu: ' + (e && e.message || e));
+                if (e && e.stack) log.d(e.stack);
+            }
+            try {
                 require('remoteBudget').refresh();
             } catch (e) {
-                log.e('remoteBudget/remoteCpu: ' + (e && e.message || e));
+                log.e('remoteBudget: ' + (e && e.message || e));
                 if (e && e.stack) log.d(e.stack);
             }
             const grafanaCoolingDown = global._grafanaFailTick !== undefined

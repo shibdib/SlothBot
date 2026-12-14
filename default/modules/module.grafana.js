@@ -1570,6 +1570,8 @@ function collectRemote(roomName) {
     // Drift is meaningful only for a measured, actively staffed remote.
     const parked = !cpuStat || !!out.skip || !!out.parkReason;
     // Drift ratios are not emitted for a parked remote, so the same gate covers them.
+    // The parked flag lets dashboards tell a gated remote from missing data.
+    if (parked) out.parked = 1;
     if (!parked) {
         try {
             const drift = require('remoteBudget').driftFor(roomName);
