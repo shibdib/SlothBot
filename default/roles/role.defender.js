@@ -72,7 +72,8 @@ class RoleDefender {
 
     travelToAssist() {
         const dest = this.creep.memory.destination;
-        if (!dest || dest === this.room.name || this.creep.memory.operation !== 'rambo') return false;
+        const op = this.creep.memory.operation;
+        if (!dest || dest === this.room.name || (op !== 'rambo' && op !== 'nodeGuard')) return false;
         const destRoom = Game.rooms[dest];
         const intel = typeof INTEL !== 'undefined' ? INTEL[dest] : null;
         if (!destRoom && !intel) {
@@ -96,7 +97,8 @@ class RoleDefender {
     }
 
     ramboFinished() {
-        if (this.creep.memory.operation !== 'rambo') return false;
+        const op = this.creep.memory.operation;
+        if (op !== 'rambo' && op !== 'nodeGuard') return false;
         if (this.room.name !== this.creep.memory.destination) return false;
         const intel = typeof INTEL !== 'undefined' ? INTEL[this.room.name] : null;
         if (roomStillThreatened(this.room, intel, Game.time, 3)) return false;

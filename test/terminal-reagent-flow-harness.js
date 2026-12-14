@@ -102,6 +102,14 @@ const stubs = {
         buildEquivalenceMap: () => ({}),
     },
     'tools.profiler': {registerObject() {}, registerClass() {}},
+    termNodes: {
+        canSend() { return true; },
+        resolveDest(from, to) { return to; },
+        roomsConnected() { return true; },
+        canDealFrom() { return true; },
+        pickBridge() { return null; },
+        guardKeyNodes() { return 0; },
+    },
 };
 
 // Load the real terminal modules; their bare-name requires resolve to the

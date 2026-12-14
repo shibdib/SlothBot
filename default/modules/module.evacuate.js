@@ -496,8 +496,11 @@ function sendStep(room, mem, otherPending) {
     if (!base.length) return false;
     const destsFor = (resource) => {
         const out = [];
+        let connected;
+        try { connected = require('termNodes').canSend; } catch (e) { connected = null; }
         for (let i = 0; i < base.length; i++) {
             const b = base[i];
+            if (connected && !connected(room.name, b.name)) continue;
             const free = b.terminal.store.getFreeCapacity(resource) - DEST_HEADROOM;
             out.push({
                 name: b.name, role: b.role, self: false, evacuating: b.evacuating,

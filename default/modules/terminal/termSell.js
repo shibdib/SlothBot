@@ -9,6 +9,7 @@ const {recordMarketEnergyCost, canAffordSend, mineralFeeAllowed} = require('term
 const {recordTransferEnergyCost, markTerminalsUsed, collectAllyTransferRequests} = require('termTransfers');
 const {getRoomKeepAmount, boostSet, warehouseAmount} = require('termKeep');
 const {fireSaleFloorRatio, pressureDepth} = require('termMarketMath');
+const termNodes = require('termNodes');
 
 const TerminalControl = require('termClass');
 
@@ -182,6 +183,7 @@ Object.assign(TerminalControl.prototype, {
                 if (o.price < priceFloor) continue;
                 if (o.roomName === from) continue;
                 if (isHostile(o.roomName)) continue;
+                if (!termNodes.canDealFrom(from, o)) continue;
                 const affordable = Math.min(sellAmount, o.remainingAmount, maxAffordable(o.roomName));
                 if (affordable >= FIRE_SALE_MIN) orders.push(o);
             }
@@ -428,6 +430,7 @@ Object.assign(TerminalControl.prototype, {
                 if (o.price < floor) continue;
                 if (o.roomName === terminal.pos.roomName) continue;
                 if (isHostile(o.roomName)) continue;
+                if (!termNodes.canDealFrom(terminal.pos.roomName, o)) continue;
                 if (o.remainingAmount >= FIRE_SALE_MIN) orders.push(o);
             }
             if (!orders.length) return null;
@@ -447,6 +450,7 @@ Object.assign(TerminalControl.prototype, {
             if (!canAffordSend(txCost, {emergency: true})) return false;
             if (!fireSale && resourceType !== RESOURCE_ENERGY
                 && !mineralFeeAllowed(terminal.store[RESOURCE_ENERGY] || 0, txCost, {room: terminal.room})) return false;
+            if (!termNodes.canDealFrom(terminal.pos.roomName, buyer)) return false;
             if (Game.market.deal(buyer.id, sellAmount, terminal.pos.roomName) !== OK) return false;
             recordMarketEnergyCost(terminal.room.name, txCost, {resource: resourceType, amount: sellAmount, dir: 'sell'});
             const credits = buyer.price * sellAmount;

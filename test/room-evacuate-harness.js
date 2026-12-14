@@ -21,6 +21,7 @@ const termStub = {
 const origRequire = Module.prototype.require;
 Module.prototype.require = function (id) {
     if (id === 'termTransfers') return termStub;
+    if (id === 'termNodes') return {canSend: () => true, roomsConnected: () => true};
     if (id === 'module.breachEvac') return origRequire.call(this, BREACH_FILE);
     if (id === 'module.evacuate') return origRequire.call(this, EVAC_FILE);
     return origRequire.apply(this, arguments);

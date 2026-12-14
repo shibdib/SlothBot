@@ -145,6 +145,9 @@ function makeStubs(options) {
                 return 'acct';
             },
         },
+        termNodes: {
+            guardKeyNodes() {},
+        },
         termClass: TerminalControl,
         // Present when termRun is combined with tm-spread. Stub keeps the
         // pre-spread desk rule: market work runs unless this is a season tick.
