@@ -18,11 +18,27 @@
 
 // Lazy module proxy: the dependency is required on first property access, not at load time,
 // so a dependency that requires module.grafana back cannot create a load-time cycle.
+const LAZY_RETRY_TICKS = 100;
+
 function lazyModule(name) {
     let mod = null;
+    let lastErr = null;
+    let failTick = -1;
     return new Proxy({}, {
         get: function (_target, key) {
-            if (!mod) mod = require(name);
+            if (!mod) {
+                const now = typeof Game !== 'undefined' && Game ? Game.time : 0;
+                // Within the window, rethrow the cached failure instead of re-requiring every tick.
+                if (lastErr && now - failTick < LAZY_RETRY_TICKS) throw lastErr;
+                try {
+                    mod = require(name);
+                    lastErr = null;
+                } catch (e) {
+                    lastErr = e;
+                    failTick = now;
+                    throw e;
+                }
+            }
             return mod[key];
         },
     });

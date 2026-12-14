@@ -12,6 +12,8 @@ let memWipe, running;
 let tools, world, cleanUp;
 // Grafana module, loaded on the load tick and retried on a throttled cadence if it fails.
 let grafana = null;
+// Ticks to skip the Grafana block after a failure. A failure is logged once per window.
+const GRAFANA_FAIL_WINDOW = 100;
 // Ticks after a global reset that skip the heavy loop (parse/boot + load tick
 // budget). The load tick after loadLoopModules() always defers one more tick.
 const BOOT_SKIP_TICKS = 3;
@@ -418,7 +420,9 @@ module.exports.loop = function () {
                 log.e('remoteBudget/remoteCpu: ' + (e && e.message || e));
                 if (e && e.stack) log.d(e.stack);
             }
-            if (typeof GRAFANA_STATS !== 'undefined' && GRAFANA_STATS) {
+            const grafanaCoolingDown = global._grafanaFailTick !== undefined
+                && Game.time - global._grafanaFailTick < GRAFANA_FAIL_WINDOW;
+            if (typeof GRAFANA_STATS !== 'undefined' && GRAFANA_STATS && !grafanaCoolingDown) {
                 try {
                     // A failed load is retried by safeRequireOptional at most once per window, not every tick.
                     if (!grafana) grafana = global.safeRequireOptional('module.grafana');
@@ -430,6 +434,8 @@ module.exports.loop = function () {
                         }
                     }
                 } catch (e) {
+                    // Skip the block until the window passes. The first throw in a window is the only log.
+                    global._grafanaFailTick = Game.time;
                     log.e(`grafana: ${e && e.message || e}`);
                     if (e && e.stack) log.d(e.stack);
                 }
