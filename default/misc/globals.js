@@ -77,7 +77,9 @@ let globals = function () {
     // Season 12 (shardSeason): NPC-only market, neutral StructureTerminalNode in
     // every room, terminals only send to own connected terminals, 100 CPU. There
     // are no reactors or thorium, so the Season 11 logic gated on IS_SEASON stays
-    // off and IS_SEASON12 carries the Season 12 guards.
+    // off and IS_SEASON12 carries the Season 12-only bits. Terminal Node chain
+    // checks in termNodes.js also run on live once Game.map.hasTerminalConnection
+    // exists (launch 16 Dec 2026).
     // Single season check for the whole codebase: true only on the Season server (shard 'shardSeason').
     global.isSeason = function () {
         return !!(Game.shard && Game.shard.name === 'shardSeason');
@@ -85,43 +87,20 @@ let globals = function () {
     global.IS_SEASON12 = global.isSeason();
     global.IS_SEASON = false; // legacy Season 11 (thorium) flag, stays off
     if (typeof STRUCTURE_TERMINAL_NODE === 'undefined') global.STRUCTURE_TERMINAL_NODE = 'terminalNode';
-    // Season 12: a send to a room we do not hold a terminal in, or one with no
-    // active node chain to us, would just fail every cycle and spam the log. Skip
-    // those up front. No-op outside shardSeason.
-    // Idempotent: safe to call again from any boot path. Reads Game.shard at call time,
-    // so a guard that could not install at load is not silently skipped forever.
+    // Terminal Nodes (season now, live from 16 Dec 2026). A send or market deal
+    // across rooms that are not orthogonally adjacent needs an active node chain.
+    // The wrap is not gated to shardSeason: live would otherwise retry a failing
+    // native send every terminal cycle. Season still refuses dests we do not own.
+    // Idempotent. Reads Game.shard / Game.map at call time so a load that beat
+    // the API still installs on the next boot path (main.js).
     global.installSeasonTerminalGuard = function () {
-        if (!global.isSeason() || typeof StructureTerminal === 'undefined' || !StructureTerminal.prototype) return false;
-        if (StructureTerminal.prototype._s12SendGuard) return true;
-        const nativeSend = StructureTerminal.prototype.send;
-        // Rate-limited (1 per room+reason per 100 ticks) so a stuck send loop cannot flood the console.
-        const guardBlockedTick = Object.create(null);
-        const guardBlocked = function (terminal, destination, reason) {
-            if (global.S12_SEND_GUARD_LOG === false) return;
-            const key = terminal.room.name + ':' + reason;
-            if (guardBlockedTick[key] !== undefined && Game.time - guardBlockedTick[key] < 100) return;
-            guardBlockedTick[key] = Game.time;
-            console.log('s12SendGuard', terminal.room.name, 'dest=' + destination, 'reason=' + reason);
-        };
-        StructureTerminal.prototype.send = function (resourceType, amount, destination, description) {
-            try {
-                const dest = Game.rooms[destination];
-                const own = dest && dest.terminal && dest.terminal.my;
-                if (!own) {
-                    guardBlocked(this, destination, 'no-own-terminal');
-                    return ERR_INVALID_TARGET;
-                }
-                if (Game.map.hasTerminalConnection && !Game.map.hasTerminalConnection(this.room.name, destination)) {
-                    guardBlocked(this, destination, 'no-terminal-connection');
-                    return ERR_NOT_IN_RANGE;
-                }
-            } catch (e) { /* fall through to the native send */
-            }
-            return nativeSend.call(this, resourceType, amount, destination, description);
-        };
-        StructureTerminal.prototype._s12SendGuard = true;
-        return true;
+        try {
+            return require('termNodes').install();
+        } catch (e) {
+            return false;
+        }
     };
+    global.installSeason12SendGuard = global.installSeasonTerminalGuard;
     global.installSeasonTerminalGuard();
     if (typeof RESOURCE_THORIUM === 'undefined') global.RESOURCE_THORIUM = 'T';
     if (typeof STRUCTURE_REACTOR === 'undefined') global.STRUCTURE_REACTOR = 'reactor';

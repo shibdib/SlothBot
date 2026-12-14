@@ -31,6 +31,7 @@ const {empireHasSpareBoost, warehouseAmount} = require('termKeep');
 const FactoryControl = require('module.factoryController');
 
 const TerminalControl = require('termClass');
+const termNodes = require('termNodes');
 
 /** Combat-oriented boost categories from BOOST_USE. */
 const COMBAT_BOOST_TYPES = new Set(['attack', 'ranged_attack', 'heal', 'tough', 'dismantle', 'move']);
@@ -335,6 +336,7 @@ Object.assign(TerminalControl.prototype, {
                 if (barCap && !(order.price < barCap)) continue;
                 if (order.price > dealCap) continue;
                 if ((order.remainingAmount || 0) < 100) continue;
+                if (!termNodes.canDealFrom(from, order)) continue;
                 const distance = order.roomName ? Game.map.getRoomLinearDistance(from, order.roomName) : 30;
                 const unit = buyUnitCost(order.price, distance, energyPrice);
                 if (unit < bestUnit) {

@@ -41,13 +41,22 @@ Object.assign(TerminalControl.prototype, {
         let responseNeeded = _.filter(MY_ROOMS, (r) => {
             if (r === terminal.room.name || !INTEL[r]) return false;
             const room = Game.rooms[r];
-            return room && room.memory.dangerousAttack && room.terminal && !room.energyState;
+            if (!(room && room.memory.dangerousAttack && room.terminal && !room.energyState)) return false;
+            try {
+                return require('termNodes').canSend(terminal.room.name, r);
+            } catch (e) {
+                return true;
+            }
         });
         if (!responseNeeded.length) return false;
 
         let lowestEnergyRoom = _.min(responseNeeded, (r) => Game.rooms[r].energy);
         let needyTerminal = Game.rooms[lowestEnergyRoom].terminal;
         if (!needyTerminal || !canUseTerminal(needyTerminal.room.name)) return false;
+        try {
+            if (!require('termNodes').canSend(terminal.room.name, needyTerminal.room.name)) return false;
+        } catch (e) { /* optional */
+        }
 
         let availableAmount = Math.floor((terminal.store[RESOURCE_ENERGY] - TERMINAL_ENERGY_BUFFER) * 0.2);
         availableAmount = terminalExportableEnergy(terminal, needyTerminal.room.name, Math.max(availableAmount, ENERGY_SEND_MIN));
