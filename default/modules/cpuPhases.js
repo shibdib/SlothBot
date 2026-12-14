@@ -5,7 +5,11 @@
  * phaseDeltas walks the heap phase list written by module.cpuWatch and returns
  * summed CPU per phase name, the CPU after the last mark, and the colony wall
  * time between the 'state' and 'colonies' marks.
+ *
+ * Load-time pure: no requires, no globals read at load.
  */
+
+'use strict';
 
 function finiteNumber(v) {
     return typeof v === 'number' && isFinite(v);
