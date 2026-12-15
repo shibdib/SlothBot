@@ -18,6 +18,7 @@ const {
     remoteClosedToCivilians,
     civilianShouldFlee,
     obstaclesBlockMining,
+    keeperSourceRate,
 } = require('remoteMining');
 const {travelRouteHops} = require('pathRoute');
 
@@ -310,6 +311,7 @@ class RoleRemoteHarvester {
         // Empty list after a global reset is a cache miss. Funnel/steal empty is a drop.
         if (!targets || !targets.length) {
             if (postReset) return false;
+            console.log('rm.recycle', colony, this.creep.name, 'reason=no-remote-targets');
             return this.creep.recycleCreep();
         }
         const sourceId = this.creep.memory.other && this.creep.memory.other.source;
@@ -860,8 +862,9 @@ function updateHaulingRequired(creep, sourceInfo, onlyIfChanged) {
         && creep.memory.other.haulingTomb === tombShare) {
         return;
     }
-    const maxRate = sourceCap / ENERGY_REGEN_TIME;
-    const actualRate = Math.min(power, maxRate) + tombShare;
+    const rate = keeperSourceRate({sourceEnergy: sourceCap, power: power, tombShare: tombShare});
+    const maxRate = rate.maxRate;
+    const actualRate = rate.actualRate;
     creep.memory.other.haulingScore = sourceInfo.score;
     creep.memory.other.haulingWalk = walk;
     creep.memory.other.haulingRoads = roadsBuilt;

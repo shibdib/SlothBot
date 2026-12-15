@@ -42,8 +42,8 @@ const DRY_RECHECK = 100;
 // 3000 let dry L-chains sit for a full creep life; 500 drops them on the
 // next recheck once exportable supply is still missing.
 const DRY_MAX_AGE = 500;
-// A dropped recipe is not picked again in that room for this long, and is
-// cleared early once its reagents are back in the room.
+// A dropped recipe is not picked again in that room for this long. The full
+// TTL holds even if its reagents return, so a same-tick re-pick cannot happen.
 const DEAD_TTL = 1000;
 const DRY_STUCK_AGE = 1000;
 let deadDrops = 0;
@@ -780,12 +780,8 @@ class LabManager {
             if (!Object.keys(dead).length) delete room.memory._labDead;
             return false;
         }
-        // Reagents on hand: cooking it is fine again, so drop the entry now.
-        if (this.checkForInputs(room, boost)) {
-            delete dead[boost];
-            if (!Object.keys(dead).length) delete room.memory._labDead;
-            return false;
-        }
+        // Held for the full DEAD_TTL even when reagents are back, so the same
+        // recipe is not re-picked on the tick its inputs land.
         return true;
     }
 

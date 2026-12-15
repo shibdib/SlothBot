@@ -61,6 +61,18 @@ function logHaulCap(remoteName, sourceId, have, targetCapacity, cap, bodyParts) 
     console.log(`[HAULCAP] ${remoteName} ${short} have ${have} need ${targetCapacity} cap ${cap} body ${bodyParts}`);
 }
 
+const haulOverPlanLastLog = Object.create(null);
+
+/** Rate-limited: a source is allowed more haulers than the estimator plan (keeper floor / urgent bump). */
+function logHaulOverPlan(dest, sourceId, max, plan, keeperYield) {
+    const key = sourceId || dest || '';
+    const last = haulOverPlanLastLog[key];
+    if (last !== undefined && Game.time - last < HAUL_CAP_LOG_INTERVAL) return;
+    haulOverPlanLastLog[key] = Game.time;
+    const short = String(sourceId || '').slice(-4);
+    console.log(`[HAULPLAN] ${dest} ${short} max ${max} plan ${plan} keeper ${keeperYield ? 1 : 0}`);
+}
+
 function assignedRemoteSourceSet(roomName) {
     const set = new Set();
     const list = ROOM_REMOTE_TARGETS[roomName] || [];
@@ -230,6 +242,7 @@ function maxHaulersForSource(room, dest, keeperYield, sourceId) {
     if (src && remoteMining.sourceHaulUrgent(src, 1000)) {
         max = Math.min(max + 1, keeperYield ? max + 1 : 4);
     }
+    if (plan > 0 && max > plan) logHaulOverPlan(dest, sourceId, max, plan, keeperYield);
     return max;
 }
 
@@ -955,6 +968,10 @@ function findAssignedRemoteThreat(room, extraRooms) {
 
 function handleReservation(room, remoteName) {
     if (room.level < 4 || isSkRoom(remoteName) || remoteMining.isSectorCenterRoomName(remoteName)) return;
+    // Harvest must be live before a reserver. A queued harvester is not
+    // staffing: handleRemoteHarvesters can still skip and leave a CLAIM
+    // body walking into an empty room. Cheapest check first.
+    if (!getCreepCount(undefined, 'remoteHarvester', remoteName)) return;
     // A CLAIM body is 1250. A short bank cannot spawn it, and it should not
     // sit at the head of the queue ahead of a hauler.
     if (roomSpawnStarved(room)) return;
@@ -962,10 +979,6 @@ function handleReservation(room, remoteName) {
     // Zero income and a lost reservation still do: that is what brings income back.
     if (!remoteMining.remoteReserverKept(remoteName)) return;
     if (remoteMining.foreignReservationTicks(remoteName) > 0) return;
-    // Harvest must be live before a reserver. A queued harvester is not
-    // staffing: handleRemoteHarvesters can still skip and leave a CLAIM
-    // body walking into an empty room.
-    if (!getCreepCount(undefined, 'remoteHarvester', remoteName)) return;
 
     // Reservation doubles source regen (1500 → 3000). Missing/low reserve beats
     // drones; a full room stays at normal reserver priority.

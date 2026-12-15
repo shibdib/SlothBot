@@ -135,6 +135,7 @@ class RoleRemoteHauler {
             return this.creep.recycleCreep();
         }
         if (Game.time % 50 === 0 && shouldRecycleSurplusHauler(this.creep)) {
+            console.log('rh.recycle', this.memory.colony, remoteRoom, this.creep.name, 'reason=surplus');
             return this.creep.recycleCreep();
         }
         if (!this.memory.exitLinkCheck && this.store.getUsedCapacity() > 0 && this.room.name === this.memory.colony) this.exitLinkCheck();
