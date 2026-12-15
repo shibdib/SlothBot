@@ -120,6 +120,14 @@ function terminalAllowed() {
 }
 
 /**
+ * Telemetry and background sampling (grafana, path network, invariants) run only
+ * while the bucket is above the stop floor. Telemetry must never run unconditionally.
+ */
+function optionalAllowed() {
+    return live().bucket > FLEX_STOP_AT;
+}
+
+/**
  * Factory planning can wait a tick. A produce() whose cooldown just hit 0
  * still runs so a commodity is not held an extra cycle.
  */
@@ -349,6 +357,7 @@ module.exports = {
     flexInterval,
     flexRoomDue,
     terminalAllowed,
+    optionalAllowed,
     factoryDue,
     plannerPeriod,
     intelNeedsRefresh,

@@ -14,6 +14,7 @@
 const profiler = require('tools.profiler');
 const {notePath} = require('pathState');
 const {serializePath, roomObstacleVersion} = require('pathPathCache');
+const scheduler = require('module.scheduler');
 
 const NET_SEGMENTS = [50, 51];
 const SEG_LIMIT = 95000;
@@ -23,6 +24,8 @@ const MIN_BUCKET = 3000;
 // and the CPU headroom below tickLimit required before it does any work.
 const SETTLE_TICKS = 5;
 const MIN_HEADROOM = 100;
+// Path stats are gauges. They are recounted every STATS_EVERY ticks, not every tick.
+const STATS_EVERY = 10;
 
 // Heap state. ver is heap only: roomObstacleVersion counters do not survive a reset.
 const NET = global._pathNet || (global._pathNet = {
@@ -354,14 +357,15 @@ function scanRooms() {
 
 function run() {
     // Segment parse and room builds are optional work: never on reset-adjacent
-    // ticks and never when the tick is already close to its hard limit.
-    if (settling() || lowHeadroom()) return;
+    // ticks, never while the bucket is rebuilding, and never when the tick is
+    // already close to its hard limit.
+    if (settling() || lowHeadroom() || !scheduler.optionalAllowed()) return;
     if (!NET.loaded) {
         load();
         return;
     }
     step();
-    countStats();
+    if (Game.time % STATS_EVERY === 0) countStats();
 }
 
 function flush() {
