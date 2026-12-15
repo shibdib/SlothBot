@@ -310,6 +310,7 @@ class RoleRemoteHarvester {
         // Empty list after a global reset is a cache miss. Funnel/steal empty is a drop.
         if (!targets || !targets.length) {
             if (postReset) return false;
+            console.log('rm.recycle', colony, this.creep.name, 'reason=no-remote-targets');
             return this.creep.recycleCreep();
         }
         const sourceId = this.creep.memory.other && this.creep.memory.other.source;
