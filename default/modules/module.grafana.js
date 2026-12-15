@@ -44,7 +44,14 @@ function lazyModule(name) {
     });
 }
 
-const profiler = require('tools.profiler');
+// Telemetry only: a failed profiler load must not break the grafana module load.
+let profiler = null;
+try {
+    profiler = require('tools.profiler');
+} catch (e) {
+    profiler = null;
+    console.log('grafana', 'profiler unavailable', String(e && e.message || e));
+}
 const energyTracker = lazyModule('module.energyTracker');
 const readinessMod = lazyModule('hcReadiness');
 const getEmpireReadiness = function () {
@@ -58,14 +65,19 @@ const remoteBudgetMod = lazyModule('remoteBudget');
 
 // Warm the lazy dependencies. Each access is isolated so one failing optional
 // dependency cannot break the caller. Safe to call repeatedly.
+// Returns the names of dependencies that failed to load (empty when all are available).
 function warmDeps() {
+    const names = ['module.energyTracker', 'hcReadiness', 'hcState', 'cpuPhases', 'module.memoryPersist'];
     const deps = [energyTracker, readinessMod, state, cpuPhases, memoryPersist];
+    const failed = [];
     for (let i = 0; i < deps.length; i++) {
         try {
             void deps[i].__warm;
         } catch (e) { /* optional dependency unavailable */
+            failed.push(names[i]);
         }
     }
+    return failed;
 }
 
 const ROLE_CODE = {core: 0, frontier: 1, launch: 2, outpost: 3};
@@ -2561,12 +2573,14 @@ if (typeof global !== 'undefined') {
 }
 
 // Profiler registration is telemetry only. A failed profiler load must not break the module load.
-try {
-    profiler.registerFN(run, 'grafana.run');
-    profiler.registerFN(writeNow, 'grafana.write');
-    profiler.registerFN(sample, 'grafana.sample');
-} catch (e) {
-    log.e(`grafana profiler: ${e && e.message || e}`);
+if (profiler) {
+    try {
+        profiler.registerFN(run, 'grafana.run');
+        profiler.registerFN(writeNow, 'grafana.write');
+        profiler.registerFN(sample, 'grafana.sample');
+    } catch (e) {
+        console.log('grafana', 'profiler register failed', String(e && e.message || e));
+    }
 }
 
 module.exports = {
