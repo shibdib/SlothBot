@@ -266,6 +266,11 @@ function profileObjectFunctions(object, label) {
 }
 
 function profileFunction(fn, functionName) {
+    // Registering the same function twice (for example a deferred registerFN
+    // call repeated by a dependent) must be idempotent, not throw.
+    if (typeof fn === 'function' && fn.profilerWrapped) {
+        return fn;
+    }
     const fnName = functionName || fn.name;
     if (!fnName) {
         console.log('Couldn\'t find a function name for - ', fn);

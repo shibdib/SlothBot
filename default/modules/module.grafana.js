@@ -2524,6 +2524,8 @@ if (typeof global !== 'undefined') {
 
 // Profiler registration is telemetry only. It runs once, on the first run(), so module load
 // never touches tools.profiler. A failed profiler load must not break the module.
+// Note: registerFN returns a wrapped function that is intentionally not used here, so
+// registration only validates the profiler hook and never changes grafana behavior.
 let profilerRegistered = false;
 
 function registerProfiler() {
