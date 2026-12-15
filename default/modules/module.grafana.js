@@ -61,8 +61,8 @@ const remoteBudgetMod = lazyModule('remoteBudget');
 // dependency cannot break the caller. Safe to call repeatedly.
 // Returns the names of dependencies that failed to load (empty when all are available).
 function warmDeps() {
-    const names = ['module.energyTracker', 'hcReadiness', 'hcState', 'cpuPhases', 'module.memoryPersist'];
-    const deps = [energyTracker, readinessMod, state, cpuPhases, memoryPersist];
+    const names = ['module.energyTracker', 'hcReadiness', 'hcState', 'cpuPhases', 'module.memoryPersist', 'remoteCpu', 'remoteBudget'];
+    const deps = [energyTracker, readinessMod, state, cpuPhases, memoryPersist, remoteCpuMod, remoteBudgetMod];
     const failed = [];
     for (let i = 0; i < deps.length; i++) {
         try {
