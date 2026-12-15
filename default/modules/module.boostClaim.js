@@ -1254,14 +1254,82 @@ function hasLiveBoostForCreep(creep) {
 // Returns true when they were cleared.
 function releaseIdleHolds(creep, flags) {
     if (!creep || !creep.memory || !flags || !flags.length) return false;
-    const limit = (typeof IDLE_WORKER_TICKS === 'number' && IDLE_WORKER_TICKS) || 30;
+    const limit = idleLimit();
     if (!((creep.memory._idleTicks || 0) >= limit)) return false;
     const store = creep.store;
     if (store && store.getUsedCapacity && store.getUsedCapacity(energyName()) > 0) return false;
     if (hasLiveBoostForCreep(creep)) return false;
     for (let i = 0; i < flags.length; i++) delete creep.memory[flags[i]];
     creep.memory._idleTicks = 0;
+    delete creep.memory._idleSpot;
     return true;
+}
+
+function idleLimit() {
+    return (typeof IDLE_WORKER_TICKS === 'number' && IDLE_WORKER_TICKS) || 30;
+}
+
+function holdsEnergy(creep) {
+    const store = creep && creep.store;
+    return !!(store && store.getUsedCapacity && store.getUsedCapacity(energyName()) > 0);
+}
+
+// Combat bodies are never released by the worker watchdog.
+function isCombatBody(creep) {
+    if (!creep || typeof creep.getActiveBodyparts !== 'function') return false;
+    return creep.getActiveBodyparts(ATTACK) > 0
+        || creep.getActiveBodyparts(RANGED_ATTACK) > 0
+        || creep.getActiveBodyparts(HEAL) > 0;
+}
+
+// Fallback for callers that cannot report intent each tick: a worker with no
+// energy that has not moved since the last observation is idle for as long as
+// it has stood there. Moving or holding energy resets the count. A count from
+// noteWorkerIntent is never lowered by this.
+function observeIdleWorker(creep, now) {
+    if (!creep || !creep.memory || creep.spawning || !creep.pos) return 0;
+    const mem = creep.memory;
+    const tick = nowTick(now);
+    const spot = creep.pos.x + ',' + creep.pos.y;
+    const seen = mem._idleSpot;
+    if (holdsEnergy(creep) || !seen || seen.spot !== spot) {
+        mem._idleSpot = {spot: spot, since: tick};
+        mem._idleTicks = 0;
+        return 0;
+    }
+    const idle = tick - seen.since;
+    if (idle > (mem._idleTicks || 0)) mem._idleTicks = idle;
+    return mem._idleTicks || 0;
+}
+
+// Sweep a room's non-combat workers and release their holds once idle too long.
+// Skipped while the room is under attack. Returns how many were released.
+function releaseIdleWorkers(room, flags, now) {
+    if (!room || !room.myCreeps || !flags || !flags.length) return 0;
+    if (room.memory && room.memory.dangerousAttack) return 0;
+    let released = 0;
+    for (let i = 0; i < room.myCreeps.length; i++) {
+        const creep = room.myCreeps[i];
+        if (!creep || !creep.memory || isCombatBody(creep)) continue;
+        observeIdleWorker(creep, now);
+        if (releaseIdleHolds(creep, flags)) released++;
+    }
+    return released;
+}
+
+// Non-combat workers in the room that are out of energy and past the idle limit.
+function idleWorkerCount(room) {
+    if (!room || !room.myCreeps) return 0;
+    const limit = idleLimit();
+    let n = 0;
+    for (let i = 0; i < room.myCreeps.length; i++) {
+        const creep = room.myCreeps[i];
+        if (!creep || !creep.memory || creep.spawning) continue;
+        if ((creep.memory._idleTicks || 0) < limit) continue;
+        if (holdsEnergy(creep) || isCombatBody(creep)) continue;
+        n++;
+    }
+    return n;
 }
 
 module.exports = {
@@ -1311,4 +1379,7 @@ module.exports = {
     adoptClaim,
     noteWorkerIntent,
     releaseIdleHolds,
+    observeIdleWorker,
+    releaseIdleWorkers,
+    idleWorkerCount,
 };

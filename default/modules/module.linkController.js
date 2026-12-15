@@ -188,10 +188,13 @@ class LinkControl {
             ? RCL8_CONTROLLER_LINK_MIN
             : HUB_DRIP_MIN;
         const wantControllerFill = policy.needsControllerDrip || policy.dumpToController || policy.spendingGpl;
+        // A dry controller link leaves the upgrader at 0 energy. A hub holding
+        // less than hubMin used to never refill it; a drip-sized batch still can.
+        const controllerDry = !!controllerLink && policy.controllerEnergy < CONTROLLER_DRIP_MIN;
         if (!hubBusy && controllerLink && hubLink && !hubLink.cooldown &&
             policy.allowHubToController &&
             wantControllerFill &&
-            hubHeld >= hubMin &&
+            hubHeld >= (controllerDry ? Math.min(hubMin, CONTROLLER_DRIP_MIN) : hubMin) &&
             controllerLink.store.getFreeCapacity(RESOURCE_ENERGY) > 0) {
             const remaining = Math.max(0, policy.controllerTarget - policy.controllerEnergy);
             const send = Math.min(

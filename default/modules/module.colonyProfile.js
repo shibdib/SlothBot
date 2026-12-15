@@ -688,6 +688,11 @@ function roomHomeReadyForFunnel(room) {
     // Short stock: stay the sink. A full pad or a missing miner is a haul problem.
     // Dropping the sink used to pin an RCL7 room on the 5-WORK controller cap.
     if (funnelLiquidEnergy(room) < FUNNEL_STOCK_FLOOR) return true;
+    // Workers idling at 0 energy mean the room still needs the sink's feed.
+    try {
+        if (require('module.boostClaim').idleWorkerCount(room) > 0) return true;
+    } catch (e) { /* idle watchdog optional */
+    }
     const sources = room.sources || [];
     if (!sources.length) return true;
     const creeps = room.myCreeps || [];
