@@ -401,6 +401,11 @@ class FactoryControl {
             return true;
         }
         if (!still) return false;
+        // The sink's own workers sitting out of energy outrank the hold.
+        try {
+            if (require('module.boostClaim').idleWorkerCount(room) > 0) return false;
+        } catch (e) { /* idle watchdog optional */
+        }
         const y = gov.batteryUnpackYield();
         const bats = y > 0 ? (view.unpack || 0) / y : 0;
         return !gov.funnelUnpackAllowed(

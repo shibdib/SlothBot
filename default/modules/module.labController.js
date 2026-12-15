@@ -46,6 +46,10 @@ const DRY_MAX_AGE = 500;
 // TTL holds even if its reagents return, so a same-tick re-pick cannot happen.
 const DEAD_TTL = 1000;
 const DRY_STUCK_AGE = 1000;
+// Memory keys a non-combat worker uses to park, hold a rampart, or wait for a
+// boost. They are requests, so an idle worker has them cleared (boostClaim
+// releaseIdleWorkers) instead of being held forever.
+const IDLE_HOLD_FLAGS = ['parked', 'holdPosition', 'rampartHold', 'boostWait'];
 let deadDrops = 0;
 let cookingTick = -1;
 let cookingSet = null;
@@ -1270,6 +1274,7 @@ class LabManager {
             const roomName = (lab.room && lab.room.name) || (room && room.name);
             claims.sweep(mem, roomName, {dropMissing: true, refresh: true, now: now});
         }
+        claims.releaseIdleWorkers(room, IDLE_HOLD_FLAGS, now);
         require('module.boostLifecycle').sweep();
     }
 

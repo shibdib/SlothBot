@@ -20,6 +20,7 @@ global.CPU_HOURLY_NOTIFY = false; // Email Game.notify hourly CPU average/role/h
 global.CPU_HOURLY_MINUTES = 60; // Real-time minutes between CPU audit emails
 global.ENERGY_HOURLY_NOTIFY = false; // Email Game.notify hourly energy income/spend audit
 global.ENERGY_HOURLY_MINUTES = 60; // Real-time minutes between energy audit emails
+global.IDLE_WORKER_TICKS = 30; // Ticks a non-combat worker may sit with no energy and no intent before its hold flags are cleared
 // Grafana / PandaScreeps (https://pandascreeps.com). Writes numeric stats to a
 // memory segment so main Memory stringify stays cheap. PandaScreeps config:
 // source=segment 30 (SCREEPS_MEMORY_SEGMENT=30). Grafana: grafana.pandascreeps.com
