@@ -54,6 +54,18 @@ const state = lazyModule('hcState');
 const cpuPhases = lazyModule('cpuPhases');
 const memoryPersist = lazyModule('module.memoryPersist');
 
+// Warm the lazy dependencies. Each access is isolated so one failing optional
+// dependency cannot break the caller. Safe to call repeatedly.
+function warmDeps() {
+    const deps = [energyTracker, readinessMod, state, cpuPhases, memoryPersist];
+    for (let i = 0; i < deps.length; i++) {
+        try {
+            void deps[i].__warm;
+        } catch (e) { /* optional dependency unavailable */
+        }
+    }
+}
+
 const ROLE_CODE = {core: 0, frontier: 1, launch: 2, outpost: 3};
 const OP_CODE = {
     scout: 1, guard: 2, harass: 3, remoteDenial: 4, roomDenial: 5,
@@ -2522,6 +2534,7 @@ module.exports = {
     shouldRun,
     run,
     sample,
+    warmDeps,
     status,
     test,
     noteCreepDeath,
