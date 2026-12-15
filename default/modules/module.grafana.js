@@ -1619,7 +1619,15 @@ function collectRemote(roomName) {
     // Drift ratios are not emitted for a parked remote, so the same gate covers them.
     // The parked flag lets dashboards tell a gated remote from missing data.
     if (parked) out.parked = 1;
-    if (!parked) Object.assign(out, remoteSourceRecord(roomName, {drift: true}));
+    if (!parked) {
+        const driftRec = remoteSourceRecord(roomName, {drift: true});
+        Object.assign(out, driftRec);
+        // Keep the ratioNet/ratioCpu names dev already publishes, next to the new driftNet/driftCpu/driftAge.
+        if (driftRec.driftNet != null) {
+            out.ratioNet = driftRec.driftNet;
+            out.ratioCpu = driftRec.driftCpu;
+        }
+    }
     if (out.estEpc != null && !parked) out.drift = round1(out.energyPerCpu - out.estEpc);
     return out;
 }
