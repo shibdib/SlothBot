@@ -594,6 +594,8 @@ function statsFor(remoteName) {
         estNet: round1(row.bNet != null ? row.bNet : row.net),
         estCpu: round1(row.bCpu != null ? row.bCpu : row.cpu),
         estEpc: round1(row.bEpc != null ? row.bEpc : row.epc),
+        // Planned hauler count, to compare against staffed haulers per remote.
+        estHaulers: row.haulers > 0 ? row.haulers : 0,
     };
 }
 

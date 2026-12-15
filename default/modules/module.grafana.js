@@ -44,6 +44,7 @@ function lazyModule(name) {
     });
 }
 
+// Lazy: tools.profiler is required on first use (registerProfiler), not at module load.
 const profiler = lazyModule('tools.profiler');
 const energyTracker = lazyModule('module.energyTracker');
 const readinessMod = lazyModule('hcReadiness');
@@ -53,17 +54,24 @@ const getEmpireReadiness = function () {
 const state = lazyModule('hcState');
 const cpuPhases = lazyModule('cpuPhases');
 const memoryPersist = lazyModule('module.memoryPersist');
+const remoteCpuMod = lazyModule('remoteCpu');
+const remoteBudgetMod = lazyModule('remoteBudget');
 
 // Warm the lazy dependencies. Each access is isolated so one failing optional
 // dependency cannot break the caller. Safe to call repeatedly.
+// Returns the names of dependencies that failed to load (empty when all are available).
 function warmDeps() {
+    const names = ['module.energyTracker', 'hcReadiness', 'hcState', 'cpuPhases', 'module.memoryPersist'];
     const deps = [energyTracker, readinessMod, state, cpuPhases, memoryPersist];
+    const failed = [];
     for (let i = 0; i < deps.length; i++) {
         try {
             void deps[i].__warm;
         } catch (e) { /* optional dependency unavailable */
+            failed.push(names[i]);
         }
     }
+    return failed;
 }
 
 const ROLE_CODE = {core: 0, frontier: 1, launch: 2, outpost: 3};
@@ -1513,6 +1521,43 @@ function remoteHaul(roomName) {
     return remoteHaulMap[roomName] || {need: 0, have: 0};
 }
 
+/**
+ * Per-remote CPU and drift fields in a fixed shape. A key is omitted when its
+ * source has no data. Role keys are sanitized with keyName. `parts` selects
+ * which groups to read: {roles: true} and/or {drift: true}.
+ */
+function remoteSourceRecord(roomName, parts) {
+    const want = parts || {roles: true, drift: true};
+    const out = {};
+    if (want.roles) {
+        let roles = null;
+        try {
+            roles = remoteCpuMod.roleStatsFor(roomName);
+        } catch (e) {
+            roles = null;
+        }
+        if (roles && countKeys(roles)) {
+            const clean = Object.create(null);
+            for (const role in roles) clean[keyName(role)] = roles[role];
+            out.roleCpu = clean;
+        }
+    }
+    if (want.drift) {
+        let drift = null;
+        try {
+            drift = remoteBudgetMod.driftFor(roomName);
+        } catch (e) {
+            drift = null;
+        }
+        if (drift) {
+            out.driftNet = drift.net;
+            out.driftCpu = drift.cpu;
+            out.driftAge = drift.age;
+        }
+    }
+    return out;
+}
+
 function collectRemote(roomName) {
     const snap = energyTracker.snapshot(roomName);
     const intel = (typeof INTEL !== 'undefined' && INTEL[roomName]) || {};
@@ -1554,19 +1599,7 @@ function collectRemote(roomName) {
         out.estCpu = est.estCpu;
         out.estEpc = est.estEpc;
     }
-    try {
-        const roleCpu = require('remoteCpu').roleStatsFor(roomName);
-        if (roleCpu && countKeys(roleCpu)) out.roleCpu = roleCpu;
-    } catch (e) { /* boot */
-    }
-    try {
-        const drift = require('remoteBudget').driftFor(roomName);
-        if (drift) {
-            out.ratioNet = drift.net;
-            out.ratioCpu = drift.cpu;
-        }
-    } catch (e) { /* optional */
-    }
+    Object.assign(out, remoteSourceRecord(roomName, {roles: true}));
     try {
         const saved = typeof Memory !== 'undefined' && Memory._remoteBudget;
         if (saved && saved.estEpc && saved.estEpc[roomName] != null && out.estEpc == null) {
@@ -1589,6 +1622,18 @@ function collectRemote(roomName) {
     }
     // Drift is meaningful only for a measured, actively staffed remote.
     const parked = !cpuStat || !!out.skip || !!out.parkReason;
+    // Drift ratios are not emitted for a parked remote, so the same gate covers them.
+    // The parked flag lets dashboards tell a gated remote from missing data.
+    if (parked) out.parked = 1;
+    if (!parked) {
+        const driftRec = remoteSourceRecord(roomName, {drift: true});
+        Object.assign(out, driftRec);
+        // Keep the ratioNet/ratioCpu names dev already publishes, next to the new driftNet/driftCpu/driftAge.
+        if (driftRec.driftNet != null) {
+            out.ratioNet = driftRec.driftNet;
+            out.ratioCpu = driftRec.driftCpu;
+        }
+    }
     if (out.estEpc != null && !parked) out.drift = round1(out.energyPerCpu - out.estEpc);
     return out;
 }
@@ -2522,6 +2567,9 @@ if (typeof global !== 'undefined') {
     global.grafanaTest = test;
 }
 
+// Load marker: main.js can tell a completed module load from a cached failure.
+const loadedTick = typeof Game !== 'undefined' ? Game.time : 0;
+
 // Profiler registration is telemetry only. It runs once, on the first run(), so module load
 // never touches tools.profiler. A failed profiler load must not break the module.
 // Note: registerFN returns a wrapped function that is intentionally not used here, so
@@ -2541,6 +2589,7 @@ function registerProfiler() {
 }
 
 module.exports = {
+    loadedTick,
     shouldRun,
     run,
     sample,

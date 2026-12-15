@@ -102,7 +102,11 @@ const HUB_SEARCH_MIN = 7;
 const HUB_SEARCH_MAX = 42;
 const HUB_SEARCH_FAIL_COOLDOWN = 500;
 // A hub search yields (and resumes next tick) after this share of Game.cpu.limit.
-const HUB_SEARCH_SLICE_FRAC = 0.25;
+const HUB_SEARCH_SLICE_FRAC = 0.05;
+// Shared cap on hub-search CPU across every room in one tick.
+const HUB_SEARCH_TICK_FRAC = 0.1;
+// A deferred search (yield or CPU bail-out) waits this many ticks before resuming.
+const HUB_SEARCH_DEFER_COOLDOWN = 4;
 const FASTFILL_SEARCH_TILES = 120;
 const FASTFILL_SEARCH_KEEP = 16;
 const FASTFILL_PICK_PER_TICK = 2;
@@ -1095,11 +1099,28 @@ function hubSearchStore() {
     return global._hubSearchCache || (global._hubSearchCache = {});
 }
 
-/** CPU reading at which a hub search should yield. Infinity = never yield. */
+let hubSpentTick = -1;
+let hubSpentCpu = 0;
+
+/** CPU spent by hub searches so far this tick, summed across all rooms. */
+function hubTickSpent() {
+    if (hubSpentTick !== Game.time) {
+        hubSpentTick = Game.time;
+        hubSpentCpu = 0;
+    }
+    return hubSpentCpu;
+}
+
+/**
+ * CPU reading at which a hub search should yield. Infinity = never yield.
+ * Each search gets a slice, but the sum over every room in the tick is capped
+ * at HUB_SEARCH_TICK_FRAC of Game.cpu.limit.
+ */
 function hubSearchDeadline(t0) {
     const limit = Game.cpu && Game.cpu.limit;
     if (!limit) return Infinity;
-    return t0 + limit * HUB_SEARCH_SLICE_FRAC;
+    const left = limit * HUB_SEARCH_TICK_FRAC - hubTickSpent();
+    return t0 + Math.max(0, Math.min(limit * HUB_SEARCH_SLICE_FRAC, left));
 }
 
 function hubSearchOverDeadline(deadline) {
@@ -1214,6 +1235,12 @@ function stampHubSearchFail(room) {
 
 function clearHubSearchFail(room) {
     if (room && room.memory && room.memory.hubSearchFailTick) delete room.memory.hubSearchFailTick;
+    if (room && room.memory && room.memory.hubDeferTick) delete room.memory.hubDeferTick;
+}
+
+/** A deferred (yielded or bailed) search waits before running again. */
+function hubDeferCoolingDown(room) {
+    return !!(room && room.memory && room.memory.hubDeferTick > Game.time);
 }
 
 function pinFastfillLabsAndTowers(room, hub, rot, variantOpt) {
@@ -1857,8 +1884,11 @@ function rebuildRoomDynamic(room, o) {
 function finishHubSearch(room, t0, ok, stampFail) {
     const spent = Game.cpu.getUsed() - t0;
     if (typeof noteHot === 'function') noteHot('hub', room && room.name, spent);
+    hubTickSpent();
+    hubSpentCpu += spent;
     if (ok) clearHubSearchFail(room);
     else if (stampFail) stampHubSearchFail(room);
+    else if (room && room.memory) room.memory.hubDeferTick = Game.time + HUB_SEARCH_DEFER_COOLDOWN;
     return ok;
 }
 
@@ -1878,7 +1908,7 @@ function findHub(room, isHubCheck) {
 
     // Bootstrap runs the planner every tick while no hub is stored. A room
     // that cannot fit one used to pay the 7..42 grid on all of those ticks.
-    if (!isHubCheck && hubSearchCoolingDown(room)) return false;
+    if (!isHubCheck && (hubSearchCoolingDown(room) || hubDeferCoolingDown(room))) return false;
 
     const t0 = Game.cpu.getUsed();
     // Searches yield past this CPU reading and resume next tick from cached state.
@@ -1999,7 +2029,7 @@ function findHub(room, isHubCheck) {
         // cursor mirrored in room.memory.hubScan.
         let scan = (scanKey && hubSearchStore()[scanKey]) || null;
         if (!scan && room.memory && room.memory.hubScan && room.memory.hubScan.key === bunkerKey) {
-            scan = {y: room.memory.hubScan.y, list: room.memory.hubScan.list || []};
+            scan = {y: room.memory.hubScan.y, list: (room.memory.hubScan.list || []).slice()};
         }
         if (!scan) scan = {y: HUB_SEARCH_MIN, list: []};
         possiblePos = scan.list;
@@ -2014,7 +2044,10 @@ function findHub(room, isHubCheck) {
             if (scanKey && y < HUB_SEARCH_MAX && hubSearchOverDeadline(deadline)) {
                 hubSearchStore()[scanKey] = scan;
                 if (room.memory) {
-                    room.memory.hubScan = {key: bunkerKey, y: scan.y, list: scan.list};
+                    room.memory.hubScan = {key: bunkerKey, y: scan.y, list: possiblePos.slice()};
+                    // Cap restarts: a yielded scan waits one short window before
+                    // the next full walk is attempted.
+                    room.memory.hubSearchFailTick = Game.time + 1;
                 }
                 // Deferred, not a miss: no fail cooldown, the scan resumes next tick.
                 return finishHubSearch(room, t0, false, false);
@@ -2029,9 +2062,17 @@ function findHub(room, isHubCheck) {
         // Stamp scoring is terrain/clearance/structures only. The 2-wide
         // trunk is applied after commitCoreHub; flooding it per candidate
         // timed out the tick before the hub was stored.
+        let computed = 0;
         for (let i = 0; i < possiblePos.length; i++) {
             const p = possiblePos[i];
+            if (p.placeable != null) continue;
+            // Yield between candidates. The list is cached under bunkerKey and
+            // each tile keeps its result, so the next tick resumes here.
+            if (computed > 0 && hubSearchOverDeadline(deadline)) {
+                return finishHubSearch(room, t0, false, false);
+            }
             p.placeable = countPlaceableBunkerExtensionsAt(room, p.x, p.y).placeable;
+            computed++;
         }
         const maxPlaceable = _.max(possiblePos, 'placeable').placeable;
         const tier = possiblePos.filter(p => p.placeable === maxPlaceable);
@@ -2085,7 +2126,13 @@ function findHub(room, isHubCheck) {
 }
 
 function hubCheck(room) {
-    return findHub(room, true);
+    const memo = room.memory && room.memory.hubCheckMemo;
+    if (memo && memo.until > Game.time) return memo.ok;
+    const ok = findHub(room, true);
+    if (room.memory) {
+        room.memory.hubCheckMemo = {ok: !!ok, until: Game.time + HUB_SEARCH_DEFER_COOLDOWN};
+    }
+    return ok;
 }
 
 function ensureCoreHub(room, options) {
