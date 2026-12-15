@@ -44,7 +44,7 @@ function lazyModule(name) {
     });
 }
 
-const profiler = require('tools.profiler');
+const profiler = lazyModule('tools.profiler');
 const energyTracker = lazyModule('module.energyTracker');
 const readinessMod = lazyModule('hcReadiness');
 const getEmpireReadiness = function () {
@@ -2497,6 +2497,7 @@ function writeNow() {
 }
 
 function run() {
+    registerProfiler();
     if (!shouldRun()) return false;
     return writeNow();
 }
@@ -2521,13 +2522,20 @@ if (typeof global !== 'undefined') {
     global.grafanaTest = test;
 }
 
-// Profiler registration is telemetry only. A failed profiler load must not break the module load.
-try {
-    profiler.registerFN(run, 'grafana.run');
-    profiler.registerFN(writeNow, 'grafana.write');
-    profiler.registerFN(sample, 'grafana.sample');
-} catch (e) {
-    log.e(`grafana profiler: ${e && e.message || e}`);
+// Profiler registration is telemetry only. It runs once, on the first run(), so module load
+// never touches tools.profiler. A failed profiler load must not break the module.
+let profilerRegistered = false;
+
+function registerProfiler() {
+    if (profilerRegistered) return;
+    profilerRegistered = true;
+    try {
+        profiler.registerFN(run, 'grafana.run');
+        profiler.registerFN(writeNow, 'grafana.write');
+        profiler.registerFN(sample, 'grafana.sample');
+    } catch (e) {
+        log.e(`grafana profiler: ${e && e.message || e}`);
+    }
 }
 
 module.exports = {
