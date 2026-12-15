@@ -282,18 +282,22 @@ function estimate(p) {
  *
  * A full window of ticks with net <= 0 is bad even when energyTicks is short:
  * a staffed remote that delivers nothing never accumulates energyTicks, and
- * waiting for them would let the optimistic estimate hide zero income. The
- * energy-per-CPU test still needs a full energyTicks window. When remoteName
- * is given, a parked residual window (hold that is not an armed probe) is not
- * evidence and returns false; a staffed room is never suppressed.
+ * waiting for them would let the optimistic estimate hide zero income. This
+ * net test reads the raw window, so dead rooms (no harvester, no haulRatio
+ * maturity) are still judged. The energy-per-CPU test is a performance verdict
+ * and reads only a mature window (windowMature). When remoteName is given, a
+ * parked residual window (hold that is not an armed probe) is not evidence and
+ * returns false; a staffed room is never suppressed.
  */
 function measuredBad(stat, remoteName) {
     if (!stat) return false;
     if (!(stat.ticks >= MIN_SAMPLE)) return false;
     if (remoteName && residualParked(remoteName)) return false;
     if ((+stat.net || 0) <= 0) return true;
-    if (!(stat.energyTicks >= MIN_SAMPLE)) return false;
-    return (stat.cpu > 0.01) && (+stat.energyPerCpu || 0) < ENERGY_PER_CPU_FLOOR_EST;
+    const live = windowMature(stat) ? stat : null;
+    if (!live) return false;
+    if (!(live.energyTicks >= MIN_SAMPLE)) return false;
+    return (live.cpu > 0.01) && (+live.energyPerCpu || 0) < ENERGY_PER_CPU_FLOOR_EST;
 }
 
 function round1(v) {
