@@ -2572,6 +2572,9 @@ if (typeof global !== 'undefined') {
     global.grafanaTest = test;
 }
 
+// Load marker: main.js can tell a completed module load from a cached failure.
+const loadedTick = typeof Game !== 'undefined' ? Game.time : 0;
+
 // Profiler registration is telemetry only. A failed profiler load must not break the module load.
 if (profiler) {
     try {
@@ -2584,6 +2587,7 @@ if (profiler) {
 }
 
 module.exports = {
+    loadedTick,
     shouldRun,
     run,
     sample,
