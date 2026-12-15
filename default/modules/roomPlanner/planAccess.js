@@ -57,6 +57,31 @@ function isPassableStructure(structureType) {
 
 const terrainCache = new WeakMap();
 const planCache = new WeakMap();
+// Per-room result cache, keyed by room name so results persist across ticks
+// even when the terrain object is rebuilt.
+const roomPlanCache = new Map();
+
+/**
+ * Result bucket for this room. Keyed by spec.roomName; falls back to terrain
+ * identity only when the caller did not name the room.
+ */
+function planBucket(terrain, spec) {
+    const room = spec && spec.roomName;
+    if (room) {
+        let bucket = roomPlanCache.get(room);
+        if (!bucket) {
+            bucket = new Map();
+            roomPlanCache.set(room, bucket);
+        }
+        return bucket;
+    }
+    let bucket = planCache.get(terrain);
+    if (!bucket) {
+        bucket = new Map();
+        planCache.set(terrain, bucket);
+    }
+    return bucket;
+}
 
 /**
  * One label of every walkable component. Reused for every hub candidate and
@@ -609,12 +634,8 @@ function reservePaths(terrain, hub, obstacles, spec) {
 function cachedAccess(terrain, hub, template, spec) {
     const empty = {ok: false, failed: ['no-hub'], reserved: new Set(), groups: []};
     if (!terrain || !hub) return empty;
-    let bucket = planCache.get(terrain);
-    if (!bucket) {
-        bucket = new Map();
-        planCache.set(terrain, bucket);
-    }
-    // Bound the per-terrain cache so a long hub search cannot grow it forever.
+    const bucket = planBucket(terrain, spec);
+    // Bound the per-room cache so a long hub search cannot grow it forever.
     if (bucket.size > 512) bucket.clear();
     const key = planResultKey(hub, template, spec);
     const hit = bucket.get(key);
