@@ -599,28 +599,6 @@ function selectRows(rows, budget, opts) {
     }
 
     function take(item) {
-        // Remember the displacement when a non-held room is admitted: a held
-        // room that is not yet chosen and still fit under the budget just
-        // before this room (never the per-item hold slack) is displaced by it
-        // if it beats it by hysteresis. The swap is only emitted after the
-        // fill, and only if that held room really ended up outside the set.
-        if (!item.held && o.colony && !item.addon) {
-            for (let i = 0; i < rest.length; i++) {
-                const drop = rest[i];
-                if (!drop.held || have[drop.room] || drop.addon) continue;
-                // A held room is displaced at most once, by the first
-                // candidate that outranks it.
-                if (displaced[drop.room]) continue;
-                const wouldFit = used + drop.cpu <= budget
-                    && (!roomCap || usedRooms < roomCap)
-                    && (!sourceCap || usedSources + drop.sources <= sourceCap);
-                if (!wouldFit) continue;
-                if (!(item.epc > drop.epc * (1 + hyst))) continue;
-                displaced[drop.room] = 1;
-                displacedOrder.push({drop: drop, add: item});
-                break;
-            }
-        }
         have[item.room] = 1;
         chosen.push(item.room);
         used += item.cpu;
@@ -637,16 +615,7 @@ function selectRows(rows, budget, opts) {
         }
     }
 
-    // Displacements are noted in take(): when a non-held room is admitted, a
-    // held room that is not yet chosen and still fit under the budget just
-    // before it is displaced if the admitted room outranks it by the
-    // hysteresis (candidate.epc > drop.epc * (1 + hyst)). Add-ons never take
-    // part. Each held room is displaced by at most one admitted room, and a
-    // swap is emitted after the fill only for a held room that is not chosen.
-    const swaps = [];
     const admitted = [];
-    const displaced = Object.create(null);
-    const displacedOrder = [];
 
     const addons = [];
     for (let i = 0; i < rest.length; i++) {
@@ -675,27 +644,30 @@ function selectRows(rows, budget, opts) {
         skip[item.room] = item.parent && have[item.parent] ? 'allowance' : 'allowance';
     }
 
-    for (let i = 0; i < displacedOrder.length; i++) {
-        const pair = displacedOrder[i];
-        if (have[pair.drop.room]) continue;
-        swaps.push({
-            colony: o.colony,
-            drop: pair.drop.room,
-            add: pair.add.room,
-            dropEpc: pair.drop.epc,
-            addEpc: pair.add.epc,
-            reason: roomCap && usedRooms >= roomCap ? 'roomCap'
-                : sourceCap && usedSources + pair.drop.sources > sourceCap ? 'sourceCap'
-                    : 'allowance',
-        });
-    }
-
-    // A swap is only real when the displaced held room did not make the final
-    // set. A held room that was kept after all (a later pass of the greedy
-    // fill still had room for it) was not displaced by the candidate.
-    const realSwaps = [];
-    for (let i = 0; i < swaps.length; i++) {
-        if (!have[swaps[i].drop]) realSwaps.push(swaps[i]);
+    // A swap is decided from the final set only: a held room that did not make
+    // it, paired with the first newly admitted room (never an add-on) that
+    // outranks it by the hysteresis and is not already paired. Needs a colony.
+    const swaps = [];
+    if (o.colony) {
+        const paired = Object.create(null);
+        for (let i = 0; i < rest.length; i++) {
+            const drop = rest[i];
+            if (!drop.held || drop.addon || have[drop.room]) continue;
+            for (let j = 0; j < admitted.length; j++) {
+                const add = admitted[j];
+                if (add.addon || paired[add.room]) continue;
+                if (!(add.epc > drop.epc * boost)) continue;
+                paired[add.room] = 1;
+                swaps.push({
+                    colony: o.colony,
+                    drop: drop.room,
+                    add: add.room,
+                    dropEpc: drop.epc,
+                    addEpc: add.epc,
+                });
+                break;
+            }
+        }
     }
 
     return {
@@ -706,8 +678,15 @@ function selectRows(rows, budget, opts) {
         closed: closed,
         skip: skip,
         estEpc: estEpc,
-        swaps: realSwaps,
+        swaps: swaps,
     };
+}
+
+function logSwap(swap) {
+    if (!swap || typeof log === 'undefined' || !log || !log.a) return;
+    const link = typeof roomLink === 'function' ? roomLink : function (n) { return n; };
+    log.a(link(swap.colony) + ' remote swap ' + link(swap.drop) + ' -> ' + link(swap.add)
+        + ' epc ' + round1(swap.addEpc) + '/' + round1(swap.dropEpc), 'REMOTE');
 }
 
 function read() {
@@ -1276,12 +1255,6 @@ function colonyCap(mining, homeRoom) {
     return out;
 }
 
-function logSwap(swap) {
-    if (!swap || typeof log === 'undefined' || !log || !log.a) return;
-    const link = typeof roomLink === 'function' ? roomLink : function (n) { return n; };
-    log.a(link(swap.colony) + ' remote swap ' + link(swap.drop) + ' -> ' + link(swap.add)
-        + ' epc ' + round1(swap.addEpc) + '/' + round1(swap.dropEpc), 'REMOTE');
-}
 
 function refresh() {
     if (typeof Game === 'undefined') return null;
@@ -1334,14 +1307,14 @@ function refresh() {
             sourceCap: cap.sourceCap,
             closed: decision.closed ? 1 : 0,
         };
+        const swaps = decision.swaps || [];
+        for (let s = 0; s < swaps.length; s++) logSwap(swaps[s]);
         for (const room in decision.skip) skip[room] = decision.skip[room];
         for (const room in decision.estEpc) estEpc[room] = round1(decision.estEpc[room]);
         for (let j = 0; j < decision.rooms.length; j++) chosen.push(decision.rooms[j]);
         used += decision.used;
         if (decision.closed) closed = true;
         if (decision.yieldPerCPU > marginal) marginal = decision.yieldPerCPU;
-        const swaps = decision.swaps || [];
-        for (let s = 0; s < swaps.length; s++) logSwap(swaps[s]);
     }
     // Harnesses with no MY_ROOMS still rank the collected rows as one colony.
     if (!homes.length && allRows.length) {
