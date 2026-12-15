@@ -2029,7 +2029,7 @@ function findHub(room, isHubCheck) {
         // cursor mirrored in room.memory.hubScan.
         let scan = (scanKey && hubSearchStore()[scanKey]) || null;
         if (!scan && room.memory && room.memory.hubScan && room.memory.hubScan.key === bunkerKey) {
-            scan = {y: room.memory.hubScan.y, list: room.memory.hubScan.list || []};
+            scan = {y: room.memory.hubScan.y, list: (room.memory.hubScan.list || []).slice()};
         }
         if (!scan) scan = {y: HUB_SEARCH_MIN, list: []};
         possiblePos = scan.list;
@@ -2044,7 +2044,10 @@ function findHub(room, isHubCheck) {
             if (scanKey && y < HUB_SEARCH_MAX && hubSearchOverDeadline(deadline)) {
                 hubSearchStore()[scanKey] = scan;
                 if (room.memory) {
-                    room.memory.hubScan = {key: bunkerKey, y: scan.y, list: scan.list};
+                    room.memory.hubScan = {key: bunkerKey, y: scan.y, list: possiblePos.slice()};
+                    // Cap restarts: a yielded scan waits one short window before
+                    // the next full walk is attempted.
+                    room.memory.hubSearchFailTick = Game.time + 1;
                 }
                 // Deferred, not a miss: no fail cooldown, the scan resumes next tick.
                 return finishHubSearch(room, t0, false, false);
