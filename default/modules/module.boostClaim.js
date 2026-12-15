@@ -1227,6 +1227,43 @@ function abortFormingTarget(why, forming) {
     return 'keep';
 }
 
+// Idle-worker watchdog. A non-combat worker that holds no energy and produces
+// no intent for IDLE_WORKER_TICKS ticks has its park/hold/boost-wait flags
+// cleared, unless a live boost claim still names it. Those holds are requests
+// that must be re-asserted each tick, so nothing can hold a creep forever.
+function noteWorkerIntent(creep, produced) {
+    if (!creep || !creep.memory) return 0;
+    if (produced) {
+        creep.memory._idleTicks = 0;
+        return 0;
+    }
+    creep.memory._idleTicks = (creep.memory._idleTicks || 0) + 1;
+    return creep.memory._idleTicks;
+}
+
+function hasLiveBoostForCreep(creep) {
+    const mem = creep.memory || {};
+    if (mem.boostAttempt) return true;
+    if (mem.boosts && mem.boosts.labs) {
+        for (const key in mem.boosts.labs) if (mem.boosts.labs[key]) return true;
+    }
+    return false;
+}
+
+// flags: memory keys the caller holds for parking, rampart hold, or boost wait.
+// Returns true when they were cleared.
+function releaseIdleHolds(creep, flags) {
+    if (!creep || !creep.memory || !flags || !flags.length) return false;
+    const limit = (typeof IDLE_WORKER_TICKS === 'number' && IDLE_WORKER_TICKS) || 30;
+    if (!((creep.memory._idleTicks || 0) >= limit)) return false;
+    const store = creep.store;
+    if (store && store.getUsedCapacity && store.getUsedCapacity(energyName()) > 0) return false;
+    if (hasLiveBoostForCreep(creep)) return false;
+    for (let i = 0; i < flags.length; i++) delete creep.memory[flags[i]];
+    creep.memory._idleTicks = 0;
+    return true;
+}
+
 module.exports = {
     OPTIONAL_WAIT,
     LEAVE_TTL,
@@ -1272,4 +1309,6 @@ module.exports = {
     boostMoveTarget,
     countsAsForming,
     adoptClaim,
+    noteWorkerIntent,
+    releaseIdleHolds,
 };
