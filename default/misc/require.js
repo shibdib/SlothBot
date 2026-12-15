@@ -86,13 +86,25 @@ const optionalFailures = Object.create(null);
 // Optional modules mid-load. A module that re-enters its own load gets null instead of recursing,
 // and the marker is always cleared so a throwing module is not later misreported as circular.
 const optionalLoading = Object.create(null);
+// Last retry window in which a circular re-entry was logged, per module name (rate limit).
+const optionalCircularWindow = Object.create(null);
 
 function safeRequireOptional(name) {
     if (typeof name !== 'string' || !name) return null;
     const now = typeof Game !== 'undefined' && Game ? Game.time : 0;
     const failure = optionalFailures[name];
     if (failure && now - failure.tick < OPTIONAL_RETRY_TICKS) return null;
-    if (optionalLoading[name]) return null;
+    if (optionalLoading[name]) {
+        // Re-entry means a circular load. Log once per retry window, not every call.
+        const win = Math.floor(now / OPTIONAL_RETRY_TICKS);
+        if (optionalCircularWindow[name] !== win) {
+            optionalCircularWindow[name] = win;
+            const msg = `safeRequireOptional: circular load of '${name}' (re-entered while loading)`;
+            if (typeof log !== 'undefined' && log && log.e) log.e(msg);
+            else console.log(msg);
+        }
+        return null;
+    }
     optionalLoading[name] = true;
     let lastError;
     try {

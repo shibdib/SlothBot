@@ -70,6 +70,16 @@ function loadLoopModules() {
         grafana = preloadOptional('module.grafana');
         // Cache the failed load so the tick path does not call the loader every tick.
         if (!grafana) global._grafanaDisabledUntil = Game.time + GRAFANA_RETRY_TICKS;
+        // Resolve the lazy dependencies now, so a circular or failed dependency is logged
+        // once on the load tick instead of throwing inside the first stats tick.
+        if (grafana && typeof grafana.warmDeps === 'function' && tickLimitHeadroom() >= 50) {
+            try {
+                const missing = grafana.warmDeps();
+                if (missing && missing.length) log.e(`grafana deps unavailable: ${missing.join(',')}`);
+            } catch (e) {
+                log.e(`grafana warmDeps: ${e && e.message || e}`);
+            }
+        }
     }
     preloadOptional('invariants');
     preloadOptional('harassUtils');
