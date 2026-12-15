@@ -644,6 +644,32 @@ function selectRows(rows, budget, opts) {
         skip[item.room] = item.parent && have[item.parent] ? 'allowance' : 'allowance';
     }
 
+    // A swap is decided from the final set only: a held room that did not make
+    // it, paired with the first newly admitted room (never an add-on) that
+    // outranks it by the hysteresis and is not already paired. Needs a colony.
+    const swaps = [];
+    if (o.colony) {
+        const paired = Object.create(null);
+        for (let i = 0; i < rest.length; i++) {
+            const drop = rest[i];
+            if (!drop.held || drop.addon || have[drop.room]) continue;
+            for (let j = 0; j < admitted.length; j++) {
+                const add = admitted[j];
+                if (add.addon || paired[add.room]) continue;
+                if (!(add.epc > drop.epc * boost)) continue;
+                paired[add.room] = 1;
+                swaps.push({
+                    colony: o.colony,
+                    drop: drop.room,
+                    add: add.room,
+                    dropEpc: drop.epc,
+                    addEpc: add.epc,
+                });
+                break;
+            }
+        }
+    }
+
     return {
         rooms: chosen,
         used: used,
@@ -652,7 +678,15 @@ function selectRows(rows, budget, opts) {
         closed: closed,
         skip: skip,
         estEpc: estEpc,
+        swaps: swaps,
     };
+}
+
+function logSwap(swap) {
+    if (!swap || typeof log === 'undefined' || !log || !log.a) return;
+    const link = typeof roomLink === 'function' ? roomLink : function (n) { return n; };
+    log.a(link(swap.colony) + ' remote swap ' + link(swap.drop) + ' -> ' + link(swap.add)
+        + ' epc ' + round1(swap.addEpc) + '/' + round1(swap.dropEpc), 'REMOTE');
 }
 
 function read() {
@@ -1273,6 +1307,8 @@ function refresh() {
             sourceCap: cap.sourceCap,
             closed: decision.closed ? 1 : 0,
         };
+        const swaps = decision.swaps || [];
+        for (let s = 0; s < swaps.length; s++) logSwap(swaps[s]);
         for (const room in decision.skip) skip[room] = decision.skip[room];
         for (const room in decision.estEpc) estEpc[room] = round1(decision.estEpc[room]);
         for (let j = 0; j < decision.rooms.length; j++) chosen.push(decision.rooms[j]);
