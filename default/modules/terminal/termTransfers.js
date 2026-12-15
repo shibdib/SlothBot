@@ -30,6 +30,7 @@ const {
 } = require('module.colonyProfile');
 const {ENERGY_ACCRUAL_FLOOR, liquidSpend} = require('spawnFlow');
 const profiler = require('tools.profiler');
+const termNodes = require('termNodes');
 
 const RESOURCE_SEND_MAX = 5000;
 const PRESSURE_SEND_MAX = 25000;
@@ -453,6 +454,9 @@ function siegeStagingSend(destName, resource) {
 // Returns true when the transfer was queued, false when a fee or budget gate rejected it.
 function addTransfer(transfers, transfer) {
     if (transfer.amount < minSendAmount(transfer.resource)) return false;
+    const dest = termNodes.resolveDest(transfer.from, transfer.to, {noHop: !!transfer.ally});
+    if (!dest) return false;
+    transfer.to = dest;
     if (transfer.resource !== RESOURCE_ENERGY && transfer.resource !== RESOURCE_BATTERY && transfer.resource !== RESOURCE_OPS) {
         const kind = transfer.kind;
         const siege = kind === 'siege';
@@ -1814,6 +1818,7 @@ function executeTransfer(terminal, transfer) {
         && !emergency && !transfer.emergency;
     if (feeGated && !mineralFeeAllowed(energy, fee, {room: terminal.room})) return false;
 
+    if (!termNodes.canSend(terminal.room.name, to)) return false;
     if (terminal.send(resource, amount, to) !== OK) return false;
 
     // One plan entry is one send. The ledger lives LEDGER_TTL (50) ticks and

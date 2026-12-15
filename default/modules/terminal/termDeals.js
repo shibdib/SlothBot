@@ -32,6 +32,7 @@ const {
 } = require('termMarketMath');
 
 const TerminalControl = require('termClass');
+const termNodes = require('termNodes');
 
 
 const ARB_SCAN_LIMIT = 12;
@@ -98,6 +99,7 @@ Object.assign(TerminalControl.prototype, {
 
             const quote = crossedQuote(buys, sells, energyPrice, (roomName) => {
                 if (!roomName || roomName === from || isHostile(roomName)) return -1;
+                if (!termNodes.canDealFrom(from, {roomName: roomName})) return -1;
                 return Game.map.getRoomLinearDistance(from, roomName);
             }, ARB_MIN_AMOUNT);
             if (!quote) continue;
@@ -120,6 +122,7 @@ Object.assign(TerminalControl.prototype, {
             });
             if (!lot || !canAffordSend(lot.energy)) continue;
             if (!mineralFeeAllowed(energy, lot.energy, {room: terminal.room})) continue;
+            if (!termNodes.canDealFrom(from, quote.ask) || !termNodes.canDealFrom(from, quote.bid)) continue;
 
             if (Game.market.deal(quote.ask.id, lot.amount, from) !== OK) continue;
             recordMarketEnergyCost(terminal.room.name, Math.ceil(lot.amount * buyFactor));
@@ -231,6 +234,7 @@ Object.assign(TerminalControl.prototype, {
             const sellTxCost = transactionCost(amount, bestNetBuy.roomName);
             if (!canAffordSend(sellTxCost)) continue;
             if (!mineralFeeAllowed(terminal.store[RESOURCE_ENERGY] || 0, sellTxCost, {room: terminal.room})) continue;
+            if (!termNodes.canDealFrom(terminal.room.name, bestNetBuy)) continue;
             if (Game.market.deal(bestNetBuy.id, amount, terminal.room.name) === OK) {
                 recordMarketEnergyCost(terminal.room.name, sellTxCost);
                 this.recordBankerDeal('sell', mineral, amount, bestNetBuy.price * amount);
@@ -280,7 +284,8 @@ Object.assign(TerminalControl.prototype, {
                 if (cost < Memory._banker.spendingAccount && transCost < terminal.store[RESOURCE_ENERGY]
                     && canAffordSend(transCost)
                     && mineralFeeAllowed(terminal.store[RESOURCE_ENERGY] || 0, transCost, {room: terminal.room})
-                    && canAffordCredits(cost, {allowNegativeTrend: true})) {
+                    && canAffordCredits(cost, {allowNegativeTrend: true})
+                    && termNodes.canDealFrom(terminal.room.name, bestDeal)) {
                     if (Game.market.deal(bestDeal.id, buyAmount, terminal.room.name) === OK) {
                         recordMarketEnergyCost(terminal.room.name, transCost);
                         recordCreditSpend(cost);

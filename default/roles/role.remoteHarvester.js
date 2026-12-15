@@ -3,7 +3,7 @@
  */
 
 const profiler = require("tools.profiler");
-const {routeHasBuiltRoads} = require('bodyHelpers');
+const {routeHasBuiltRoads, isSkRoom} = require('bodyHelpers');
 const {
     haulWalkTicks,
     noteHaulPath,
@@ -18,6 +18,7 @@ const {
     remoteClosedToCivilians,
     civilianShouldFlee,
     obstaclesBlockMining,
+    keeperSourceRate,
 } = require('remoteMining');
 const {travelRouteHops} = require('pathRoute');
 
@@ -842,8 +843,9 @@ function updateHaulingRequired(creep, sourceInfo, onlyIfChanged) {
     const power = creep.getActiveBodyparts(WORK) * HARVEST_POWER;
     const destIntel = INTEL[creep.memory.destination];
     const reserved = destIntel && destIntel.reservation === MY_USERNAME;
-    const keeperYield = (destIntel && destIntel.sk)
-        || (global.isSectorCenterRoomName && global.isSectorCenterRoomName(creep.memory.destination));
+    const keeperYield = isSkRoom(creep.memory.destination)
+        || !!(destIntel && destIntel.sk)
+        || !!(global.isSectorCenterRoomName && global.isSectorCenterRoomName(creep.memory.destination));
     // Actual regen. Sizing for a future reservation doubled carry while the
     // source was still on the neutral 1500 cap.
     const sourceCap = keeperYield ? SOURCE_ENERGY_KEEPER_CAPACITY
@@ -859,8 +861,9 @@ function updateHaulingRequired(creep, sourceInfo, onlyIfChanged) {
         && creep.memory.other.haulingTomb === tombShare) {
         return;
     }
-    const maxRate = sourceCap / ENERGY_REGEN_TIME;
-    const actualRate = Math.min(power, maxRate) + tombShare;
+    const rate = keeperSourceRate({sourceEnergy: sourceCap, power: power, tombShare: tombShare});
+    const maxRate = rate.maxRate;
+    const actualRate = rate.actualRate;
     creep.memory.other.haulingScore = sourceInfo.score;
     creep.memory.other.haulingWalk = walk;
     creep.memory.other.haulingRoads = roadsBuilt;

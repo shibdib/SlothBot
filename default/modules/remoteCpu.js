@@ -433,6 +433,9 @@ function foldTick() {
 }
 
 const ROLE_CPU_ALPHA = 1 / WINDOW_TICKS;
+// Below this rolling per-tick average a role is dropped from the map, so
+// roleAvg only holds roles that still cost CPU (keeps the walk O(active)).
+const ROLE_CPU_PRUNE = 0.001;
 
 /**
  * Smooths this tick's per-role remote CPU into a rolling per-tick average
@@ -440,6 +443,7 @@ const ROLE_CPU_ALPHA = 1 / WINDOW_TICKS;
  * for admission: windowStats and the drop logic never touch these numbers.
  */
 function foldRoleCpu(b) {
+    b.roleN = (b.roleN || 0) + 1;
     const cur = b.roleCpu || Object.create(null);
     const avg = b.roleAvg || (b.roleAvg = Object.create(null));
     for (const room in cur) {
@@ -453,7 +457,14 @@ function foldRoleCpu(b) {
         }
         for (const role in roles) {
             roles[role] = roles[role] * (1 - ROLE_CPU_ALPHA) + (now[role] || 0) * ROLE_CPU_ALPHA;
+            if (roles[role] < ROLE_CPU_PRUNE) delete roles[role];
         }
+        let live = false;
+        for (const role in roles) {
+            live = true;
+            break;
+        }
+        if (!live) delete avg[room];
     }
     b.roleCpu = Object.create(null);
 }
@@ -462,9 +473,13 @@ function roleStatsFor(room) {
     const b = bag();
     const roles = b.roleAvg && b.roleAvg[room];
     if (!roles) return null;
+    // The EMA starts at 0, so its weight after n folds is 1 - (1 - alpha)^n.
+    // Dividing by that weight removes the reset bias while the window fills.
+    const n = b.roleN || 0;
+    const weight = n > 0 ? 1 - Math.pow(1 - ROLE_CPU_ALPHA, n) : 1;
     const out = Object.create(null);
     for (const role in roles) {
-        out[role] = Math.round(roles[role] * 1000) / 1000;
+        out[role] = Math.round(roles[role] / weight * 1000) / 1000;
     }
     return out;
 }

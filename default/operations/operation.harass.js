@@ -4,18 +4,22 @@
  * Guerrilla remote raiding — roam threat remotes, provoke a response, then rotate.
  */
 
-const highCommand = require('module.highCommand');
 const {dbg} = require('dojoDebug');
-const {
-    collectThreatRemotes,
-    selectHarassRemote,
-    noteHarassDrivenOut,
-    harassOwnerOf,
-    remoteEligible,
-} = require('harassUtils');
 
 const RESPONSE_ENGAGE_TICKS = 50;
 const LOW_TTL = 150;
+
+// Lazy accessors: resolved on first use, not at load, so a circular require
+// on the load tick cannot leave these modules half-initialised.
+const highCommand = {
+    generateThreat(creep) {
+        return require('module.highCommand').generateThreat(creep);
+    },
+};
+
+function harassUtils() {
+    return require('harassUtils');
+}
 
 function isPlayerHostile(creep) {
     return creep.owner && creep.owner.username !== 'Invader';
@@ -54,7 +58,7 @@ function shouldRotateRemote(creep, room) {
 }
 
 function pickNextRemote(creep) {
-    return selectHarassRemote(creep.memory, Game.time, creep.name);
+    return harassUtils().selectHarassRemote(creep.memory, Game.time, creep.name);
 }
 
 function roomOwnedBySomeoneElse(room) {
@@ -74,14 +78,14 @@ Creep.prototype.harass = function () {
     if (this.canIWin(25) && this.handleMilitaryCreep()) return;
     this.attackInRange();
 
-    if (this.ticksToLive <= LOW_TTL && !collectThreatRemotes().length) {
+    if (this.ticksToLive <= LOW_TTL && !harassUtils().collectThreatRemotes().length) {
         return this.fleeHome(true);
     }
 
     // A remote that got claimed is not a target. A fight already in the room
     // still uses the rotate timer; cooldown only blocks the next pick.
-    const owner = harassOwnerOf(this.memory);
-    if (this.memory.targetRoom && !remoteEligible(owner, this.memory.targetRoom)) {
+    const owner = harassUtils().harassOwnerOf(this.memory);
+    if (this.memory.targetRoom && !harassUtils().remoteEligible(owner, this.memory.targetRoom)) {
         dbg('harass', () => ({
             creep: this.name,
             drop: 'ineligible',
@@ -110,7 +114,7 @@ Creep.prototype.harass = function () {
     highCommand.generateThreat(this);
 
     if (shouldRotateRemote(this, this.room)) {
-        if (hasArmedHostile(this.room)) noteHarassDrivenOut(owner, this.room.name);
+        if (hasArmedHostile(this.room)) harassUtils().noteHarassDrivenOut(owner, this.room.name);
         const next = pickNextRemote(this);
         if (!next) {
             this.memory.targetRoom = undefined;

@@ -83,12 +83,17 @@ global.safeLoadRole = safeLoadRole;
 // Failures are logged at most once per OPTIONAL_RETRY_TICKS per module, then retried.
 const OPTIONAL_RETRY_TICKS = 100;
 const optionalFailures = Object.create(null);
+// Optional modules mid-load. A module that re-enters its own load gets null instead of recursing,
+// and the marker is always cleared so a throwing module is not later misreported as circular.
+const optionalLoading = Object.create(null);
 
 function safeRequireOptional(name) {
     if (typeof name !== 'string' || !name) return null;
     const now = typeof Game !== 'undefined' && Game ? Game.time : 0;
     const failure = optionalFailures[name];
     if (failure && now - failure.tick < OPTIONAL_RETRY_TICKS) return null;
+    if (optionalLoading[name]) return null;
+    optionalLoading[name] = true;
     let lastError;
     try {
         const mod = require(name);
@@ -98,12 +103,17 @@ function safeRequireOptional(name) {
         }
     } catch (e) {
         lastError = e;
+    } finally {
+        delete optionalLoading[name];
     }
     optionalFailures[name] = {tick: now};
-    if (!failure) {
+    // Logged once per retry window (not only the first failure), with the stack,
+    // so a persistent failure stays visible without flooding the console every tick.
+    if (!failure || now - failure.tick >= OPTIONAL_RETRY_TICKS) {
         const msg = `safeRequireOptional: could not load '${name}'${lastError ? ': ' + (lastError.message || lastError) : ''}`;
         if (typeof log !== 'undefined' && log && log.e) log.e(msg);
         else console.log(msg);
+        if (lastError && lastError.stack && typeof log !== 'undefined' && log && log.d) log.d(lastError.stack);
     }
     return null;
 }

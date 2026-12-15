@@ -67,6 +67,8 @@ const INVADER_THREAT = 0.5;
 const KEEPER_LOSS = 0.4;
 const PATH_CPU = 0.03;
 const MAX_HAULERS = 6;
+// Same ratio remoteBudget uses to decide a live window is mature enough to blend.
+const MATURE_HAUL_RATIO = 0.8;
 
 // Same floor remoteCpu owns. Fallback matches remoteCpu's value.
 let ENERGY_PER_CPU_FLOOR_EST = 1.5;
@@ -280,18 +282,22 @@ function estimate(p) {
  *
  * A full window of ticks with net <= 0 is bad even when energyTicks is short:
  * a staffed remote that delivers nothing never accumulates energyTicks, and
- * waiting for them would let the optimistic estimate hide zero income. The
- * energy-per-CPU test still needs a full energyTicks window. When remoteName
- * is given, a parked residual window (hold that is not an armed probe) is not
- * evidence and returns false; a staffed room is never suppressed.
+ * waiting for them would let the optimistic estimate hide zero income. This
+ * net test reads the raw window, so dead rooms (no harvester, no haulRatio
+ * maturity) are still judged. The energy-per-CPU test is a performance verdict
+ * and reads only a mature window (windowMature). When remoteName is given, a
+ * parked residual window (hold that is not an armed probe) is not evidence and
+ * returns false; a staffed room is never suppressed.
  */
 function measuredBad(stat, remoteName) {
     if (!stat) return false;
     if (!(stat.ticks >= MIN_SAMPLE)) return false;
     if (remoteName && residualParked(remoteName)) return false;
     if ((+stat.net || 0) <= 0) return true;
-    if (!(stat.energyTicks >= MIN_SAMPLE)) return false;
-    return (stat.cpu > 0.01) && (+stat.energyPerCpu || 0) < ENERGY_PER_CPU_FLOOR_EST;
+    const live = windowMature(stat) ? stat : null;
+    if (!live) return false;
+    if (!(live.energyTicks >= MIN_SAMPLE)) return false;
+    return (live.cpu > 0.01) && (+live.energyPerCpu || 0) < ENERGY_PER_CPU_FLOOR_EST;
 }
 
 function round1(v) {
@@ -446,6 +452,16 @@ function residualParked(remoteName) {
     return !(hold.reset && hold.probe <= now);
 }
 
+/**
+ * A live window is evidence for the blend only once hauling has caught up.
+ * No haulRatio published means no maturity data, so the window is used.
+ */
+function windowMature(stat) {
+    if (!stat) return false;
+    if (stat.haulRatio == null) return true;
+    return stat.haulRatio >= MATURE_HAUL_RATIO;
+}
+
 /** The four window fields blend() reads. Nothing else in the window is keyed. */
 const WINDOW_FIELDS = ['energyTicks', 'ticks', 'net', 'cpu'];
 
@@ -519,7 +535,7 @@ function forRemote(colonyRoom, remoteName, opts) {
     const prev = bag().rooms[remoteName];
     // A parked room's residual window is not blended in.
     const parked = residualParked(remoteName);
-    const stat = parked ? null : o.stat;
+    const stat = parked || !windowMature(o.stat) ? null : o.stat;
     const wkey = windowKey(stat);
     // A parked room that already holds a fresh row reuses it. Gathering every
     // estimator input (route hops, walk ticks, road flags, reserver slots) and
@@ -610,6 +626,8 @@ module.exports = {
     roleCpu: roleCpu,
     noteRoleCpu: noteRoleCpu,
     coverHaulers: coverHaulers,
+    windowMature: windowMature,
+    MATURE_HAUL_RATIO: MATURE_HAUL_RATIO,
     uptime: uptime,
     defaultKeeperSources: defaultKeeperSources,
     sourceCount: sourceCount,

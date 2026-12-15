@@ -10,6 +10,7 @@ const {getCachedGlobalOrders, getCachedMyOrders} = require('termCache');
 const {deskRunsThisTick, currentBootAge} = require('termMarketGuard');
 const {isMarketHub, runHousekeeping, runActiveMarket, runPassiveMarket} = require('termMarket');
 const {getSpendingAccount} = require('termBudget');
+const termNodes = require('termNodes');
 
 const TerminalControl = require('termClass');
 
@@ -17,6 +18,7 @@ Object.assign(TerminalControl.prototype, {
 
     run() {
         if (!this.room.terminal) return;
+        try { termNodes.guardKeyNodes(); } catch (e) { /* optional */ }
         // Evacuating: no market desk, balancing or buys. module.evacuate sends.
         if (this.room.memory && this.room.memory.evacuate) return;
 

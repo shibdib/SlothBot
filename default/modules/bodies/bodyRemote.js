@@ -10,7 +10,7 @@ const {
     remoteSourcePadBuilt,
     remoteHaulerMinCarry,
 } = require('bodyHelpers');
-const {reserverClaimFloor} = require('remoteMining');
+const {reserverClaimFloor, keeperSourceRate} = require('remoteMining');
 const {usableEnergyState} = require('spawnFlow');
 const harvestCpu = require('harvestCpu');
 
@@ -149,7 +149,8 @@ const builders = {
         const double = !!other.double;
         let sourceEnergy;
         const keeperYield = isSkRoom(destName)
-            || (global.isSectorCenterRoomName && global.isSectorCenterRoomName(destName));
+            || !!(destIntel && destIntel.sk)
+            || !!(global.isSectorCenterRoomName && global.isSectorCenterRoomName(destName));
         if (keeperYield) {
             sourceEnergy = SOURCE_ENERGY_KEEPER_CAPACITY;
         } else if ((destIntel && destIntel.reservation === MY_USERNAME) || gen.room.level >= 4) {
@@ -162,7 +163,6 @@ const builders = {
         // Keeper rooms lose part of each regen window to avoidance (keeper alive,
         // guard away). Mine the same energy in the shorter effective window.
         // Never below the zero-avoid saturation; avoid is capped at 25% of the window.
-        const minSaturation = Math.ceil(sourceEnergy / (HARVEST_POWER * ENERGY_REGEN_TIME));
         let avoidTicks = 0;
         if (keeperYield) {
             try {
@@ -172,9 +172,7 @@ const builders = {
             }
             avoidTicks = Math.min(Math.max(0, avoidTicks), ENERGY_REGEN_TIME * 0.25);
         }
-        const effectiveRegen = ENERGY_REGEN_TIME - avoidTicks;
-        const baseSaturation = Math.max(minSaturation,
-            Math.ceil(sourceEnergy / (HARVEST_POWER * effectiveRegen)));
+        const baseSaturation = keeperSourceRate({sourceEnergy: sourceEnergy, avoidTicks: avoidTicks}).saturationWork;
         const floor = baseSaturation + (gen.room.level >= 7 ? 1 : 0);
         const fullRouteHasRoads = routeHasBuiltRoads(gen.room.name, gen.creepInfo.destination);
         const halfMove = fullRouteHasRoads || undefined;

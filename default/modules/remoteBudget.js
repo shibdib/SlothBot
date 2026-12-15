@@ -161,6 +161,21 @@ function round3(v) {
     return Math.round((+v || 0) * 1000) / 1000;
 }
 
+/**
+ * Actual/estimate ratios from the last active snapshot, for the stats segment.
+ * Null when the room has no snapshot. Reads the heap only; never calls the estimator.
+ */
+function driftFor(roomName) {
+    const snap = snapOf(roomName);
+    if (!snap) return null;
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    return {
+        net: round3(ratioOf(snap.an, snap.en, NET_RATIO_MIN, NET_RATIO_MAX)),
+        cpu: round3(ratioOf(snap.ac, snap.ec, CPU_RATIO_MIN, CPU_RATIO_MAX)),
+        age: Math.max(0, now - (+snap.t || 0)),
+    };
+}
+
 function writeSnap(roomName, snap) {
     if (!roomName || !snap || typeof Memory === 'undefined') return;
     if (!Memory._netPark) Memory._netPark = {};
@@ -586,28 +601,6 @@ function selectRows(rows, budget, opts) {
     }
 
     function take(item) {
-        // Remember the displacement when a non-held room is admitted: a held
-        // room that is not yet chosen and still fit under the budget just
-        // before this room (never the per-item hold slack) is displaced by it
-        // if it beats it by hysteresis. The swap is only emitted after the
-        // fill, and only if that held room really ended up outside the set.
-        if (!item.held && o.colony && !item.addon) {
-            for (let i = 0; i < rest.length; i++) {
-                const drop = rest[i];
-                if (!drop.held || have[drop.room] || drop.addon) continue;
-                // A held room is displaced at most once, by the first
-                // candidate that outranks it.
-                if (displaced[drop.room]) continue;
-                const wouldFit = used + drop.cpu <= budget
-                    && (!roomCap || usedRooms < roomCap)
-                    && (!sourceCap || usedSources + drop.sources <= sourceCap);
-                if (!wouldFit) continue;
-                if (!(item.epc > drop.epc * (1 + hyst))) continue;
-                displaced[drop.room] = 1;
-                displacedOrder.push({drop: drop, add: item});
-                break;
-            }
-        }
         have[item.room] = 1;
         chosen.push(item.room);
         used += item.cpu;
@@ -624,16 +617,7 @@ function selectRows(rows, budget, opts) {
         }
     }
 
-    // Displacements are noted in take(): when a non-held room is admitted, a
-    // held room that is not yet chosen and still fit under the budget just
-    // before it is displaced if the admitted room outranks it by the
-    // hysteresis (candidate.epc > drop.epc * (1 + hyst)). Add-ons never take
-    // part. Each held room is displaced by at most one admitted room, and a
-    // swap is emitted after the fill only for a held room that is not chosen.
-    const swaps = [];
     const admitted = [];
-    const displaced = Object.create(null);
-    const displacedOrder = [];
 
     const addons = [];
     for (let i = 0; i < rest.length; i++) {
@@ -662,27 +646,30 @@ function selectRows(rows, budget, opts) {
         skip[item.room] = item.parent && have[item.parent] ? 'allowance' : 'allowance';
     }
 
-    for (let i = 0; i < displacedOrder.length; i++) {
-        const pair = displacedOrder[i];
-        if (have[pair.drop.room]) continue;
-        swaps.push({
-            colony: o.colony,
-            drop: pair.drop.room,
-            add: pair.add.room,
-            dropEpc: pair.drop.epc,
-            addEpc: pair.add.epc,
-            reason: roomCap && usedRooms >= roomCap ? 'roomCap'
-                : sourceCap && usedSources + pair.drop.sources > sourceCap ? 'sourceCap'
-                    : 'allowance',
-        });
-    }
-
-    // A swap is only real when the displaced held room did not make the final
-    // set. A held room that was kept after all (a later pass of the greedy
-    // fill still had room for it) was not displaced by the candidate.
-    const realSwaps = [];
-    for (let i = 0; i < swaps.length; i++) {
-        if (!have[swaps[i].drop]) realSwaps.push(swaps[i]);
+    // A swap is decided from the final set only: a held room that did not make
+    // it, paired with the first newly admitted room (never an add-on) that
+    // outranks it by the hysteresis and is not already paired. Needs a colony.
+    const swaps = [];
+    if (o.colony) {
+        const paired = Object.create(null);
+        for (let i = 0; i < rest.length; i++) {
+            const drop = rest[i];
+            if (!drop.held || drop.addon || have[drop.room]) continue;
+            for (let j = 0; j < admitted.length; j++) {
+                const add = admitted[j];
+                if (add.addon || paired[add.room]) continue;
+                if (!(add.epc > drop.epc * boost)) continue;
+                paired[add.room] = 1;
+                swaps.push({
+                    colony: o.colony,
+                    drop: drop.room,
+                    add: add.room,
+                    dropEpc: drop.epc,
+                    addEpc: add.epc,
+                });
+                break;
+            }
+        }
     }
 
     return {
@@ -693,8 +680,15 @@ function selectRows(rows, budget, opts) {
         closed: closed,
         skip: skip,
         estEpc: estEpc,
-        swaps: realSwaps,
+        swaps: swaps,
     };
+}
+
+function logSwap(swap) {
+    if (!swap || typeof log === 'undefined' || !log || !log.a) return;
+    const link = typeof roomLink === 'function' ? roomLink : function (n) { return n; };
+    log.a(link(swap.colony) + ' remote swap ' + link(swap.drop) + ' -> ' + link(swap.add)
+        + ' epc ' + round1(swap.addEpc) + '/' + round1(swap.dropEpc), 'REMOTE');
 }
 
 function read() {
@@ -909,6 +903,13 @@ function writeIdlePasses(roomName, n, now) {
  */
 function windowMature(stat) {
     if (!stat) return false;
+    // remoteEstimate owns the rule and enforces it in forRemote for every
+    // caller. Use it so the two gates cannot drift apart.
+    try {
+        const est = estimator();
+        if (est && typeof est.windowMature === 'function') return !!est.windowMature(stat);
+    } catch (e) { /* node harness: remoteEstimate is not resolvable by name */
+    }
     if (stat.haulRatio == null) return true;
     return stat.haulRatio >= MATURE_HAUL_RATIO;
 }
@@ -1256,12 +1257,6 @@ function colonyCap(mining, homeRoom) {
     return out;
 }
 
-function logSwap(swap) {
-    if (!swap || typeof log === 'undefined' || !log || !log.a) return;
-    const link = typeof roomLink === 'function' ? roomLink : function (n) { return n; };
-    log.a(link(swap.colony) + ' remote swap ' + link(swap.drop) + ' -> ' + link(swap.add)
-        + ' epc ' + round1(swap.addEpc) + '/' + round1(swap.dropEpc), 'REMOTE');
-}
 
 function refresh() {
     if (typeof Game === 'undefined') return null;
@@ -1314,14 +1309,14 @@ function refresh() {
             sourceCap: cap.sourceCap,
             closed: decision.closed ? 1 : 0,
         };
+        const swaps = decision.swaps || [];
+        for (let s = 0; s < swaps.length; s++) logSwap(swaps[s]);
         for (const room in decision.skip) skip[room] = decision.skip[room];
         for (const room in decision.estEpc) estEpc[room] = round1(decision.estEpc[room]);
         for (let j = 0; j < decision.rooms.length; j++) chosen.push(decision.rooms[j]);
         used += decision.used;
         if (decision.closed) closed = true;
         if (decision.yieldPerCPU > marginal) marginal = decision.yieldPerCPU;
-        const swaps = decision.swaps || [];
-        for (let s = 0; s < swaps.length; s++) logSwap(swaps[s]);
     }
     // Harnesses with no MY_ROOMS still rank the collected rows as one colony.
     if (!homes.length && allRows.length) {
@@ -1489,7 +1484,7 @@ function sourceStaffed(roomName, sourceId) {
     if (isOwnedName(roomName)) return true;
     if (sourceId) return sourceStaffedById(sourceId);
     if (liveHarvesterFor(roomName)) return true;
-    return harvesterQueuedFor(roomName);
+    return false;
 }
 
 /**
@@ -1509,6 +1504,10 @@ function admit(roomName) {
     // A parked room whose probe is due but whose corrected estimate is still
     // under restore stays out until the budget pass decides (or it fades).
     if (!readmitOk(roomName)) return false;
+    // Staffing is deliberately not an admission gate: harvesters are queued
+    // only for admitted rooms, so requiring one here would deadlock a new
+    // remote. Civilian roles are gated on staffing by netHeldBlocksRole, and
+    // an unstaffed dead window is parked by the budget pass (applyNetDecision).
     const saved = read();
     if (!saved || !saved.closed || !saved.rooms || !roomName) return true;
     for (let i = 0; i < saved.rooms.length; i++) {
@@ -1533,6 +1532,10 @@ function dropUnchosen(colonyName) {
         seen[name] = 1;
         const park = typeof Memory !== 'undefined' && Memory._netPark ? Memory._netPark[name] : null;
         const floorLow = !!(park && park.floor);
+        // An unparked remote whose estimate clears the restore line stays,
+        // even when the set closed without it.
+        const estEpc = saved.estEpc ? saved.estEpc[name] : undefined;
+        if (!park && estEpc != null && estEpc >= ENERGY_PER_CPU_RESTORE) continue;
         // A net-parked room keeps its paper so the probe can run. An unchosen
         // room drops only when the set closed. A floor-parked remote always
         // drops, exit neighbors and keeper rooms included.
@@ -1595,6 +1598,7 @@ module.exports = {
     CORRECTION_HALF_LIFE: CORRECTION_HALF_LIFE,
     correctedEstimate: correctedEstimate,
     snapOf: snapOf,
+    driftFor: driftFor,
     writeSnap: writeSnap,
     holdParked: holdParked,
     readmitOk: readmitOk,

@@ -12,6 +12,8 @@ let memWipe, running;
 let tools, world, cleanUp;
 // Grafana module, loaded on the load tick and retried on a throttled cadence if it fails.
 let grafana = null;
+// Ticks to skip the Grafana block after a failure. A failure is logged once per window.
+const GRAFANA_FAIL_WINDOW = 100;
 // Ticks after a global reset that skip the heavy loop (parse/boot + load tick
 // budget). The load tick after loadLoopModules() always defers one more tick.
 const BOOT_SKIP_TICKS = 3;
@@ -70,8 +72,18 @@ function loadLoopModules() {
         if (!grafana) global._grafanaDisabledUntil = Game.time + GRAFANA_RETRY_TICKS;
     }
     preloadOptional('invariants');
+    preloadOptional('harassUtils');
     preloadOptional('planStore');
     preloadOptional('snapStore');
+    // One shared SK sizing helper: the spawn-need check and the body builder must
+    // both use these so the needed count and the body size cannot drift apart.
+    const skSizing = preloadOptional('skSizing');
+    if (skSizing) {
+        global.skAvoidTicks = skSizing.skAvoidTicks;
+        global.skHarvesterWork = skSizing.skHarvesterWork;
+        global.skHaulerCarry = skSizing.skHaulerCarry;
+        global.skHaulerCarryChunks = skSizing.skHaulerCarryChunks;
+    }
     tools = require("tools.misc");
     world = require('main.world');
     cleanUp = require('module.cleanup');
@@ -416,14 +428,22 @@ module.exports.loop = function () {
             // sample() is cheap (phase deltas / spawn busy / spend); collect stays on the write tick.
             // A failure here is logged, not swallowed: a silent throw would stop
             // the budget pass and leave remote holds stale.
+            // Separate guards: a foldTick failure must not skip the budget pass.
             try {
                 require('remoteCpu').foldTick();
-                require('remoteBudget').refresh();
             } catch (e) {
-                log.e('remoteBudget/remoteCpu: ' + (e && e.message || e));
+                log.e('remoteCpu: ' + (e && e.message || e));
                 if (e && e.stack) log.d(e.stack);
             }
-            if (typeof GRAFANA_STATS !== 'undefined' && GRAFANA_STATS) {
+            try {
+                require('remoteBudget').refresh();
+            } catch (e) {
+                log.e('remoteBudget: ' + (e && e.message || e));
+                if (e && e.stack) log.d(e.stack);
+            }
+            const grafanaCoolingDown = global._grafanaFailTick !== undefined
+                && Game.time - global._grafanaFailTick < GRAFANA_FAIL_WINDOW;
+            if (typeof GRAFANA_STATS !== 'undefined' && GRAFANA_STATS && !grafanaCoolingDown) {
                 try {
                     // A failed load is retried by safeRequireOptional at most once per window, not every tick.
                     const grafanaRetryOpen = (global._grafanaDisabledUntil || 0) <= Game.time;
@@ -439,6 +459,8 @@ module.exports.loop = function () {
                         }
                     }
                 } catch (e) {
+                    // Skip the block until the window passes. The first throw in a window is the only log.
+                    global._grafanaFailTick = Game.time;
                     log.e(`grafana: ${e && e.message || e}`);
                     if (e && e.stack) log.d(e.stack);
                 }
