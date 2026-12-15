@@ -53,6 +53,8 @@ const getEmpireReadiness = function () {
 const state = lazyModule('hcState');
 const cpuPhases = lazyModule('cpuPhases');
 const memoryPersist = lazyModule('module.memoryPersist');
+const remoteCpuMod = lazyModule('remoteCpu');
+const remoteBudgetMod = lazyModule('remoteBudget');
 
 // Warm the lazy dependencies. Each access is isolated so one failing optional
 // dependency cannot break the caller. Safe to call repeatedly.
@@ -1513,6 +1515,43 @@ function remoteHaul(roomName) {
     return remoteHaulMap[roomName] || {need: 0, have: 0};
 }
 
+/**
+ * Per-remote CPU and drift fields in a fixed shape. A key is omitted when its
+ * source has no data. Role keys are sanitized with keyName. `parts` selects
+ * which groups to read: {roles: true} and/or {drift: true}.
+ */
+function remoteSourceRecord(roomName, parts) {
+    const want = parts || {roles: true, drift: true};
+    const out = {};
+    if (want.roles) {
+        let roles = null;
+        try {
+            roles = remoteCpuMod.roleStatsFor(roomName);
+        } catch (e) {
+            roles = null;
+        }
+        if (roles && countKeys(roles)) {
+            const clean = Object.create(null);
+            for (const role in roles) clean[keyName(role)] = roles[role];
+            out.roleCpu = clean;
+        }
+    }
+    if (want.drift) {
+        let drift = null;
+        try {
+            drift = remoteBudgetMod.driftFor(roomName);
+        } catch (e) {
+            drift = null;
+        }
+        if (drift) {
+            out.driftNet = drift.net;
+            out.driftCpu = drift.cpu;
+            out.driftAge = drift.age;
+        }
+    }
+    return out;
+}
+
 function collectRemote(roomName) {
     const snap = energyTracker.snapshot(roomName);
     const intel = (typeof INTEL !== 'undefined' && INTEL[roomName]) || {};
@@ -1554,11 +1593,7 @@ function collectRemote(roomName) {
         out.estCpu = est.estCpu;
         out.estEpc = est.estEpc;
     }
-    try {
-        const roleCpu = require('remoteCpu').roleStatsFor(roomName);
-        if (roleCpu && countKeys(roleCpu)) out.roleCpu = roleCpu;
-    } catch (e) { /* boot */
-    }
+    Object.assign(out, remoteSourceRecord(roomName, {roles: true}));
     try {
         const saved = typeof Memory !== 'undefined' && Memory._remoteBudget;
         if (saved && saved.estEpc && saved.estEpc[roomName] != null && out.estEpc == null) {
@@ -1585,13 +1620,12 @@ function collectRemote(roomName) {
     // The parked flag lets dashboards tell a gated remote from missing data.
     if (parked) out.parked = 1;
     if (!parked) {
-        try {
-            const drift = require('remoteBudget').driftFor(roomName);
-            if (drift) {
-                out.ratioNet = drift.net;
-                out.ratioCpu = drift.cpu;
-            }
-        } catch (e) { /* optional */
+        const driftRec = remoteSourceRecord(roomName, {drift: true});
+        Object.assign(out, driftRec);
+        // Keep the ratioNet/ratioCpu names dev already publishes, next to the new driftNet/driftCpu/driftAge.
+        if (driftRec.driftNet != null) {
+            out.ratioNet = driftRec.driftNet;
+            out.ratioCpu = driftRec.driftCpu;
         }
     }
     if (out.estEpc != null && !parked) out.drift = round1(out.energyPerCpu - out.estEpc);
