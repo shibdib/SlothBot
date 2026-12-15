@@ -168,9 +168,11 @@ function round3(v) {
 function driftFor(roomName) {
     const snap = snapOf(roomName);
     if (!snap) return null;
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
     return {
         net: round3(ratioOf(snap.an, snap.en, NET_RATIO_MIN, NET_RATIO_MAX)),
         cpu: round3(ratioOf(snap.ac, snap.ec, CPU_RATIO_MIN, CPU_RATIO_MAX)),
+        age: Math.max(0, now - (+snap.t || 0)),
     };
 }
 
