@@ -13,6 +13,9 @@
 'use strict';
 
 const THREAT_DECAY_TICKS = 200;
+// Shorter decay tail for an assist whose destination we cannot see. A stale
+// sighting should not hold a defender in the field for the full window.
+const ASSIST_UNSEEN_TICKS = 50;
 
 function observeThreat(state, live, now, span) {
     const ticks = span || THREAT_DECAY_TICKS;
@@ -101,6 +104,7 @@ function assistStillNeeded(room, intel, now, floor, span) {
 
 module.exports = {
     THREAT_DECAY_TICKS,
+    ASSIST_UNSEEN_TICKS,
     observeThreat,
     readThreat,
     threatHolds,

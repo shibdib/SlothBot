@@ -6,7 +6,7 @@ const towers = require('module.towerController');
 const {addToMad} = require('hcNukes');
 const {getFlowContext} = require('spawnFlow');
 const {notify, formatElapsed, compactNumber} = require('module.notifications');
-const {readThreat, threatHolds, threatClear, assistStillNeeded} = require('module.threatDecay');
+const {readThreat, threatHolds, threatClear, assistStillNeeded, ASSIST_UNSEEN_TICKS} = require('module.threatDecay');
 const homeDefense = require('module.homeDefense');
 const ROOM_STATE_CACHE = {};
 
@@ -703,7 +703,7 @@ function considerNeighborRambo(room, hostiles) {
         const intel = typeof INTEL !== 'undefined' ? INTEL[room.name] : null;
         // A visible, empty room ends the rambo now. The decay tail only holds
         // a room we cannot see, matching RoleDefender.travelToAssist.
-        if (assistStillNeeded(room, intel, Game.time, 3)) return;
+        if (assistStillNeeded(room, intel, Game.time, 3, ASSIST_UNSEEN_TICKS)) return;
         try { spawnQueue().clearOpQueueRole('defender', room.name, 'rambo'); } catch (e) { /* queue not up */ }
         if (room.memory._rambo) delete room.memory._rambo;
         return;

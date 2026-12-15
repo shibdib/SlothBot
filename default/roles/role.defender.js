@@ -4,7 +4,7 @@
 
 const profiler = require("tools.profiler");
 const homeDefense = require('module.homeDefense');
-const {roomStillThreatened} = require('module.threatDecay');
+const {roomStillThreatened, assistStillNeeded, ASSIST_UNSEEN_TICKS} = require('module.threatDecay');
 
 // Recycle refunds remaining life, so an idle defender goes back once the room has been quiet this long.
 const DEFENDER_QUIET_RECYCLE = 300;
@@ -86,8 +86,7 @@ class RoleDefender {
         }
         // A visible room with no hostiles ends the assist now. The decay tail only
         // holds a room we cannot see, where the line is the only evidence left.
-        const visibleEmpty = !!destRoom && !!destRoom.hostileCreeps && destRoom.hostileCreeps.length === 0;
-        const threatened = visibleEmpty ? false : roomStillThreatened(destRoom, intel, Game.time, 3);
+        const threatened = assistStillNeeded(destRoom, intel, Game.time, 3, ASSIST_UNSEEN_TICKS);
         if (!threatened) {
             console.log('defender', this.creep.name, 'assist dest=' + dest + ' reason=not-threatened');
             this.creep.memory.operation = undefined;
