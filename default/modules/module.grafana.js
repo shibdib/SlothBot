@@ -53,11 +53,12 @@ const getEmpireReadiness = function () {
 const state = lazyModule('hcState');
 const cpuPhases = lazyModule('cpuPhases');
 const memoryPersist = lazyModule('module.memoryPersist');
+const scheduler = lazyModule('module.scheduler');
 
 // Warm the lazy dependencies. Each access is isolated so one failing optional
 // dependency cannot break the caller. Safe to call repeatedly.
 function warmDeps() {
-    const deps = [energyTracker, readinessMod, state, cpuPhases, memoryPersist];
+    const deps = [energyTracker, readinessMod, state, cpuPhases, memoryPersist, scheduler];
     for (let i = 0; i < deps.length; i++) {
         try {
             void deps[i].__warm;
@@ -284,6 +285,7 @@ function spendBag(win, roomName) {
 
 function sample() {
     if (!enabled()) return;
+    if (!scheduler.optionalAllowed()) return;
     const win = getWin();
     if (win.lastSample === Game.time) return;
 
