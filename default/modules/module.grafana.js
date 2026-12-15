@@ -44,14 +44,8 @@ function lazyModule(name) {
     });
 }
 
-// Telemetry only: a failed profiler load must not break the grafana module load.
-let profiler = null;
-try {
-    profiler = require('tools.profiler');
-} catch (e) {
-    profiler = null;
-    console.log('grafana', 'profiler unavailable', String(e && e.message || e));
-}
+// Lazy: tools.profiler is required on first use (registerProfiler), not at module load.
+const profiler = lazyModule('tools.profiler');
 const energyTracker = lazyModule('module.energyTracker');
 const readinessMod = lazyModule('hcReadiness');
 const getEmpireReadiness = function () {
@@ -2548,6 +2542,7 @@ function writeNow() {
 }
 
 function run() {
+    registerProfiler();
     if (!shouldRun()) return false;
     return writeNow();
 }
@@ -2575,14 +2570,21 @@ if (typeof global !== 'undefined') {
 // Load marker: main.js can tell a completed module load from a cached failure.
 const loadedTick = typeof Game !== 'undefined' ? Game.time : 0;
 
-// Profiler registration is telemetry only. A failed profiler load must not break the module load.
-if (profiler) {
+// Profiler registration is telemetry only. It runs once, on the first run(), so module load
+// never touches tools.profiler. A failed profiler load must not break the module.
+// Note: registerFN returns a wrapped function that is intentionally not used here, so
+// registration only validates the profiler hook and never changes grafana behavior.
+let profilerRegistered = false;
+
+function registerProfiler() {
+    if (profilerRegistered) return;
+    profilerRegistered = true;
     try {
         profiler.registerFN(run, 'grafana.run');
         profiler.registerFN(writeNow, 'grafana.write');
         profiler.registerFN(sample, 'grafana.sample');
     } catch (e) {
-        console.log('grafana', 'profiler register failed', String(e && e.message || e));
+        log.e(`grafana profiler: ${e && e.message || e}`);
     }
 }
 
