@@ -1509,7 +1509,7 @@ function sourceStaffed(roomName, sourceId) {
     if (isOwnedName(roomName)) return true;
     if (sourceId) return sourceStaffedById(sourceId);
     if (liveHarvesterFor(roomName)) return true;
-    return harvesterQueuedFor(roomName);
+    return false;
 }
 
 /**
