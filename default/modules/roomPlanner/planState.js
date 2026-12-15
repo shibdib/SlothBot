@@ -26,6 +26,7 @@ function beginPlannerCpu() {
     plannerMinCuts = 0;
     extensionWork = false;
     heavySolve = false;
+    plannerCpuSpent();
 }
 
 function noteExtensionWork() {
@@ -98,7 +99,49 @@ function constructionLayoutRun() {
  */
 function cpuBudgetExhausted(reserve) {
     if (constructionLayoutRun()) return false;
-    return cpuTickRemaining() <= (reserve != null ? reserve : CPU_RESERVE_BFS);
+    const r = reserve != null ? reserve : CPU_RESERVE_BFS;
+    return cpuTickRemaining() <= r || plannerCeilingExhausted(r);
+}
+
+// Fixed planner ceiling: CPU ms the planner may spend in one tick. It does not
+// scale with bucket or tickLimit, so a full bucket cannot let one room's planner
+// consume the whole tick. The baseline resets whenever Game.time changes.
+const PLANNER_CPU_CEILING = 200;
+let plannerTickStart = {tick: -1, used: 0};
+
+/** CPU ms the planner has spent so far this tick. */
+function plannerCpuSpent() {
+    if (typeof Game === 'undefined' || !Game.cpu || !Game.cpu.getUsed) return 0;
+    const tick = Game.time;
+    const used = Game.cpu.getUsed();
+    if (plannerTickStart.tick !== tick) plannerTickStart = {tick, used};
+    return used - plannerTickStart.used;
+}
+
+/** True when the planner has used its fixed per-tick ceiling, less `reserve`. */
+function plannerCeilingExhausted(reserve) {
+    if (constructionLayoutRun()) return false;
+    const r = reserve != null ? reserve : CPU_RESERVE_BFS;
+    return plannerCpuSpent() >= PLANNER_CPU_CEILING - r;
+}
+
+// Per-room resume state. Keyed by room name in module state, never on the room
+// object, so a deferred or abandoned planner pass can pick up where it stopped.
+const resumeByRoom = {};
+
+function getResume(roomName, tag) {
+    const bucket = resumeByRoom[roomName];
+    return bucket ? bucket[tag] : undefined;
+}
+
+function setResume(roomName, tag, value) {
+    if (!resumeByRoom[roomName]) resumeByRoom[roomName] = {};
+    resumeByRoom[roomName][tag] = value;
+}
+
+function clearResume(roomName, tag) {
+    const bucket = resumeByRoom[roomName];
+    if (bucket) delete bucket[tag];
 }
 
 /**
@@ -153,6 +196,12 @@ module.exports = {
     logPlannerYield,
     constructionLayoutRun,
     floodBudgetExhausted,
+    plannerCpuSpent,
+    plannerCeilingExhausted,
+    PLANNER_CPU_CEILING,
+    getResume,
+    setResume,
+    clearResume,
     CPU_RESERVE_BFS,
     CPU_RESERVE_MINCUT,
     CPU_RESERVE_FLOOD,
