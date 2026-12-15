@@ -33,8 +33,21 @@ const cpuWatch = require('module.cpuWatch');
 const scheduler = require('module.scheduler');
 const memoryPersist = require('module.memoryPersist');
 
+// Reserves below were tuned against a 500 tickLimit. Scale them by the real tickLimit
+// so every account keeps the same proportional safety margin.
+const REFERENCE_TICK_LIMIT = 500;
+
+function cpuScale() {
+    const tickLimit = (Game.cpu && Game.cpu.tickLimit) || REFERENCE_TICK_LIMIT;
+    return tickLimit / REFERENCE_TICK_LIMIT;
+}
+
+function scaledReserve(base) {
+    return Math.max(1, Math.round(base * cpuScale()));
+}
+
 function tickLimitHeadroom() {
-    const limit = (Game.cpu && Game.cpu.tickLimit) || 500;
+    const limit = (Game.cpu && Game.cpu.tickLimit) || REFERENCE_TICK_LIMIT;
     return limit - Game.cpu.getUsed();
 }
 
@@ -99,12 +112,12 @@ function requestBootSegments() {
 
 // Towers still fire on parse/boot ticks so a global reset does not leave rooms undefended.
 function bootTickTowers() {
-    if (tickLimitHeadroom() < 30) return;
+    if (tickLimitHeadroom() < scaledReserve(30)) return;
     try {
         if (global.purgeCorruptOwnedStructures) global.purgeCorruptOwnedStructures();
         const towerCtrl = require('module.towerController');
         for (const name in Game.rooms) {
-            if (tickLimitHeadroom() < 15) break;
+            if (tickLimitHeadroom() < scaledReserve(15)) break;
             const room = Game.rooms[name];
             if (!room || !room.controller || !room.controller.my) continue;
             const towers = room.towers;
@@ -118,7 +131,7 @@ function bootTickTowers() {
 
 function logBootSkip(reason) {
     const used = (Game.cpu && Game.cpu.getUsed) ? Game.cpu.getUsed() : 0;
-    const limit = (Game.cpu && Game.cpu.tickLimit) || 500;
+    const limit = (Game.cpu && Game.cpu.tickLimit) || REFERENCE_TICK_LIMIT;
     const msg = `Global reset ${reason} (CPU ${used.toFixed(1)}/${limit})`;
     if (typeof log !== 'undefined' && log.a) log.a(msg);
     else console.log(msg);
@@ -408,7 +421,7 @@ module.exports.loop = function () {
                 require('planStore').flush();
                 require('snapStore').flush();
                 // Optional work: skip (and do not even compile the module) on a tight tick.
-                if (tickLimitHeadroom() >= 100) {
+                if (tickLimitHeadroom() >= scaledReserve(100)) {
                     try { const net = require('pathNetwork'); net.run(); net.flush(); } catch (e) { log.e('pathNetwork: ' + (e && e.message || e)); }
                 }
             } catch (e) {
@@ -509,8 +522,9 @@ function finishMemory() {
             time: Game.time,
             eggs: eggs,
             used: cpu.getUsed ? cpu.getUsed() : 0,
-            limit: cpu.limit || 292,
-            tickLimit: cpu.tickLimit || 500,
+            // A missing cpu.limit means the API is unavailable, not a real budget.
+            limit: cpu.limit || 1,
+            tickLimit: cpu.tickLimit || REFERENCE_TICK_LIMIT,
             bucket: cpu.bucket,
             sinceSave: memoryPersist.sinceSave(Game.time),
             cooldown: !!(Memory.cpuTracking && Memory.cpuTracking.cooldown),
