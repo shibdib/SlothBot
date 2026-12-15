@@ -1,5 +1,7 @@
 'use strict';
 
+const scheduler = require('module.scheduler');
+
 const KEYS = ['rh', 'ro', 'di', 'hi', 'hw', 'rb', 'cs', 'fr', 'sp', 'lo', 'st', 'lb', 'fu', 'tw', 'ct', 'rs', 'dw'];
 const ECON = ['hauler', 'remoteHarvester', 'remoteHauler', 'remoteBuilder', 'reserver', 'drone', 'upgrader',
   'stationaryHarvester', 'waller', 'fastFiller', 'hubManager', 'labTech', 'mineralHarvester', 'shuttle', 'preHauler'];
@@ -417,6 +419,7 @@ function collect(now, deps) {
 
 function run(opts) {
   if (!(opts && opts.force) && Game.time % 100 !== 61) return null;
+  if (!(opts && opts.force) && !scheduler.optionalAllowed()) return null;
   const t0 = Game.cpu.getUsed();
   let result;
   try {
