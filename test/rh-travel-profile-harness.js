@@ -287,6 +287,7 @@ const STUBS = {
         keeperTombstoneShare: () => 0,
         getMiningRouteRooms: (colony, dest) => ROUTES[colony + '|' + dest] || [],
         skGuardRoom: () => false,
+        isKeeperYieldRoom: () => false,
         skGuardBlocksWork: () => false,
         remoteCombatBlocksMining: () => false,
         remoteEconomySuspended: () => false,
