@@ -30,6 +30,7 @@ class RoleDefender {
 
     defenseActions() {
         if (this.picketDuty()) return;
+        if (this.standDownHome()) return;
         if (this.travelToAssist()) return;
         if (this.ramboFinished()) return;
         if (this.creep.memory.operation === 'picket' && !this.creep.memory.picket) {
@@ -92,15 +93,30 @@ class RoleDefender {
             this.creep.memory.operation = undefined;
             this.creep.memory.destination = undefined;
             // Stand down by heading home rather than recycling a boosted body far away.
-            const home = this.creep.memory.colony;
-            if (home && home !== this.room.name) {
-                this.creep.shibMove(new RoomPosition(25, 25, home), {range: 22});
-                return true;
-            }
+            // The flag keeps the stand-down alive even after operation/destination are cleared.
+            this.creep.memory.standDown = true;
+            if (this.standDownHome()) return true;
             this.creep.recycleCreep();
             return true;
         }
         this.creep.shibMove(new RoomPosition(25, 25, dest), {range: 22});
+        return true;
+    }
+
+    standDownHome() {
+        if (!this.creep.memory.standDown) return false;
+        const home = this.creep.memory.colony;
+        if (!home) {
+            this.creep.memory.standDown = undefined;
+            this.creep.recycleCreep();
+            return true;
+        }
+        if (this.room.name === home) {
+            // Back home: fall through to recycleWhenQuiet / normal defense.
+            this.creep.memory.standDown = undefined;
+            return false;
+        }
+        this.creep.shibMove(new RoomPosition(25, 25, home), {range: 22});
         return true;
     }
 
