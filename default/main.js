@@ -475,7 +475,9 @@ module.exports.loop = function () {
                         if (!grafana) global._grafanaDisabledUntil = Game.time + GRAFANA_RETRY_TICKS;
                     }
                     if (grafana) {
+                        const gs0 = Game.cpu.getUsed();
                         grafana.sample();
+                        global._grafanaSampleCpu = {tick: Game.time, cpu: Game.cpu.getUsed() - gs0};
                         if (grafana.shouldRun()) {
                             cpuWatch.mark('graf');
                             grafana.run();
