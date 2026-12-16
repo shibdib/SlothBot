@@ -91,8 +91,11 @@ function roomWhy(row, fair) {
         if (row.rcl >= 6 && row.rampMin < 5) pushWhy(hard, soft, 'lowRamp', 2);
         else if (row.rcl >= 4 && row.rampMin < 50) pushWhy(hard, soft, 'lowRamp', 1);
     }
-    if (row.rcl >= 6 && row.en < 10000) pushWhy(hard, soft, 'storageLow', 2);
-    else if (row.rcl >= 7 && row.en < 80000) pushWhy(hard, soft, 'storageLow', 1);
+    // storageLow only means something when the raw pile is also below this
+    // room's own target, the same gate noEnergy uses.
+    const rawThin = row.need > 0 && row.energyState < 2 && row.en < row.need * LOW_ENERGY_FRACTION;
+    if (rawThin && row.rcl >= 6 && row.en < 10000) pushWhy(hard, soft, 'storageLow', 2);
+    else if (rawThin && row.rcl >= 7 && row.en < 80000) pushWhy(hard, soft, 'storageLow', 1);
     if (row.cpu != null && fair > 0) {
         if (row.cpu >= fair * 3 && row.cpu >= 20) pushWhy(hard, soft, 'cpuHeavy', 2);
         else if (row.cpu >= fair * 2 && row.cpu >= 12) pushWhy(hard, soft, 'cpuHeavy', 1);
