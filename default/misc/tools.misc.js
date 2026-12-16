@@ -103,7 +103,8 @@ const DEFAULT_CPU_LIMIT = 20;
 
 // The one place the "no limit available" fallback is applied.
 function cpuLimitOrDefault(limit) {
-    return limit > 0 ? limit : DEFAULT_CPU_LIMIT;
+    const n = +limit;
+    return n > 0 && isFinite(n) ? n : DEFAULT_CPU_LIMIT;
 }
 
 function cpuShare(limit, ratio) {

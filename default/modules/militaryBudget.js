@@ -38,14 +38,16 @@ let tally = null;
 // fallback for harnesses where tools.misc cannot be resolved by name.
 const FALLBACK_CPU_LIMIT = 20;
 
-// Account limit, or the shared default when none is available.
+// Account limit from the shared tools.misc helper, so the fallback is defined once.
+// FALLBACK_CPU_LIMIT is used only when tools.misc cannot be resolved (harness).
 function effectiveLimit(limit) {
     try {
         const tools = require('tools.misc');
         if (tools && tools.cpuLimitOrDefault) return tools.cpuLimitOrDefault(limit);
     } catch (e) { /* harness has no screeps require map */
     }
-    return limit > 0 ? limit : FALLBACK_CPU_LIMIT;
+    const n = +limit;
+    return n > 0 && isFinite(n) ? n : FALLBACK_CPU_LIMIT;
 }
 
 function cpuShare(limit, ratio) {
