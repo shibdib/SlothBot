@@ -570,8 +570,11 @@ function addStoreMinerals(store, into) {
 
 function countKeys(obj) {
     if (!obj) return 0;
+    // A key left behind with a null/undefined value is a retired entry, not an active one.
     let n = 0;
-    for (const _k in obj) n++;
+    for (const k in obj) {
+        if (obj[k]) n++;
+    }
     return n;
 }
 
@@ -1471,6 +1474,7 @@ function collectDefense(room) {
         const s = structs[i];
         if (!s) continue;
         // Leftover structures of a previous owner (a freshly claimed room) are not our defense.
+        // Only an explicit my === false is skipped; neutral structures (my undefined) still count.
         if (s.my === false) continue;
         const t = s.structureType;
         if (t === STRUCTURE_RAMPART) {

@@ -349,6 +349,8 @@ function repairTargetSets(room, targetId) {
         // Unknown target with unchanged counts: prove the id lists still match. A match means
         // the target is not a barrier or infra structure, so remember that and skip the walk later.
         if (sameCount) {
+            // Diagnostic counter asserted by test/telemetry-harness.js (repair set cache).
+            // Do not remove: it proves the id walk happens once per unknown target.
             global._etRepairWalks = (global._etRepairWalks || 0) + 1;
             if (repairIdsMatch(hit, bars, roads, conts)) {
                 if (hit.absent.size >= REPAIR_ABSENT_MAX) hit.absent.clear();
@@ -628,11 +630,19 @@ function pruneStale() {
             for (let j = 0; j < remotes.length; j++) alive.add(remotes[j].room);
         }
     }
-    for (const name in TRACKER) if (!alive.has(name)) delete TRACKER[name];
-    for (const name in COLONY) if (!alive.has(name)) delete COLONY[name];
-    for (const name in FLOW_IDS) if (!alive.has(name)) delete FLOW_IDS[name];
-    for (const name in REMOTE_LAST) if (!alive.has(name)) delete REMOTE_LAST[name];
-    for (const name in REPAIR_SET_CACHE) if (!alive.has(name)) delete REPAIR_SET_CACHE[name];
+    pruneCache(TRACKER, alive);
+    pruneCache(COLONY, alive);
+    pruneCache(FLOW_IDS, alive);
+    pruneCache(REMOTE_LAST, alive);
+    pruneCache(REPAIR_SET_CACHE, alive);
+}
+
+// Deletes keys outright when the room is gone or the entry is falsy, so a key
+// left with a null/undefined value never counts as an active room.
+function pruneCache(cache, alive) {
+    for (const name in cache) {
+        if (!alive.has(name) || !cache[name]) delete cache[name];
+    }
 }
 
 // --- hourly digest ----------------------------------------------------------

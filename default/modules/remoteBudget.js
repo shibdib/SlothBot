@@ -360,6 +360,7 @@ function floorBelow(wasOut, opts) {
 const DEAD_DELIVERED = 0.5;
 // Budget passes (about INTERVAL ticks each) a keeper remote may stay blocked
 // by a CPU drop with no staffed harvester before it is parked and dropped.
+// Consecutive budget passes only; a gap of more than two INTERVALs resets the count (see idlePassesOf).
 const IDLE_BLOCKED_PASSES = 3;
 // SKAttacker is 50 parts. Staffing timeout is 2 * (that spawn + the walk)
 // so a room that never reaches first harvest is a staffing failure, not a

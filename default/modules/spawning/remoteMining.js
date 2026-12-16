@@ -4292,6 +4292,7 @@ function noteSkArrival(creep) {
     return travel;
 }
 
+// Roles that pre-spawn one replacement per destination (see skShouldPrespawn).
 const SK_PRESPAWN_ROLES = {SKAttacker: 1, invaderKillerSk: 1};
 
 /** A spawning body or a queue entry is already the one replacement. */
