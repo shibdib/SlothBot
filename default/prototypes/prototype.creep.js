@@ -633,7 +633,7 @@ const PARK_GOAL_MEMO = milCpu.tickBag();
 
 function parkExitGoal(room, dest, creepName) {
     if (!room || !dest || dest === room.name) return null;
-    const hit = milCpu.memoTick(PARK_GOAL_MEMO, room.name + '|' + dest + '|' + creepName, Game.time, () => {
+    const hit = milCpu.memoTick(PARK_GOAL_MEMO, milCpu.parkGoalKey(room.name, dest, creepName), Game.time, () => {
         const g = destExitParkGoal(room, dest, creepName);
         return g ? {x: g.x, y: g.y} : null;
     });

@@ -34,8 +34,15 @@ function parkEarlyExit(hubRange, nearEdge, onApron, onRoadFn) {
     return !onRoadFn();
 }
 
+// Memo key for a dest-facing park goal. Identical to the inline concatenation
+// it replaces, so the same (room, dest, name) triple always maps to one slot.
+function parkGoalKey(roomName, dest, creepName) {
+    return roomName + '|' + dest + '|' + creepName;
+}
+
 module.exports = {
     tickBag,
     memoTick,
     parkEarlyExit,
+    parkGoalKey,
 };
