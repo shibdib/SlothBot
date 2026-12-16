@@ -18,12 +18,8 @@
 
 // Lazy module proxy: the dependency is required on first property access, not at load time,
 // so a dependency that requires module.grafana back cannot create a load-time cycle.
-const LAZY_RETRY_TICKS = 100;
-
 function lazyModule(name) {
     let mod = null;
-    let lastErr = null;
-    let failTick = -1;
     // True while require(name) is running. A dependency that touches this proxy during
     // its own load (a cycle back into module.grafana) must not start a nested require.
     let loading = false;
@@ -33,17 +29,10 @@ function lazyModule(name) {
                 if (loading) {
                     throw new Error(`lazyModule ${name}: circular access while loading`);
                 }
-                const now = typeof Game !== 'undefined' && Game ? Game.time : 0;
-                // Within the window, rethrow the cached failure instead of re-requiring every tick.
-                if (lastErr && now - failTick < LAZY_RETRY_TICKS) throw lastErr;
+                // No failure cache: a failed load is retried on the next access. Callers gate retries by CPU headroom.
                 loading = true;
                 try {
                     mod = require(name);
-                    lastErr = null;
-                } catch (e) {
-                    lastErr = e;
-                    failTick = now;
-                    throw e;
                 } finally {
                     loading = false;
                 }
