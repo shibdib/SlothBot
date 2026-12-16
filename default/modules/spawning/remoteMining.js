@@ -34,6 +34,7 @@ const SCORE_BORDERLINE_MARGIN = 15;
 // a keeper drops every 300 ticks, split across sources for hauler sizing.
 const SK_TOMBSTONE_E_PER_TICK = 8;
 const SK_MAX_ROUTE_HOPS = 2;
+const SK_HAULER_PREMIUM = 1.2;
 const SK_GUARD_ATTACK = 17;
 const SK_GUARD_RANGED = 2;
 const SK_GUARD_HEAL = 6;

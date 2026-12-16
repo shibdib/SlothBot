@@ -219,17 +219,19 @@ test('(a) queued carry equals spawned carry: container-less normal is 4 off-road
     minCarry = 4;
     onRoads = false;
     const room = {name: 'W1N1', level: 8, energyCapacityAvailable: 12900};
-    const countedOff = remoteHaulerBodyCarry(room, 'src1', 'W1N2', 1200, {
+    const countedOff = remoteHaulerBodyCarry({
+        roomLevel: 8, harvestAmount: 1200,
         energyAmount: 12900, padBuilt: false, onRoads: false,
-    });
+    }).carry;
     const bodyOff = haulerBody(8, 1200, 12900);
     assert.strictEqual(countedOff, 4, 'off-road no-pad counts 4, got ' + countedOff);
     assert.strictEqual(bodyOff.carry, countedOff, 'spawned off-road carry matches queue');
     minCarry = 6;
     onRoads = true;
-    const countedRoad = remoteHaulerBodyCarry(room, 'src1', 'W1N2', 1200, {
+    const countedRoad = remoteHaulerBodyCarry({
+        roomLevel: 8, harvestAmount: 1200,
         energyAmount: 12900, padBuilt: false, onRoads: true,
-    });
+    }).carry;
     const bodyRoad = haulerBody(8, 1200, 12900);
     assert.strictEqual(countedRoad, 6, 'on-road no-pad counts 6, got ' + countedRoad);
     assert.strictEqual(bodyRoad.carry, countedRoad, 'spawned on-road carry matches queue');
@@ -244,9 +246,10 @@ test('(a) queued carry equals spawned carry: keeper pool with harvestAmount 1200
     minCarry = 4;
     onRoads = false;
     const room = {name: 'W1N1', level: 8, energyCapacityAvailable: 12900};
-    const counted = remoteHaulerBodyCarry(room, 'src1', 'W1N2', 1200, {
-        energyAmount: 12900, padBuilt: false, onRoads: false, skRoom: 'W1N2',
-    });
+    const counted = remoteHaulerBodyCarry({
+        roomLevel: 8, harvestAmount: 1200,
+        energyAmount: 12900, padBuilt: false, onRoads: false, keeper: true,
+    }).carry;
     const body = haulerBody(8, 1200, 12900);
     assert.strictEqual(counted, 24, 'keeper no-pad counts 24, got ' + counted);
     assert.strictEqual(body.carry, counted, 'spawned keeper carry matches queue');
