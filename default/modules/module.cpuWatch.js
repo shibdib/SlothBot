@@ -710,10 +710,13 @@ function pack(parts) {
 
 // Spike, timeout, and hourly CPU reports go to report segment 33 instead of Game.notify.
 // The leading [Tag] of the line picks the segment tag (NT, SP, TO, C, Cr, Ch, Cc, with paged forms).
+let segmentMgr = null;
+
 function reportLine(message) {
     const m = /^\[([A-Za-z]+\d*)\]/.exec(message);
     try {
-        require('module.segmentManager').reportLog(m ? m[1] : 'C', message);
+        if (!segmentMgr) segmentMgr = require('module.segmentManager');
+        segmentMgr.reportLog(m ? m[1] : 'C', message);
     } catch (e) { /* report segment optional */
     }
 }
