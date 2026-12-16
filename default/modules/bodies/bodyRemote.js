@@ -146,7 +146,13 @@ const builders = {
     },
 
     remoteHarvester(gen) {
-        const destName = gen.creepInfo.destination;
+        const destName = gen.creepInfo && gen.creepInfo.destination;
+        if (!destName) {
+            if (Game.time % 50 === 0) {
+                console.log('body.remoteHarvester', gen.room && gen.room.name, 'reason=no-destination');
+            }
+            return false;
+        }
         const destIntel = INTEL[destName];
         const other = gen.creepInfo.other || {};
         const double = !!other.double;
@@ -231,7 +237,12 @@ const builders = {
     remoteHauler(gen) {
         const haulOther = gen.creepInfo.other || {};
         const remoteRoomName = haulOther.remoteRoom;
-        if (!remoteRoomName) return false;
+        if (!remoteRoomName) {
+            if (Game.time % 50 === 0) {
+                console.log('body.remoteHauler', gen.room && gen.room.name, 'reason=no-remote-room');
+            }
+            return false;
+        }
         const sourceId = haulOther.source;
 
         const fullRouteHasRoads = routeHasBuiltRoads(gen.room.name, remoteRoomName);
