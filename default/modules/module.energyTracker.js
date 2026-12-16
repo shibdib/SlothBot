@@ -1133,6 +1133,7 @@ function snapshotCoverage() {
     let rhNeed = 0;
     const rhNeedByDest = Object.create(null);
     const rhNeedByColony = Object.create(null);
+    const keeperHaulSeen = Object.create(null);
     try {
         const rm = require('remoteMining');
         const neededFn = rm.sourceHaulersNeeded;
@@ -1150,10 +1151,24 @@ function snapshotCoverage() {
                     if (rm.foreignReservationTicks && rm.foreignReservationTicks(s.room) > 0) continue;
                     if (rm.remoteCombatBlocksMining && rm.remoteCombatBlocksMining(s.room)) continue;
                     if (rm.skGuardBlocksWork && rm.skGuardBlocksWork(home, s.room)) continue;
-                    let n = neededFn(room, s);
+                    const keeper = rm.isKeeperYieldRoom && rm.isKeeperYieldRoom(s.room);
+                    if (keeper) {
+                        const key = home + '|' + s.room;
+                        if (keeperHaulSeen[key]) continue;
+                        keeperHaulSeen[key] = 1;
+                    }
+                    let n = keeper && rm.roomHaulersNeeded
+                        ? rm.roomHaulersNeeded(room, s.room)
+                        : neededFn(room, s);
                     if (!(n > 0) || !isFinite(n)) n = 1;
                     // One cap rule shared with the spawn side (bodyHelpers).
-                    n = Math.min(n, bodyHelpers.remoteHaulerCap(room, home, s.room));
+                    let cap = bodyHelpers.remoteHaulerCap(room, home, s.room);
+                    // Pooled keeper fleet: the per-source cap scales with the sources it covers.
+                    if (keeper && !(room.memory && room.memory.remotePenalty)) {
+                        const sources = (INTEL[s.room] && INTEL[s.room].sources) || 3;
+                        cap *= Math.max(1, sources);
+                    }
+                    n = Math.min(n, cap);
                     rhNeed += n;
                     rhNeedByDest[s.room] = (rhNeedByDest[s.room] || 0) + n;
                     rhNeedByColony[home] = (rhNeedByColony[home] || 0) + n;
