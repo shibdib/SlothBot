@@ -1455,6 +1455,7 @@ function collectDefense(room) {
         const s = structs[i];
         if (!s) continue;
         // Leftover structures of a previous owner (a freshly claimed room) are not our defense.
+        // Only an explicit my === false is skipped; neutral structures (my undefined) still count.
         if (s.my === false) continue;
         const t = s.structureType;
         if (t === STRUCTURE_RAMPART) {

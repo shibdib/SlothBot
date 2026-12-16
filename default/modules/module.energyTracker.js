@@ -349,6 +349,8 @@ function repairTargetSets(room, targetId) {
         // Unknown target with unchanged counts: prove the id lists still match. A match means
         // the target is not a barrier or infra structure, so remember that and skip the walk later.
         if (sameCount) {
+            // Diagnostic counter asserted by test/telemetry-harness.js (repair set cache).
+            // Do not remove: it proves the id walk happens once per unknown target.
             global._etRepairWalks = (global._etRepairWalks || 0) + 1;
             if (repairIdsMatch(hit, bars, roads, conts)) {
                 if (hit.absent.size >= REPAIR_ABSENT_MAX) hit.absent.clear();

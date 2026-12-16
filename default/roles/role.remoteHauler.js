@@ -821,6 +821,7 @@ function shouldRecycleUndersizedHauler(creep) {
     return fatCarry >= need;
 }
 
+// Keeper pools: a hauler this far from the best pile, and already mostly full, leaves instead of crossing.
 const POOL_CROSS_RANGE = 15;
 const POOL_LEAVE_FILL = 0.7;
 
