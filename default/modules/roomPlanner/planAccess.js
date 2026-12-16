@@ -60,6 +60,8 @@ const planCache = new WeakMap();
 // Per-room result cache, keyed by room name so results persist across ticks
 // even when the terrain object is rebuilt.
 const roomPlanCache = new Map();
+// Per-room memo for exitKeyPaths, keyed by room, hub, and core anchors.
+const exitPathCache = new Map();
 
 /**
  * Result bucket for this room. Keyed by spec.roomName; falls back to terrain
@@ -802,6 +804,13 @@ function keyPathsStayOpen(terrain, hub, obstacles, spec, slack) {
 function exitKeyPaths(terrain, hub, spec) {
     const out = [];
     if (!terrain || !hub) return out;
+    let ck = null;
+    if (spec && spec.roomName) {
+        ck = spec.roomName + '#' + planResultKey(hub, null, spec) + '#'
+            + ((spec.core || []).map(function (c) { return c.x + ',' + c.y; }).join(';'));
+        const hit = exitPathCache.get(ck);
+        if (hit) return hit;
+    }
     const index = terrainAccess(terrain);
     const all = accessGroups(terrain, spec);
     const groups = [];
@@ -841,6 +850,10 @@ function exitKeyPaths(terrain, hub, spec) {
             }
         }
         out.push({id: groups[g].id, side: sideOf(groups[g].id), goal, tiles});
+    }
+    if (ck) {
+        if (exitPathCache.size > 256) exitPathCache.clear();
+        exitPathCache.set(ck, out);
     }
     return out;
 }
