@@ -8,7 +8,7 @@ const {
     routeHasBuiltRoads,
     maxBodyNonMoveParts,
     remoteSourcePadBuilt,
-    remoteHaulerBodyCarry,
+    remoteHaulerMinCarry,
 } = require('bodyHelpers');
 const {reserverClaimFloor, keeperSourceRate} = require('remoteMining');
 const {usableEnergyState} = require('spawnFlow');
