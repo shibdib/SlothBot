@@ -63,7 +63,12 @@ function spawnEnergyState(room) {
     return room ? room.energyState : 0;
 }
 
-/** Raw warehouse energy and the liquid operating target. */
+/**
+ * Raw warehouse energy and the liquid operating target. Spend grades are
+ * measured against this target, never against a fixed absolute pile, so a
+ * room with a low target is judged by its own line (module.monitor's
+ * storageLow floor follows the same rule).
+ */
 function roomRawAndTarget(room) {
     let target = 0;
     try {

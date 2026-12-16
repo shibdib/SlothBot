@@ -10,6 +10,11 @@
  * energyState is still below 2. Spawn fill (ea) only changes that flag's
  * severity. energyState === 0 by itself is not noEnergy. v is always "m32".
  *
+ * storageLow (soft) fires at RCL 7+ when storage+terminal energy is under
+ * min(80k, 0.35 * rawEnergyTarget). The floor scales with the room's own
+ * target, so a room sitting at a low target is not flagged by a fixed 80k.
+ * With no target (need 0) it falls back to the fixed 80k.
+ *
  * Console: monitorStatus()
  *
  * `sg` is the per-op siege flight recorder (Memory._slog). Omitted when
@@ -55,6 +60,12 @@ function round1(v) {
     return Math.round(v * 10) / 10;
 }
 
+/** Soft storageLow floor: 35% of the room's raw target, capped at 80k. No target keeps 80k. */
+function storageLowFloor(need) {
+    if (!(need > 0)) return 80000;
+    return Math.min(80000, need * LOW_ENERGY_FRACTION);
+}
+
 function pushWhy(hard, soft, code, sev) {
     if (!(sev > 0)) return;
     const list = sev >= 2 ? hard : soft;
@@ -92,7 +103,7 @@ function roomWhy(row, fair) {
         else if (row.rcl >= 4 && row.rampMin < 50) pushWhy(hard, soft, 'lowRamp', 1);
     }
     if (row.rcl >= 6 && row.en < 10000) pushWhy(hard, soft, 'storageLow', 2);
-    else if (row.rcl >= 7 && row.en < (row.need > 0 ? Math.min(80000, row.need * LOW_ENERGY_FRACTION) : 80000)) pushWhy(hard, soft, 'storageLow', 1);
+    else if (row.rcl >= 7 && row.en < storageLowFloor(row.need)) pushWhy(hard, soft, 'storageLow', 1);
     if (row.cpu != null && fair > 0) {
         if (row.cpu >= fair * 3 && row.cpu >= 20) pushWhy(hard, soft, 'cpuHeavy', 2);
         else if (row.cpu >= fair * 2 && row.cpu >= 12) pushWhy(hard, soft, 'cpuHeavy', 1);
@@ -1286,6 +1297,15 @@ if (typeof Game === 'undefined' && typeof require !== 'undefined' && require.mai
     if (parsed.r.E36S13.est !== 0 || parsed.r.E36S13.need !== 180000) throw new Error('est/need');
     if (parsed.r.E36S13.why.indexOf('noUpgrader') !== -1) throw new Error('RCL8 energyState 0 should not be noUpgrader');
     if (parsed.m.E43S25.why.indexOf('noHauler') !== -1) throw new Error('noHauler under hostiles');
+    const lowBase = {
+        h: 0, need: 90000, energyState: 2, en: 40000, ea: 100, roles: {upgrader: 1}, rcl: 7,
+        lastSp: 0, q: 0, hadPrev: false, d: 0, rampKnown: false, cpu: null, miss: null,
+    };
+    if (roomWhy(lowBase, 0).s !== 0) throw new Error('storageLow flagged a room above 0.35x its target');
+    const lowShort = Object.assign({}, lowBase, {en: 20000});
+    if (roomWhy(lowShort, 0).why.indexOf('storageLow') === -1) throw new Error('storageLow missed a short room');
+    const lowNoNeed = Object.assign({}, lowBase, {need: 0, en: 70000});
+    if (roomWhy(lowNoNeed, 0).why.indexOf('storageLow') === -1) throw new Error('storageLow 80k fallback');
     const keeper = remoteWhy({
         h: 0, sk: true, res: 0, haulerKnown: true, total: 3, covered: 0, haul: 0,
         active: 0, minerKnown: true, samples: 1, net: 0,

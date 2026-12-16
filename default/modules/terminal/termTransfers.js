@@ -733,7 +733,11 @@ function canDonateStockpile(room) {
     return liquidSpend(room).grade >= 3;
 }
 
-/** Pull balancing energy only when raw energy is under the operating target. */
+/**
+ * Pull balancing energy only when raw energy is under the operating target.
+ * The target is per room, so a room above its own target does not ask even
+ * when its pile is under module.monitor's fixed 80k storageLow ceiling.
+ */
 function wantsBalanceEnergy(room) {
     if (!room) return false;
     return liquidSpend(room).want;

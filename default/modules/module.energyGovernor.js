@@ -141,7 +141,12 @@ function stepGovernor(wasOn, pool, offBand, onBand) {
     return {on: on, allowed: on && pool >= offBand};
 }
 
-/** Absolute dead-band around a raw target. At least one send-plus-fee. */
+/**
+ * Absolute dead-band around a raw target. At least one send-plus-fee.
+ * Every spend, donate, and request threshold here is keyed to the room's own
+ * raw target. module.monitor's storageLow flag scales the same way (0.35x
+ * target, capped at 80k), so a room at its target is not flagged by a fixed floor.
+ */
 function spendDeadband(target) {
     const scale = target > 0 ? target : 180000;
     const pct = Math.floor(scale * 0.05);
