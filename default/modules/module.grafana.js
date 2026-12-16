@@ -1451,6 +1451,8 @@ function collectDefense(room) {
     for (let i = 0; i < structs.length; i++) {
         const s = structs[i];
         if (!s) continue;
+        // Leftover structures of a previous owner (a freshly claimed room) are not our defense.
+        if (s.my === false) continue;
         const t = s.structureType;
         if (t === STRUCTURE_RAMPART) {
             const h = s.hits || 0;

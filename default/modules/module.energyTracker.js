@@ -632,6 +632,7 @@ function pruneStale() {
     for (const name in COLONY) if (!alive.has(name)) delete COLONY[name];
     for (const name in FLOW_IDS) if (!alive.has(name)) delete FLOW_IDS[name];
     for (const name in REMOTE_LAST) if (!alive.has(name)) delete REMOTE_LAST[name];
+    for (const name in REPAIR_SET_CACHE) if (!alive.has(name)) delete REPAIR_SET_CACHE[name];
 }
 
 // --- hourly digest ----------------------------------------------------------
