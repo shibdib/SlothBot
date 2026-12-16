@@ -65,6 +65,18 @@ function preloadOptional(name) {
     }
 }
 
+// Single guarded loader for module.grafana. A partial load (cycle) or a module that
+// never set loadedTick is treated as a failure, so callers skip grafana for this global
+// instead of throwing on every tick.
+function loadGrafana() {
+    const mod = preloadOptional('module.grafana');
+    if (!mod || typeof mod.run !== 'function' || typeof mod.loadedTick !== 'number') {
+        log.e('grafana load: module incomplete (missing run or loadedTick)');
+        return null;
+    }
+    return mod;
+}
+
 function loadLoopModules() {
     if (world) return;
     require('remoteCpu');
@@ -80,7 +92,7 @@ function loadLoopModules() {
     // and hit the module cache.
     preloadOptional('remoteBudget');
     if (typeof GRAFANA_STATS !== 'undefined' && GRAFANA_STATS) {
-        grafana = preloadOptional('module.grafana');
+        grafana = loadGrafana();
         // Cache the failed load so the tick path does not call the loader every tick.
         if (!grafana) global._grafanaDisabledUntil = Game.time + GRAFANA_RETRY_TICKS;
         // Resolve the lazy dependencies now, so a circular or failed dependency is logged
@@ -471,7 +483,7 @@ module.exports.loop = function () {
                     // A failed load is retried by safeRequireOptional at most once per window, not every tick.
                     const grafanaRetryOpen = (global._grafanaDisabledUntil || 0) <= Game.time;
                     if (!grafana && grafanaRetryOpen) {
-                        grafana = global.safeRequireOptional('module.grafana');
+                        grafana = loadGrafana();
                         if (!grafana) global._grafanaDisabledUntil = Game.time + GRAFANA_RETRY_TICKS;
                     }
                     if (grafana) {
