@@ -92,7 +92,7 @@ function roomWhy(row, fair) {
         else if (row.rcl >= 4 && row.rampMin < 50) pushWhy(hard, soft, 'lowRamp', 1);
     }
     if (row.rcl >= 6 && row.en < 10000) pushWhy(hard, soft, 'storageLow', 2);
-    else if (row.rcl >= 7 && row.en < 80000) pushWhy(hard, soft, 'storageLow', 1);
+    else if (row.rcl >= 7 && row.en < (row.need > 0 ? Math.min(80000, row.need * LOW_ENERGY_FRACTION) : 80000)) pushWhy(hard, soft, 'storageLow', 1);
     if (row.cpu != null && fair > 0) {
         if (row.cpu >= fair * 3 && row.cpu >= 20) pushWhy(hard, soft, 'cpuHeavy', 2);
         else if (row.cpu >= fair * 2 && row.cpu >= 12) pushWhy(hard, soft, 'cpuHeavy', 1);
