@@ -95,6 +95,8 @@ function roomStillThreatened(room, intel, now, floor, span) {
  * Assist stand-down predicate. A visible room is judged only by its live
  * hostiles, so an empty one ends the assist on this tick. The decay tail only
  * holds a room we cannot see, where the line is the only evidence left.
+ * A visible room with an empty hostileCreeps list returns false regardless
+ * of the decay tail.
  * `span` lets callers choose a shorter tail for the unseen case.
  */
 function assistStillNeeded(room, intel, now, floor, span) {

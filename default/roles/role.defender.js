@@ -30,6 +30,7 @@ class RoleDefender {
 
     defenseActions() {
         if (this.picketDuty()) return;
+        if (this.standDownHome()) return;
         if (this.travelToAssist()) return;
         if (this.ramboFinished()) return;
         if (this.creep.memory.operation === 'picket' && !this.creep.memory.picket) {
@@ -71,6 +72,8 @@ class RoleDefender {
     }
 
     travelToAssist() {
+        // A recalled creep walks home every tick until it is inside its colony.
+        if (this.creep.memory.recall) return this.recallHome();
         const dest = this.creep.memory.destination;
         const op = this.creep.memory.operation;
         if (!dest || dest === this.room.name || (op !== 'rambo' && op !== 'nodeGuard')) return false;
@@ -89,18 +92,51 @@ class RoleDefender {
         const threatened = assistStillNeeded(destRoom, intel, Game.time, 3, ASSIST_UNSEEN_TICKS);
         if (!threatened) {
             console.log('defender', this.creep.name, 'assist dest=' + dest + ' reason=not-threatened');
-            this.creep.memory.operation = undefined;
-            this.creep.memory.destination = undefined;
-            // Stand down by heading home rather than recycling a boosted body far away.
-            const home = this.creep.memory.colony;
-            if (home && home !== this.room.name) {
-                this.creep.shibMove(new RoomPosition(25, 25, home), {range: 22});
-                return true;
-            }
+            // Keep operation and destination while recalling so the creep still reads as an
+            // assist creep (rambo counts stay accurate). recallHome clears them once home.
+            this.creep.memory.recall = true;
+            return this.recallHome();
+        }
+        this.creep.shibMove(new RoomPosition(25, 25, dest), {range: 22});
+        return true;
+    }
+
+    recallHome() {
+        const home = this.creep.memory.colony;
+        if (!home) {
+            this.clearRecall();
             this.creep.recycleCreep();
             return true;
         }
-        this.creep.shibMove(new RoomPosition(25, 25, dest), {range: 22});
+        if (this.room.name === home) {
+            // Home: clear the recall and fall through to recycleWhenQuiet / normal defense.
+            this.clearRecall();
+            return false;
+        }
+        this.creep.shibMove(new RoomPosition(25, 25, home), {range: 22});
+        return true;
+    }
+
+    clearRecall() {
+        this.creep.memory.recall = undefined;
+        this.creep.memory.operation = undefined;
+        this.creep.memory.destination = undefined;
+    }
+
+    standDownHome() {
+        if (!this.creep.memory.standDown) return false;
+        const home = this.creep.memory.colony;
+        if (!home) {
+            this.creep.memory.standDown = undefined;
+            this.creep.recycleCreep();
+            return true;
+        }
+        if (this.room.name === home) {
+            // Back home: fall through to recycleWhenQuiet / normal defense.
+            this.creep.memory.standDown = undefined;
+            return false;
+        }
+        this.creep.shibMove(new RoomPosition(25, 25, home), {range: 22});
         return true;
     }
 
