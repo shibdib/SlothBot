@@ -492,7 +492,10 @@ function ingestColonyRemoteSources(colonyRoom, rName, options = {}) {
     // window reopens it. Exit-neighbor net parks are covered here too.
     let parked = false;
     try { parked = require('remoteBudget').netHeld(rName); } catch (e) { parked = false; }
-    if (parked) return false;
+    if (parked) {
+        if (isSkRoom(rName)) remoteMining.noteSkGate(colonyRoom.name, rName, 'netHeld');
+        return false;
+    }
     if (isSkRoom(rName) && !remoteMining.isAllowedSkRoom(colonyRoom.name, rName)) return false;
     const adjacent = options.adjacent || remoteMining.isExitNeighbor(colonyRoom.name, rName);
     if (adjacent) remoteMining.ensureAdjacentMiningRoute(colonyRoom.name, rName);
@@ -1153,11 +1156,21 @@ function skShouldQueueGuard(room, remoteName) {
     if (!remoteMining.isAllowedSkRoom(room.name, remoteName)) return false;
     try {
         const budget = require('remoteBudget');
-        if (budget.netHeldBlocksRole('SKAttacker', remoteName)) return false;
-        if (!budget.admit(remoteName)) return false;
+        if (budget.netHeldBlocksRole('SKAttacker', remoteName)) {
+            remoteMining.noteSkGate(room.name, remoteName, 'netHeld');
+            return false;
+        }
+        if (!budget.admit(remoteName)) {
+            remoteMining.noteSkGate(room.name, remoteName, 'admit');
+            return false;
+        }
     } catch (e) { /* budget optional */
     }
-    return skCivilianPaper(room.name, remoteName).length > 0;
+    if (!skCivilianPaper(room.name, remoteName).length) {
+        remoteMining.noteSkGate(room.name, remoteName, 'noPaper');
+        return false;
+    }
+    return true;
 }
 
 function handleSkCreeps(room, remoteName, opts) {

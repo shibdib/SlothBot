@@ -1103,6 +1103,20 @@ function preHarvestEpc(colonyRoom, sourceEntry) {
     return net / budget.DEFAULT_CPU;
 }
 
+/**
+ * Named verdict for the pre-harvest energy-per-CPU floor: {ok, reason}.
+ * The estimator owns the floor line; remoteBudget is the fallback.
+ */
+function epcFloorVerdict(colonyRoom, sourceEntry) {
+    const epc = preHarvestEpc(colonyRoom, sourceEntry);
+    try {
+        return require('remoteEstimate').floorVerdict(epc);
+    } catch (e) { /* estimator optional */
+        const budget = require('remoteBudget');
+        return epc < budget.ENERGY_PER_CPU_FLOOR ? {ok: false, reason: 'epc'} : {ok: true, reason: null};
+    }
+}
+
 function isRemoteSourceWorthMining(colonyRoom, sourceEntry, options = {}) {
     if (!sourceEntry || !colonyRoom) return false;
     // A NEW remote must clear the energy-per-CPU floor before its first
@@ -1110,8 +1124,13 @@ function isRemoteSourceWorthMining(colonyRoom, sourceEntry, options = {}) {
     // hysteresis path in remoteBudget. Exit neighbors and keeper rooms
     // use the same estimate as every other remote.
     if (!options.assigned) {
-        const budget = require('remoteBudget');
-        if (preHarvestEpc(colonyRoom, sourceEntry) < budget.ENERGY_PER_CPU_FLOOR) return false;
+        const verdict = epcFloorVerdict(colonyRoom, sourceEntry);
+        if (!verdict.ok) {
+            if (isSkRoomName(sourceEntry.room)) {
+                noteSkGate(colonyRoom.name, sourceEntry.room, verdict.reason);
+            }
+            return false;
+        }
     }
     // SK rooms use the same estimate floor as every other remote; pickable
     // is the safety / hop gate. Ranking decides displacement.
@@ -4674,6 +4693,7 @@ module.exports = {
     keeperSourceRate,
     skRoomPickable,
     skCandidateVerdict,
+    noteSkGate,
     skRouteHops,
     skWithinHopRange,
     maxSkRoomsPerColony,

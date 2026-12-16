@@ -1001,11 +1001,17 @@ function safetySkip(mining, colonyRoom, remoteName) {
         const sk = mining.isSkRoomName ? mining.isSkRoomName(remoteName)
             : (mining.isKeeperYieldRoom && mining.isKeeperYieldRoom(remoteName));
         if (sk) {
-            if (mining.skWithinHopRange && colony && !mining.skWithinHopRange(colony, remoteName)) {
-                return 'safety';
-            }
-            if (mining.skRoomPickable && colonyRoom && !mining.skRoomPickable(colonyRoom, remoteName)) {
-                return 'safety';
+            // One named verdict, so the skip map says why (hops, level, core...).
+            if (mining.skCandidateVerdict && colonyRoom) {
+                const verdict = mining.skCandidateVerdict(colonyRoom, remoteName);
+                if (!verdict.ok) return verdict.reason || 'safety';
+            } else {
+                if (mining.skWithinHopRange && colony && !mining.skWithinHopRange(colony, remoteName)) {
+                    return 'safety';
+                }
+                if (mining.skRoomPickable && colonyRoom && !mining.skRoomPickable(colonyRoom, remoteName)) {
+                    return 'safety';
+                }
             }
         }
     } catch (e) {

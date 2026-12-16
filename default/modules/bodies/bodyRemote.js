@@ -10,7 +10,7 @@ const {
     remoteSourcePadBuilt,
     remoteHaulerMinCarry,
 } = require('bodyHelpers');
-const {reserverClaimFloor, keeperSourceRate} = require('remoteMining');
+const {reserverClaimFloor, keeperSourceRate, noteSkGate} = require('remoteMining');
 const {usableEnergyState} = require('spawnFlow');
 const harvestCpu = require('harvestCpu');
 
@@ -75,7 +75,12 @@ const builders = {
         // A remote strip stays at 4 CLAIM so the body stays a few thousand energy.
         if (gen.creepInfo && gen.creepInfo.misc && gen.creepInfo.misc.press === 'k') {
             const claim = require('remotePressure').pressClaim(gen.energyAmount);
-            if (claim < 1) return false;
+            if (claim < 1) {
+                if (gen.creepInfo.destination && gen.room) {
+                    noteSkGate(gen.room.name, gen.creepInfo.destination, 'body');
+                }
+                return false;
+            }
             return {claim: claim};
         }
         const pairCost = BODYPART_COST[CLAIM] + BODYPART_COST[MOVE];
