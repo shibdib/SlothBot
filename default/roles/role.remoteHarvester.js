@@ -12,6 +12,8 @@ const {
     keeperTombstoneShare,
     getMiningRouteRooms,
     skGuardRoom,
+    isKeeperYieldRoom,
+    noteKeeperHarvest: noteKeeperHarvestPool,
     skGuardBlocksWork,
     remoteCombatBlocksMining,
     remoteEconomySuspended,
@@ -226,6 +228,7 @@ class RoleRemoteHarvester {
         if (this.handleContainer()) return true;
         const result = this.creep.harvest(this.source);
         if (result === OK) noteKeeperHarvest(this.creep);
+        noteKeeperHarvestResult(this.creep, this.source, result);
         if (result === ERR_NOT_IN_RANGE) {
             setHarvestLock(this.creep, false, false);
         } else if (result === ERR_NOT_ENOUGH_RESOURCES) {
@@ -381,6 +384,7 @@ class RoleRemoteHarvester {
         }
 
         const result = this.creep.harvest(this.source);
+        noteKeeperHarvestResult(this.creep, this.source, result);
         if (result === OK) {
             noteKeeperHarvest(this.creep);
             if (!this.creep.memory.other.haulingRequired) {
@@ -597,6 +601,7 @@ class RoleRemoteHarvester {
         this.handleDroppedResources();
 
         const result = this.creep.harvest(this.source);
+        noteKeeperHarvestResult(this.creep, this.source, result);
         if (result === OK) {
             noteKeeperHarvest(this.creep);
             this.handleDroppedResources();
@@ -832,6 +837,15 @@ function padBuilderActive(room, siteId) {
     return false;
 }
 
+function noteKeeperHarvestResult(creep, _source, result) {
+    if (result !== OK || !creep || !creep.memory) return;
+    const dest = creep.memory.destination;
+    if (!dest || !isKeeperYieldRoom(dest)) return;
+    const work = creep.getActiveBodyparts ? creep.getActiveBodyparts(WORK) : 0;
+    const taken = work * ((typeof HARVEST_POWER === 'number' && HARVEST_POWER) || 2);
+    if (taken > 0) noteKeeperHarvestPool(dest, taken);
+}
+
 function updateHaulingRequired(creep, sourceInfo, onlyIfChanged) {
     const roadsBuilt = routeHasBuiltRoads(creep.memory.colony, creep.memory.destination);
     const sourceId = (creep.memory.other && creep.memory.other.source) || sourceInfo.source;
@@ -878,14 +892,14 @@ function updateHaulingRequired(creep, sourceInfo, onlyIfChanged) {
     // to cover that round trip plus pickup/dropoff, with 12% margin.
     // Until the search lands, keep the hop-floor buffer.
     const measured = cachedHaulTicks(creep.memory.colony, sourceId, roadsBuilt) > 0;
-    if (measured) {
+    if (measured || keeperYield) {
         creep.memory.other.haulingRequired = carryEnergyForRate(actualRate, walk, {
             keeper: keeperYield,
             onRoads: roadsBuilt,
+            pooled: !!keeperYield,
         });
     } else {
-        let roundTripBuffer = roadsBuilt ? 1.25 : 1.4;
-        if (keeperYield) roundTripBuffer += 0.15;
+        const roundTripBuffer = roadsBuilt ? 1.25 : 1.4;
         creep.memory.other.haulingRequired = actualRate * walk * 2 * roundTripBuffer;
     }
 }

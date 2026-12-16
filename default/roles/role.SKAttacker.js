@@ -144,6 +144,7 @@ class RoleSKAttacker {
                 this.waitOutCombat(false);
                 return;
             }
+            // 'wait' still walks in: vision is what clears invaderTTL.
         } else if (remoteMining.skCombatBlocksMining(dest)) {
             this.waitOutCombat(false);
             return;
@@ -170,6 +171,8 @@ class RoleSKAttacker {
                 attack: remoteMining.skBoostedParts(c, ATTACK),
                 ranged: remoteMining.skBoostedParts(c, RANGED_ATTACK),
                 heal: remoteMining.skBoostedParts(c, HEAL),
+                hits: c.hits || 0,
+                ticksToLive: c.ticksToLive || 0,
             });
         }
         const hostiles = (room && room.hostileCreeps) || [];
@@ -181,13 +184,15 @@ class RoleSKAttacker {
                 attack: remoteMining.skBoostedParts(c, ATTACK),
                 ranged: remoteMining.skBoostedParts(c, RANGED_ATTACK),
                 heal: remoteMining.skBoostedParts(c, HEAL),
+                hits: c.hits || 0,
+                ticksToLive: c.ticksToLive || 0,
             });
         }
         return out;
     }
 
-    /** Step to range 4 from every ranged hostile before the walk home. */
-    escapeRanged() {
+    /** Step to range 4 from every ranged hostile. Stay in-room when waiting. */
+    escapeRanged(stay) {
         const hostiles = this.room.hostileCreeps || [];
         if (remoteMining.skRangedFleeRange(this.partsIn(this.room)) < 4) return false;
         let close = false;
@@ -200,8 +205,24 @@ class RoleSKAttacker {
         if (!close) return false;
         // shibKite(2) flees ranged threats to range 4 (fleeRange + 2).
         if (typeof this.creep.shibKite === 'function' && this.creep.shibKite(2)) return true;
+        if (stay) {
+            this.creep.shibMove(new RoomPosition(25, 25, this.room.name), {range: 10});
+            return true;
+        }
         this.walkHome();
         return true;
+    }
+
+    /** Keep vision so invaderTTL/threat drop when the wave walks out. */
+    holdVision() {
+        this.healSelf();
+        if (this.escapeRanged(true)) return;
+        const pos = this.creep.pos;
+        if (pos && pos.isExit && pos.isExit()) {
+            this.creep.shibMove(new RoomPosition(25, 25, this.room.name), {range: 10});
+            return;
+        }
+        this.creep.idleFor(3);
     }
 
     threatParts() {
@@ -222,6 +243,13 @@ class RoleSKAttacker {
             remoteMining.logSkWave(this.room.name, 'leave');
             if (this.escapeRanged()) return;
             this.waitOutCombat(remoteMining.remotePersistentBlock(this.room.name));
+            return;
+        }
+        if (decision === 'wait') {
+            this.room.cacheRoomIntel(true);
+            this.room.invaderCheck();
+            remoteMining.logSkWave(this.room.name, 'wait');
+            this.holdVision();
             return;
         }
         if (decision === 'hold') {
