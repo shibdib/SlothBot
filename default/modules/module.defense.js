@@ -93,7 +93,8 @@ class DefenseManager {
             if (this.room.memory.safeModeDeferred && cooled) delete this.room.memory.safeModeDeferred;
         }
 
-        considerHomeDefense(this.room, hostiles);
+        // Only armed hostiles can justify a rambo or exit camp. Unarmed scouts cannot.
+        considerHomeDefense(this.room, armedHostiles);
 
         if (!global.RAMPARTS_SET || RAMPART_ACCESS) {
             const tRm = Game.cpu.getUsed();
