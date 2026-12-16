@@ -277,6 +277,7 @@ const builders = {
     },
 };
 
+/** Build the role-specific part counts, or undefined when this module has no builder for the role. */
 function build(role, gen) {
     const fn = builders[role];
     return fn ? fn(gen) : undefined;
