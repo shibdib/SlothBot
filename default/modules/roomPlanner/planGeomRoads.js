@@ -1389,6 +1389,24 @@ function isWalkableInteriorGoal(pos) {
     return true;
 }
 
+/** Drop cached exit key paths for a room (hub moved or road caches cleared). */
+function clearExitKeyPathCache(roomName) {
+    if (!roomName) return;
+    const prefix = roomName + ':';
+    for (const key of Object.keys(EXIT_KEY_PATH_CACHE)) {
+        if (key.indexOf(prefix) === 0) delete EXIT_KEY_PATH_CACHE[key];
+    }
+    try {
+        planAccess.clearExitPathCache(roomName);
+    } catch (e) { /* planAccess memo is optional */
+    }
+    const room = typeof Game !== 'undefined' && Game.rooms ? Game.rooms[roomName] : null;
+    if (room) {
+        room._exitKeyPathTick = undefined;
+        room._exitKeyPaths = undefined;
+    }
+}
+
 function inwardFromExit(pos) {
     let x = pos.x;
     let y = pos.y;
@@ -3427,6 +3445,7 @@ function getRoomRoadStructures(room) {
 }
 
 function clearOwnedRoomRoadCaches(roomName) {
+    clearExitKeyPathCache(roomName);
     clearRoomPlanCache(roomName);
     clearRoomMatrixCache(roomName, 'owned');
     clearRoomMatrixCache(roomName, 'remote');
@@ -3625,6 +3644,7 @@ module.exports = {
     getConnectorRoadTiles: room => getRoadPlan(room).connector,
     getRoadTargets,
     getOwnedExitGoal,
+    clearExitKeyPathCache,
     findRoadPath,
     buildCostMatrix,
     pathTilesNeedRoads,
