@@ -293,7 +293,8 @@ function measuredBad(stat, remoteName) {
     if (!stat) return false;
     if (!(stat.ticks >= MIN_SAMPLE)) return false;
     if (remoteName && residualParked(remoteName)) return false;
-    if ((+stat.net || 0) <= 0) return true;
+    // Net is judged only once hauling is measurable (haulRatio known).
+    if ((+stat.net || 0) <= 0) return stat.haulRatio != null;
     const live = windowMature(stat) ? stat : null;
     if (!live) return false;
     if (!(live.energyTicks >= MIN_SAMPLE)) return false;
@@ -454,16 +455,16 @@ function residualParked(remoteName) {
 
 /**
  * A live window is evidence for the blend only once hauling has caught up.
- * No haulRatio published means no maturity data, so the window is used.
+ * An unknown haulRatio (no planned haulers) is immature.
  */
 function windowMature(stat) {
     if (!stat) return false;
-    if (stat.haulRatio == null) return true;
+    if (stat.haulRatio == null) return false;
     return stat.haulRatio >= MATURE_HAUL_RATIO;
 }
 
-/** The four window fields blend() reads. Nothing else in the window is keyed. */
-const WINDOW_FIELDS = ['energyTicks', 'ticks', 'net', 'cpu'];
+/** The window fields blend() reads, plus haulRatio, which decides maturity. */
+const WINDOW_FIELDS = ['energyTicks', 'ticks', 'net', 'cpu', 'haulRatio'];
 
 /** Every field of the object, sorted by name. One serializer for every key. */
 function keyOf(obj) {

@@ -899,7 +899,7 @@ function writeIdlePasses(roomName, n, now) {
 
 /**
  * A live window is evidence for the blend only once hauling has caught up.
- * No haulRatio published means no maturity data, so the window is used as before.
+ * An unknown haulRatio (no planned haulers) is immature.
  */
 function windowMature(stat) {
     if (!stat) return false;
@@ -910,7 +910,7 @@ function windowMature(stat) {
         if (est && typeof est.windowMature === 'function') return !!est.windowMature(stat);
     } catch (e) { /* node harness: remoteEstimate is not resolvable by name */
     }
-    if (stat.haulRatio == null) return true;
+    if (stat.haulRatio == null) return false;
     return stat.haulRatio >= MATURE_HAUL_RATIO;
 }
 

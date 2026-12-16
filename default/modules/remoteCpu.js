@@ -606,6 +606,32 @@ function refreshHolds(b) {
     if (now - b.calmSince >= CALM_TICKS) clearPressureHolds(now);
 }
 
+/**
+ * Hauling catch-up for a room: live remoteHauler count over the haulers the
+ * estimate plans. Null when no haulers are planned, so the ratio is unknown
+ * and the window reads as immature.
+ */
+function haulRatioFor(room) {
+    let planned = 0;
+    try {
+        const est = require('remoteEstimate').cached(room);
+        planned = est && est.haulers > 0 ? est.haulers : 0;
+    } catch (e) {
+        planned = 0;
+    }
+    if (!(planned > 0)) return null;
+    let live = 0;
+    if (typeof Game !== 'undefined' && Game.creeps) {
+        for (const name in Game.creeps) {
+            const creep = Game.creeps[name];
+            const mem = creep && creep.memory;
+            if (!mem || mem.role !== 'remoteHauler') continue;
+            if (remoteRoomOf(mem) === room) live++;
+        }
+    }
+    return live / planned;
+}
+
 function windowStats(room) {
     const rec = bag().rooms[room];
     if (!rec) return null;
@@ -663,6 +689,7 @@ function windowStats(room) {
         energyPerCpu: cpuAvg > 0.01 ? energyAvg / cpuAvg : 0,
         ticks: n,
         energyTicks: eN,
+        haulRatio: haulRatioFor(room),
         badSince: rec.badSince || 0,
         badSeen: rec.badSeen || 0,
     };
