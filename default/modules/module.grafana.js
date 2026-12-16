@@ -20,6 +20,12 @@
 // so a dependency that requires module.grafana back cannot create a load-time cycle.
 const LAZY_RETRY_TICKS = 100;
 
+// A CPU timeout is transient. It must not be cached as a dependency failure.
+function isTransientError(e) {
+    const msg = String((e && e.message) || e || '');
+    return /timeout|CPU time limit/i.test(msg);
+}
+
 function lazyModule(name) {
     let mod = null;
     let lastErr = null;
@@ -34,8 +40,10 @@ function lazyModule(name) {
                     mod = require(name);
                     lastErr = null;
                 } catch (e) {
-                    lastErr = e;
-                    failTick = now;
+                    if (!isTransientError(e)) {
+                        lastErr = e;
+                        failTick = now;
+                    }
                     throw e;
                 }
             }
@@ -298,8 +306,12 @@ function sample() {
     let pd = null;
     const h = global._cpuWatchHeap;
     if (h && h.tick === Game.time && h.phases) {
-        pd = cpuPhases.phaseDeltas(h.phases, Game.cpu.getUsed(), PHASE_SKIP, PHASE_RENAME);
-        for (const key in pd.deltas) addPhase(win, key, pd.deltas[key]);
+        try {
+            pd = cpuPhases.phaseDeltas(h.phases, Game.cpu.getUsed(), PHASE_SKIP, PHASE_RENAME);
+            for (const key in pd.deltas) addPhase(win, key, pd.deltas[key]);
+        } catch (e) {
+            pd = null;
+        }
     }
 
     const pre = global._cpuPre;
@@ -349,7 +361,12 @@ function sample() {
                     if (busy) lastSpawnMap()[name] = Game.time;
                 }
             }
-            const flow = energyTracker.snapshot(name).last;
+            let flow = null;
+            try {
+                flow = energyTracker.snapshot(name).last;
+            } catch (e) {
+                flow = null;
+            }
             if (flow) {
                 const bag = spendBag(win, name);
                 bag.upgrade += num(flow.upg);
