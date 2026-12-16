@@ -85,6 +85,8 @@ const OPTIONAL_RETRY_TICKS = 100;
 const optionalFailures = Object.create(null);
 // Optional modules mid-load. A module that re-enters its own load gets null instead of recursing,
 // and the marker is always cleared so a throwing module is not later misreported as circular.
+// Invariant: the finally in safeRequireOptional clears this marker on every exit path, including
+// a throw from require() (for example a CPU timeout mid-load). A module name is never left poisoned.
 const optionalLoading = Object.create(null);
 // Last retry window in which a circular re-entry was logged, per module name (rate limit).
 const optionalCircularWindow = Object.create(null);
