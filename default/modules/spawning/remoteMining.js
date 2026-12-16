@@ -2188,17 +2188,39 @@ function skPickScore(colonyRoom, remoteName, assigned) {
     return -1;
 }
 
-function skRoomPickable(colonyRoom, remoteName) {
-    if (!colonyRoom || !remoteName || !isSkRoomName(remoteName)) return false;
-    if (typeof SK_MINING !== 'undefined' && !SK_MINING) return false;
+/**
+ * Diagnostic: remember the first gate that rejected a candidate room.
+ * Stored in global._skGate[colony][remote] = {reason, tick}. Writes once per
+ * room per tick. Returns the reason so callers can `return noteSkGate(...)`.
+ * Overflow is colony-wide, so it is stored under the '*' key.
+ */
+function noteSkGate(colonyName, remoteName, reason) {
+    if (!colonyName || !remoteName || typeof global === 'undefined') return reason;
+    const bag = global._skGate || (global._skGate = Object.create(null));
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    const row = bag[colonyName] || (bag[colonyName] = Object.create(null));
+    const prev = row[remoteName];
+    if (prev && prev.tick === now && prev.reason === reason) return reason;
+    row[remoteName] = {reason: reason, tick: now};
+    return reason;
+}
+
+/** First failing SK pickable gate as a string, or null when the room is pickable. */
+function skPickableReason(colonyRoom, remoteName) {
+    if (!colonyRoom || !remoteName || !isSkRoomName(remoteName)) return 'room';
+    if (typeof SK_MINING !== 'undefined' && !SK_MINING) return 'mode';
     const levelNeed = typeof SK_MINING_LEVEL === 'number' ? SK_MINING_LEVEL : 7;
-    if ((colonyRoom.level || 0) < levelNeed) return false;
-    if ((colonyRoom.energyCapacityAvailable || 0) < SK_ATTACKER_COST) return false;
-    if (allyHoldsRemote(remoteName)) return false;
-    if (skCoreAboveZero(remoteName)) return false;
-    if (remoteEconomySuspended(remoteName)) return false;
-    if (!skWithinHopRange(colonyRoom.name, remoteName)) return false;
-    return true;
+    if ((colonyRoom.level || 0) < levelNeed) return 'level';
+    if ((colonyRoom.energyCapacityAvailable || 0) < SK_ATTACKER_COST) return 'capacity';
+    if (allyHoldsRemote(remoteName)) return 'ally';
+    if (skCoreAboveZero(remoteName)) return 'core';
+    if (remoteEconomySuspended(remoteName)) return 'suspended';
+    if (!skWithinHopRange(colonyRoom.name, remoteName)) return 'hops';
+    return null;
+}
+
+function skRoomPickable(colonyRoom, remoteName) {
+    return skPickableReason(colonyRoom, remoteName) === null;
 }
 
 /**
@@ -2209,13 +2231,22 @@ function skRoomPickable(colonyRoom, remoteName) {
 function isAllowedSkRoom(colonyName, remoteName) {
     if (!remoteName || !isSkRoomName(remoteName)) return true;
     const colonyRoom = Game.rooms[colonyName];
-    if (!skRoomPickable(colonyRoom, remoteName)) return false;
+    const pickWhy = skPickableReason(colonyRoom, remoteName);
+    if (pickWhy !== null) {
+        noteSkGate(colonyName, remoteName, pickWhy);
+        return false;
+    }
     const assigned = getColonySkRooms(colonyName);
     if (assigned.indexOf(remoteName) !== -1) return true;
     try {
         const budget = require('remoteBudget');
-        if (budget.netHeld(remoteName)) return false;
-        return budget.admit(remoteName);
+        if (budget.netHeld(remoteName)) {
+            noteSkGate(colonyName, remoteName, 'netHeld');
+            return false;
+        }
+        if (budget.admit(remoteName)) return true;
+        noteSkGate(colonyName, remoteName, 'admit');
+        return false;
     } catch (e) { /* budget optional */
     }
     return true;
@@ -2520,7 +2551,8 @@ function remoteIntelEligible(colonyRoom, remoteName) {
     if (obstaclesBlockMining(intel, colony, remoteName)) return false;
     if (intel.reservation && intel.reservation !== MY_USERNAME && intel.reservation !== 'Invader') return false;
     const isSk = !!(intel.sk || (global.isSourceKeeperRoomName && global.isSourceKeeperRoomName(remoteName)));
-    if (isSk && !(SK_MINING && colonyRoom.level >= SK_MINING_LEVEL)) return false;
+    const levelNeed = typeof SK_MINING_LEVEL === 'number' ? SK_MINING_LEVEL : 7;
+    if (isSk && !(SK_MINING && colonyRoom.level >= levelNeed)) return false;
     if (isSk && !isAllowedSkRoom(colony, remoteName)) return false;
     return true;
 }
@@ -2563,7 +2595,10 @@ function shouldProbeNewRemotes(room) {
     const energyState = room.energyState || 0;
     // Overflow + healthy flow: no new remotes. Spare can be negative from
     // factory/repair at e3; flowStressed is what means the room is actually poor.
-    if (energyState >= 3 && ei && !ei.flowStressed) return false;
+    if (energyState >= 3 && ei && !ei.flowStressed) {
+        noteSkGate(room.name, '*', 'overflow');
+        return false;
+    }
     if (colonyHomeHaulBacklogged(room)) return false;
     return true;
 }
@@ -3211,13 +3246,23 @@ function canIngestRemoteSource(colonyRoom, sourceEntry) {
     if (!colonyHasOwnStorage(colonyRoom) && countAssignedRemoteRooms(colonyName, remoteName) >= 1) {
         return false;
     }
-    if (colonyHomeHaulBacklogged(colonyRoom)) return false;
+    if (colonyHomeHaulBacklogged(colonyRoom)) return noteSkGate(colonyName, remoteName, 'haulBacklog') === null;
     // Net or floor park holds the remote. Exit neighbors and keeper rooms
     // go through admit like every other remote.
     try {
         const budget = require('remoteBudget');
-        if (budget.netHeld(remoteName) || !budget.admit(remoteName)) return false;
-        if (preHarvestEpc(colonyRoom, sourceEntry) < budget.ENERGY_PER_CPU_FLOOR) return false;
+        if (budget.netHeld(remoteName)) {
+            noteSkGate(colonyName, remoteName, 'netHeld');
+            return false;
+        }
+        if (!budget.admit(remoteName)) {
+            noteSkGate(colonyName, remoteName, 'admit');
+            return false;
+        }
+        if (preHarvestEpc(colonyRoom, sourceEntry) < budget.ENERGY_PER_CPU_FLOOR) {
+            noteSkGate(colonyName, remoteName, 'epc');
+            return false;
+        }
     } catch (e) { /* budget is optional until the module loads */
     }
     for (let i = 0; i < targets.length; i++) {
@@ -3238,12 +3283,12 @@ function canIngestRemoteSource(colonyRoom, sourceEntry) {
     const maxRooms = maxRemoteRoomsForColony(colonyRoom);
     if (countAssignedRemoteRooms(colonyName) >= maxRooms) {
         const worst = worstHeldEpc(colonyRoom, colonyName, remoteName);
-        if (!(mine > worst * slack)) return false;
+        if (!(mine > worst * slack)) return noteSkGate(colonyName, remoteName, 'roomCap') === null;
     }
     const cap = remoteSourceStaffCap(colonyRoom);
     if (countColonyRemoteSources(colonyName) >= cap) {
         const worst = worstHeldEpc(colonyRoom, colonyName, remoteName);
-        if (!(mine > worst * slack)) return false;
+        if (!(mine > worst * slack)) return noteSkGate(colonyName, remoteName, 'staffCap') === null;
     }
     return true;
 }
