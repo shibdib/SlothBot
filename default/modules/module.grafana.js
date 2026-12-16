@@ -2613,7 +2613,9 @@ function registerProfiler() {
     }
 }
 
-module.exports = {
+// Filled in place (not reassigned) so a caller that received this exports object
+// during a require cycle sees the same object once the load completes.
+Object.assign(module.exports, {
     loadedTick,
     shouldRun,
     run,
@@ -2651,4 +2653,4 @@ module.exports = {
     BOOK_CAP,
     TRANSFER_LOG_MAX,
     TRANSFER_LOG_BYTES,
-};
+});
