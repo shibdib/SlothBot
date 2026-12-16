@@ -151,6 +151,12 @@ function noteSpent(tag, room, start) {
     if (typeof noteHot === 'function') noteHot(tag, room.name, Game.cpu.getUsed() - start);
 }
 
+/** Record the first gate that refused an SK room for a colony. Read-only diagnostics. */
+function recordSkGate(colonyName, remoteName, gate) {
+    if (!global._skGate) global._skGate = Object.create(null);
+    global._skGate[colonyName + '|' + remoteName] = {gate: gate, tick: Game.time};
+}
+
 function ensureSkIntel(roomName) {
     if (!global.isSourceKeeperRoomName || !global.isSourceKeeperRoomName(roomName)) return;
     const old = INTEL[roomName];
@@ -425,10 +431,14 @@ function ingestAdjacentSkRooms(room) {
         if (!remoteMining.isAllowedSkRoom(room.name, neighbor)
             || remoteMining.allyHoldsRemote(neighbor)
             || remoteMining.isRemoteClaimedByOther(room.name, neighbor)) {
+            recordSkGate(room.name, neighbor, 'ingestNotAllowedOrClaimed');
             remoteMining.dropRemoteFromColony(room.name, neighbor, 'skIngest');
             continue;
         }
-        if (skTowersOrCombatBlock(neighbor)) continue;
+        if (skTowersOrCombatBlock(neighbor)) {
+            recordSkGate(room.name, neighbor, 'ingestCombatBlock');
+            continue;
+        }
         ensureSkIntel(neighbor);
         const have = remoteMining.getMiningRouteRecord(neighbor, room.name);
         if (!have) remoteMining.probeMiningRoute(room.name, neighbor, {allowLive: true});
@@ -448,11 +458,15 @@ function purgeUnguardedSkQueue(room) {
         const guard = remoteMining.skGuardRoom(room.name, dest) || (isSkRoom(dest) ? dest : null);
         if (!guard || !isSkRoom(guard)) continue;
         if (assignedSk.length && assignedSk.indexOf(guard) === -1) {
+            recordSkGate(room.name, guard, 'purgeNotAssigned');
             delete queue[key];
             continue;
         }
         if (entry.role === 'SKAttacker') {
-            if (remoteMining.remotePersistentBlock(guard)) delete queue[key];
+            if (remoteMining.remotePersistentBlock(guard)) {
+                recordSkGate(room.name, guard, 'purgePersistentBlock');
+                delete queue[key];
+            }
             else {
                 try {
                     const budget = require('remoteBudget');
@@ -468,6 +482,7 @@ function purgeUnguardedSkQueue(room) {
         }
         if (!remoteMining.SK_GUARD_DEPENDENT_ROLES.has(entry.role)) continue;
         if (hasSkAttackerCoverage(guard)) continue;
+        recordSkGate(room.name, guard, 'purgeNoAttackerCoverage');
         delete queue[key];
     }
 }
@@ -496,21 +511,37 @@ function ingestColonyRemoteSources(colonyRoom, rName, options = {}) {
         if (isSkRoom(rName)) remoteMining.noteSkGate(colonyRoom.name, rName, 'netHeld');
         return false;
     }
-    if (isSkRoom(rName) && !remoteMining.isAllowedSkRoom(colonyRoom.name, rName)) return false;
+    if (isSkRoom(rName) && !remoteMining.isAllowedSkRoom(colonyRoom.name, rName)) {
+        recordSkGate(colonyRoom.name, rName, 'ingestNotAllowedSk');
+        return false;
+    }
     const adjacent = options.adjacent || remoteMining.isExitNeighbor(colonyRoom.name, rName);
     if (adjacent) remoteMining.ensureAdjacentMiningRoute(colonyRoom.name, rName);
 
     const remoteIntel = INTEL[rName];
-    if (!remoteIntel) return false;
+    if (!remoteIntel) {
+        recordSkGate(colonyRoom.name, rName, 'ingestNoIntel');
+        return false;
+    }
 
     const rec = remoteMining.getMiningRouteRecord(rName, colonyRoom.name);
-    if (!rec) return false;
+    if (!rec) {
+        recordSkGate(colonyRoom.name, rName, 'ingestNoRouteRecord');
+        return false;
+    }
 
-    if (remoteMining.allyHoldsRemote(rName)) return false;
+    if (remoteMining.allyHoldsRemote(rName)) {
+        recordSkGate(colonyRoom.name, rName, 'ingestAllyHolds');
+        return false;
+    }
     if (adjacent) {
         const owner = remoteMining.pickColonyForAdjacentRemote(rName);
-        if (owner !== colonyRoom.name) return false;
+        if (owner !== colonyRoom.name) {
+            recordSkGate(colonyRoom.name, rName, 'ingestAdjacentOwnerOther');
+            return false;
+        }
     } else if (remoteMining.isRemoteClaimedByOther(colonyRoom.name, rName)) {
+        recordSkGate(colonyRoom.name, rName, 'ingestClaimedByOther');
         return false;
     }
 
@@ -543,6 +574,7 @@ function ingestColonyRemoteSources(colonyRoom, rName, options = {}) {
             remoteMining.claimRemoteForColony(colonyRoom.name, rName);
             return true;
         }
+        recordSkGate(colonyRoom.name, rName, 'ingestNoSourceData');
         return false;
     }
 
@@ -557,17 +589,27 @@ function ingestColonyRemoteSources(colonyRoom, rName, options = {}) {
         let score = sd.colony === colonyRoom.name ? sd.score : rec.estimateScore;
         if (!adjacent) {
             if (!remoteMining.isRemoteSourceScoreAcceptable(colonyRoom.name, rName, score, {allowMissingEstimate: true})) {
-                if (score === rec.estimateScore) continue;
+                if (score === rec.estimateScore) {
+                    recordSkGate(colonyRoom.name, rName, 'ingestScoreRejected');
+                    continue;
+                }
                 score = rec.estimateScore;
                 if (!remoteMining.isRemoteSourceScoreAcceptable(colonyRoom.name, rName, score, {allowMissingEstimate: true})) {
+                    recordSkGate(colonyRoom.name, rName, 'ingestScoreRejected');
                     continue;
                 }
             }
         } else if (!score) {
             score = rec.estimateScore || 32;
         }
-        if (!remoteMining.isRemoteSourceWorthMining(colonyRoom, {room: rName, source: sd.source, score})) continue;
-        if (!remoteMining.canIngestRemoteSource(colonyRoom, {room: rName, source: sd.source, score})) continue;
+        if (!remoteMining.isRemoteSourceWorthMining(colonyRoom, {room: rName, source: sd.source, score})) {
+            recordSkGate(colonyRoom.name, rName, 'ingestNotWorthMining');
+            continue;
+        }
+        if (!remoteMining.canIngestRemoteSource(colonyRoom, {room: rName, source: sd.source, score})) {
+            recordSkGate(colonyRoom.name, rName, 'ingestCannotIngest');
+            continue;
+        }
 
         if (sd.colony !== colonyRoom.name) {
             sd.colony = colonyRoom.name;
