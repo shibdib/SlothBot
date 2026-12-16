@@ -2219,8 +2219,20 @@ function skPickableReason(colonyRoom, remoteName) {
     return null;
 }
 
+/**
+ * Named verdict for one SK candidate: {ok, reason}. reason is null when ok.
+ * Every rejection carries a reason so a silent reject is visible in the
+ * skGate diagnostic.
+ */
+function skCandidateVerdict(colonyRoom, remoteName) {
+    const reason = skPickableReason(colonyRoom, remoteName);
+    if (reason === null) return {ok: true, reason: null};
+    if (colonyRoom && colonyRoom.name) noteSkGate(colonyRoom.name, remoteName, reason);
+    return {ok: false, reason: reason};
+}
+
 function skRoomPickable(colonyRoom, remoteName) {
-    return skPickableReason(colonyRoom, remoteName) === null;
+    return skCandidateVerdict(colonyRoom, remoteName).ok;
 }
 
 /**
@@ -4661,6 +4673,7 @@ module.exports = {
     keeperTombstoneShare,
     keeperSourceRate,
     skRoomPickable,
+    skCandidateVerdict,
     skRouteHops,
     skWithinHopRange,
     maxSkRoomsPerColony,
