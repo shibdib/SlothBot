@@ -1,7 +1,7 @@
 /*
  * Siege stage 2 (SB-64): hostile rooms with 0-1 towers, sieged by an
- * UNBOOSTED quad. Off by default: LOWTOWER_ENABLED, or
- * global.SIEGE_LOWTOWER_ENABLED = true from the console.
+ * UNBOOSTED quad. On by default (LOWTOWER_ENABLED); kill switch:
+ * global.SIEGE_LOWTOWER_ENABLED = false from the console.
  *
  * Pure helpers over (op, intel, now, room). Globals are read only behind
  * typeof guards so a harness can stub them.
@@ -9,7 +9,7 @@
 
 'use strict';
 
-const LOWTOWER_ENABLED = false;
+const LOWTOWER_ENABLED = true;
 const LOWTOWER_CAP = 1;
 const LOWTOWER_WAVE_LIMIT = 4;
 const MAX_TOWERS = 1;
@@ -20,6 +20,7 @@ const COVER_TTL = 100;
 const COVER_CACHE = Object.create(null);
 
 function enabled() {
+    if (typeof global !== 'undefined' && global.SIEGE_LOWTOWER_ENABLED === false) return false;
     if (typeof global !== 'undefined' && global.SIEGE_LOWTOWER_ENABLED === true) return true;
     return LOWTOWER_ENABLED;
 }
