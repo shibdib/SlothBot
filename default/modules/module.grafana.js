@@ -551,8 +551,11 @@ function addStoreMinerals(store, into) {
 
 function countKeys(obj) {
     if (!obj) return 0;
+    // A key left behind with a null/undefined value is a retired entry, not an active one.
     let n = 0;
-    for (const _k in obj) n++;
+    for (const k in obj) {
+        if (obj[k]) n++;
+    }
     return n;
 }
 
