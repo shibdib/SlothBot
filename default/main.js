@@ -78,6 +78,9 @@ function loadLoopModules() {
     // Preload optional/telemetry modules on the load tick so a circular or failed
     // require surfaces once here, not on every tick. Per-tick call sites stay unchanged
     // and hit the module cache.
+    // Pure haul sizing helpers that remoteMining re-exports. Loading them here
+    // surfaces a failed load once on the load tick.
+    preloadOptional('remoteSizing');
     preloadOptional('remoteBudget');
     if (typeof GRAFANA_STATS !== 'undefined' && GRAFANA_STATS) {
         grafana = preloadOptional('module.grafana');

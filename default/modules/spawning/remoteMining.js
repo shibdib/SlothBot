@@ -16,6 +16,7 @@ const {
     haulTicksFromTiles,
     haulRoundTrip,
     carryEnergyForRate,
+    keeperSourceRate,
     maxHaulerCarryParts,
     nextHaulerCarryParts,
     nextHaulerPays,
@@ -551,30 +552,6 @@ function keeperTombstoneShare(remoteName) {
     return SK_TOMBSTONE_E_PER_TICK / sources;
 }
 
-/**
- * Single source of truth for keeper-source sizing and haul rate.
- * sourceEnergy: source capacity. avoidTicks: regen window lost to keeper avoidance
- * (capped at 25% of regen). power: harvest power of the WORK fielded (omit for
- * capacity-only). tombShare: tombstone energy per tick.
- * Returns {saturationWork, maxRate, actualRate}.
- */
-function keeperSourceRate(opts) {
-    const o = opts || {};
-    const sourceEnergy = o.sourceEnergy > 0 ? o.sourceEnergy : 0;
-    const regen = ENERGY_REGEN_TIME;
-    const avoid = Math.min(Math.max(0, o.avoidTicks || 0), regen * 0.25);
-    const effectiveRegen = regen - avoid;
-    // Game constant is 2 energy/tick per WORK. Guarded so the offline harness,
-    // which does not define HARVEST_POWER, can still load and size sources.
-    const perWork = typeof HARVEST_POWER === 'number' ? HARVEST_POWER : 2;
-    const minSaturation = Math.ceil(sourceEnergy / (perWork * regen));
-    const saturationWork = Math.max(minSaturation,
-        Math.ceil(sourceEnergy / (perWork * effectiveRegen)));
-    const maxRate = sourceEnergy / regen;
-    const capped = o.power == null ? maxRate : Math.min(o.power, maxRate);
-    const actualRate = capped + (o.tombShare || 0);
-    return {saturationWork: saturationWork, maxRate: maxRate, actualRate: actualRate};
-}
 
 function sourceHarvestRate(colonyRoom, sourceEntry, planned) {
     const remoteName = sourceEntry && sourceEntry.room;

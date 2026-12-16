@@ -143,3 +143,8 @@ global.safeRequireOptional = safeRequireOptional;
 // commit over the same room set and tick window. If the mean does not drop by a
 // clear margin, reopen the bug and target the top modules in byModule next.
 // The grafana shrink change is output-neutral; judge its CPU effect with the same method.
+//
+// Module split rule (remoteMining): pure helpers with no module-level state live in
+// remoteSizing and are re-exported by remoteMining, so existing callers do not change.
+// Stateful caches (claim index, pool haul, combat caches) stay with remoteMining.
+// A split-out module must not require remoteMining at load time (circular require).
