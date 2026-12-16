@@ -305,7 +305,8 @@ function measuredBad(stat, remoteName) {
  * when ok. One place owns the line so callers cannot reject silently.
  */
 function floorVerdict(epc) {
-    if (epc < ENERGY_PER_CPU_FLOOR_EST) return {ok: false, reason: 'epc'};
+    // A non-finite epc has no number to judge; it must not pass the floor.
+    if (!(epc >= ENERGY_PER_CPU_FLOOR_EST)) return {ok: false, reason: 'epc'};
     return {ok: true, reason: null};
 }
 

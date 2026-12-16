@@ -1004,6 +1004,12 @@ let globals = function () {
         return all;
     };
 
+    // Console: skGateCounts() - per-colony counts of the recent SK gate reasons
+    // (the same numbers remoteBudget.stats() publishes as skGate).
+    global.skGateCounts = function (maxAge) {
+        return require('remoteMining').skGateCounts(maxAge);
+    };
+
     global.inspectGlobalConstructionSites = function () {
         const {
             countGlobalConstructionSites,

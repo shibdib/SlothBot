@@ -1571,8 +1571,16 @@ function stats() {
     } catch (e) {
         recovery = 0;
     }
-    if (!saved) return {budget: 0, used: 0, yieldPerCPU: 0, recovery: recovery};
+    let skGate = {};
+    try {
+        const miningMod = loadOptional('remoteMining');
+        if (miningMod && miningMod.skGateCounts) skGate = miningMod.skGateCounts();
+    } catch (e) {
+        skGate = {};
+    }
+    if (!saved) return {budget: 0, used: 0, yieldPerCPU: 0, recovery: recovery, skGate: skGate};
     return {
+        skGate: skGate,
         budget: saved.budget || 0,
         used: saved.used || 0,
         yieldPerCPU: saved.yieldPerCPU || 0,

@@ -230,6 +230,11 @@ const builders = {
             work = Math.min(floor, maxWork);
         }
         work = Math.min(Math.max(1, work), maxWork);
+        // Diagnostic only: a keeper miner that cannot afford saturation WORK
+        // shows up in the skGate counts instead of silently under-mining.
+        if (keeperYield && maxWork < floor && gen.room && isSkRoom(destName)) {
+            noteSkGate(gen.room.name, destName, 'bodySmall');
+        }
         return {work, carry, halfMove};
     },
 

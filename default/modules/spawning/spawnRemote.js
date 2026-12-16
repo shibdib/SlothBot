@@ -1153,19 +1153,8 @@ function skCivilianPaper(colonyName, remoteName) {
  */
 function skShouldQueueGuard(room, remoteName) {
     if (!room || !remoteName || !isSkRoom(remoteName)) return false;
-    if (!remoteMining.isAllowedSkRoom(room.name, remoteName)) return false;
-    try {
-        const budget = require('remoteBudget');
-        if (budget.netHeldBlocksRole('SKAttacker', remoteName)) {
-            remoteMining.noteSkGate(room.name, remoteName, 'netHeld');
-            return false;
-        }
-        if (!budget.admit(remoteName)) {
-            remoteMining.noteSkGate(room.name, remoteName, 'admit');
-            return false;
-        }
-    } catch (e) { /* budget optional */
-    }
+    // One chain for pickable + budget; the same function every other SK gate uses.
+    if (remoteMining.skChainReason(room, remoteName) !== null) return false;
     if (!skCivilianPaper(room.name, remoteName).length) {
         remoteMining.noteSkGate(room.name, remoteName, 'noPaper');
         return false;
