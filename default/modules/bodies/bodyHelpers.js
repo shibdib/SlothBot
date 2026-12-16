@@ -897,6 +897,7 @@ function getHaulersBySource() {
     return _haulersBySource;
 }
 
+// Carry caps for a remote hauler scooping an unpaved pad (no container yet).
 const PAD_HAULER_CARRY_ROADS = 6;
 const PAD_HAULER_CARRY_OFFROAD = 4;
 

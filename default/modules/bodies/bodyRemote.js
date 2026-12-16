@@ -36,7 +36,9 @@ function remoteHaulerBodyCarry(opts) {
     const onRoads = !!opts.onRoads;
     const padBuilt = !!opts.padBuilt;
     const work = 0;
-    const minCarryParts = remoteHaulerMinCarry(opts.roomLevel || 0, onRoads, padBuilt);
+    const keeper = !!opts.keeper;
+    // Keeper rooms often never get a container; that scoop is not the fleet.
+    const minCarryParts = remoteHaulerMinCarry(opts.roomLevel || 0, onRoads, padBuilt || keeper);
     const harvestAmount = opts.harvestAmount || 0;
     const explicitParts = harvestAmount > 0 ? Math.ceil(harvestAmount / CARRY_CAPACITY) : 0;
     // A top-up is sized to uncovered regen. Flooring it to minCarry made
@@ -51,12 +53,13 @@ function remoteHaulerBodyCarry(opts) {
     const halfMove = onRoads ? true : undefined;
     let carry = Math.floor((energyAmount - (work * BODYPART_COST[WORK])) / (BODYPART_COST[CARRY] + moveCost)) || 1;
     carry = Math.min(carry, desiredCarry);
+    if (opts.maxCarry > 0) carry = Math.min(carry, opts.maxCarry);
 
     // Affordable carry comes from energyAmount above. A level*2 cap
     // (10 CARRY at RCL5) spawned extra creeps the room could have merged.
     const maxCarry = Math.max(1, maxBodyNonMoveParts(!!halfMove) - work);
     carry = Math.min(carry, maxCarry);
-    if (!padBuilt) carry = Math.min(carry, minCarryParts);
+    if (!padBuilt && !keeper) carry = Math.min(carry, minCarryParts);
     if (!topUp) carry = Math.max(minCarryParts, carry);
     return {work, carry, halfMove};
 }
@@ -233,6 +236,8 @@ const builders = {
 
         const fullRouteHasRoads = routeHasBuiltRoads(gen.room.name, remoteRoomName);
         const padBuilt = remoteSourcePadBuilt(sourceId);
+        const other = gen.creepInfo.other || {};
+        const keeper = isSkRoom(remoteRoomName) || !!other.skRoom;
         // Until the source pad exists, spawn a drop-scoop body. A 1-CARRY
         // harvester used to drip the 5k site; haulers were full-size and late.
         // Haulers never repair and carry no WORK. Roads and containers are
@@ -256,6 +261,7 @@ const builders = {
             roomLevel: gen.room.level,
             onRoads: fullRouteHasRoads,
             padBuilt: padBuilt,
+            keeper: keeper,
             harvestAmount: haulOther.harvestAmount || 0,
             cpuCarry: cpuCarry,
         });
@@ -271,6 +277,7 @@ const builders = {
     },
 };
 
+/** Build the role-specific part counts, or undefined when this module has no builder for the role. */
 function build(role, gen) {
     const fn = builders[role];
     return fn ? fn(gen) : undefined;

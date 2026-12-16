@@ -18,6 +18,12 @@
 
 // Lazy module proxy: the dependency is required on first property access, not at load time,
 // so a dependency that requires module.grafana back cannot create a load-time cycle.
+// A CPU timeout is transient. It must not be cached as a dependency failure.
+function isTransientError(e) {
+    const msg = String((e && e.message) || e || '');
+    return /timeout|CPU time limit/i.test(msg);
+}
+
 function lazyModule(name) {
     let mod = null;
     // True while require(name) is running. A dependency that touches this proxy during
@@ -54,6 +60,8 @@ const cpuPhases = lazyModule('cpuPhases');
 const memoryPersist = lazyModule('module.memoryPersist');
 const remoteCpuMod = lazyModule('remoteCpu');
 const remoteBudgetMod = lazyModule('remoteBudget');
+const cpuWatchMod = lazyModule('module.cpuWatch');
+const termStateMod = lazyModule('termState');
 
 // Warm the lazy dependencies. Each access is isolated so one failing optional
 // dependency cannot break the caller. Safe to call repeatedly.
@@ -296,8 +304,12 @@ function sample() {
     let pd = null;
     const h = global._cpuWatchHeap;
     if (h && h.tick === Game.time && h.phases) {
-        pd = cpuPhases.phaseDeltas(h.phases, Game.cpu.getUsed(), PHASE_SKIP, PHASE_RENAME);
-        for (const key in pd.deltas) addPhase(win, key, pd.deltas[key]);
+        try {
+            pd = cpuPhases.phaseDeltas(h.phases, Game.cpu.getUsed(), PHASE_SKIP, PHASE_RENAME);
+            for (const key in pd.deltas) addPhase(win, key, pd.deltas[key]);
+        } catch (e) {
+            pd = null;
+        }
     }
 
     const pre = global._cpuPre;
@@ -312,9 +324,9 @@ function sample() {
         addPhase(win, 'finishMem', tail.finish);
     }
     try {
-        const mv = require('module.cpuWatch').moveSnapshot();
+        const mv = cpuWatchMod.moveSnapshot();
         addPhase(win, 'creeps:move', mv.cpu);
-        const ps = require('module.cpuWatch').pathingSnapshot();
+        const ps = cpuWatchMod.pathingSnapshot();
         addPhase(win, 'creeps:pfSearch', ps.cpu);
     } catch (e) { /* boot */
     }
@@ -347,7 +359,12 @@ function sample() {
                     if (busy) lastSpawnMap()[name] = Game.time;
                 }
             }
-            const flow = energyTracker.snapshot(name).last;
+            let flow = null;
+            try {
+                flow = energyTracker.snapshot(name).last;
+            } catch (e) {
+                flow = null;
+            }
             if (flow) {
                 const bag = spendBag(win, name);
                 bag.upgrade += num(flow.upg);
@@ -382,7 +399,7 @@ function sample() {
     }
 
     try {
-        const used = require('termState').usedTerminals;
+        const used = termStateMod.usedTerminals;
         if (used) {
             for (const k in used) {
                 if (used[k] && used[k].tick === Game.time) win.transfers++;
@@ -392,7 +409,7 @@ function sample() {
     }
 
     try {
-        const snap = require('module.cpuWatch').pathingSnapshot();
+        const snap = cpuWatchMod.pathingSnapshot();
         const p = win.pathing;
         p.n++;
         p.searchCpu += snap.cpu || 0;
@@ -549,8 +566,11 @@ function addStoreMinerals(store, into) {
 
 function countKeys(obj) {
     if (!obj) return 0;
+    // A key left behind with a null/undefined value is a retired entry, not an active one.
     let n = 0;
-    for (const _k in obj) n++;
+    for (const k in obj) {
+        if (obj[k]) n++;
+    }
     return n;
 }
 
@@ -864,7 +884,7 @@ function reservationTicks(roomName) {
 
 function sendQueueLen(roomName) {
     try {
-        const ledger = require('termState').ledger;
+        const ledger = termStateMod.ledger;
         const list = ledger && ledger.plannedTransfers;
         if (!list) return 0;
         let n = 0;
@@ -1450,6 +1470,7 @@ function collectDefense(room) {
         const s = structs[i];
         if (!s) continue;
         // Leftover structures of a previous owner (a freshly claimed room) are not our defense.
+        // Only an explicit my === false is skipped; neutral structures (my undefined) still count.
         if (s.my === false) continue;
         const t = s.structureType;
         if (t === STRUCTURE_RAMPART) {
@@ -2588,7 +2609,9 @@ function registerProfiler() {
     }
 }
 
-module.exports = {
+// Filled in place (not reassigned) so a caller that received this exports object
+// during a require cycle sees the same object once the load completes.
+Object.assign(module.exports, {
     loadedTick,
     shouldRun,
     run,
@@ -2626,4 +2649,4 @@ module.exports = {
     BOOK_CAP,
     TRANSFER_LOG_MAX,
     TRANSFER_LOG_BYTES,
-};
+});

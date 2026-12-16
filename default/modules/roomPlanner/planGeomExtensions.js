@@ -231,6 +231,7 @@ function roomAccessSpec(room) {
         }
     }
     return {
+        roomName: room && room.name,
         sources,
         minerals,
         controller: ctrl ? {x: ctrl.x, y: ctrl.y} : null,

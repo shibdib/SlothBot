@@ -349,6 +349,8 @@ function repairTargetSets(room, targetId) {
         // Unknown target with unchanged counts: prove the id lists still match. A match means
         // the target is not a barrier or infra structure, so remember that and skip the walk later.
         if (sameCount) {
+            // Diagnostic counter asserted by test/telemetry-harness.js (repair set cache).
+            // Do not remove: it proves the id walk happens once per unknown target.
             global._etRepairWalks = (global._etRepairWalks || 0) + 1;
             if (repairIdsMatch(hit, bars, roads, conts)) {
                 if (hit.absent.size >= REPAIR_ABSENT_MAX) hit.absent.clear();
@@ -628,11 +630,19 @@ function pruneStale() {
             for (let j = 0; j < remotes.length; j++) alive.add(remotes[j].room);
         }
     }
-    for (const name in TRACKER) if (!alive.has(name)) delete TRACKER[name];
-    for (const name in COLONY) if (!alive.has(name)) delete COLONY[name];
-    for (const name in FLOW_IDS) if (!alive.has(name)) delete FLOW_IDS[name];
-    for (const name in REMOTE_LAST) if (!alive.has(name)) delete REMOTE_LAST[name];
-    for (const name in REPAIR_SET_CACHE) if (!alive.has(name)) delete REPAIR_SET_CACHE[name];
+    pruneCache(TRACKER, alive);
+    pruneCache(COLONY, alive);
+    pruneCache(FLOW_IDS, alive);
+    pruneCache(REMOTE_LAST, alive);
+    pruneCache(REPAIR_SET_CACHE, alive);
+}
+
+// Deletes keys outright when the room is gone or the entry is falsy, so a key
+// left with a null/undefined value never counts as an active room.
+function pruneCache(cache, alive) {
+    for (const name in cache) {
+        if (!alive.has(name) || !cache[name]) delete cache[name];
+    }
 }
 
 // --- hourly digest ----------------------------------------------------------
@@ -1133,6 +1143,7 @@ function snapshotCoverage() {
     let rhNeed = 0;
     const rhNeedByDest = Object.create(null);
     const rhNeedByColony = Object.create(null);
+    const keeperHaulSeen = Object.create(null);
     try {
         const rm = require('remoteMining');
         const neededFn = rm.sourceHaulersNeeded;
@@ -1150,10 +1161,24 @@ function snapshotCoverage() {
                     if (rm.foreignReservationTicks && rm.foreignReservationTicks(s.room) > 0) continue;
                     if (rm.remoteCombatBlocksMining && rm.remoteCombatBlocksMining(s.room)) continue;
                     if (rm.skGuardBlocksWork && rm.skGuardBlocksWork(home, s.room)) continue;
-                    let n = neededFn(room, s);
+                    const keeper = rm.isKeeperYieldRoom && rm.isKeeperYieldRoom(s.room);
+                    if (keeper) {
+                        const key = home + '|' + s.room;
+                        if (keeperHaulSeen[key]) continue;
+                        keeperHaulSeen[key] = 1;
+                    }
+                    let n = keeper && rm.roomHaulersNeeded
+                        ? rm.roomHaulersNeeded(room, s.room)
+                        : neededFn(room, s);
                     if (!(n > 0) || !isFinite(n)) n = 1;
                     // One cap rule shared with the spawn side (bodyHelpers).
-                    n = Math.min(n, bodyHelpers.remoteHaulerCap(room, home, s.room));
+                    let cap = bodyHelpers.remoteHaulerCap(room, home, s.room);
+                    // Pooled keeper fleet: the per-source cap scales with the sources it covers.
+                    if (keeper && !(room.memory && room.memory.remotePenalty)) {
+                        const sources = (INTEL[s.room] && INTEL[s.room].sources) || 3;
+                        cap *= Math.max(1, sources);
+                    }
+                    n = Math.min(n, cap);
                     rhNeed += n;
                     rhNeedByDest[s.room] = (rhNeedByDest[s.room] || 0) + n;
                     rhNeedByColony[home] = (rhNeedByColony[home] || 0) + n;
