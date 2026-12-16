@@ -30,12 +30,10 @@
  *
  * The cache key is derived from the estimator's inputs: every field that
  * inputsOf returns and the role-CPU values staffScore reads. Any change to
- * that key is a miss, even inside EST_TTL, so the heavy path runs. The cache
- * holds only that window-independent estimate. Every forRemote call blends the
- * live window into a fresh view of it, and only when windowMature(stat) holds
- * (the one maturity predicate every consumer uses). The heavy path also runs
- * at least every EST_TTL ticks per remote. Segment 30 reads statsFor, which
- * returns the last view and never recomputes.
+ * that key is a miss, even inside EST_TTL, so the heavy path runs. The live
+ * window is keyed only by the fields blend() reads, and a window-only change
+ * reblends without the heavy path. The heavy path also runs at least every
+ * EST_TTL ticks per remote. Segment 30 reads statsFor, which never recomputes.
  */
 
 const LIFE = typeof CREEP_LIFE_TIME === 'number' && CREEP_LIFE_TIME > 0 ? CREEP_LIFE_TIME : 1500;
@@ -90,15 +88,8 @@ const ROLE_CPU = {
 
 function bag() {
     if (!global._remoteEst) {
-        global._remoteEst = {
-            tick: -1,
-            rooms: Object.create(null),
-            views: Object.create(null),
-            role: Object.create(null),
-            heavy: 0,
-        };
+        global._remoteEst = {tick: -1, rooms: Object.create(null), role: Object.create(null), heavy: 0};
     }
-    if (!global._remoteEst.views) global._remoteEst.views = Object.create(null);
     return global._remoteEst;
 }
 
@@ -110,7 +101,6 @@ function heavyCount() {
 function invalidate(remoteName) {
     if (!remoteName) return;
     delete bag().rooms[remoteName];
-    delete bag().views[remoteName];
 }
 
 function roleCpu(role, keeper) {
@@ -472,11 +462,13 @@ function residualParked(remoteName) {
  */
 function windowMature(stat) {
     if (!stat) return false;
-    if (stat.haulRatio === undefined) return true;
-    if (stat.haulRatio === null) return false;
+    if (stat.haulRatio == null) return true;
     return stat.haulRatio >= MATURE_HAUL_RATIO;
 }
 
+
+/** Window fields blend() reads. Nothing else in the window is keyed. */
+const WINDOW_FIELDS = ['energyTicks', 'ticks', 'net', 'cpu'];
 
 /** Every field of the object, sorted by name. One serializer for every key. */
 function keyOf(obj) {
@@ -512,15 +504,30 @@ function estimateKey(input) {
  * mutated, so it holds no window state. stat must already be mature (or
  * null). The view is remembered for statsFor.
  */
-function viewOf(remoteName, row, stat) {
-    const view = Object.assign({}, row);
+function windowKey(stat) {
+    if (!stat) return '';
+    const picked = {};
+    for (let i = 0; i < WINDOW_FIELDS.length; i++) picked[WINDOW_FIELDS[i]] = stat[WINDOW_FIELDS[i]];
+    return keyOf(picked);
+}
+
+function blendInto(row, stat) {
+    if (!row || !stat) return row;
     const b = blend(row, stat);
-    view.bNet = b.net;
-    view.bCpu = b.cpu;
-    view.bEpc = b.epc;
-    view.w = b.w;
-    bag().views[remoteName] = view;
-    return view;
+    row.bNet = b.net;
+    row.bCpu = b.cpu;
+    row.bEpc = b.epc;
+    row.w = b.w;
+    return row;
+}
+
+function clearBlend(row) {
+    if (!row) return row;
+    row.bNet = row.net;
+    row.bCpu = row.cpu;
+    row.bEpc = row.epc;
+    row.w = 0;
+    return row;
 }
 
 /**
@@ -541,27 +548,36 @@ function forRemote(colonyRoom, remoteName, opts) {
     // A parked room's residual window is not blended in.
     const parked = residualParked(remoteName);
     const stat = parked || !windowMature(o.stat) ? null : o.stat;
-    // A parked room that already holds a fresh row reuses it. Gathering every
-    // estimator input (route hops, walk ticks, road flags, reserver slots) and
-    // building the key string on each call was the cost the parked loop paid
-    // every remote pass. force, invalidate and the EST_TTL refresh still
-    // rebuild the row; the parked residual window stays unblended.
+    const wkey = windowKey(stat);
+    // A parked room that already holds a fresh row reuses it; the residual
+    // window stays unblended.
     if (parked && prev && !o.force && now >= prev.tick && now - prev.tick < EST_TTL) {
-        return viewOf(remoteName, prev, null);
+        if (prev.wkey === wkey) return prev;
+        prev.wkey = wkey;
+        return clearBlend(prev);
     }
     const input = inputsOf(colonyRoom, remoteName, o);
     const key = estimateKey(input);
     // A row stamped after `now` (clock rewind, harness reset, or a reused heap)
     // has no valid age. It is treated as due, not as fresh for EST_TTL ticks.
     const due = !prev || !!o.force || now < prev.tick || now - prev.tick >= EST_TTL;
-    if (!due && prev.key === key) return viewOf(remoteName, prev, stat);
+    if (!due && prev.key === key) {
+        if (prev.wkey === wkey) return prev;
+        prev.wkey = wkey;
+        return stat ? blendInto(prev, stat) : clearBlend(prev);
+    }
     bag().heavy = (bag().heavy || 0) + 1;
     const est = estimate(input);
     est.key = key;
+    est.wkey = wkey;
     est.tick = now;
     est.room = remoteName;
-    cachePut(remoteName, est);
-    return viewOf(remoteName, est, stat);
+    const b = blend(est, stat);
+    est.bNet = b.net;
+    est.bCpu = b.cpu;
+    est.bEpc = b.epc;
+    est.w = b.w;
+    return cachePut(remoteName, est);
 }
 
 function cached(remoteName) {
@@ -581,7 +597,7 @@ function plannedHaulers(colonyRoom, remoteName) {
 
 /** Compact numbers for segment 30. Heap read only (last view); never recomputes. */
 function statsFor(remoteName) {
-    const row = bag().views[remoteName] || cached(remoteName);
+    const row = cached(remoteName);
     if (!row) return null;
     return {
         estNet: round1(row.bNet != null ? row.bNet : row.net),
