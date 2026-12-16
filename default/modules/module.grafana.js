@@ -1624,6 +1624,15 @@ function collectRemote(roomName) {
         out.estCpu = est.estCpu;
         out.estEpc = est.estEpc;
     }
+    // Maturity as the estimator and budget judge it (one predicate).
+    try {
+        const ws = remoteCpuMod.windowStats(roomName);
+        if (ws) {
+            out.mature = require('remoteEstimate').windowMature(ws) ? 1 : 0;
+            if (ws.haulRatio != null) out.haulRatio = round4(ws.haulRatio);
+        }
+    } catch (e) { /* optional */
+    }
     Object.assign(out, remoteSourceRecord(roomName, {roles: true}));
     try {
         const saved = typeof Memory !== 'undefined' && Memory._remoteBudget;

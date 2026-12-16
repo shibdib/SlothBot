@@ -900,7 +900,7 @@ function writeIdlePasses(roomName, n, now) {
 
 /**
  * A live window is evidence for the blend only once hauling has caught up.
- * No haulRatio published means no maturity data, so the window is used as before.
+ * An unknown haulRatio (no planned haulers) is immature.
  */
 function windowMature(stat) {
     if (!stat) return false;
@@ -911,7 +911,8 @@ function windowMature(stat) {
         if (est && typeof est.windowMature === 'function') return !!est.windowMature(stat);
     } catch (e) { /* node harness: remoteEstimate is not resolvable by name */
     }
-    if (stat.haulRatio == null) return true;
+    if (stat.haulRatio === undefined) return true;
+    if (stat.haulRatio === null) return false;
     return stat.haulRatio >= MATURE_HAUL_RATIO;
 }
 
@@ -1070,7 +1071,10 @@ function collectRows(prev) {
         const mix = blendedRow(homeRoom, name, windowMature(stat) ? stat : null);
         const harvestReady = !keeper || skWindowReady(firstHarvest, now, rawStat && rawStat.ticks);
         const fullTicks = !!(stat && stat.ticks >= MIN_SAMPLE);
-        const measured = !!(fullTicks && stat.energyTicks >= MIN_SAMPLE);
+        // One maturity predicate: an immature window (hauling not caught up)
+        // is never "measured", so it cannot veto on estimate figures. The
+        // dead-window test below deliberately reads the raw full window.
+        const measured = !!(fullTicks && stat.energyTicks >= MIN_SAMPLE && windowMature(stat));
         const keeperMeasured = !keeper || harvestReady;
         const staffing = !!(keeper && !firstHarvest && !blocked && !parked);
         if (staffing) beginStaffing(name, now);
@@ -1091,7 +1095,7 @@ function collectRows(prev) {
         const priorDrift = driftOf(name);
         // Only a full staffed window outside a park or a CPU drop is an
         // actual. It feeds the decayed actual/estimate correction.
-        if (!o.unheld && measured && keeperMeasured && isStaffed && !blocked) noteActive(name, stat, mix, now);
+        if (!o.unheld && measured && keeperMeasured && isStaffed && !blocked && windowMature(stat)) noteActive(name, stat, mix, now);
         const basis = (mix && mix.estEpc != null)
             ? {net: mix.estNet, cpu: mix.estCpu, epc: mix.estEpc}
             : null;
