@@ -293,8 +293,8 @@ function measuredBad(stat, remoteName) {
     if (!stat) return false;
     if (!(stat.ticks >= MIN_SAMPLE)) return false;
     if (remoteName && residualParked(remoteName)) return false;
-    // Net is judged only once hauling is measurable (haulRatio known).
-    if ((+stat.net || 0) <= 0) return stat.haulRatio != null;
+    // Net is judged only once hauling is measurable (haulRatio not null).
+    if ((+stat.net || 0) <= 0) return stat.haulRatio !== null;
     const live = windowMature(stat) ? stat : null;
     if (!live) return false;
     if (!(live.energyTicks >= MIN_SAMPLE)) return false;
@@ -455,11 +455,15 @@ function residualParked(remoteName) {
 
 /**
  * A live window is evidence for the blend only once hauling has caught up.
- * An unknown haulRatio (no planned haulers) is immature.
+ * A null haulRatio (published, but no planned haulers) is immature. A stat
+ * that does not carry the field at all (undefined) comes from a caller that
+ * does not report maturity and is not gated. remoteCpu.windowStats always
+ * publishes the field.
  */
 function windowMature(stat) {
     if (!stat) return false;
-    if (stat.haulRatio == null) return false;
+    if (stat.haulRatio === undefined) return true;
+    if (stat.haulRatio === null) return false;
     return stat.haulRatio >= MATURE_HAUL_RATIO;
 }
 

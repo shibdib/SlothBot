@@ -910,7 +910,8 @@ function windowMature(stat) {
         if (est && typeof est.windowMature === 'function') return !!est.windowMature(stat);
     } catch (e) { /* node harness: remoteEstimate is not resolvable by name */
     }
-    if (stat.haulRatio == null) return false;
+    if (stat.haulRatio === undefined) return true;
+    if (stat.haulRatio === null) return false;
     return stat.haulRatio >= MATURE_HAUL_RATIO;
 }
 

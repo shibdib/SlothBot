@@ -609,7 +609,8 @@ function refreshHolds(b) {
 /**
  * Hauling catch-up for a room: live remoteHauler count over the haulers the
  * estimate plans. Null when no haulers are planned, so the ratio is unknown
- * and the window reads as immature.
+ * and the window reads as immature. windowStats always publishes this field
+ * (a number or null), so a real window is never "maturity not reported".
  */
 function haulRatioFor(room) {
     let planned = 0;
