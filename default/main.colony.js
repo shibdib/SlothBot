@@ -149,7 +149,7 @@ class Colony {
             }
         }
 
-        if (Game.time % 50 === 0) creepFault.prune(Game.creeps);
+        if (Game.time % 50 === 17) creepFault.prune(Game.creeps);
         const roomCreeps = sortCreepsForMovement(this.creeps);
         for (const creep of roomCreeps) {
             if (creepFault.parked(creep.name, Game.time)) continue;

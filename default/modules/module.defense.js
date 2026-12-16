@@ -6,7 +6,7 @@ const towers = require('module.towerController');
 const {addToMad} = require('hcNukes');
 const {getFlowContext} = require('spawnFlow');
 const {notify, formatElapsed, compactNumber} = require('module.notifications');
-const {readThreat, threatHolds} = require('module.threatDecay');
+const {readThreat, threatHolds, threatClear, roomStillThreatened} = require('module.threatDecay');
 const homeDefense = require('module.homeDefense');
 const ROOM_STATE_CACHE = {};
 
@@ -89,8 +89,8 @@ class DefenseManager {
             }
             // A one-tick gap used to forget a deferred safe-mode bid. Hold it
             // while the decayed level is still a player-scale contact.
-            const cooling = threatHolds(INTEL[this.room.name], Game.time, 3);
-            if (this.room.memory.safeModeDeferred && !cooling) delete this.room.memory.safeModeDeferred;
+            const cooled = threatClear(INTEL[this.room.name], Game.time, 3);
+            if (this.room.memory.safeModeDeferred && cooled) delete this.room.memory.safeModeDeferred;
         }
 
         considerHomeDefense(this.room, hostiles);
@@ -701,7 +701,7 @@ function spawnQueue() {
 function considerNeighborRambo(room, hostiles) {
     if (!hostiles.length) {
         const intel = typeof INTEL !== 'undefined' ? INTEL[room.name] : null;
-        if (threatHolds(intel, Game.time, 3)) return;
+        if (roomStillThreatened(room, intel, Game.time, 3)) return;
         try { spawnQueue().clearOpQueueRole('defender', room.name, 'rambo'); } catch (e) { /* queue not up */ }
         if (room.memory._rambo) delete room.memory._rambo;
         return;

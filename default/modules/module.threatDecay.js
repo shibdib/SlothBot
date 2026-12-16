@@ -52,6 +52,15 @@ function threatHolds(intel, now, floor, span) {
 }
 
 /**
+ * Inverse of threatHolds: true once nothing live is left and the decay line
+ * has fallen below `floor`, so it is safe to stand down (for example, a
+ * rambo en route to a room that has gone quiet).
+ */
+function threatClear(intel, now, floor, span) {
+    return !threatHolds(intel, now, floor, span);
+}
+
+/**
  * Record a sighting. live > 0 snaps the anchor to this tick. live 0 leaves
  * the anchor alone until the line reaches 0, then drops the keys. Same-value
  * writes are skipped so a quiet room does not dirty intel.
@@ -69,10 +78,22 @@ function writeThreatAnchor(intel, live, now, span) {
     return next.level;
 }
 
+/**
+ * Single predicate for "this room still needs a defender". A visible hostile
+ * always counts. Otherwise the decay line decides. The planner and the creep
+ * both call this so they agree on the same tick.
+ */
+function roomStillThreatened(room, intel, now, floor, span) {
+    if (room && room.hostileCreeps && room.hostileCreeps.length > 0) return true;
+    return threatHolds(intel, now, floor, span);
+}
+
 module.exports = {
     THREAT_DECAY_TICKS,
     observeThreat,
     readThreat,
     threatHolds,
+    threatClear,
+    roomStillThreatened,
     writeThreatAnchor,
 };

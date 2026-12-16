@@ -22,6 +22,45 @@ function liveYieldPerCpu() {
     }
 }
 
+/**
+ * Single carry-sizing path for a remote hauler body. Spawn bodies and any
+ * caller that needs "how much CARRY would this room build" use this (directly
+ * or through bodyHelpers.remoteHaulerBodyCarry), so the pad / top-up /
+ * CPU-carry rules cannot drift apart.
+ *
+ * opts: energyAmount, roomLevel, onRoads, padBuilt, harvestAmount, cpuCarry
+ * Returns {work, carry, halfMove}. Haulers never carry WORK.
+ */
+function remoteHaulerBodyCarry(opts) {
+    const energyAmount = opts.energyAmount || 0;
+    const onRoads = !!opts.onRoads;
+    const padBuilt = !!opts.padBuilt;
+    const work = 0;
+    const minCarryParts = remoteHaulerMinCarry(opts.roomLevel || 0, onRoads, padBuilt);
+    const harvestAmount = opts.harvestAmount || 0;
+    const explicitParts = harvestAmount > 0 ? Math.ceil(harvestAmount / CARRY_CAPACITY) : 0;
+    // A top-up is sized to uncovered regen. Flooring it to minCarry made
+    // the body cost more than the energy it would pick up.
+    const topUp = padBuilt && explicitParts > 0 && explicitParts < minCarryParts;
+    let desiredCarry = explicitParts > 0
+        ? (topUp ? Math.max(2, explicitParts) : Math.max(minCarryParts, explicitParts))
+        : minCarryParts;
+    if (!topUp && padBuilt && opts.cpuCarry > desiredCarry) desiredCarry = opts.cpuCarry;
+
+    const moveCost = onRoads ? BODYPART_COST[MOVE] * 0.5 : BODYPART_COST[MOVE];
+    const halfMove = onRoads ? true : undefined;
+    let carry = Math.floor((energyAmount - (work * BODYPART_COST[WORK])) / (BODYPART_COST[CARRY] + moveCost)) || 1;
+    carry = Math.min(carry, desiredCarry);
+
+    // Affordable carry comes from energyAmount above. A level*2 cap
+    // (10 CARRY at RCL5) spawned extra creeps the room could have merged.
+    const maxCarry = Math.max(1, maxBodyNonMoveParts(!!halfMove) - work);
+    carry = Math.min(carry, maxCarry);
+    if (!padBuilt) carry = Math.min(carry, minCarryParts);
+    if (!topUp) carry = Math.max(minCarryParts, carry);
+    return {work, carry, halfMove};
+}
+
 const builders = {
     claimAttacker(gen) {
         if (gen.creepInfo?.destination &&
@@ -174,60 +213,39 @@ const builders = {
     },
 
     remoteHauler(gen) {
-        const remoteRoomName = gen.creepInfo.other.remoteRoom;
+        const haulOther = gen.creepInfo.other || {};
+        const remoteRoomName = haulOther.remoteRoom;
         if (!remoteRoomName) return false;
-        const sourceId = gen.creepInfo.other.source;
+        const sourceId = haulOther.source;
 
         const fullRouteHasRoads = routeHasBuiltRoads(gen.room.name, remoteRoomName);
         const padBuilt = remoteSourcePadBuilt(sourceId);
         // Until the source pad exists, spawn a drop-scoop body. A 1-CARRY
         // harvester used to drip the 5k site; haulers were full-size and late.
-        const minCarryParts = remoteHaulerMinCarry(gen.room.level, fullRouteHasRoads, padBuilt);
-        const harvestAmount = gen.creepInfo.other.harvestAmount || 0;
-        const explicitParts = harvestAmount > 0 ? Math.ceil(harvestAmount / CARRY_CAPACITY) : 0;
-        // A top-up is sized to uncovered regen. Flooring it to minCarry made
-        // the body cost more than the energy it would pick up.
-        const topUp = padBuilt && explicitParts > 0 && explicitParts < minCarryParts;
         // Haulers never repair and carry no WORK. Roads and containers are
         // maintained by remoteBuilder (planGeomRoads remoteRoomNeedsRoadWork
         // covers decay) and by the parked harvester on empty-source ticks.
-        // Freed energy goes to CARRY via the sizing below.
-        const work = 0;
-        let desiredCarry = explicitParts > 0
-            ? (topUp ? Math.max(2, explicitParts) : Math.max(minCarryParts, explicitParts))
-            : minCarryParts;
-        if (!topUp && padBuilt) {
-            const yieldPerCpu = liveYieldPerCpu();
-            const cpuCarry = harvestCpu.transferCarryParts({
-                yieldPerCpu: yieldPerCpu,
-                sourceEnergy: (gen.creepInfo.other && gen.creepInfo.other.harvestRate > 0)
-                    ? gen.creepInfo.other.harvestRate * ENERGY_REGEN_TIME
+        // All carry sizing lives in bodyHelpers.remoteHaulerBodyCarry.
+        let cpuCarry = 0;
+        if (padBuilt) {
+            cpuCarry = harvestCpu.transferCarryParts({
+                yieldPerCpu: liveYieldPerCpu(),
+                sourceEnergy: (haulOther.harvestRate > 0)
+                    ? haulOther.harvestRate * ENERGY_REGEN_TIME
                     : SOURCE_ENERGY_CAPACITY,
                 moveRatio: fullRouteHasRoads ? 0.5 : 1,
                 life: CREEP_LIFE_TIME,
                 maxCarry: 32,
             });
-            if (cpuCarry > desiredCarry) desiredCarry = cpuCarry;
         }
-
-        let carry, halfMove;
-        if (fullRouteHasRoads) {
-            carry = Math.floor((gen.energyAmount - (work * BODYPART_COST[WORK])) / (BODYPART_COST[CARRY] + (BODYPART_COST[MOVE] * 0.5))) || 1;
-            halfMove = true;
-        } else {
-            carry = Math.floor((gen.energyAmount - (work * BODYPART_COST[WORK])) / (BODYPART_COST[CARRY] + BODYPART_COST[MOVE])) || 1;
-        }
-
-        carry = Math.min(carry, desiredCarry);
-
-        // Affordable carry comes from gen.energyAmount above. A level*2 cap
-        // (10 CARRY at RCL5) spawned extra creeps the room could have merged.
-        const maxNonMove = maxBodyNonMoveParts(!!halfMove);
-        const maxCarry = Math.max(1, maxNonMove - (work || 0));
-        carry = Math.min(carry, maxCarry);
-        if (!padBuilt) carry = Math.min(carry, minCarryParts);
-        if (!topUp) carry = Math.max(minCarryParts, carry);
-        return {work, carry, halfMove};
+        return remoteHaulerBodyCarry({
+            energyAmount: gen.energyAmount,
+            roomLevel: gen.room.level,
+            onRoads: fullRouteHasRoads,
+            padBuilt: padBuilt,
+            harvestAmount: haulOther.harvestAmount || 0,
+            cpuCarry: cpuCarry,
+        });
     },
 
 
@@ -245,4 +263,4 @@ function build(role, gen) {
     return fn ? fn(gen) : undefined;
 }
 
-module.exports = {build, builders};
+module.exports = {build, builders, remoteHaulerBodyCarry};

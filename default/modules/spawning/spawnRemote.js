@@ -569,15 +569,6 @@ function purgeRemoteIntelScouts(room) {
     }
 }
 
-/**
- * Explorers skip SK (keepers). The attacker is the first visitor and fills source IDs.
- */
-function maybeSkFirstVisit(room, rName) {
-    if (!isSkRoom(rName) || !skMiningAllowed(room)) return;
-    if (!remoteMining.isAllowedSkRoom(room.name, rName)) return;
-    if (skTowersOrCombatBlock(rName) || scoutBlockedByThreat(rName)) return;
-    handleSkCreeps(room, rName);
-}
 
 /** Local harvest still wins on spawn priority. Energy state must not hide remotes. */
 function roomReadyForRemotes(room) {
@@ -660,18 +651,12 @@ function assignNeighborRemotes(room) {
         if (remoteMining.colonyHomeHaulBacklogged(room)) continue;
 
         if (intel && intel.sources === 0) continue;
-        if (!intel || !intel.sources) {
-            // Explorers (or the SK attacker) fill first vision. A dedicated
-            // 1-MOVE scout per unknown exit used to park until death.
-            maybeSkFirstVisit(room, rName);
-            continue;
-        }
+        if (!intel || !intel.sources) continue; // observer fills SK vision; not an SKAttacker scout
 
         remoteMining.ensureAdjacentMiningRoute(room.name, rName);
         remoteMining.trackRemoteRoom(rName, room);
         if (ingestColonyRemoteSources(room, rName, {adjacent: true})) continue;
         if (remoteMining.hasRemoteSourceDataForColony(room.name, rName)) continue;
-        maybeSkFirstVisit(room, rName);
     }
 }
 
@@ -973,12 +958,10 @@ function handleReservation(room, remoteName) {
     // Zero income and a lost reservation still do: that is what brings income back.
     if (!remoteMining.remoteReserverKept(remoteName)) return;
     if (remoteMining.foreignReservationTicks(remoteName) > 0) return;
-    // Harvest must be planned and staffed for this remote before a reserver.
-    // Assignment on the target list alone is not staffing: a reserver with no
-    // live or queued remoteHarvester left a reserved room with no miners and
-    // no builders.
-    if (!getCreepCount(undefined, 'remoteHarvester', remoteName)
-        && !countQueuedRole(room.name, 'remoteHarvester', remoteName)) return;
+    // Harvest must be live before a reserver. A queued harvester is not
+    // staffing: handleRemoteHarvesters can still skip and leave a CLAIM
+    // body walking into an empty room.
+    if (!getCreepCount(undefined, 'remoteHarvester', remoteName)) return;
 
     // Reservation doubles source regen (1500 → 3000). Missing/low reserve beats
     // drones; a full room stays at normal reserver priority.
@@ -1163,7 +1146,8 @@ function handleSkCreeps(room, remoteName, opts) {
 }
 
 /**
- * One staffing pass: guard first, then a harvester and hauler per source.
+ * One staffing pass: guard first, then a harvester per source. Haulers
+ * wait for handleRemoteHaulers once a harvester covers the source.
  * Miners wait at home (skGuardBlocksWork) until the guard is on site, so
  * they enter with it rather than dying in the hallway.
  */
@@ -1182,18 +1166,6 @@ function staffSkRoom(room, remoteName) {
             numberNeeded: 1, destination: remoteName,
             assignment: s.source,
             other: {source: s.source, score: s.score, skRoom: remoteName},
-        });
-        queueCreepIfNeeded({
-            room, role: 'remoteHauler',
-            priority: PRIORITIES.remoteHauler,
-            numberNeeded: 1, destination: room.name,
-            assignment: s.source,
-            other: {
-                source: s.source,
-                remoteRoom: remoteName,
-                harvestAmount: Math.max(CARRY_CAPACITY, 8 * CARRY_CAPACITY),
-                skRoom: remoteName,
-            },
         });
     }
     return true;
@@ -1367,7 +1339,7 @@ function doubleHarvestPartner(room, sourceEntry) {
     const intel = INTEL[sourceEntry.room];
     const keeper = remoteMining.isKeeperYieldRoom(sourceEntry.room);
     const energy = keeper ? SOURCE_ENERGY_KEEPER_CAPACITY
-        : ((intel && intel.reservation === MY_USERNAME) || room.level >= 4)
+        : (intel && intel.reservation === MY_USERNAME)
             ? SOURCE_ENERGY_CAPACITY : SOURCE_ENERGY_NEUTRAL_CAPACITY;
     const roads = routeHasBuiltRoads(room.name, sourceEntry.room);
     const moveRatio = roads ? 0.5 : 1;
@@ -1632,7 +1604,8 @@ function shouldSkipRemoteUncached(room, remoteName) {
             if (avoid[i] === remoteName) return true;
         }
     }
-    if (Memory._cpuDrop && Memory._cpuDrop[remoteName] > Game.time) return true;
+    const cpuDrop = Memory._cpuDrop && Memory._cpuDrop[remoteName];
+    if (cpuDrop && (cpuDrop.until || cpuDrop) > Game.time) return true;
     try {
         if (require('remoteBudget').netHeld(remoteName)) return true;
     } catch (e) { /* budget module optional */
@@ -1938,9 +1911,9 @@ function remoteCreepQueue(room) {
     queueLevelZeroCoreClears(room, activeRemotes);
     noteSpent('rq.proc', room, t);
 
-    // SK guard follows admission. Paper the room first so miners and haulers
-    // queue in the same staffing pass as the attacker. A parked or
-    // unknown-source room never gets a guard on its own.
+    // SK guard follows admission. Paper the room first so miners queue in
+    // the same staffing pass as the attacker. Haulers wait until a miner
+    // covers. A parked or unknown-source room never gets a guard on its own.
     t = Game.cpu.getUsed();
     if (skMiningAllowed(room)) {
         const guarded = new Set();

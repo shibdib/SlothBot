@@ -94,12 +94,27 @@ let globals = function () {
         if (!global.isSeason() || typeof StructureTerminal === 'undefined' || !StructureTerminal.prototype) return false;
         if (StructureTerminal.prototype._s12SendGuard) return true;
         const nativeSend = StructureTerminal.prototype.send;
+        // Rate-limited (1 per room+reason per 100 ticks) so a stuck send loop cannot flood the console.
+        const guardBlockedTick = Object.create(null);
+        const guardBlocked = function (terminal, destination, reason) {
+            if (global.S12_SEND_GUARD_LOG === false) return;
+            const key = terminal.room.name + ':' + reason;
+            if (guardBlockedTick[key] !== undefined && Game.time - guardBlockedTick[key] < 100) return;
+            guardBlockedTick[key] = Game.time;
+            console.log('s12SendGuard', terminal.room.name, 'dest=' + destination, 'reason=' + reason);
+        };
         StructureTerminal.prototype.send = function (resourceType, amount, destination, description) {
             try {
                 const dest = Game.rooms[destination];
                 const own = dest && dest.terminal && dest.terminal.my;
-                if (!own) return ERR_INVALID_TARGET;
-                if (Game.map.hasTerminalConnection && !Game.map.hasTerminalConnection(this.room.name, destination)) return ERR_NOT_IN_RANGE;
+                if (!own) {
+                    guardBlocked(this, destination, 'no-own-terminal');
+                    return ERR_INVALID_TARGET;
+                }
+                if (Game.map.hasTerminalConnection && !Game.map.hasTerminalConnection(this.room.name, destination)) {
+                    guardBlocked(this, destination, 'no-terminal-connection');
+                    return ERR_NOT_IN_RANGE;
+                }
             } catch (e) { /* fall through to the native send */
             }
             return nativeSend.call(this, resourceType, amount, destination, description);

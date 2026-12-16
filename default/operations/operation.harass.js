@@ -5,6 +5,7 @@
  */
 
 const highCommand = require('module.highCommand');
+const {dbg} = require('dojoDebug');
 const {
     collectThreatRemotes,
     selectHarassRemote,
@@ -79,12 +80,23 @@ Creep.prototype.harass = function () {
 
     // A remote that got claimed is not a target. A fight already in the room
     // still uses the rotate timer; cooldown only blocks the next pick.
-    if (roomOwnedBySomeoneElse(this.room) && this.memory.targetRoom === this.room.name) {
+    const owner = harassOwnerOf(this.memory);
+    if (this.memory.targetRoom && !remoteEligible(owner, this.memory.targetRoom)) {
+        dbg('harass', () => ({
+            creep: this.name,
+            drop: 'ineligible',
+            target: this.memory.targetRoom,
+            inTarget: this.room.name === this.memory.targetRoom,
+        }));
         this.memory.targetRoom = undefined;
     }
-    const owner = harassOwnerOf(this.memory);
-    if (this.memory.targetRoom && this.room.name !== this.memory.targetRoom
-        && !remoteEligible(owner, this.memory.targetRoom)) {
+    if (roomOwnedBySomeoneElse(this.room) && this.memory.targetRoom === this.room.name) {
+        dbg('harass', () => ({
+            creep: this.name,
+            drop: 'claimed',
+            target: this.memory.targetRoom,
+            inTarget: true,
+        }));
         this.memory.targetRoom = undefined;
     }
 
