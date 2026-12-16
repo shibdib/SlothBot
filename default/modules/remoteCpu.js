@@ -40,6 +40,9 @@ const SAMPLE_CAP = 30;
 // SK and normal remotes on one per-colony list.
 const ENERGY_PER_CPU_FLOOR = 1.5;
 const ENERGY_PER_CPU_RESTORE = 2.0;
+// A harvester on site with no recorded harvest for this long is idle. The
+// room is parked through _netPark by remoteBudget (not _cpuDrop).
+const HARVEST_IDLE_TICKS = 300;
 
 const REMOTE_ROLES = {
     remoteHarvester: 1,
@@ -878,6 +881,22 @@ function maybeDropOne(colonyName) {
     return applyDrop(decision.room, !!decision.floor) ? decision.room : null;
 }
 
+/**
+ * True when no harvest has been recorded in the room for HARVEST_IDLE_TICKS
+ * (or ever). Callers must only ask while a harvester is on site.
+ */
+function harvestIdle(roomName, now) {
+    if (!roomName) return false;
+    let at = 0;
+    try {
+        at = require('module.energyTracker').roomHarvestedAt(roomName);
+    } catch (e) {
+        return false;
+    }
+    const t = now || ((typeof Game !== 'undefined' && Game.time) || 0);
+    return !(at > 0) || t - at > HARVEST_IDLE_TICKS;
+}
+
 function cpuDropActive(roomName) {
     if (!roomName || typeof Memory === 'undefined' || !Memory._cpuDrop) return false;
     const until = cpuDropUntil(Memory._cpuDrop[roomName]);
@@ -922,6 +941,8 @@ module.exports = {
     underPressure,
     cpuDropActive,
     exitNeighborOfOwned,
+    harvestIdle,
+    HARVEST_IDLE_TICKS,
     PRESSURE_RATIO,
     PRESSURE_BUCKET,
     PRESSURE_CLEAR_BUCKET,

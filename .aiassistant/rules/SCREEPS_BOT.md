@@ -858,6 +858,8 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
 
 ## Changelog
 
+- **2026-12-16** — Staffed means harvested recently. `liveRemoteHarvesterRooms` keeps a remote only when a harvest was recorded within 150 ticks, or the harvester arrived within a 100-tick grace window (heap `HARVEST_SEEN` / `ON_SITE`, no Memory). A harvester on site with no harvest for 300 ticks is parked through `_netPark` (reason `idle`, floor) in one budget pass, never `_cpuDrop`. `remoteCpu.harvestIdle` and `energyTracker.roomHarvestedAt` expose the signal. Gate callers are unchanged.
+
 - **2026-12-14** — Terminal Nodes (live 16 Dec 2026, already on season). `termNodes.js` checks `Game.map.hasTerminalConnection` before `StructureTerminal.send` and `Game.market.deal` on **both** shards, not only shardSeason. A miss backs off exponentially (50–5000 ticks, node regen is ~4999). Planned sends hop through an owned terminal that is on the chain. Market loops skip unreachable order rooms. One defender may spawn to an orthogonal neighbour of an owned terminal when a hostile is on that node. No-op until the API exists. `test/terminal-nodes-harness.js`.
 
 - **2026-12-10** — Remote non-miner spawn gate. Reservers, remote haulers, and remote builders are gated on a live remote harvester for the room. The gate now uses the real role names (`remoteHauler`, `remoteBuilder`, `roadBuilder`), which were missing from the old list. Live-harvester lookup uses a per-tick map from `energyTracker.liveRemoteHarvesterRooms`. `remoteCpu.unstaffedSpawnCount()` counts gate leaks.
@@ -1814,4 +1816,4 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
 
 ---
 
-**Last updated:** 2026-12-10
+**Last updated:** 2026-12-16

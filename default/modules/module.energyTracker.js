@@ -26,6 +26,15 @@ const TRACKER = {};
 const COLONY = {};
 const FLOW_IDS = Object.create(null);
 const REMOTE_LAST = Object.create(null);
+// Heap only. Last tick a remote room produced harvest on an assigned source.
+const HARVEST_SEEN = Object.create(null);
+// Heap only. First/last tick a remoteHarvester was seen on site in the room.
+const ON_SITE = Object.create(null);
+// A harvest within this many ticks keeps a room staffed.
+const HARVEST_TTL = 150;
+// A harvester that just arrived keeps its room staffed this long, so the
+// first reserver and hauler can be queued before any harvest is recorded.
+const ARRIVAL_GRACE = 100;
 const EXTRA_KINDS = ['terminal', 'renewal', 'nuke', 'factory', 'power', 'boost', 'attrition'];
 const HOUR_BAG_KINDS = {
     terminal: 'trm',
@@ -260,7 +269,23 @@ function liveRemoteHarvesterRooms() {
         if (!c.pos || c.pos.roomName !== (mem && mem.destination)) return;
         if (mem && mem.role === 'remoteHarvester' && mem.destination) map[mem.destination] = 1;
     });
+    // Keep a room only while its harvester is fresh: it arrived within the
+    // grace window, or a harvest was recorded within the TTL.
+    const now = Game.time;
+    for (const name in map) {
+        let rec = ON_SITE[name];
+        if (!rec || now - rec.seen > 2) rec = ON_SITE[name] = {since: now, seen: now};
+        else rec.seen = now;
+        const harvested = now - (HARVEST_SEEN[name] || 0) <= HARVEST_TTL;
+        if (!harvested && now - rec.since > ARRIVAL_GRACE) delete map[name];
+    }
     return map;
+}
+
+/** Last tick a harvest was recorded in the room (0 when never). */
+function roomHarvestedAt(roomName) {
+    if (!roomName) return 0;
+    return HARVEST_SEEN[roomName] || 0;
 }
 
 let liveStaffedTick = -1;
@@ -445,6 +470,7 @@ function tickRoom(room, assignedIds) {
         }
     }
 
+    if (harvestedIds) HARVEST_SEEN[room.name] = Game.time;
     const parts = extraParts(room.name);
     let extra = 0;
     for (let k = 0; k < EXTRA_KINDS.length; k++) extra += parts[EXTRA_KINDS[k]] || 0;
@@ -633,6 +659,8 @@ function pruneStale() {
     for (const name in FLOW_IDS) if (!alive.has(name)) delete FLOW_IDS[name];
     for (const name in REMOTE_LAST) if (!alive.has(name)) delete REMOTE_LAST[name];
     for (const name in REPAIR_SET_CACHE) if (!alive.has(name)) delete REPAIR_SET_CACHE[name];
+    for (const name in HARVEST_SEEN) if (!alive.has(name)) delete HARVEST_SEEN[name];
+    for (const name in ON_SITE) if (!alive.has(name)) delete ON_SITE[name];
 }
 
 // --- hourly digest ----------------------------------------------------------
@@ -1590,6 +1618,8 @@ function runAll() {
     if (!global.MY_ROOMS) return;
 
     pruneStale();
+    // Warm the per-tick harvester map so ON_SITE arrival is tracked every tick.
+    liveRemoteHarvesterRooms();
 
     const colonyInc = {};
     const colonyExp = {};
@@ -1697,4 +1727,5 @@ module.exports = {
     tickRoom, snapshot, colonySnapshot, colonyTrend, runAll, roomSlot, finishTick,
     noteSpawn, status, testNotify, remoteLeakReason,
     sourceAudit, upgraderWorkIn, liveRemoteHarvesterRooms, liveStaffedSourceIds,
+    roomHarvestedAt,
 };

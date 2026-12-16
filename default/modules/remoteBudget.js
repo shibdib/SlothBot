@@ -416,6 +416,17 @@ function applyNetDecision(held, row, now) {
         }
         return {veto: true, hold: deferred, resetWindow: true, passes: dead ? 0 : passes};
     }
+    // Idle remote: a harvester is on site but has not harvested for
+    // HARVEST_IDLE_TICKS. One pass parks it through _netPark with the floor
+    // flag, so dropUnchosen removes it. Not a CPU-drop hold.
+    if (o.idle) {
+        return {
+            veto: true,
+            hold: {probe: now + MIN_SAMPLE, reset: 0, floor: 1, reason: 'idle'},
+            resetWindow: true,
+            streak: 0,
+        };
+    }
     // Measured bad performance overrides any estimate. A full staffed window
     // with net <= 0 or energy per CPU under the floor parks the remote now.
     if (o.hardFail) {
@@ -1083,6 +1094,8 @@ function collectRows(prev) {
             measuredBad = !!(keeperMeasured && isStaffed && estimator().measuredBad(stat));
         } catch (e) { /* node harness: remoteEstimate is not resolvable by name */
         }
+        const idle = !!(isStaffed && !blocked && !parked && fullTicks && stat && stat.net < 0
+            && cpuMod && cpuMod.harvestIdle && cpuMod.harvestIdle(name, now));
         const hardFail = !blocked && !staffing && (dead || measuredBad);
         // Drift is read from the snapshot taken BEFORE this window is recorded.
         // Comparing a window with the snapshot it just wrote would measure it
@@ -1121,6 +1134,7 @@ function collectRows(prev) {
             delivered: rawStat ? rawStat.delivered : 0,
             firstHarvestTick: firstHarvest,
             hardFail: hardFail,
+            idle: idle,
             mature: !!(measured && keeperMeasured && windowMature(stat)),
             drift: priorDrift,
             streak: streakOf(name),
