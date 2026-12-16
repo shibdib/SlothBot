@@ -1090,7 +1090,7 @@ function collectRows(prev) {
         const priorDrift = driftOf(name);
         // Only a full staffed window outside a park or a CPU drop is an
         // actual. It feeds the decayed actual/estimate correction.
-        if (!o.unheld && measured && keeperMeasured && isStaffed && !blocked) noteActive(name, stat, mix, now);
+        if (!o.unheld && measured && keeperMeasured && isStaffed && !blocked && windowMature(stat)) noteActive(name, stat, mix, now);
         const basis = (mix && mix.estEpc != null)
             ? {net: mix.estNet, cpu: mix.estCpu, epc: mix.estEpc}
             : null;

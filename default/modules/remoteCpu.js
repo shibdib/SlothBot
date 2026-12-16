@@ -172,7 +172,9 @@ function noteRemoteSpawn(memory, cost) {
     // Reservers, haulers, and builders should not spawn into a room with no
     // harvester. Count any that do, so a gate leak shows up in stats.
     const sourceId = memory && memory.other && memory.other.source;
-    if (costKind(memory) !== 'spawn' && !remoteStaffed(room, sourceId)) {
+    const gatedRole = memory && (memory.role === 'remoteHauler' || memory.role === 'reserver'
+        || memory.role === 'remoteBuilder' || memory.role === 'roadBuilder');
+    if (gatedRole && !remoteStaffed(room, sourceId)) {
         b.unstaffed = (b.unstaffed || 0) + 1;
     }
     b.spawns.push({r: room, per: cost / life, until: now + life, k: costKind(memory)});
