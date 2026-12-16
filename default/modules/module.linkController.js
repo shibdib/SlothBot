@@ -19,6 +19,27 @@ const LINK_SEND_MIN = 200;
 // Working stock for the fastfill battery. Leave headroom for a 200 send.
 const BATTERY_LINK_TARGET = 600;
 
+// Heap-only cache for isControllerAreaLink. Keyed by the room's plan object, so a
+// new plan object drops the cache. Resets on global reset.
+const controllerAreaCache = new WeakMap();
+
+function cachedControllerAreaLink(link, room) {
+    const plan = room.memory && room.memory.plan;
+    if (!plan || typeof plan !== 'object') return !!isControllerAreaLink(link, room);
+    let byKey = controllerAreaCache.get(plan);
+    if (!byKey) {
+        byKey = new Map();
+        controllerAreaCache.set(plan, byKey);
+    }
+    const key = `${room.name}|${link.id}|${room.memory.hubLink || ''}`;
+    let hit = byKey.get(key);
+    if (hit === undefined) {
+        hit = !!isControllerAreaLink(link, room);
+        byKey.set(key, hit);
+    }
+    return hit;
+}
+
 function hungriestSquareLink(links) {
     if (!links || !links.length) return null;
     let best = null;
@@ -412,14 +433,14 @@ class LinkControl {
         let controllerLink = Game.getObjectById(room.memory.controllerLink);
         if (controllerLink && room.controller &&
             (controllerLink.pos.getRangeTo(room.controller) > CONTROLLER_LINK_RANGE
-                || !isControllerAreaLink(controllerLink, room))) {
+                || !cachedControllerAreaLink(controllerLink, room))) {
             delete room.memory.controllerLink;
             controllerLink = undefined;
         }
 
         if (!controllerLink && room.controller) {
             const candidates = room.controller.pos.findInRange(links, CONTROLLER_LINK_RANGE)
-                .filter(l => l.isActive() && isControllerAreaLink(l, room))
+                .filter(l => l.isActive() && cachedControllerAreaLink(l, room))
                 .sort((a, b) => a.pos.getRangeTo(room.controller) - b.pos.getRangeTo(room.controller));
             if (candidates.length) {
                 room.memory.controllerLink = candidates[0].id;

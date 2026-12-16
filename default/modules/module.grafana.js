@@ -56,6 +56,8 @@ const cpuPhases = lazyModule('cpuPhases');
 const memoryPersist = lazyModule('module.memoryPersist');
 const remoteCpuMod = lazyModule('remoteCpu');
 const remoteBudgetMod = lazyModule('remoteBudget');
+const cpuWatchMod = lazyModule('module.cpuWatch');
+const termStateMod = lazyModule('termState');
 
 // Warm the lazy dependencies. Each access is isolated so one failing optional
 // dependency cannot break the caller. Safe to call repeatedly.
@@ -314,9 +316,9 @@ function sample() {
         addPhase(win, 'finishMem', tail.finish);
     }
     try {
-        const mv = require('module.cpuWatch').moveSnapshot();
+        const mv = cpuWatchMod.moveSnapshot();
         addPhase(win, 'creeps:move', mv.cpu);
-        const ps = require('module.cpuWatch').pathingSnapshot();
+        const ps = cpuWatchMod.pathingSnapshot();
         addPhase(win, 'creeps:pfSearch', ps.cpu);
     } catch (e) { /* boot */
     }
@@ -384,7 +386,7 @@ function sample() {
     }
 
     try {
-        const used = require('termState').usedTerminals;
+        const used = termStateMod.usedTerminals;
         if (used) {
             for (const k in used) {
                 if (used[k] && used[k].tick === Game.time) win.transfers++;
@@ -394,7 +396,7 @@ function sample() {
     }
 
     try {
-        const snap = require('module.cpuWatch').pathingSnapshot();
+        const snap = cpuWatchMod.pathingSnapshot();
         const p = win.pathing;
         p.n++;
         p.searchCpu += snap.cpu || 0;
@@ -866,7 +868,7 @@ function reservationTicks(roomName) {
 
 function sendQueueLen(roomName) {
     try {
-        const ledger = require('termState').ledger;
+        const ledger = termStateMod.ledger;
         const list = ledger && ledger.plannedTransfers;
         if (!list) return 0;
         let n = 0;
