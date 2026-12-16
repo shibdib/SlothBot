@@ -222,6 +222,22 @@ function sourceNeedsHarvester(colonyName, sourceId, destRoom) {
     return true;
 }
 
+const haulPlanFailLog = Object.create(null);
+
+/** Estimator's planned hauler count, or 0 (logged, rate-limited) when it cannot be read. */
+function plannedHaulCount(room, dest) {
+    try {
+        return require('remoteEstimate').plannedHaulers(Game.rooms[room.name] || room, dest) || 0;
+    } catch (e) {
+        const last = haulPlanFailLog[dest];
+        if (last === undefined || Game.time - last >= HAUL_CAP_LOG_INTERVAL) {
+            haulPlanFailLog[dest] = Game.time;
+            console.log('[HAULPLAN]', dest, 'reason=estimator ' + (e && e.message || e));
+        }
+        return 0;
+    }
+}
+
 function maxHaulersForSource(room, dest, keeperYield, sourceId) {
     if (room.memory.remotePenalty) return 1;
     if (Game.cpu.bucket < BUCKET_MAX * 0.35) return 1;
@@ -235,7 +251,7 @@ function maxHaulersForSource(room, dest, keeperYield, sourceId) {
     max = remoteMining.applyCpuOverageCap(room, max);
     // The estimator's planned count is the single source of the cap. Clamp
     // only when a plan exists; the keeper floor and urgent bump still apply.
-    const plan = require('remoteEstimate').plannedHaulers(Game.rooms[room.name] || room, dest);
+    const plan = plannedHaulCount(room, dest);
     if (plan > 0) max = Math.min(max, plan);
     // Floor, not a quota. A 2-hop or off-road keeper still needs a second body
     // when one max body cannot hold regen. An adjacent road keeper fits in one.

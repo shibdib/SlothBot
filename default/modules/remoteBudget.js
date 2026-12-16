@@ -1070,7 +1070,10 @@ function collectRows(prev) {
         const mix = blendedRow(homeRoom, name, windowMature(stat) ? stat : null);
         const harvestReady = !keeper || skWindowReady(firstHarvest, now, rawStat && rawStat.ticks);
         const fullTicks = !!(stat && stat.ticks >= MIN_SAMPLE);
-        const measured = !!(fullTicks && stat.energyTicks >= MIN_SAMPLE);
+        // One maturity predicate: an immature window (hauling not caught up)
+        // is never "measured", so it cannot veto on estimate figures. The
+        // dead-window test below deliberately reads the raw full window.
+        const measured = !!(fullTicks && stat.energyTicks >= MIN_SAMPLE && windowMature(stat));
         const keeperMeasured = !keeper || harvestReady;
         const staffing = !!(keeper && !firstHarvest && !blocked && !parked);
         if (staffing) beginStaffing(name, now);

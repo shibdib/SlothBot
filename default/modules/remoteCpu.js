@@ -624,6 +624,15 @@ function refreshHolds(b) {
  * and the window reads as immature. windowStats always publishes this field
  * (a number or null), so a real window is never "maturity not reported".
  */
+function windowIsMature(stat) {
+    try {
+        return !!require('remoteEstimate').windowMature(stat);
+    } catch (e) {
+        // remoteEstimate is not resolvable (harness): do not block on it.
+        return true;
+    }
+}
+
 function haulRatioFor(room) {
     let planned = 0;
     try {
@@ -634,11 +643,20 @@ function haulRatioFor(room) {
     }
     if (!(planned > 0)) return null;
     let live = 0;
-    if (typeof Game !== 'undefined' && Game.creeps) {
+    let counted = false;
+    try {
+        // Per-tick memo of live (non-spawning) remote haulers by remote room.
+        const map = require('module.energyTracker').liveRemoteHaulerCounts();
+        live = map[room] || 0;
+        counted = true;
+    } catch (e) {
+        counted = false;
+    }
+    if (!counted && typeof Game !== 'undefined' && Game.creeps) {
         for (const name in Game.creeps) {
             const creep = Game.creeps[name];
             const mem = creep && creep.memory;
-            if (!mem || mem.role !== 'remoteHauler') continue;
+            if (!mem || mem.role !== 'remoteHauler' || (creep && creep.spawning)) continue;
             if (remoteRoomOf(mem) === room) live++;
         }
     }
@@ -760,6 +778,8 @@ function belowFloorWorst(rows, minTicks, minCpu) {
         // remoteBudget owns floor parks for the rooms it judges (mature
         // windows, streak and drift). Do not race it with a second authority.
         if (row.budgetGoverned) continue;
+        // An immature window (hauling not caught up) is not floor evidence.
+        if (row.mature === false) continue;
         if (!(row.ticks >= minTicks) || !(row.energyTicks >= minTicks)) continue;
         if (!(row.cpu >= minCpu)) continue;
         if (!(row.energyPerCpu < ENERGY_PER_CPU_FLOOR)) continue;
@@ -791,6 +811,7 @@ function pickRemoteToDrop(rows, opts) {
         if (!row || !row.room) continue;
         if (!(row.ticks >= minTicks) || !(row.energyTicks >= minTicks)) continue;
         if (!(row.cpu >= minCpu)) continue;
+        if (row.mature === false) continue;
         scored.push(row);
     }
     if (scored.length < (o.minRooms || MIN_ROOMS)) {
@@ -839,6 +860,7 @@ function assignedRows() {
                 if (!stat) continue;
                 stat.exitNeighbor = exitNeighborOfOwned(name);
                 stat.budgetGoverned = budgetGoverns();
+                stat.mature = windowIsMature(stat);
                 rows.push(stat);
             }
         }

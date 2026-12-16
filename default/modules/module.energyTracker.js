@@ -263,6 +263,29 @@ function liveRemoteHarvesterRooms() {
     return map;
 }
 
+let liveHaulerTick = -1;
+let liveHaulerMemo = null;
+
+/**
+ * Live (not spawning) remoteHauler counts keyed by the remote room they haul
+ * from (other.remoteRoom). Memoized per tick so maturity checks read one map
+ * instead of walking Game.creeps once per remote.
+ */
+function liveRemoteHaulerCounts() {
+    if (liveHaulerTick === Game.time && liveHaulerMemo) return liveHaulerMemo;
+    const map = Object.create(null);
+    liveHaulerTick = Game.time;
+    liveHaulerMemo = map;
+    eachWorldCreep((c) => {
+        if (!c || c.spawning) return;
+        const mem = c.memory;
+        if (!mem || mem.role !== 'remoteHauler') return;
+        const remote = mem.other && mem.other.remoteRoom;
+        if (remote) map[remote] = (map[remote] || 0) + 1;
+    });
+    return map;
+}
+
 let liveStaffedTick = -1;
 let liveStaffedMemo = null;
 
@@ -1712,4 +1735,5 @@ module.exports = {
     tickRoom, snapshot, colonySnapshot, colonyTrend, runAll, roomSlot, finishTick,
     noteSpawn, status, testNotify, remoteLeakReason,
     sourceAudit, upgraderWorkIn, liveRemoteHarvesterRooms, liveStaffedSourceIds,
+    liveRemoteHaulerCounts,
 };
