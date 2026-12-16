@@ -583,6 +583,15 @@ global.resetMemory = function () {
 
 global.lastMemoryTick = undefined;
 
+// Operator switch: mark a room as intentionally thin so the soft storageLow flag stops escalating.
+// Usage: monitorAcceptLow('E1N1', true) / monitorAcceptLow('E1N1', false)
+global.monitorAcceptLow = function (roomName, on) {
+    if (!Memory._monAcceptedLow) Memory._monAcceptedLow = {};
+    if (on) Memory._monAcceptedLow[roomName] = 1;
+    else delete Memory._monAcceptedLow[roomName];
+    log.a(`monitor: ${roomName} accepted-low=${!!on}`);
+};
+
 function tryInitSameMemory() {
     // A tick gap with the same global keeps the heap copy, including writes
     // the skipped save never stored. Only a new global parses RawMemory.

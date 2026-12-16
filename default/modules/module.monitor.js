@@ -92,7 +92,7 @@ function roomWhy(row, fair) {
         else if (row.rcl >= 4 && row.rampMin < 50) pushWhy(hard, soft, 'lowRamp', 1);
     }
     if (row.rcl >= 6 && row.en < 10000) pushWhy(hard, soft, 'storageLow', 2);
-    else if (row.rcl >= 7 && row.en < 80000) pushWhy(hard, soft, 'storageLow', 1);
+    else if (row.rcl >= 7 && row.en < 80000 && !row.accepted) pushWhy(hard, soft, 'storageLow', 1);
     if (row.cpu != null && fair > 0) {
         if (row.cpu >= fair * 3 && row.cpu >= 20) pushWhy(hard, soft, 'cpuHeavy', 2);
         else if (row.cpu >= fair * 2 && row.cpu >= 12) pushWhy(hard, soft, 'cpuHeavy', 1);
@@ -618,6 +618,12 @@ function rclPct(level, progress, total) {
     return pct < 0 ? 0 : (pct > 100 ? 100 : pct);
 }
 
+/** Operator-marked thin room (Memory._monAcceptedLow[name]). Silences only the soft storageLow flag. */
+function acceptedLow(name) {
+    const bag = typeof Memory !== 'undefined' && Memory._monAcceptedLow;
+    return !!(bag && bag[name]);
+}
+
 function ownedRow(name, rec, room, roles, win, lastSpawn, ramp) {
     const ctrl = room && room.controller;
     const level = rec ? (rec.controllerLevel || 0) : (ctrl && ctrl.level) || 0;
@@ -675,6 +681,7 @@ function ownedRow(name, rec, room, roles, win, lastSpawn, ramp) {
         tow: room ? lowTowers(room) : 0,
         cpu: cpu,
         need: rawNeed(room),
+        accepted: acceptedLow(name),
     };
 }
 
