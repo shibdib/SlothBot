@@ -98,9 +98,15 @@ function roomStillThreatened(room, intel, now, floor, span) {
  * A visible room with an empty hostileCreeps list returns false regardless
  * of the decay tail.
  * `span` lets callers choose a shorter tail for the unseen case.
+ * `live` optionally narrows which hostiles count for a visible room (for
+ * example only the armed ones), so an unarmed scout cannot hold an assist.
+ * It defaults to room.hostileCreeps.
  */
-function assistStillNeeded(room, intel, now, floor, span) {
-    if (room && room.hostileCreeps) return room.hostileCreeps.length > 0;
+function assistStillNeeded(room, intel, now, floor, span, live) {
+    if (room && room.hostileCreeps) {
+        const list = Array.isArray(live) ? live : room.hostileCreeps;
+        return list.length > 0;
+    }
     return threatHolds(intel, now, floor, span);
 }
 
