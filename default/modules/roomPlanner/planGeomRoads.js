@@ -1451,6 +1451,9 @@ function collectExitKeyPathGoals(room) {
         if (terrain.get(49, i) !== wall) exits[3] = true;
     }
     if (!Object.keys(exits).length) return out;
+    // Out of CPU: skip the flood and report nothing. Nothing is stored, so the
+    // next tick with budget computes and caches the real result.
+    if (plannerCpuLow()) return out;
     try {
         const paths = planAccess.exitKeyPaths(terrain, hub, {
             roomName: room.name,
