@@ -704,7 +704,7 @@ function considerNeighborRambo(room, hostiles) {
         const intel = typeof INTEL !== 'undefined' ? INTEL[room.name] : null;
         // A visible, empty room ends the rambo now. The decay tail only holds
         // a room we cannot see, matching RoleDefender.travelToAssist.
-        if (assistStillNeeded(room, intel, Game.time, 3, ASSIST_UNSEEN_TICKS)) return;
+        if (assistStillNeeded(room, intel, Game.time, 3, ASSIST_UNSEEN_TICKS, hostiles)) return;
         try { spawnQueue().clearOpQueueRole('defender', room.name, 'rambo'); } catch (e) { /* queue not up */ }
         if (room.memory._rambo) delete room.memory._rambo;
         return;
@@ -748,7 +748,7 @@ function considerNeighborRambo(room, hostiles) {
     const origin = Game.rooms[plan.from];
     if (!origin) return;
     // Refuse to spawn for a destination that already reads quiet.
-    if (!assistStillNeeded(room, intel, Game.time, 3, ASSIST_UNSEEN_TICKS)) {
+    if (!assistStillNeeded(room, intel, Game.time, 3, ASSIST_UNSEEN_TICKS, hostiles)) {
         console.log('rambo', room.name, 'dispatch refused reason=quiet');
         return;
     }
