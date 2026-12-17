@@ -2,7 +2,7 @@
 
 const scheduler = require('module.scheduler');
 
-const KEYS = ['rh', 'ro', 'di', 'hi', 'hw', 'rb', 'cs', 'fr', 'sp', 'lo', 'st', 'lb', 'fu', 'tw', 'ct', 'rs', 'dw'];
+const KEYS = ['rh', 'ro', 'di', 'hi', 'hw', 'rb', 'cs', 'fr', 'sp', 'lo', 'st', 'lb', 'fu', 'tw', 'ct', 'rs', 'dw', 'sl'];
 const ECON = ['hauler', 'remoteHarvester', 'remoteHauler', 'remoteBuilder', 'reserver', 'drone', 'upgrader',
   'stationaryHarvester', 'waller', 'fastFiller', 'hubManager', 'labTech', 'mineralHarvester', 'shuttle', 'preHauler'];
 const COMBAT = ['attacker', 'defender', 'longbow', 'SKAttacker', 'invaderKillerSk'];
@@ -12,6 +12,17 @@ const MOVERS = ['hauler', 'remoteHauler', 'drone', 'remoteBuilder', 'shuttle', '
 
 function inList(list, v) {
   return list.indexOf(v) !== -1;
+}
+
+// Memory._monAcceptedLow = { [roomName]: 1 } marks a room as intentionally thin.
+// Set via the monitorAcceptLow() console helper in main.js.
+const LOW_STOCK_FLOOR = 80000;
+const LOW_STOCK_WINDOW = 2000;
+
+/** True when an operator marked this room as intentionally thin. */
+function acceptedLow(name) {
+  const bag = Memory._monAcceptedLow;
+  return !!(bag && bag[name]);
 }
 
 function defaultDeps() {
@@ -388,8 +399,21 @@ function countDw(ctx) {
   for (const d of keep) hit(ctx, 'dw', d.n);
 }
 
+// Soft storage alert. Clears by itself: when energy recovers the condition is
+// false, the key is not seen this tick, and prune() drops its timer.
+function countSl(ctx) {
+  for (const room of ctx.rooms) {
+    if (!room.controller || room.controller.level < 7 || acceptedLow(room.name)) continue;
+    const st = room.storage;
+    const term = room.terminal;
+    const en = ((st && st.store && st.store[ENERGY]) || 0) + ((term && term.store && term.store[ENERGY]) || 0);
+    if (en >= LOW_STOCK_FLOOR) continue;
+    if (since(ctx, 'sl:' + room.name) >= LOW_STOCK_WINDOW) hit(ctx, 'sl', room.name);
+  }
+}
+
 const COUNTERS = [countRh, countRo, countDi, countHi, countHw, countRb, countCs, countFr, countSp,
-  countLo, countSt, countLb, countFu, countTw, countCt, countRs, countDw];
+  countLo, countSt, countLb, countFu, countTw, countCt, countRs, countDw, countSl];
 
 function prune(ctx) {
   for (const k in ctx.f) {
@@ -457,4 +481,4 @@ function noteDeath(name, mem) {
   deaths.push({ n: name, t: now });
 }
 
-module.exports = { run, collect, latest, noteDeath, KEYS };
+module.exports = { run, collect, latest, noteDeath, KEYS, acceptedLow };
