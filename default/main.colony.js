@@ -202,13 +202,26 @@ class Colony {
         spawning.processBuildQueue(this.room);
 
         const name = this.room.name;
+        // Heap-only record of queues that skipped without running. Keyed by
+        // room and label. Cleared when the queue actually runs.
+        const rec = (label, reason, used) => {
+            const g = global._spawnSkips || (global._spawnSkips = {});
+            const k = name + ':' + label;
+            const r = g[k] || (g[k] = {since: Game.time, n: 0});
+            r.n++;
+            r.last = Game.time;
+            r.reason = reason;
+            r.used = used;
+            r.es = this.energyState;
+        };
         const runQueue = (label, fn, tickMap, interval, cpuKey) => {
             if (tickMap && !spawnState.throttleDue(tickMap, name, interval)) return;
             const usedNow = Game.cpu.getUsed();
             const limitNow = Game.cpu.limit || 20;
             const remainNow = ((Game.cpu && Game.cpu.tickLimit) || 500) - usedNow;
-            if (remainNow < 50) return;
-            if (cpuKey !== '_colonySpawnEssCpu' && usedNow > limitNow * 0.85) return;
+            if (remainNow < 50) return rec(label, 'tickLimit<50', usedNow);
+            if (cpuKey !== '_colonySpawnEssCpu' && usedNow > limitNow * 0.85) return rec(label, 'cpu>0.85', usedNow);
+            if (global._spawnSkips) delete global._spawnSkips[name + ':' + label];
             const t0 = usedNow;
             try {
                 fn(this.room);
