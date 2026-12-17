@@ -3554,9 +3554,18 @@ function packedOwnedRoadsNeedPlacement(room) {
  * Stale fingerprints (new blockers/containers/exits) must replan even if a
  * previous tick stamped complete.
  */
+/** Ticks a needsOwnedRoadWork answer is reused before the fingerprint/pack scan runs again. */
+const NEEDS_ROAD_WORK_INTERVAL = 10;
+
 function needsOwnedRoadWork(room) {
     if (!room) return false;
     if (room._needsRoadWorkTick === Game.time) return !!room._needsRoadWork;
+    // Throttle: the fingerprint and packed scan are not free. persistOwnedRoadPlan
+    // clears _needsRoadWorkTick, so a replan is seen on the next call.
+    if (room._needsRoadWork !== undefined && room._needsRoadWorkTick !== undefined
+        && Game.time - room._needsRoadWorkTick < NEEDS_ROAD_WORK_INTERVAL) {
+        return !!room._needsRoadWork;
+    }
     // Planner budget spent: keep the last answer instead of re-fingerprinting.
     if (plannerCpuLow() && room._needsRoadWork !== undefined) return !!room._needsRoadWork;
     let result = false;
