@@ -60,7 +60,6 @@ const {noteIdle, expireIdle, clearIdle, noteRecycling} = require('idleReuse');
 require('prototype.creep.movement');
 require('prototype.creep.work');
 require('prototype.creep.combat');
-const {warehouseEnergyDump} = require('prototype.creep.energy');
 
 
 function factoryUnpackingEnergy(room) {
@@ -1895,6 +1894,21 @@ Creep.prototype.haulerDelivery = function () {
     return false;
 };
 
+
+// BEGIN warehouseEnergyDump
+function warehouseEnergyDump(room) {
+    if (!room) return null;
+    const storage = room.storage;
+    if (storage && storage.store && (storage.store.getFreeCapacity(RESOURCE_ENERGY) || 0) > 0) {
+        return storage;
+    }
+    const terminal = room.terminal;
+    if (terminal && terminal.store && (terminal.store.getFreeCapacity(RESOURCE_ENERGY) || 0) > 0) {
+        return terminal;
+    }
+    return null;
+}
+// END warehouseEnergyDump
 
 Creep.prototype.constructionWork = function (scope) {
     const barriersOnly = scope === 'barriers';
