@@ -1103,6 +1103,20 @@ function preHarvestEpc(colonyRoom, sourceEntry) {
     return net / budget.DEFAULT_CPU;
 }
 
+/**
+ * Named verdict for the pre-harvest energy-per-CPU floor: {ok, reason}.
+ * The estimator owns the floor line; remoteBudget is the fallback.
+ */
+function epcFloorVerdict(colonyRoom, sourceEntry) {
+    const epc = preHarvestEpc(colonyRoom, sourceEntry);
+    try {
+        return require('remoteEstimate').floorVerdict(epc);
+    } catch (e) { /* estimator optional */
+        const budget = require('remoteBudget');
+        return epc < budget.ENERGY_PER_CPU_FLOOR ? {ok: false, reason: 'epc'} : {ok: true, reason: null};
+    }
+}
+
 function isRemoteSourceWorthMining(colonyRoom, sourceEntry, options = {}) {
     if (!sourceEntry || !colonyRoom) return false;
     // A NEW remote must clear the energy-per-CPU floor before its first
@@ -1110,8 +1124,13 @@ function isRemoteSourceWorthMining(colonyRoom, sourceEntry, options = {}) {
     // hysteresis path in remoteBudget. Exit neighbors and keeper rooms
     // use the same estimate as every other remote.
     if (!options.assigned) {
-        const budget = require('remoteBudget');
-        if (preHarvestEpc(colonyRoom, sourceEntry) < budget.ENERGY_PER_CPU_FLOOR) return false;
+        const verdict = epcFloorVerdict(colonyRoom, sourceEntry);
+        if (!verdict.ok) {
+            if (isSkRoomName(sourceEntry.room)) {
+                noteSkGate(colonyRoom.name, sourceEntry.room, verdict.reason);
+            }
+            return false;
+        }
     }
     // SK rooms use the same estimate floor as every other remote; pickable
     // is the safety / hop gate. Ranking decides displacement.
@@ -2219,8 +2238,69 @@ function skPickableReason(colonyRoom, remoteName) {
     return null;
 }
 
+/**
+ * Named verdict for one SK candidate: {ok, reason}. reason is null when ok.
+ * Every rejection carries a reason so a silent reject is visible in the
+ * skGate diagnostic.
+ */
+function skCandidateVerdict(colonyRoom, remoteName) {
+    const reason = skChainReason(colonyRoom, remoteName, {stage: 'pickable'});
+    if (reason === null) return {ok: true, reason: null};
+    return {ok: false, reason: reason};
+}
+
+/**
+ * The one SK gate chain: pickable (mode, level, capacity, ally, core,
+ * suspended, hops), then budget (netHeld, admit). Returns the first failing
+ * reason or null, and records it in the skGate diagnostic. Every call site
+ * (discovery, ingest, guard queue, prune) goes through here so the gates
+ * cannot disagree.
+ * @param {object} [opts]
+ * @param {string} [opts.stage] - 'pickable' stops before the budget checks.
+ * @param {boolean} [opts.assignedPass] - an assigned room skips the budget checks.
+ * @param {string} [opts.colony] - colony name when colonyRoom is not available.
+ */
+function skChainReason(colonyRoom, remoteName, opts) {
+    const o = opts || {};
+    const name = (colonyRoom && colonyRoom.name) || o.colony;
+    const why = skPickableReason(colonyRoom, remoteName);
+    if (why !== null) return noteSkGate(name, remoteName, why);
+    if (o.stage === 'pickable' || o.assignedPass) return null;
+    try {
+        const budget = require('remoteBudget');
+        if (budget.netHeld(remoteName)) return noteSkGate(name, remoteName, 'netHeld');
+        if (!budget.admit(remoteName)) return noteSkGate(name, remoteName, 'admit');
+    } catch (e) { /* budget optional */
+    }
+    return null;
+}
+
+const SK_GATE_WINDOW = 1500;
+
+/** Per-colony counts of the SK gate reasons recorded within the window. */
+function skGateCounts(maxAge) {
+    const out = {};
+    const bag = typeof global !== 'undefined' && global._skGate;
+    if (!bag) return out;
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    const window = maxAge > 0 ? maxAge : SK_GATE_WINDOW;
+    for (const colony in bag) {
+        const row = bag[colony];
+        const counts = {};
+        let any = false;
+        for (const remote in row) {
+            const entry = row[remote];
+            if (!entry || now - entry.tick > window) continue;
+            counts[entry.reason] = (counts[entry.reason] || 0) + 1;
+            any = true;
+        }
+        if (any) out[colony] = counts;
+    }
+    return out;
+}
+
 function skRoomPickable(colonyRoom, remoteName) {
-    return skPickableReason(colonyRoom, remoteName) === null;
+    return skCandidateVerdict(colonyRoom, remoteName).ok;
 }
 
 /**
@@ -2231,25 +2311,11 @@ function skRoomPickable(colonyRoom, remoteName) {
 function isAllowedSkRoom(colonyName, remoteName) {
     if (!remoteName || !isSkRoomName(remoteName)) return true;
     const colonyRoom = Game.rooms[colonyName];
-    const pickWhy = skPickableReason(colonyRoom, remoteName);
-    if (pickWhy !== null) {
-        noteSkGate(colonyName, remoteName, pickWhy);
-        return false;
-    }
-    const assigned = getColonySkRooms(colonyName);
-    if (assigned.indexOf(remoteName) !== -1) return true;
-    try {
-        const budget = require('remoteBudget');
-        if (budget.netHeld(remoteName)) {
-            noteSkGate(colonyName, remoteName, 'netHeld');
-            return false;
-        }
-        if (budget.admit(remoteName)) return true;
-        noteSkGate(colonyName, remoteName, 'admit');
-        return false;
-    } catch (e) { /* budget optional */
-    }
-    return true;
+    const assigned = getColonySkRooms(colonyName).indexOf(remoteName) !== -1;
+    return skChainReason(colonyRoom, remoteName, {
+        assignedPass: assigned,
+        colony: colonyName,
+    }) === null;
 }
 
 function isSectorCenterRoomName(roomName) {
@@ -2678,7 +2744,9 @@ function coreBlocksRoom(roomName) {
     }
     const intel = typeof INTEL !== 'undefined' && INTEL[roomName];
     if (!intel) return CORE_NONE;
-    if (intel.towers) return CORE_TOWER;
+    // A stale towers flag with an expired core is not a live stronghold
+    // (same expiry rule as liveStronghold).
+    if (intel.towers && intel.invaderCore > Game.time) return CORE_TOWER;
     if (!(intel.invaderCore > Game.time)) return CORE_NONE;
     if (intel.invaderCoreLevel === 0) return CORE_L0;
     if (intel.invaderCoreLevel > 0) return CORE_FORMED;
@@ -4662,6 +4730,10 @@ module.exports = {
     keeperTombstoneShare,
     keeperSourceRate,
     skRoomPickable,
+    skCandidateVerdict,
+    skChainReason,
+    skGateCounts,
+    noteSkGate,
     skRouteHops,
     skWithinHopRange,
     maxSkRoomsPerColony,

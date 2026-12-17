@@ -986,6 +986,30 @@ let globals = function () {
         return new ExpansionControl().auditExpansion();
     };
 
+    // Console: skGate() or skGate('E1N1') - last recorded reason each SK candidate
+    // was rejected (remoteMining.noteSkGate). Shows age in ticks.
+    global.skGate = function (colonyName) {
+        const bag = global._skGate || {};
+        const pick = (name) => {
+            const row = bag[name] || {};
+            const out = {};
+            for (const remote in row) {
+                out[remote] = {reason: row[remote].reason, age: Game.time - row[remote].tick};
+            }
+            return out;
+        };
+        if (colonyName) return pick(colonyName);
+        const all = {};
+        for (const name in bag) all[name] = pick(name);
+        return all;
+    };
+
+    // Console: skGateCounts() - per-colony counts of the recent SK gate reasons
+    // (the same numbers remoteBudget.stats() publishes as skGate).
+    global.skGateCounts = function (maxAge) {
+        return require('remoteMining').skGateCounts(maxAge);
+    };
+
     global.inspectGlobalConstructionSites = function () {
         const {
             countGlobalConstructionSites,

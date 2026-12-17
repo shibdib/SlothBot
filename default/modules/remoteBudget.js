@@ -1003,11 +1003,17 @@ function safetySkip(mining, colonyRoom, remoteName) {
         const sk = mining.isSkRoomName ? mining.isSkRoomName(remoteName)
             : (mining.isKeeperYieldRoom && mining.isKeeperYieldRoom(remoteName));
         if (sk) {
-            if (mining.skWithinHopRange && colony && !mining.skWithinHopRange(colony, remoteName)) {
-                return 'safety';
-            }
-            if (mining.skRoomPickable && colonyRoom && !mining.skRoomPickable(colonyRoom, remoteName)) {
-                return 'safety';
+            // One named verdict, so the skip map says why (hops, level, core...).
+            if (mining.skCandidateVerdict && colonyRoom) {
+                const verdict = mining.skCandidateVerdict(colonyRoom, remoteName);
+                if (!verdict.ok) return verdict.reason || 'safety';
+            } else {
+                if (mining.skWithinHopRange && colony && !mining.skWithinHopRange(colony, remoteName)) {
+                    return 'safety';
+                }
+                if (mining.skRoomPickable && colonyRoom && !mining.skRoomPickable(colonyRoom, remoteName)) {
+                    return 'safety';
+                }
             }
         }
     } catch (e) {
@@ -1570,8 +1576,16 @@ function stats() {
     } catch (e) {
         recovery = 0;
     }
-    if (!saved) return {budget: 0, used: 0, yieldPerCPU: 0, recovery: recovery};
+    let skGate = {};
+    try {
+        const miningMod = loadOptional('remoteMining');
+        if (miningMod && miningMod.skGateCounts) skGate = miningMod.skGateCounts();
+    } catch (e) {
+        skGate = {};
+    }
+    if (!saved) return {budget: 0, used: 0, yieldPerCPU: 0, recovery: recovery, skGate: skGate};
     return {
+        skGate: skGate,
         budget: saved.budget || 0,
         used: saved.used || 0,
         yieldPerCPU: saved.yieldPerCPU || 0,

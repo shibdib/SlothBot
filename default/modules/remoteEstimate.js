@@ -301,6 +301,16 @@ function measuredBad(stat, remoteName) {
     return (live.cpu > 0.01) && (+live.energyPerCpu || 0) < ENERGY_PER_CPU_FLOOR_EST;
 }
 
+/**
+ * Named verdict for the energy-per-CPU floor: {ok, reason}. reason is null
+ * when ok. One place owns the line so callers cannot reject silently.
+ */
+function floorVerdict(epc) {
+    // A non-finite epc has no number to judge; it must not pass the floor.
+    if (!(epc >= ENERGY_PER_CPU_FLOOR_EST)) return {ok: false, reason: 'epc'};
+    return {ok: true, reason: null};
+}
+
 function round1(v) {
     return Math.round((+v || 0) * 10) / 10;
 }
@@ -642,4 +652,5 @@ module.exports = {
     uptime: uptime,
     defaultKeeperSources: defaultKeeperSources,
     sourceCount: sourceCount,
+    floorVerdict: floorVerdict,
 };
