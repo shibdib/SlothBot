@@ -147,6 +147,7 @@ function clearResume(roomName, tag) {
 /**
  * Gate for planner flood passes. Returns true when the pass should yield this
  * tick and be retried later, and logs the yield (rate-limited per tag and room).
+ * Current callers: planAccess.exitKeyPaths ('exit-key-paths').
  * Inherits cpuBudgetExhausted, so construction-direct runs never yield here and
  * layout stays deterministic. Callers must not cache or persist a yielded pass.
  * @returns {boolean} true when the caller should return its previous result

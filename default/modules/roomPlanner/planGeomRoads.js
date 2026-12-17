@@ -44,6 +44,8 @@ const PATH_CACHE_TTL = 5000;
 const PLAN_CACHE = Object.create(null);
 const MATRIX_HEAP = {owned: Object.create(null), remote: Object.create(null)};
 const TERRAIN_MATRIX = Object.create(null);
+/** Exit key-path goals depend only on terrain + hub. Room objects are rebuilt each tick, so keep them on the heap. Lost on global reset. */
+const EXIT_GOAL_HEAP = Object.create(null);
 const FAILED_PATH_RETRY = 50;
 /** Bump when desired-set geometry changes (lab collar, walkway, extension spurs, …) so packed plans rebuild. */
 const OWNED_ROAD_PLAN_REV = 18;
@@ -1409,6 +1411,12 @@ function collectExitKeyPathGoals(room) {
     const hub = room.hub || getRoadOrigin(room);
     if (!hub) return out;
     if (room._exitKeyPathTick === Game.time && room._exitKeyPaths) return room._exitKeyPaths;
+    const kept = EXIT_GOAL_HEAP[room.name];
+    if (kept && kept.x === hub.x && kept.y === hub.y) {
+        room._exitKeyPathTick = Game.time;
+        room._exitKeyPaths = kept.paths;
+        return kept.paths;
+    }
     let terrain = null;
     try {
         terrain = Game.map.getRoomTerrain(room.name);
@@ -1433,8 +1441,14 @@ function collectExitKeyPathGoals(room) {
             controller: null,
             exits,
         });
+        // Budget yield: do not cache or store. Serve the last heap result for this room if one exists.
+        if (paths && paths.deferred) {
+            const prev = EXIT_GOAL_HEAP[room.name];
+            return prev ? prev.paths : paths;
+        }
         room._exitKeyPathTick = Game.time;
         room._exitKeyPaths = paths;
+        if (!(paths && paths.deferred)) EXIT_GOAL_HEAP[room.name] = {x: hub.x, y: hub.y, paths};
         return paths;
     } catch (e) {
         return out;

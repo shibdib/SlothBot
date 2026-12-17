@@ -33,6 +33,18 @@ function budgetTripped() {
     }
 }
 
+/**
+ * Budget gate for the exit key-path flood. Returns true when the pass should
+ * yield this tick. Fails open if planState is absent.
+ */
+function floodYield(roomName) {
+    try {
+        return require('planState').floodBudgetExhausted('exit-key-paths', roomName);
+    } catch (e) {
+        return false;
+    }
+}
+
 function keyOf(x, y) {
     return x + ',' + y;
 }
@@ -820,6 +832,11 @@ function exitKeyPaths(terrain, hub, spec) {
         groups.push(all[g]);
     }
     if (!groups.length) return out;
+    // Out of CPU: mark deferred so the caller does not cache or persist this partial result.
+    if (floodYield(spec && spec.roomName)) {
+        out.deferred = true;
+        return out;
+    }
     const walls = wallKeys(terrain, spec);
     const flood = floodMeta(walkSeeds(hub, walls, spec), walls, groups, true);
     const sideOf = (id) => {
