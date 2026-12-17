@@ -702,8 +702,8 @@ function spawnQueue() {
 function considerNeighborRambo(room, hostiles) {
     if (!hostiles.length) {
         const intel = typeof INTEL !== 'undefined' ? INTEL[room.name] : null;
-        // A visible, empty room ends the rambo now. The decay tail only holds
-        // a room we cannot see, matching RoleDefender.travelToAssist.
+        // A visible room with no armed hostiles ends the rambo now. The decay tail
+        // only holds a room we cannot see, matching RoleDefender.travelToAssist.
         if (assistStillNeeded(room, intel, Game.time, 3, ASSIST_UNSEEN_TICKS)) return;
         try { spawnQueue().clearOpQueueRole('defender', room.name, 'rambo'); } catch (e) { /* queue not up */ }
         if (room.memory._rambo) delete room.memory._rambo;

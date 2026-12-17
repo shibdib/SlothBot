@@ -91,16 +91,37 @@ function roomStillThreatened(room, intel, now, floor, span) {
     return threatHolds(intel, now, floor, span);
 }
 
+// Parts that make a hostile a fight worth an assist. Matches the armed check
+// in module.defense.js (attack, ranged, work, claim).
+const ARMED_PART_TYPES = ['attack', 'ranged_attack', 'work', 'claim'];
+
 /**
- * Assist stand-down predicate. A visible room is judged only by its live
- * hostiles, so an empty one ends the assist on this tick. The decay tail only
- * holds a room we cannot see, where the line is the only evidence left.
- * A visible room with an empty hostileCreeps list returns false regardless
- * of the decay tail.
+ * True when the creep has at least one live part that can fight or claim.
+ * Unarmed scouts and bare haulers return false.
+ */
+function isArmedHostile(creep) {
+    if (!creep || !creep.body) return false;
+    for (let i = 0; i < creep.body.length; i++) {
+        const part = creep.body[i];
+        if (part && part.hits > 0 && ARMED_PART_TYPES.indexOf(part.type) >= 0) return true;
+    }
+    return false;
+}
+
+/**
+ * Assist stand-down predicate. A visible room is judged only by its armed
+ * hostiles, so a room with no armed hostiles ends the assist on this tick.
+ * Unarmed hostiles do not hold the assist. The decay tail only holds a room
+ * we cannot see, where the line is the only evidence left.
  * `span` lets callers choose a shorter tail for the unseen case.
  */
 function assistStillNeeded(room, intel, now, floor, span) {
-    if (room && room.hostileCreeps) return room.hostileCreeps.length > 0;
+    if (room && room.hostileCreeps) {
+        for (let i = 0; i < room.hostileCreeps.length; i++) {
+            if (isArmedHostile(room.hostileCreeps[i])) return true;
+        }
+        return false;
+    }
     return threatHolds(intel, now, floor, span);
 }
 

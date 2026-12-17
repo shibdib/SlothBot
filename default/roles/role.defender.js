@@ -87,8 +87,8 @@ class RoleDefender {
             this.creep.recycleCreep();
             return true;
         }
-        // A visible room with no hostiles ends the assist now. The decay tail only
-        // holds a room we cannot see, where the line is the only evidence left.
+        // A visible room with no armed hostiles ends the assist now. The decay tail
+        // only holds a room we cannot see, where the line is the only evidence left.
         const threatened = assistStillNeeded(destRoom, intel, Game.time, 3, ASSIST_UNSEEN_TICKS);
         if (!threatened) {
             console.log('defender', this.creep.name, 'assist dest=' + dest + ' reason=not-threatened');
