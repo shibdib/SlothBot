@@ -157,6 +157,15 @@ function floodBudgetExhausted(tag, roomName) {
     return true;
 }
 
+/**
+ * Alias of floodBudgetExhausted. Callers that gate a flood pass with
+ * `floodYield(tag, roomName)` get the same CPU check and rate-limited log.
+ * @returns {boolean} true when the caller should yield and retry on a later tick
+ */
+function floodYield(tag, roomName) {
+    return floodBudgetExhausted(tag, roomName);
+}
+
 // Rate-limited yield log. Module-level only (lost on global reset, by design).
 const YIELD_LOG_INTERVAL = 100;
 const yieldLogTick = {};
@@ -196,6 +205,7 @@ module.exports = {
     logPlannerYield,
     constructionLayoutRun,
     floodBudgetExhausted,
+    floodYield,
     plannerCpuSpent,
     plannerCeilingExhausted,
     PLANNER_CPU_CEILING,
