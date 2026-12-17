@@ -68,10 +68,16 @@ function preloadOptional(name) {
 // Single guarded loader for module.grafana. A partial load (cycle) or a module that
 // never set loadedTick is treated as a failure, so callers skip grafana for this global
 // instead of throwing on every tick.
+// Single accessor for module.grafana. Every load goes through here. A failed or
+// incomplete load (throw, circular reference) starts the retry window and returns null.
 function loadGrafana() {
-    const mod = preloadOptional('module.grafana');
+    if ((global._grafanaDisabledUntil || 0) > Game.time) return null;
+    const mod = typeof global.safeRequireOptional === 'function'
+        ? global.safeRequireOptional('module.grafana')
+        : preloadOptional('module.grafana');
     if (!mod || typeof mod.run !== 'function' || typeof mod.loadedTick !== 'number') {
         log.e('grafana load: module incomplete (missing run or loadedTick)');
+        global._grafanaDisabledUntil = Game.time + GRAFANA_RETRY_TICKS;
         return null;
     }
     return mod;
@@ -109,6 +115,8 @@ function loadLoopModules() {
                 if (missing && missing.length) log.e(`grafana deps unavailable: ${missing.join(',')}`);
             } catch (e) {
                 log.e(`grafana warmDeps: ${e && e.message || e}`);
+                grafana = null;
+                global._grafanaDisabledUntil = Game.time + GRAFANA_RETRY_TICKS;
             }
         }
     }
@@ -505,6 +513,10 @@ module.exports.loop = function () {
                 } catch (e) {
                     // Skip the block until the window passes. The first throw in a window is the only log.
                     global._grafanaFailTick = Game.time;
+                            // Drop the cached module and start the shared retry window, so the next
+                            // access goes through loadGrafana() and does not re-throw every tick.
+                            grafana = null;
+                            global._grafanaDisabledUntil = Game.time + GRAFANA_RETRY_TICKS;
                     log.e(`grafana: ${e && e.message || e}`);
                     if (e && e.stack) log.d(e.stack);
                 }
