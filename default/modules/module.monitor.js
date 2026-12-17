@@ -506,12 +506,19 @@ function emitErrors(rows) {
     return out;
 }
 
+/** A queue item a spawn in roomName could start: a real role, not military or an operation, and not bound elsewhere. */
+function queueItemHere(item, roomName) {
+    if (!item || !item.role || item.military || item.operation) return false;
+    if (item.destination && item.destination !== roomName) return false;
+    return true;
+}
+
 function queueLen(roomName) {
     if (typeof CREEP_QUEUES === 'undefined' || !CREEP_QUEUES) return 0;
     const q = CREEP_QUEUES[roomName];
     if (!q) return 0;
     let n = 0;
-    for (const k in q) n++;
+    for (const k in q) if (queueItemHere(q[k], roomName)) n++;
     return n;
 }
 
@@ -522,8 +529,7 @@ function missFor(roomName, roles) {
     const need = Object.create(null);
     for (const k in q) {
         const item = q[k];
-        if (!item || !item.role || item.military || item.operation) continue;
-        if (item.destination && item.destination !== roomName) continue;
+        if (!queueItemHere(item, roomName)) continue;
         need[item.role] = (need[item.role] || 0) + (item.numberNeeded || 1);
     }
     const miss = Object.create(null);
