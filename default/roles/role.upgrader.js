@@ -214,11 +214,13 @@ class RoleUpgrader {
         return !!(state.cullReboot && work <= 4 && state.bestLiveWork > work);
     }
 
-    /** Keeper under a short rebuild spends at most 1 e/t: a WORK>1 body idles. */
+    /** Keeper under a short rebuild duty-cycles so average spend is near 1 e/t. */
     rebuildSpendHeld() {
         const state = getUpgraderRetireState(this.room);
-        return !!(state.rebuildStarved && state.rebuildKeep === this.creep.id
-            && this.creep.getActiveBodyparts(WORK) > 1);
+        if (!(state.rebuildStarved && state.rebuildKeep === this.creep.id)) return false;
+        const work = this.creep.getActiveBodyparts(WORK);
+        if (work <= 1) return false;
+        return Game.time % work !== 0; // spend on 1 tick in `work`
     }
 
     retireForPadRebuild() {
