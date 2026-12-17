@@ -481,7 +481,8 @@ module.exports.loop = function () {
             }
             const grafanaCoolingDown = global._grafanaFailTick !== undefined
                 && Game.time - global._grafanaFailTick < GRAFANA_FAIL_WINDOW;
-            if (typeof GRAFANA_STATS !== 'undefined' && GRAFANA_STATS && !grafanaCoolingDown) {
+            if (typeof GRAFANA_STATS !== 'undefined' && GRAFANA_STATS && !grafanaCoolingDown
+                && tickLimitHeadroom() >= scaledReserve(40)) {
                 try {
                     // A failed load is retried by safeRequireOptional at most once per window, not every tick.
                     const grafanaRetryOpen = (global._grafanaDisabledUntil || 0) <= Game.time;
