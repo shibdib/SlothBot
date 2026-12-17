@@ -3527,8 +3527,9 @@ function packedOwnedRoadsNeedPlacement(room) {
 function needsOwnedRoadWork(room) {
     if (!room) return false;
     if (room._needsRoadWorkTick === Game.time) return !!room._needsRoadWork;
-    // Planner budget spent: keep the last answer instead of re-fingerprinting.
-    if (plannerCpuLow() && room._needsRoadWork !== undefined) return !!room._needsRoadWork;
+    // Planner budget spent: defer to the last answer (false on a cold room) and
+    // do not stamp the tick, so the next tick re-evaluates.
+    if (plannerCpuLow()) return !!room._needsRoadWork;
     let result = false;
     if (isOwnedHaulSpineEligible(room)
         && !(Memory.pauseOwnedRoads && Memory.pauseOwnedRoads > Game.time)) {
