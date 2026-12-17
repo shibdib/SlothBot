@@ -747,6 +747,11 @@ function considerNeighborRambo(room, hostiles) {
     }
     const origin = Game.rooms[plan.from];
     if (!origin) return;
+    // Refuse to spawn for a destination that already reads quiet.
+    if (!assistStillNeeded(room, intel, Game.time, 3, ASSIST_UNSEEN_TICKS)) {
+        console.log('rambo', room.name, 'dispatch refused reason=quiet');
+        return;
+    }
     const priority = (typeof PRIORITIES !== 'undefined' && PRIORITIES.hauler) || 2;
     try {
         spawnQueue().queueCreepIfNeeded({
