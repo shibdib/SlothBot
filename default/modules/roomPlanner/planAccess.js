@@ -819,7 +819,15 @@ function exitKeyPaths(terrain, hub, spec) {
         if (!groupSharesComponent(index, hub, all[g])) continue;
         groups.push(all[g]);
     }
-    if (!groups.length) return out;
+    if (!groups.length) {
+        // Nothing reachable is as static as a full result. Memoize it so a
+        // room with no exit groups does not rebuild them every tick.
+        if (ck) {
+            if (exitPathCache.size > 256) exitPathCache.clear();
+            exitPathCache.set(ck, out);
+        }
+        return out;
+    }
     const walls = wallKeys(terrain, spec);
     const flood = floodMeta(walkSeeds(hub, walls, spec), walls, groups, true);
     const sideOf = (id) => {
@@ -856,6 +864,15 @@ function exitKeyPaths(terrain, hub, spec) {
         exitPathCache.set(ck, out);
     }
     return out;
+}
+
+/** Drop memoized exit key paths for one room (hub moved or caches reset). */
+function clearExitPathCache(roomName) {
+    if (!roomName) return;
+    const prefix = roomName + '#';
+    exitPathCache.forEach(function (value, key) {
+        if (key.indexOf(prefix) === 0) exitPathCache.delete(key);
+    });
 }
 
 /**
@@ -1007,6 +1024,7 @@ module.exports = {
     stampKeepsAccess,
     keyPathsStayOpen,
     exitKeyPaths,
+    clearExitPathCache,
     KEY_PATH_SLACK,
     hubSitsOnHarvest,
     coreSeeds,

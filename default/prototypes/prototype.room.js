@@ -217,6 +217,17 @@ function clearAttackEase(roomIntel) {
 }
 
 let hubCache = {};
+
+// The exit key path cache is keyed by hub position. A moved hub leaves the old
+// entries unreachable, so drop them. Lazy require: the planner is not loaded
+// on a normal tick, only when a hub really moves.
+function dropExitPathCaches(roomName) {
+    try {
+        require('planGeomRoads').clearExitKeyPathCache(roomName);
+    } catch (e) { /* planner optional */
+    }
+}
+
 Object.defineProperty(Room.prototype, 'hub', {
     get: function () {
         // Stored plan/bunker hub only. Searching here re-ran findHub on every
@@ -231,11 +242,13 @@ Object.defineProperty(Room.prototype, 'hub', {
         if (!this._hub) {
             const key = xy.x + ',' + xy.y;
             if (!hubCache[this.name] || hubCache[this.name] !== key) {
+                if (hubCache[this.name]) dropExitPathCaches(this.name);
                 hubCache[this.name] = key;
             }
             this._hub = new RoomPosition(xy.x, xy.y, this.name);
         } else if (this._hub.x !== xy.x || this._hub.y !== xy.y) {
             this._hub = new RoomPosition(xy.x, xy.y, this.name);
+            dropExitPathCaches(this.name);
             hubCache[this.name] = xy.x + ',' + xy.y;
         }
         return this._hub;
