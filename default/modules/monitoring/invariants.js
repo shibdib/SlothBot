@@ -16,8 +16,25 @@ function inList(list, v) {
 
 // Memory._monAcceptedLow = { [roomName]: 1 } marks a room as intentionally thin.
 // Set via the monitorAcceptLow() console helper in main.js.
-const LOW_STOCK_FLOOR = require('module.colonyProfile').LOW_STOCK_FLOOR;
 const LOW_STOCK_WINDOW = 2000;
+
+let cachedLowFloor = null;
+
+/**
+ * Soft storage floor, owned by module.colonyProfile. Required lazily because
+ * colonyProfile pulls in tools.profiler, which needs Game at load time.
+ * Returns null when it cannot be loaded; callers skip the soft alert then.
+ */
+function lowStockFloor() {
+  if (cachedLowFloor > 0) return cachedLowFloor;
+  try {
+    const floor = require('module.colonyProfile').LOW_STOCK_FLOOR;
+    if (floor > 0) cachedLowFloor = floor;
+  } catch (e) {
+    return null;
+  }
+  return cachedLowFloor > 0 ? cachedLowFloor : null;
+}
 
 /** True when an operator marked this room as intentionally thin. */
 function acceptedLow(name) {
@@ -407,7 +424,8 @@ function countSl(ctx) {
     const st = room.storage;
     const term = room.terminal;
     const en = ((st && st.store && st.store[ENERGY]) || 0) + ((term && term.store && term.store[ENERGY]) || 0);
-    if (en >= LOW_STOCK_FLOOR) continue;
+    const floor = lowStockFloor();
+    if (!(floor > 0) || en >= floor) continue;
     if (since(ctx, 'sl:' + room.name) >= LOW_STOCK_WINDOW) hit(ctx, 'sl', room.name);
   }
 }
@@ -481,4 +499,4 @@ function noteDeath(name, mem) {
   deaths.push({ n: name, t: now });
 }
 
-module.exports = { run, collect, latest, noteDeath, KEYS, acceptedLow, LOW_STOCK_FLOOR };
+module.exports = { run, collect, latest, noteDeath, KEYS, acceptedLow, lowStockFloor };
