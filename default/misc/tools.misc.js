@@ -107,6 +107,12 @@ function cpuLimitOrDefault(limit) {
     return n > 0 && isFinite(n) ? n : DEFAULT_CPU_LIMIT;
 }
 
+// Single CPU budget base for all gates. Uses the account limit, not the
+// bucket-inflated tickLimit, so headroom checks stay within the real budget.
+function budgetLimit() {
+    return cpuLimitOrDefault(Game.cpu && Game.cpu.limit);
+}
+
 function cpuShare(limit, ratio) {
     const total = cpuLimitOrDefault(limit);
     return Math.round(total * ratio * 10) / 10;
@@ -127,6 +133,7 @@ function militaryCpuLimit(totalLimit) {
 
 module.exports.DEFAULT_CPU_LIMIT = DEFAULT_CPU_LIMIT;
 module.exports.cpuLimitOrDefault = cpuLimitOrDefault;
+module.exports.budgetLimit = budgetLimit;
 module.exports.cpuShare = cpuShare;
 module.exports.cpuBudgetLine = cpuBudgetLine;
 module.exports.MILITARY_CPU_SHARE = MILITARY_CPU_SHARE;

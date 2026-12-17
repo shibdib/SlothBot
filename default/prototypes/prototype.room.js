@@ -26,6 +26,25 @@ function getRemoteMining() {
     return require('remoteMining');
 }
 
+// Intel CPU headroom follows the account limit (tools.misc.budgetLimit), not
+// the bucket-inflated tickLimit. Thresholds scale with limit / 100.
+const INTEL_HEADROOM_MIN_AT_100 = 80;
+function intelBudgetLimit() {
+    try {
+        return require('tools.misc').budgetLimit();
+    } catch (e) {
+        return (Game.cpu && Game.cpu.limit) || 20;
+    }
+}
+
+function intelRemaining(used) {
+    return intelBudgetLimit() * 2 - used;
+}
+
+function intelHeadroomMin() {
+    return INTEL_HEADROOM_MIN_AT_100 * intelBudgetLimit() / 100;
+}
+
 function safeOwnerName(creep) {
     try {
         return creep.owner && creep.owner.username;
@@ -1263,16 +1282,16 @@ Room.prototype.cacheRoomIntel = function (force = false) {
                 if (!attackFresh) {
                     const usedNow = Game.cpu.getUsed();
                     const limitNow = Game.cpu.limit || 20;
-                    const remainNow = ((Game.cpu && Game.cpu.tickLimit) || 500) - usedNow;
+                    const remainNow = intelRemaining(usedNow);
                     // Keep a previous face if the tick is already over the GCL limit.
                     // Observer light path must not PathFind attack routes.
                     if (global._intelSkipHeavy) {
                         /* leave previous attackDirection */
-                    } else if ((usedNow > limitNow || remainNow < 80) && roomIntel.attackDirection) {
+                    } else if ((usedNow > limitNow || remainNow < intelHeadroomMin()) && roomIntel.attackDirection) {
                         /* leave attackAt stale so a cooler observe refreshes */
                     } else {
                         const tAtk = usedNow;
-                        const attack = pickAttackRoute(this, undefined, remainNow < 80 ? 6 : 12, towerList, true);
+                        const attack = pickAttackRoute(this, undefined, remainNow < intelHeadroomMin() ? 6 : 12, towerList, true);
                         watchPart('atk', tAtk);
                         roomIntel.attackAt = currentTime;
                         roomIntel.attackTowers = towerCount;
@@ -1438,8 +1457,8 @@ Room.prototype.cacheRoomIntel = function (force = false) {
         if (this.sources.length && !roomIntel.owner && !global._intelSkipHeavy) {
             const usedBoot = Game.cpu.getUsed();
             const limitBoot = Game.cpu.limit || 20;
-            const remainBoot = ((Game.cpu && Game.cpu.tickLimit) || 500) - usedBoot;
-            if (usedBoot <= limitBoot * 0.85 && remainBoot >= 80) {
+            const remainBoot = intelRemaining(usedBoot);
+            if (usedBoot <= limitBoot * 0.85 && remainBoot >= intelHeadroomMin()) {
                 const tBoot = usedBoot;
                 getRemoteMining().bootstrapRemoteRoomOnVision(this);
                 watchPart('boot', tBoot);
@@ -1546,9 +1565,9 @@ Room.prototype.cacheRoomIntel = function (force = false) {
         // stack several first-visit heavies on one tick (~10 CPU each).
         const usedNow = Game.cpu.getUsed();
         const limitNow = Game.cpu.limit || 20;
-        const remainNow = ((Game.cpu && Game.cpu.tickLimit) || 500) - usedNow;
+        const remainNow = intelRemaining(usedNow);
         // Do not stamp `cached` — the next observe retries heavy work.
-        if (usedNow > limitNow || remainNow < 80) return;
+        if (usedNow > limitNow || remainNow < intelHeadroomMin()) return;
         if (!consumeHeavyIntelSlot()) return;
     }
 
