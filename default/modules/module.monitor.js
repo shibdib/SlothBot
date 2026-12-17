@@ -134,11 +134,21 @@ function progressDelta(rcl, progress, prev) {
     return {d: progress - prev.p, had: true};
 }
 
+/**
+ * Why spawning looks idle. The monitor has no body costs, so this only
+ * separates an empty queue from a queue that is waiting on energy.
+ */
+function idleReason(row) {
+    if (!(row.q > 0)) return 'queueEmpty';
+    return row.ea >= 100 ? 'queuedFullEnergy' : 'queuedLowEnergy';
+}
+
 function roomOut(row, fair) {
     const st = roomWhy(row, fair);
     if (st.s === 0) return {s: 0};
     const out = {s: st.s};
     if (st.why.length) out.why = st.why;
+    if (st.why.indexOf('spawnIdle') >= 0) out.idle = idleReason(row);
     out.rcl = row.rcl;
     out.pct = row.pct;
     out.d = row.d;
