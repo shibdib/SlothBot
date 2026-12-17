@@ -13,6 +13,7 @@ const {
 const {reserverClaimFloor, keeperSourceRate, noteSkGate} = require('remoteMining');
 const {usableEnergyState} = require('spawnFlow');
 const harvestCpu = require('harvestCpu');
+const skSizing = require('skSizing');
 
 function liveYieldPerCpu() {
     try {
@@ -186,7 +187,10 @@ const builders = {
             }
             avoidTicks = Math.min(Math.max(0, avoidTicks), ENERGY_REGEN_TIME * 0.25);
         }
-        const baseSaturation = keeperSourceRate({sourceEnergy: sourceEnergy, avoidTicks: avoidTicks}).saturationWork;
+        // Keeper rooms use the shared skSizing formula so this body matches the spawn-need count.
+        const baseSaturation = keeperYield
+            ? skSizing.skHarvesterWork(avoidTicks, sourceEnergy)
+            : keeperSourceRate({sourceEnergy: sourceEnergy, avoidTicks: avoidTicks}).saturationWork;
         const floor = baseSaturation + (gen.room.level >= 7 ? 1 : 0);
         const fullRouteHasRoads = routeHasBuiltRoads(gen.room.name, gen.creepInfo.destination);
         const halfMove = fullRouteHasRoads || undefined;

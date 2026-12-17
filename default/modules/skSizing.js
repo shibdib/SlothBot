@@ -24,9 +24,12 @@ function skAvoidTicks(source) {
 }
 
 // WORK parts needed to mine a source in the time left after avoiding the keeper.
-function skHarvesterWork(avoidTicks) {
+// sourceEnergy is optional; the spawn-need check omits it and gets the SK default.
+// The body builder passes its own source capacity so both sides use one formula.
+function skHarvesterWork(avoidTicks, sourceEnergy) {
     const avoid = skAvoidTicks(avoidTicks);
-    return Math.max(SK_MIN_WORK, Math.ceil(SK_SOURCE_ENERGY / (SK_CYCLE_TICKS - avoid) / 2));
+    const energy = Number(sourceEnergy) > 0 ? Number(sourceEnergy) : SK_SOURCE_ENERGY;
+    return Math.max(SK_MIN_WORK, Math.ceil(energy / (SK_CYCLE_TICKS - avoid) / 2));
 }
 
 // CARRY parts needed to move `rate` energy/tick over a round trip of 2 * distance.
