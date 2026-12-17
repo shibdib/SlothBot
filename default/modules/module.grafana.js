@@ -18,8 +18,6 @@
 
 // Lazy module proxy: the dependency is required on first property access, not at load time,
 // so a dependency that requires module.grafana back cannot create a load-time cycle.
-const LAZY_RETRY_TICKS = 100;
-
 // A CPU timeout is transient. It must not be cached as a dependency failure.
 function isTransientError(e) {
     const msg = String((e && e.message) || e || '');
@@ -28,23 +26,21 @@ function isTransientError(e) {
 
 function lazyModule(name) {
     let mod = null;
-    let lastErr = null;
-    let failTick = -1;
+    // True while require(name) is running. A dependency that touches this proxy during
+    // its own load (a cycle back into module.grafana) must not start a nested require.
+    let loading = false;
     return new Proxy({}, {
         get: function (_target, key) {
             if (!mod) {
-                const now = typeof Game !== 'undefined' && Game ? Game.time : 0;
-                // Within the window, rethrow the cached failure instead of re-requiring every tick.
-                if (lastErr && now - failTick < LAZY_RETRY_TICKS) throw lastErr;
+                if (loading) {
+                    throw new Error(`lazyModule ${name}: circular access while loading`);
+                }
+                // No failure cache: a failed load is retried on the next access. Callers gate retries by CPU headroom.
+                loading = true;
                 try {
                     mod = require(name);
-                    lastErr = null;
-                } catch (e) {
-                    if (!isTransientError(e)) {
-                        lastErr = e;
-                        failTick = now;
-                    }
-                    throw e;
+                } finally {
+                    loading = false;
                 }
             }
             return mod[key];
