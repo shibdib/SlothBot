@@ -278,7 +278,18 @@ function getEmpireResourceDeficit(resource) {
     };
 }
 
+// Same-tick memo. Keyed on Game.time, so it clears itself on the next tick.
+const empireBuyCache = {tick: -1, value: null};
+
 function getEmpireBuyCandidates() {
+    if (empireBuyCache.tick === Game.time && empireBuyCache.value) return empireBuyCache.value;
+    const value = computeEmpireBuyCandidates();
+    empireBuyCache.tick = Game.time;
+    empireBuyCache.value = value;
+    return value;
+}
+
+function computeEmpireBuyCandidates() {
     const resources = new Set(BASE_MINERALS);
     if (typeof COMPRESSED_COMMODITIES !== 'undefined') {
         for (let i = 0; i < COMPRESSED_COMMODITIES.length; i++) {
