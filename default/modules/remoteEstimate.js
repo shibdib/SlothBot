@@ -293,7 +293,8 @@ function measuredBad(stat, remoteName) {
     if (!stat) return false;
     if (!(stat.ticks >= MIN_SAMPLE)) return false;
     if (remoteName && residualParked(remoteName)) return false;
-    if ((+stat.net || 0) <= 0) return true;
+    // Net is judged only once hauling is measurable (haulRatio not null).
+    if ((+stat.net || 0) <= 0) return stat.haulRatio !== null;
     const live = windowMature(stat) ? stat : null;
     if (!live) return false;
     if (!(live.energyTicks >= MIN_SAMPLE)) return false;
@@ -454,7 +455,10 @@ function residualParked(remoteName) {
 
 /**
  * A live window is evidence for the blend only once hauling has caught up.
- * No haulRatio published means no maturity data, so the window is used.
+ * A null haulRatio (published, but no planned haulers) is immature. A stat
+ * that does not carry the field at all (undefined) comes from a caller that
+ * does not report maturity and is not gated. remoteCpu.windowStats always
+ * publishes the field.
  */
 function windowMature(stat) {
     if (!stat) return false;
@@ -462,7 +466,8 @@ function windowMature(stat) {
     return stat.haulRatio >= MATURE_HAUL_RATIO;
 }
 
-/** The four window fields blend() reads. Nothing else in the window is keyed. */
+
+/** Window fields blend() reads. Nothing else in the window is keyed. */
 const WINDOW_FIELDS = ['energyTicks', 'ticks', 'net', 'cpu'];
 
 /** Every field of the object, sorted by name. One serializer for every key. */
@@ -477,12 +482,6 @@ function keyOf(obj) {
     return s;
 }
 
-function windowKey(stat) {
-    if (!stat) return '';
-    const picked = {};
-    for (let i = 0; i < WINDOW_FIELDS.length; i++) picked[WINDOW_FIELDS[i]] = stat[WINDOW_FIELDS[i]];
-    return keyOf(picked);
-}
 
 /** Role CPU values that staffScore reads through roleCpu(). */
 function roleCpuSnapshot() {
@@ -498,6 +497,18 @@ function roleCpuSnapshot() {
  */
 function estimateKey(input) {
     return keyOf(Object.assign({}, input, roleCpuSnapshot()));
+}
+
+/**
+ * A fresh blended view of a cached estimate row. The cached row is never
+ * mutated, so it holds no window state. stat must already be mature (or
+ * null). The view is remembered for statsFor.
+ */
+function windowKey(stat) {
+    if (!stat) return '';
+    const picked = {};
+    for (let i = 0; i < WINDOW_FIELDS.length; i++) picked[WINDOW_FIELDS[i]] = stat[WINDOW_FIELDS[i]];
+    return keyOf(picked);
 }
 
 function blendInto(row, stat) {
@@ -520,13 +531,14 @@ function clearBlend(row) {
 }
 
 /**
- * Estimate plus optional live blend for one remote. Heap-cached by remote
- * name. Inputs are gathered on every call; the cache hits only when the
- * derived estimate key is unchanged. A key change runs the heavy path even
- * inside EST_TTL. The heavy path also runs once EST_TTL has passed, or when
- * force / invalidate says the world changed. A window-only change reblends
- * without the heavy path. Safe to call from prune / budget / ingest, not
- * from creep roles.
+ * Estimate plus optional live blend for one remote. The heap cache holds the
+ * window-independent estimate only, keyed by remote name. Inputs are gathered
+ * on every call; the cache hits only when the derived estimate key is
+ * unchanged. A key change runs the heavy path even inside EST_TTL. The heavy
+ * path also runs once EST_TTL has passed, or when force / invalidate says the
+ * world changed. The return value is a fresh view: the live window is blended
+ * in only when windowMature(stat) holds and the room is not parked. Safe to
+ * call from prune / budget / ingest, not from creep roles.
  */
 function forRemote(colonyRoom, remoteName, opts) {
     if (!remoteName) return null;
@@ -537,11 +549,8 @@ function forRemote(colonyRoom, remoteName, opts) {
     const parked = residualParked(remoteName);
     const stat = parked || !windowMature(o.stat) ? null : o.stat;
     const wkey = windowKey(stat);
-    // A parked room that already holds a fresh row reuses it. Gathering every
-    // estimator input (route hops, walk ticks, road flags, reserver slots) and
-    // building the key string on each call was the cost the parked loop paid
-    // every remote pass. force, invalidate and the EST_TTL refresh still
-    // rebuild the row; the parked residual window stays unblended.
+    // A parked room that already holds a fresh row reuses it; the residual
+    // window stays unblended.
     if (parked && prev && !o.force && now >= prev.tick && now - prev.tick < EST_TTL) {
         if (prev.wkey === wkey) return prev;
         prev.wkey = wkey;
@@ -586,7 +595,7 @@ function plannedHaulers(colonyRoom, remoteName) {
     return row && row.haulers > 0 ? row.haulers : 0;
 }
 
-/** Compact numbers for segment 30. Cache read only; never recomputes. */
+/** Compact numbers for segment 30. Heap read only (last view); never recomputes. */
 function statsFor(remoteName) {
     const row = cached(remoteName);
     if (!row) return null;

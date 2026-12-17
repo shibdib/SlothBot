@@ -91,6 +91,9 @@ function loadLoopModules() {
     // require surfaces once here, not on every tick. Per-tick call sites stay unchanged
     // and hit the module cache.
     preloadOptional('remoteBudget');
+    // remoteCpu.haulRatioFor and remoteBudget read remoteEstimate.windowMature.
+    // A failed load here is logged once, not silently read as an immature window.
+    preloadOptional('remoteEstimate');
     if (typeof GRAFANA_STATS !== 'undefined' && GRAFANA_STATS) {
         grafana = loadGrafana();
         // Cache the failed load so the tick path does not call the loader every tick.
