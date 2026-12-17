@@ -3528,7 +3528,8 @@ function needsOwnedRoadWork(room) {
     if (!room) return false;
     if (room._needsRoadWorkTick === Game.time) return !!room._needsRoadWork;
     // Planner budget spent: defer to the last answer (false on a cold room) and
-    // do not stamp the tick, so the next tick re-evaluates.
+    // do not stamp the tick, so the next tick re-evaluates. plannerCpuLow reads
+    // Game.cpu.getUsed, which resets every tick, so the deferral never latches.
     if (plannerCpuLow()) return !!room._needsRoadWork;
     let result = false;
     if (isOwnedHaulSpineEligible(room)

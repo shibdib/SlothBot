@@ -48,9 +48,16 @@ function scaledReserve(base) {
     return Math.max(1, Math.round(base * cpuScale()));
 }
 
+// Headroom is measured against the smaller of the burst tickLimit and a multiple
+// of the per-tick CPU limit, so optional gates honour the real CPU budget instead
+// of a bucket-inflated tickLimit.
+const HEADROOM_LIMIT_FACTOR = 2;
+
 function tickLimitHeadroom() {
-    const limit = (Game.cpu && Game.cpu.tickLimit) || REFERENCE_TICK_LIMIT;
-    return limit - Game.cpu.getUsed();
+    const tickLimit = (Game.cpu && Game.cpu.tickLimit) || REFERENCE_TICK_LIMIT;
+    const perTick = Game.cpu && Game.cpu.limit;
+    const budget = perTick > 0 ? Math.min(tickLimit, perTick * HEADROOM_LIMIT_FACTOR) : tickLimit;
+    return budget - Game.cpu.getUsed();
 }
 
 // Preload an optional/telemetry module on the load tick. Returns the module, or null when
