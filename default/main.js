@@ -124,6 +124,8 @@ function loadLoopModules() {
         global.skHarvesterWork = skSizing.skHarvesterWork;
         global.skHaulerCarry = skSizing.skHaulerCarry;
         global.skHaulerCarryChunks = skSizing.skHaulerCarryChunks;
+    } else {
+        log.e('skSizing unavailable: SK harvester and hauler sizing will diverge');
     }
     tools = require("tools.misc");
     world = require('main.world');
