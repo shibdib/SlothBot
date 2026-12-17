@@ -34,6 +34,10 @@ Creep.prototype.remoteDenial = function () {
     this.say(sentence[Game.time % sentence.length], true);
 
     const dest = this.memory.destination;
+    if (!dest) {
+        if (Game.time % 100 === 0) console.log('REMOTE-DENIAL', this.name, 'reason=no destination');
+        return this.fleeHome();
+    }
     // Never linger or fight in the owned hostile room. Walk out around it.
     if (dest && this.room.name === dest) {
         if (!this.memory.targetRoom || this.memory.targetRoom === dest) {

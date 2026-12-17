@@ -517,7 +517,7 @@ class RoleRemoteHarvester {
     }
 
     handleContainer() {
-        if (!this.container.hits) return false;
+        if (!this.container || !this.container.hits) return false;
         const store = this.container.store;
         const containerStore = store ? store.getUsedCapacity() : 0;
         const damaged = hitsBelowRatio(this.container, PAD_REPAIR_RATIO);
@@ -847,6 +847,14 @@ function noteKeeperHarvestResult(creep, _source, result) {
 }
 
 function updateHaulingRequired(creep, sourceInfo, onlyIfChanged) {
+    if (!creep || !creep.memory || !sourceInfo) return;
+    if (!creep.memory.destination) {
+        if (Game.time % 50 === 0) {
+            console.log('rm.haulReq', creep.name, 'reason=no-destination');
+        }
+        return;
+    }
+    if (!creep.memory.other) creep.memory.other = {};
     const roadsBuilt = routeHasBuiltRoads(creep.memory.colony, creep.memory.destination);
     const sourceId = (creep.memory.other && creep.memory.other.source) || sourceInfo.source;
     const src = sourceId && Game.getObjectById(sourceId);

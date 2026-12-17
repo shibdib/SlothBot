@@ -10,7 +10,7 @@ const {
     remoteSourcePadBuilt,
     remoteHaulerMinCarry,
 } = require('bodyHelpers');
-const {reserverClaimFloor, keeperSourceRate} = require('remoteMining');
+const {reserverClaimFloor, keeperSourceRate, noteSkGate} = require('remoteMining');
 const {usableEnergyState} = require('spawnFlow');
 const harvestCpu = require('harvestCpu');
 
@@ -75,7 +75,12 @@ const builders = {
         // A remote strip stays at 4 CLAIM so the body stays a few thousand energy.
         if (gen.creepInfo && gen.creepInfo.misc && gen.creepInfo.misc.press === 'k') {
             const claim = require('remotePressure').pressClaim(gen.energyAmount);
-            if (claim < 1) return false;
+            if (claim < 1) {
+                if (gen.creepInfo.destination && gen.room) {
+                    noteSkGate(gen.room.name, gen.creepInfo.destination, 'body');
+                }
+                return false;
+            }
             return {claim: claim};
         }
         const pairCost = BODYPART_COST[CLAIM] + BODYPART_COST[MOVE];
@@ -146,7 +151,13 @@ const builders = {
     },
 
     remoteHarvester(gen) {
-        const destName = gen.creepInfo.destination;
+        const destName = gen.creepInfo && gen.creepInfo.destination;
+        if (!destName) {
+            if (Game.time % 50 === 0) {
+                console.log('body.remoteHarvester', gen.room && gen.room.name, 'reason=no-destination');
+            }
+            return false;
+        }
         const destIntel = INTEL[destName];
         const other = gen.creepInfo.other || {};
         const double = !!other.double;
@@ -225,13 +236,23 @@ const builders = {
             work = Math.min(floor, maxWork);
         }
         work = Math.min(Math.max(1, work), maxWork);
+        // Diagnostic only: a keeper miner that cannot afford saturation WORK
+        // shows up in the skGate counts instead of silently under-mining.
+        if (keeperYield && maxWork < floor && gen.room && isSkRoom(destName)) {
+            noteSkGate(gen.room.name, destName, 'bodySmall');
+        }
         return {work, carry, halfMove};
     },
 
     remoteHauler(gen) {
         const haulOther = gen.creepInfo.other || {};
         const remoteRoomName = haulOther.remoteRoom;
-        if (!remoteRoomName) return false;
+        if (!remoteRoomName) {
+            if (Game.time % 50 === 0) {
+                console.log('body.remoteHauler', gen.room && gen.room.name, 'reason=no-remote-room');
+            }
+            return false;
+        }
         const sourceId = haulOther.source;
 
         const fullRouteHasRoads = routeHasBuiltRoads(gen.room.name, remoteRoomName);
@@ -277,6 +298,7 @@ const builders = {
     },
 };
 
+/** Build the role-specific part counts, or undefined when this module has no builder for the role. */
 function build(role, gen) {
     const fn = builders[role];
     return fn ? fn(gen) : undefined;

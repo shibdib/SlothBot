@@ -18,8 +18,6 @@
 
 // Lazy module proxy: the dependency is required on first property access, not at load time,
 // so a dependency that requires module.grafana back cannot create a load-time cycle.
-const LAZY_RETRY_TICKS = 100;
-
 // A CPU timeout is transient. It must not be cached as a dependency failure.
 function isTransientError(e) {
     const msg = String((e && e.message) || e || '');
@@ -28,23 +26,21 @@ function isTransientError(e) {
 
 function lazyModule(name) {
     let mod = null;
-    let lastErr = null;
-    let failTick = -1;
+    // True while require(name) is running. A dependency that touches this proxy during
+    // its own load (a cycle back into module.grafana) must not start a nested require.
+    let loading = false;
     return new Proxy({}, {
         get: function (_target, key) {
             if (!mod) {
-                const now = typeof Game !== 'undefined' && Game ? Game.time : 0;
-                // Within the window, rethrow the cached failure instead of re-requiring every tick.
-                if (lastErr && now - failTick < LAZY_RETRY_TICKS) throw lastErr;
+                if (loading) {
+                    throw new Error(`lazyModule ${name}: circular access while loading`);
+                }
+                // No failure cache: a failed load is retried on the next access. Callers gate retries by CPU headroom.
+                loading = true;
                 try {
                     mod = require(name);
-                    lastErr = null;
-                } catch (e) {
-                    if (!isTransientError(e)) {
-                        lastErr = e;
-                        failTick = now;
-                    }
-                    throw e;
+                } finally {
+                    loading = false;
                 }
             }
             return mod[key];
@@ -570,8 +566,11 @@ function addStoreMinerals(store, into) {
 
 function countKeys(obj) {
     if (!obj) return 0;
+    // A key left behind with a null/undefined value is a retired entry, not an active one.
     let n = 0;
-    for (const _k in obj) n++;
+    for (const k in obj) {
+        if (obj[k]) n++;
+    }
     return n;
 }
 
@@ -1471,6 +1470,7 @@ function collectDefense(room) {
         const s = structs[i];
         if (!s) continue;
         // Leftover structures of a previous owner (a freshly claimed room) are not our defense.
+        // Only an explicit my === false is skipped; neutral structures (my undefined) still count.
         if (s.my === false) continue;
         const t = s.structureType;
         if (t === STRUCTURE_RAMPART) {
@@ -1619,6 +1619,15 @@ function collectRemote(roomName) {
         out.estNet = est.estNet;
         out.estCpu = est.estCpu;
         out.estEpc = est.estEpc;
+    }
+    // Maturity as the estimator and budget judge it (one predicate).
+    try {
+        const ws = remoteCpuMod.windowStats(roomName);
+        if (ws) {
+            out.mature = require('remoteEstimate').windowMature(ws) ? 1 : 0;
+            if (ws.haulRatio != null) out.haulRatio = round4(ws.haulRatio);
+        }
+    } catch (e) { /* optional */
     }
     Object.assign(out, remoteSourceRecord(roomName, {roles: true}));
     try {
@@ -2609,7 +2618,9 @@ function registerProfiler() {
     }
 }
 
-module.exports = {
+// Filled in place (not reassigned) so a caller that received this exports object
+// during a require cycle sees the same object once the load completes.
+Object.assign(module.exports, {
     loadedTick,
     shouldRun,
     run,
@@ -2647,4 +2658,4 @@ module.exports = {
     BOOK_CAP,
     TRANSFER_LOG_MAX,
     TRANSFER_LOG_BYTES,
-};
+});

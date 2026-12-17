@@ -360,6 +360,7 @@ function floorBelow(wasOut, opts) {
 const DEAD_DELIVERED = 0.5;
 // Budget passes (about INTERVAL ticks each) a keeper remote may stay blocked
 // by a CPU drop with no staffed harvester before it is parked and dropped.
+// Consecutive budget passes only; a gap of more than two INTERVALs resets the count (see idlePassesOf).
 const IDLE_BLOCKED_PASSES = 3;
 // SKAttacker is 50 parts. Staffing timeout is 2 * (that spawn + the walk)
 // so a room that never reaches first harvest is a staffing failure, not a
@@ -899,7 +900,7 @@ function writeIdlePasses(roomName, n, now) {
 
 /**
  * A live window is evidence for the blend only once hauling has caught up.
- * No haulRatio published means no maturity data, so the window is used as before.
+ * An unknown haulRatio (no planned haulers) is immature.
  */
 function windowMature(stat) {
     if (!stat) return false;
@@ -910,7 +911,8 @@ function windowMature(stat) {
         if (est && typeof est.windowMature === 'function') return !!est.windowMature(stat);
     } catch (e) { /* node harness: remoteEstimate is not resolvable by name */
     }
-    if (stat.haulRatio == null) return true;
+    if (stat.haulRatio === undefined) return true;
+    if (stat.haulRatio === null) return false;
     return stat.haulRatio >= MATURE_HAUL_RATIO;
 }
 
@@ -1001,11 +1003,17 @@ function safetySkip(mining, colonyRoom, remoteName) {
         const sk = mining.isSkRoomName ? mining.isSkRoomName(remoteName)
             : (mining.isKeeperYieldRoom && mining.isKeeperYieldRoom(remoteName));
         if (sk) {
-            if (mining.skWithinHopRange && colony && !mining.skWithinHopRange(colony, remoteName)) {
-                return 'safety';
-            }
-            if (mining.skRoomPickable && colonyRoom && !mining.skRoomPickable(colonyRoom, remoteName)) {
-                return 'safety';
+            // One named verdict, so the skip map says why (hops, level, core...).
+            if (mining.skCandidateVerdict && colonyRoom) {
+                const verdict = mining.skCandidateVerdict(colonyRoom, remoteName);
+                if (!verdict.ok) return verdict.reason || 'safety';
+            } else {
+                if (mining.skWithinHopRange && colony && !mining.skWithinHopRange(colony, remoteName)) {
+                    return 'safety';
+                }
+                if (mining.skRoomPickable && colonyRoom && !mining.skRoomPickable(colonyRoom, remoteName)) {
+                    return 'safety';
+                }
             }
         }
     } catch (e) {
@@ -1069,7 +1077,10 @@ function collectRows(prev) {
         const mix = blendedRow(homeRoom, name, windowMature(stat) ? stat : null);
         const harvestReady = !keeper || skWindowReady(firstHarvest, now, rawStat && rawStat.ticks);
         const fullTicks = !!(stat && stat.ticks >= MIN_SAMPLE);
-        const measured = !!(fullTicks && stat.energyTicks >= MIN_SAMPLE);
+        // One maturity predicate: an immature window (hauling not caught up)
+        // is never "measured", so it cannot veto on estimate figures. The
+        // dead-window test below deliberately reads the raw full window.
+        const measured = !!(fullTicks && stat.energyTicks >= MIN_SAMPLE && windowMature(stat));
         const keeperMeasured = !keeper || harvestReady;
         const staffing = !!(keeper && !firstHarvest && !blocked && !parked);
         if (staffing) beginStaffing(name, now);
@@ -1090,7 +1101,7 @@ function collectRows(prev) {
         const priorDrift = driftOf(name);
         // Only a full staffed window outside a park or a CPU drop is an
         // actual. It feeds the decayed actual/estimate correction.
-        if (!o.unheld && measured && keeperMeasured && isStaffed && !blocked) noteActive(name, stat, mix, now);
+        if (!o.unheld && measured && keeperMeasured && isStaffed && !blocked && windowMature(stat)) noteActive(name, stat, mix, now);
         const basis = (mix && mix.estEpc != null)
             ? {net: mix.estNet, cpu: mix.estCpu, epc: mix.estEpc}
             : null;
@@ -1565,8 +1576,16 @@ function stats() {
     } catch (e) {
         recovery = 0;
     }
-    if (!saved) return {budget: 0, used: 0, yieldPerCPU: 0, recovery: recovery};
+    let skGate = {};
+    try {
+        const miningMod = loadOptional('remoteMining');
+        if (miningMod && miningMod.skGateCounts) skGate = miningMod.skGateCounts();
+    } catch (e) {
+        skGate = {};
+    }
+    if (!saved) return {budget: 0, used: 0, yieldPerCPU: 0, recovery: recovery, skGate: skGate};
     return {
+        skGate: skGate,
         budget: saved.budget || 0,
         used: saved.used || 0,
         yieldPerCPU: saved.yieldPerCPU || 0,

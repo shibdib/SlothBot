@@ -22,6 +22,7 @@ module.exports.cleanup = function () {
         pruneDeadEmpireKeys();
         pruneRoomMemoryFat();
         pruneHeapOrphans();
+        pruneAcceptedLow();
         cleanConstructionSites();
         cleanStructureMemory();
         cleanStructures();
@@ -282,6 +283,20 @@ function pruneHeapOrphans() {
             if (!ownedRooms[roomName]) delete global._extBackfillByRoom[key];
         }
     }
+}
+
+/** Drops accepted-low marks for rooms we no longer own, so the bag cannot grow forever. */
+function pruneAcceptedLow() {
+    const bag = Memory._monAcceptedLow;
+    if (!bag) return;
+    const owned = {};
+    if (typeof MY_ROOMS !== 'undefined' && MY_ROOMS) {
+        for (let i = 0; i < MY_ROOMS.length; i++) owned[MY_ROOMS[i]] = true;
+    }
+    for (const name in bag) {
+        if (!owned[name]) delete bag[name];
+    }
+    if (!Object.keys(bag).length) delete Memory._monAcceptedLow;
 }
 
 function isOwnedSiteRoom(room, roomName) {

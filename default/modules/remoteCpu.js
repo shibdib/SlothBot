@@ -172,7 +172,9 @@ function noteRemoteSpawn(memory, cost) {
     // Reservers, haulers, and builders should not spawn into a room with no
     // harvester. Count any that do, so a gate leak shows up in stats.
     const sourceId = memory && memory.other && memory.other.source;
-    if (costKind(memory) !== 'spawn' && !remoteStaffed(room, sourceId)) {
+    const gatedRole = memory && (memory.role === 'remoteHauler' || memory.role === 'reserver'
+        || memory.role === 'remoteBuilder' || memory.role === 'roadBuilder');
+    if (gatedRole && !remoteStaffed(room, sourceId)) {
         b.unstaffed = (b.unstaffed || 0) + 1;
     }
     b.spawns.push({r: room, per: cost / life, until: now + life, k: costKind(memory)});
@@ -616,6 +618,51 @@ function refreshHolds(b) {
     if (now - b.calmSince >= CALM_TICKS) clearPressureHolds(now);
 }
 
+/**
+ * Hauling catch-up for a room: live remoteHauler count over the haulers the
+ * estimate plans. Null when no haulers are planned, so the ratio is unknown
+ * and the window reads as immature. windowStats always publishes this field
+ * (a number or null), so a real window is never "maturity not reported".
+ */
+function windowIsMature(stat) {
+    try {
+        return !!require('remoteEstimate').windowMature(stat);
+    } catch (e) {
+        // remoteEstimate is not resolvable (harness): do not block on it.
+        return true;
+    }
+}
+
+function haulRatioFor(room) {
+    let planned = 0;
+    try {
+        const est = require('remoteEstimate').cached(room);
+        planned = est && est.haulers > 0 ? est.haulers : 0;
+    } catch (e) {
+        planned = 0;
+    }
+    if (!(planned > 0)) return null;
+    let live = 0;
+    let counted = false;
+    try {
+        // Per-tick memo of live (non-spawning) remote haulers by remote room.
+        const map = require('module.energyTracker').liveRemoteHaulerCounts();
+        live = map[room] || 0;
+        counted = true;
+    } catch (e) {
+        counted = false;
+    }
+    if (!counted && typeof Game !== 'undefined' && Game.creeps) {
+        for (const name in Game.creeps) {
+            const creep = Game.creeps[name];
+            const mem = creep && creep.memory;
+            if (!mem || mem.role !== 'remoteHauler' || (creep && creep.spawning)) continue;
+            if (remoteRoomOf(mem) === room) live++;
+        }
+    }
+    return live / planned;
+}
+
 function windowStats(room) {
     const rec = bag().rooms[room];
     if (!rec) return null;
@@ -673,6 +720,7 @@ function windowStats(room) {
         energyPerCpu: cpuAvg > 0.01 ? energyAvg / cpuAvg : 0,
         ticks: n,
         energyTicks: eN,
+        haulRatio: haulRatioFor(room),
         badSince: rec.badSince || 0,
         badSeen: rec.badSeen || 0,
     };
@@ -730,6 +778,8 @@ function belowFloorWorst(rows, minTicks, minCpu) {
         // remoteBudget owns floor parks for the rooms it judges (mature
         // windows, streak and drift). Do not race it with a second authority.
         if (row.budgetGoverned) continue;
+        // An immature window (hauling not caught up) is not floor evidence.
+        if (row.mature === false) continue;
         if (!(row.ticks >= minTicks) || !(row.energyTicks >= minTicks)) continue;
         if (!(row.cpu >= minCpu)) continue;
         if (!(row.energyPerCpu < ENERGY_PER_CPU_FLOOR)) continue;
@@ -761,6 +811,7 @@ function pickRemoteToDrop(rows, opts) {
         if (!row || !row.room) continue;
         if (!(row.ticks >= minTicks) || !(row.energyTicks >= minTicks)) continue;
         if (!(row.cpu >= minCpu)) continue;
+        if (row.mature === false) continue;
         scored.push(row);
     }
     if (scored.length < (o.minRooms || MIN_ROOMS)) {
@@ -809,6 +860,7 @@ function assignedRows() {
                 if (!stat) continue;
                 stat.exitNeighbor = exitNeighborOfOwned(name);
                 stat.budgetGoverned = budgetGoverns();
+                stat.mature = windowIsMature(stat);
                 rows.push(stat);
             }
         }

@@ -66,6 +66,29 @@ function inheritEscalation(entry, room) {
     }
 }
 
+/**
+ * Single source of truth for roomDenial op state. Used by both setTarget and
+ * promoteToRoomDenial so a new op and a promoted op end up with identical
+ * level, wave limit, priority, boost tier and escalation.
+ */
+function applyRoomDenialState(entry, roomName, intel, opts) {
+    const o = opts || {};
+    entry.type = 'roomDenial';
+    entry.level = o.level;
+    entry.waveLimit = 12;
+    entry.priority = getPriority(roomName, 'roomDenial');
+    entry.tick = Game.time;
+    if (o.sectorCrush) entry.sectorCrush = true;
+    if (intel.towers) {
+        assignTierBoosts(entry, intel, roomName);
+    } else {
+        entry.boostTier = undefined;
+        entry.boosts = undefined;
+        entry.optionalBoosts = undefined;
+    }
+    inheritEscalation(entry, roomName);
+}
+
 function setTarget(room, operation, level = 1, military = true, flags) {
     if (operation === 'stronghold' && !strongholdAttacksEnabled()) { noteStrongholdBlocked(room); return; }
     if (operation === 'roomDenial' && !siegePause.siegesEnabled()) { siegePause.notePaused(room, 'new roomDenial'); return; }
@@ -84,6 +107,12 @@ function setTarget(room, operation, level = 1, military = true, flags) {
         entry.camping = true;
     }
     cache[room] = entry;
+    if (operation === 'roomDenial') {
+        applyRoomDenialState(entry, room, INTEL[room] || {}, {
+            level: level,
+            sectorCrush: !!entry.sectorCrush
+        });
+    }
     if (operation === 'remoteDenial') {
         const sm = INTEL[room] && INTEL[room].safemode;
         if (sm > Game.time) cache[room].dDay = sm;
@@ -117,27 +146,17 @@ function promoteToRoomDenial(roomName) {
         setTarget(roomName, 'roomDenial', siegeOpLevel(intel.towers), true, {sectorCrush});
         return;
     }
-    existing.type = 'roomDenial';
-    existing.level = siegeOpLevel(intel.towers);
-    existing.waveLimit = 12;
-    existing.priority = getPriority(roomName, 'roomDenial');
-    existing.tick = Game.time;
     existing.camping = undefined;
-    if (sectorCrush) existing.sectorCrush = true;
-    if (intel.towers) {
-        assignTierBoosts(existing, intel, roomName);
-    } else {
-        existing.boostTier = undefined;
-        existing.boosts = undefined;
-        existing.optionalBoosts = undefined;
-    }
-    inheritEscalation(existing, roomName);
+    applyRoomDenialState(existing, roomName, intel, {
+        level: siegeOpLevel(intel.towers),
+        sectorCrush: sectorCrush
+    });
     notifySiegeLaunch(roomName);
 }
 
 function recordSiegeWave(destination) {
     if (!destination) return;
-    const op = Memory.targetRooms[destination];
+    const op = (Memory.targetRooms || {})[destination];
     if (!op || (op.type !== 'roomDenial' && op.type !== 'stronghold')) return;
     if (op.waveRecordTick === Game.time) return;
     op.waveRecordTick = Game.time;

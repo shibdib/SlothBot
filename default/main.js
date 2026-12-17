@@ -65,6 +65,18 @@ function preloadOptional(name) {
     }
 }
 
+// Single guarded loader for module.grafana. A partial load (cycle) or a module that
+// never set loadedTick is treated as a failure, so callers skip grafana for this global
+// instead of throwing on every tick.
+function loadGrafana() {
+    const mod = preloadOptional('module.grafana');
+    if (!mod || typeof mod.run !== 'function' || typeof mod.loadedTick !== 'number') {
+        log.e('grafana load: module incomplete (missing run or loadedTick)');
+        return null;
+    }
+    return mod;
+}
+
 function loadLoopModules() {
     if (world) return;
     require('remoteCpu');
@@ -78,9 +90,15 @@ function loadLoopModules() {
     // Preload optional/telemetry modules on the load tick so a circular or failed
     // require surfaces once here, not on every tick. Per-tick call sites stay unchanged
     // and hit the module cache.
+    // Pure haul sizing helpers that remoteMining re-exports. Loading them here
+    // surfaces a failed load once on the load tick.
+    preloadOptional('remoteSizing');
     preloadOptional('remoteBudget');
+    // remoteCpu.haulRatioFor and remoteBudget read remoteEstimate.windowMature.
+    // A failed load here is logged once, not silently read as an immature window.
+    preloadOptional('remoteEstimate');
     if (typeof GRAFANA_STATS !== 'undefined' && GRAFANA_STATS) {
-        grafana = preloadOptional('module.grafana');
+        grafana = loadGrafana();
         // Cache the failed load so the tick path does not call the loader every tick.
         if (!grafana) global._grafanaDisabledUntil = Game.time + GRAFANA_RETRY_TICKS;
         // Resolve the lazy dependencies now, so a circular or failed dependency is logged
@@ -466,12 +484,13 @@ module.exports.loop = function () {
             }
             const grafanaCoolingDown = global._grafanaFailTick !== undefined
                 && Game.time - global._grafanaFailTick < GRAFANA_FAIL_WINDOW;
-            if (typeof GRAFANA_STATS !== 'undefined' && GRAFANA_STATS && !grafanaCoolingDown) {
+            if (typeof GRAFANA_STATS !== 'undefined' && GRAFANA_STATS && !grafanaCoolingDown
+                && tickLimitHeadroom() >= scaledReserve(40)) {
                 try {
                     // A failed load is retried by safeRequireOptional at most once per window, not every tick.
                     const grafanaRetryOpen = (global._grafanaDisabledUntil || 0) <= Game.time;
                     if (!grafana && grafanaRetryOpen) {
-                        grafana = global.safeRequireOptional('module.grafana');
+                        grafana = loadGrafana();
                         if (!grafana) global._grafanaDisabledUntil = Game.time + GRAFANA_RETRY_TICKS;
                     }
                     if (grafana) {
@@ -582,6 +601,15 @@ global.resetMemory = function () {
 }
 
 global.lastMemoryTick = undefined;
+
+// Operator switch: mark a room as intentionally thin so the soft storageLow flag stops escalating.
+// Usage: monitorAcceptLow('E1N1', true) / monitorAcceptLow('E1N1', false)
+global.monitorAcceptLow = function (roomName, on) {
+    if (!Memory._monAcceptedLow) Memory._monAcceptedLow = {};
+    if (on) Memory._monAcceptedLow[roomName] = 1;
+    else delete Memory._monAcceptedLow[roomName];
+    log.a(`monitor: ${roomName} accepted-low=${!!on}`);
+};
 
 function tryInitSameMemory() {
     // A tick gap with the same global keeps the heap copy, including writes

@@ -95,7 +95,7 @@ function roomWhy(row, fair) {
     // room's own target, the same gate noEnergy uses.
     const rawThin = row.need > 0 && row.energyState < 2 && row.en < row.need * LOW_ENERGY_FRACTION;
     if (rawThin && row.rcl >= 6 && row.en < 10000) pushWhy(hard, soft, 'storageLow', 2);
-    else if (rawThin && row.rcl >= 7 && row.en < 80000) pushWhy(hard, soft, 'storageLow', 1);
+    else if (rawThin && row.rcl >= 7 && row.en < 80000 && !row.accepted) pushWhy(hard, soft, 'storageLow', 1);
     if (row.cpu != null && fair > 0) {
         if (row.cpu >= fair * 3 && row.cpu >= 20) pushWhy(hard, soft, 'cpuHeavy', 2);
         else if (row.cpu >= fair * 2 && row.cpu >= 12) pushWhy(hard, soft, 'cpuHeavy', 1);
@@ -137,11 +137,21 @@ function progressDelta(rcl, progress, prev) {
     return {d: progress - prev.p, had: true};
 }
 
+/**
+ * Why spawning looks idle. The monitor has no body costs, so this only
+ * separates an empty queue from a queue that is waiting on energy.
+ */
+function idleReason(row) {
+    if (!(row.q > 0)) return 'queueEmpty';
+    return row.ea >= 100 ? 'queuedFullEnergy' : 'queuedLowEnergy';
+}
+
 function roomOut(row, fair) {
     const st = roomWhy(row, fair);
     if (st.s === 0) return {s: 0};
     const out = {s: st.s};
     if (st.why.length) out.why = st.why;
+    if (st.why.indexOf('spawnIdle') >= 0) out.idle = idleReason(row);
     out.rcl = row.rcl;
     out.pct = row.pct;
     out.d = row.d;
@@ -621,6 +631,12 @@ function rclPct(level, progress, total) {
     return pct < 0 ? 0 : (pct > 100 ? 100 : pct);
 }
 
+/** Operator-marked thin room (Memory._monAcceptedLow[name]). Silences only the soft storageLow flag. */
+function acceptedLow(name) {
+    const bag = typeof Memory !== 'undefined' && Memory._monAcceptedLow;
+    return !!(bag && bag[name]);
+}
+
 function ownedRow(name, rec, room, roles, win, lastSpawn, ramp) {
     const ctrl = room && room.controller;
     const level = rec ? (rec.controllerLevel || 0) : (ctrl && ctrl.level) || 0;
@@ -678,6 +694,7 @@ function ownedRow(name, rec, room, roles, win, lastSpawn, ramp) {
         tow: room ? lowTowers(room) : 0,
         cpu: cpu,
         need: rawNeed(room),
+        accepted: acceptedLow(name),
     };
 }
 
