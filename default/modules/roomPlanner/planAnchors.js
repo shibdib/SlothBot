@@ -2243,20 +2243,7 @@ function ensureCoreHub(room, options) {
     };
 }
 
-// Ops per search tick. A millisecond cap slices the scan at a different pair
-// when the host is loaded, and E12S5 then keeps 59 extensions instead of 60.
-const LAB_SEARCH_OPS = 64;
-let labOpsLeft = 0;
-
-function labSearchBegin() {
-    labOpsLeft = LAB_SEARCH_OPS;
-}
-
-function labSearchOver() {
-    if (labOpsLeft <= 0) return true;
-    labOpsLeft--;
-    return false;
-}
+const {labSearchBegin, labSearchOver} = require('planLabSearchBudget');
 const LAB_M_PLACE = 1;
 const LAB_M_WALL = 2;
 const LAB_M_ROAD = 4;
