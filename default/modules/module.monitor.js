@@ -146,12 +146,33 @@ function idleReason(row) {
     return row.ea >= 100 ? 'queuedFullEnergy' : 'queuedLowEnergy';
 }
 
+/**
+ * Why an RCL<8 room is stalled on progress. Only the data the monitor already
+ * holds is used, so the code names the likely hold instead of guessing at it.
+ * rebuildHold: a dynamic rebuild is running and may be holding upgrade spend.
+ * noUpgrader: no upgrader is alive to spend energy.
+ * noEnergy: the raw pile is below its target, so spend is starved.
+ * unexplained: none of the above; the hold is probably funnel or pad state.
+ */
+function stallCause(row) {
+    if (!(row.rcl > 0 && row.rcl < 8)) return null;
+    if (row.rebuildOn) return 'rebuildHold';
+    const up = (row.roles && row.roles.upgrader) || 0;
+    if (up === 0) return 'noUpgrader';
+    if (row.need > 0 && row.energyState < 2 && row.en < row.need * LOW_ENERGY_FRACTION) return 'noEnergy';
+    return 'unexplained';
+}
+
 function roomOut(row, fair) {
     const st = roomWhy(row, fair);
     if (st.s === 0) return {s: 0};
     const out = {s: st.s};
     if (st.why.length) out.why = st.why;
     if (st.why.indexOf('spawnIdle') >= 0) out.idle = idleReason(row);
+    if (st.why.indexOf('rclStall') >= 0) {
+        const cause = stallCause(row);
+        if (cause) out.stall = cause;
+    }
     out.rcl = row.rcl;
     out.pct = row.pct;
     out.d = row.d;
@@ -695,6 +716,7 @@ function ownedRow(name, rec, room, roles, win, lastSpawn, ramp) {
         cpu: cpu,
         need: rawNeed(room),
         accepted: acceptedLow(name),
+        rebuildOn: !!(room && room.memory && room.memory.rebuild && room.memory.rebuild.on),
     };
 }
 
