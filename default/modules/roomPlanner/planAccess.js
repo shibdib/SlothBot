@@ -820,8 +820,8 @@ function exitKeyPaths(terrain, hub, spec) {
         groups.push(all[g]);
     }
     if (!groups.length) {
-        // Nothing reachable is as static as a full result. Memoize it so a
-        // room with no exit groups does not rebuild them every tick.
+        // Memoize the empty result so a room with no exit groups does not
+        // rebuild them every tick. The size cap below still applies.
         if (ck) {
             if (exitPathCache.size > 256) exitPathCache.clear();
             exitPathCache.set(ck, out);

@@ -1997,6 +1997,25 @@ function snapshotPrev(stats) {
     };
 }
 
+/** Spawn queues that skipped without running: age in ticks, reason, and count. */
+function spawnSkipsOut() {
+    const g = global._spawnSkips;
+    const out = Object.create(null);
+    if (!g) return out;
+    for (const k in g) {
+        const r = g[k];
+        if (!r) continue;
+        out[keyName(k)] = {
+            age: Game.time - r.since,
+            n: r.n,
+            reason: r.reason || '',
+            used: round1(r.used),
+            es: num(r.es),
+        };
+    }
+    return out;
+}
+
 function collect() {
     remoteHaulMap = null;
     const rooms = Object.create(null);
@@ -2285,6 +2304,7 @@ function collect() {
             in: collectRequestsIn(gStore),
         },
         pixelGen: {lastHour: pixelLastHour()},
+        spawnSkips: spawnSkipsOut(),
     };
     try {
         const ledgerOut = require('module.energyLedger').graphite();
