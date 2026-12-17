@@ -94,8 +94,9 @@ function roomWhy(row, fair) {
     // storageLow only means something when the raw pile is also below this
     // room's own target, the same gate noEnergy uses.
     const rawThin = row.need > 0 && row.energyState < 2 && row.en < row.need * LOW_ENERGY_FRACTION;
+    const floor = row.lowFloor > 0 ? row.lowFloor : 0;
     if (rawThin && row.rcl >= 6 && row.en < 10000) pushWhy(hard, soft, 'storageLow', 2);
-    else if (rawThin && row.rcl >= 7 && row.en < 80000 && !row.accepted) pushWhy(hard, soft, 'storageLow', 1);
+    else if (rawThin && row.rcl >= 7 && row.en < floor && !row.accepted) pushWhy(hard, soft, 'storageLow', 1);
     if (row.cpu != null && fair > 0) {
         if (row.cpu >= fair * 3 && row.cpu >= 20) pushWhy(hard, soft, 'cpuHeavy', 2);
         else if (row.cpu >= fair * 2 && row.cpu >= 12) pushWhy(hard, soft, 'cpuHeavy', 1);
@@ -652,10 +653,23 @@ function rclPct(level, progress, total) {
     return pct < 0 ? 0 : (pct > 100 ? 100 : pct);
 }
 
-/** Operator-marked thin room (Memory._monAcceptedLow[name]). Silences only the soft storageLow flag. */
+/** Operator-marked thin room. Shared with invariants.js so both read one mark. Silences only the soft storageLow flag. */
 function acceptedLow(name) {
-    const bag = typeof Memory !== 'undefined' && Memory._monAcceptedLow;
-    return !!(bag && bag[name]);
+    try {
+        return require('invariants').acceptedLow(name);
+    } catch (e) {
+        return false;
+    }
+}
+
+/** Soft storage floor from module.colonyProfile, the single source for both monitor and invariants. */
+function lowStockFloor() {
+    try {
+        if (!profileMod) profileMod = require('module.colonyProfile');
+        return profileMod.LOW_STOCK_FLOOR;
+    } catch (e) {
+        return null;
+    }
 }
 
 function ownedRow(name, rec, room, roles, win, lastSpawn, ramp) {
@@ -716,6 +730,7 @@ function ownedRow(name, rec, room, roles, win, lastSpawn, ramp) {
         cpu: cpu,
         need: rawNeed(room),
         accepted: acceptedLow(name),
+        lowFloor: lowStockFloor(),
         rebuildOn: !!(room && room.memory && room.memory.rebuild && room.memory.rebuild.on),
     };
 }

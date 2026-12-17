@@ -16,7 +16,7 @@ function inList(list, v) {
 
 // Memory._monAcceptedLow = { [roomName]: 1 } marks a room as intentionally thin.
 // Set via the monitorAcceptLow() console helper in main.js.
-const LOW_STOCK_FLOOR = 80000;
+const LOW_STOCK_FLOOR = require('module.colonyProfile').LOW_STOCK_FLOOR;
 const LOW_STOCK_WINDOW = 2000;
 
 /** True when an operator marked this room as intentionally thin. */
@@ -481,4 +481,4 @@ function noteDeath(name, mem) {
   deaths.push({ n: name, t: now });
 }
 
-module.exports = { run, collect, latest, noteDeath, KEYS, acceptedLow };
+module.exports = { run, collect, latest, noteDeath, KEYS, acceptedLow, LOW_STOCK_FLOOR };
