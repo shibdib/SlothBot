@@ -39,6 +39,14 @@ function lazyModule(name) {
                 loading = true;
                 try {
                     mod = require(name);
+                } catch (e) {
+                    // A non-transient failure opens the shared retry window, so later ticks
+                    // do not re-throw the same dependency error. A CPU timeout is not cached.
+                    if (!isTransientError(e) && typeof global !== 'undefined') {
+                        const now = typeof Game !== 'undefined' && Game ? Game.time : 0;
+                        global._grafanaDisabledUntil = now + GRAFANA_DISABLE_TICKS;
+                    }
+                    throw e;
                 } finally {
                     loading = false;
                 }
@@ -118,6 +126,9 @@ const COLONY_CPU = [
 ];
 const KEY_UNSAFE = /[^A-Za-z0-9_]/g;
 
+// Ticks to hold module.grafana off after a dependency load fails (matches main.js GRAFANA_RETRY_TICKS).
+const GRAFANA_DISABLE_TICKS = 1000;
+
 const POST_RESET_DEFAULT = 150;
 const INFO_FIELDS = ['income', 'expense', 'spare', 'trend'];
 const DIAG_FIELDS = ['rawEnergy', 'stockEnergy', 'rawPct', 'stockPct'];
@@ -130,7 +141,10 @@ let mineralWatch = null;
 let lastErrTotal = null;
 
 function enabled() {
-    return typeof GRAFANA_STATS !== 'undefined' && !!GRAFANA_STATS;
+    if (typeof GRAFANA_STATS === 'undefined' || !GRAFANA_STATS) return false;
+    // Honor the shared retry window set by main.js after a failed load.
+    const now = typeof Game !== 'undefined' && Game ? Game.time : 0;
+    return !((global._grafanaDisabledUntil || 0) > now);
 }
 
 function segmentId() {

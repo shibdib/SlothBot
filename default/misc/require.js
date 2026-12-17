@@ -137,6 +137,12 @@ function safeRequireOptional(name) {
 
 global.safeRequireOptional = safeRequireOptional;
 
+// Tick at which a failed optional module may be loaded again (0 = no recorded failure).
+global.safeRequireOptionalRetryAt = function (name) {
+    const f = optionalFailures[name];
+    return f ? f.tick + OPTIONAL_RETRY_TICKS : 0;
+};
+
 // Operations attach Creep/Observer prototypes used by military roles.
 // Loaded from main.js loadLoopModules() so a global-reset parse tick does not
 // also compile high-command + siege code. Boot tick does not run creeps.
