@@ -55,6 +55,12 @@ const {isOptionalSiegeBoost} = require('bodySiegeBoosts');
 const {hasLiveHubManager, stepExtensionFill, haulerFillTargets} = require('spawnHub');
 const {noteIdle, expireIdle, clearIdle, noteRecycling} = require('idleReuse');
 
+// Split scaffold: code is moved into these modules in later steps. Required
+// here, in this order, so Creep.prototype installation order is unchanged.
+require('prototype.creep.movement');
+require('prototype.creep.work');
+require('prototype.creep.combat');
+
 
 function factoryUnpackingEnergy(room) {
     const factory = room.factory;
@@ -627,7 +633,7 @@ const PARK_GOAL_MEMO = milCpu.tickBag();
 
 function parkExitGoal(room, dest, creepName) {
     if (!room || !dest || dest === room.name) return null;
-    const hit = milCpu.memoTick(PARK_GOAL_MEMO, room.name + '|' + dest + '|' + creepName, Game.time, () => {
+    const hit = milCpu.memoTick(PARK_GOAL_MEMO, milCpu.parkGoalKey(room.name, dest, creepName), Game.time, () => {
         const g = destExitParkGoal(room, dest, creepName);
         return g ? {x: g.x, y: g.y} : null;
     });

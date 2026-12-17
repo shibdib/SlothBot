@@ -9,6 +9,9 @@ if (typeof Game !== 'undefined' && Game && global._bootTick === undefined) globa
 require("globals")();
 require("safeFind")();
 require("globals.Helpers")();
+// prototype.creep also loads its split modules (prototype.creep.movement,
+// .work, .combat). Keep this line before prototype.creepCombat so the
+// Creep.prototype installation order stays the same.
 require("prototype.creep");
 require("prototype.creepCombat");
 require("prototype.powerCreep");
