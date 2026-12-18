@@ -27,7 +27,7 @@ const remoteMining = require('remoteMining');
 const {isFunnelRoom, empireHasRcl8Terminal} = require('module.colonyProfile');
 const {
     HAUL_CAP_LOG_INTERVAL, haulCarryCap, fitHaulBody, logHaulCap, logHaulOverPlan,
-} = require('spawnRemoteHaulCap');
+} = require('./spawnRemoteHaulCap');
 
 function maxRemoteHarvesters(room) {
     return remoteMining.remoteSourceStaffCap(room);
