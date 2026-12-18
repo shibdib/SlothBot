@@ -1269,6 +1269,53 @@ function colonyCap(mining, homeRoom) {
 }
 
 
+/**
+ * Empire pool. A remote the per-colony split skipped for allowance is admitted
+ * when the empire still has unused CPU. Colony room and source caps still hold,
+ * and an add-on is admitted only when its parent SK room is chosen. Mutates
+ * colonies, chosen and skip. Returns the empire CPU used after pooling.
+ */
+function poolAdmit(homes, byColony, colonies, chosen, skip, budget, used) {
+    let total = used;
+    for (let h = 0; h < homes.length; h++) {
+        const home = homes[h];
+        const col = colonies[home];
+        if (!col) continue;
+        const rows = byColony[home] || [];
+        const byRoom = Object.create(null);
+        for (let i = 0; i < rows.length; i++) byRoom[rows[i].room] = rows[i];
+        let roomsNow = 0;
+        let sourcesUsed = 0;
+        for (let i = 0; i < col.rooms.length; i++) {
+            const r = byRoom[col.rooms[i]];
+            if (!r) continue;
+            if (!r.addon) roomsNow++;
+            sourcesUsed += r.sources > 0 ? r.sources : 1;
+        }
+        const order = rows.slice().sort(function (a, b) { return (b.energyPerCpu || 0) - (a.energyPerCpu || 0); });
+        for (let i = 0; i < order.length; i++) {
+            const row = order[i];
+            if (!row || !row.room) continue;
+            if (col.skip[row.room] !== 'allowance') continue;
+            if (row.addon && !(row.parent && col.rooms.indexOf(row.parent) !== -1)) continue;
+            const cpu = row.cpu > 0 ? row.cpu : DEFAULT_CPU;
+            const sources = row.sources > 0 ? row.sources : 1;
+            if (total + cpu > budget) continue;
+            if (!row.addon && col.roomCap && roomsNow >= col.roomCap) continue;
+            if (col.sourceCap && sourcesUsed + sources > col.sourceCap) continue;
+            col.rooms.push(row.room);
+            chosen.push(row.room);
+            delete col.skip[row.room];
+            delete skip[row.room];
+            total += cpu;
+            col.used = round1(col.used + cpu);
+            if (!row.addon) roomsNow++;
+            sourcesUsed += sources;
+        }
+    }
+    return total;
+}
+
 function refresh() {
     if (typeof Game === 'undefined') return null;
     const prev = read();
@@ -1329,6 +1376,7 @@ function refresh() {
         if (decision.closed) closed = true;
         if (decision.yieldPerCPU > marginal) marginal = decision.yieldPerCPU;
     }
+    used = poolAdmit(homes, byColony, colonies, chosen, skip, budget, used);
     // Harnesses with no MY_ROOMS still rank the collected rows as one colony.
     if (!homes.length && allRows.length) {
         const decision = selectRows(allRows, budget, {
