@@ -29,44 +29,17 @@ const {
     HAUL_CAP_LOG_INTERVAL, haulCarryCap, fitHaulBody, logHaulCap, logHaulOverPlan,
 } = require('./spawnRemoteHaulCap');
 
-function maxRemoteHarvesters(room) {
-    return remoteMining.remoteSourceStaffCap(room);
-}
+const {
+    maxRemoteHarvesters, assignedRemoteSourceSet, mustStaffRemoteCount,
+    spawnRemoteHarvesterCap, remoteHarvesterCountsTowardCap,
+} = require('./spawnRemoteStaffing');
 
 
 
 
-function assignedRemoteSourceSet(roomName) {
-    const set = new Set();
-    const list = ROOM_REMOTE_TARGETS[roomName] || [];
-    for (let i = 0; i < list.length; i++) {
-        if (list[i] && list[i].source) set.add(list[i].source);
-    }
-    return set;
-}
 
-function mustStaffRemoteCount(room, ranked) {
-    let n = 0;
-    for (let i = 0; i < ranked.length; i++) {
-        const s = ranked[i];
-        if (remoteMining.isExitNeighbor(room.name, s.room) || remoteMining.isKeeperYieldRoom(s.room)) n++;
-    }
-    return n;
-}
 
-function spawnRemoteHarvesterCap(room, ranked) {
-    return Math.max(maxRemoteHarvesters(room), mustStaffRemoteCount(room, ranked));
-}
 
-function remoteHarvesterCountsTowardCap(creep, assigned) {
-    if (!creep || !creep.memory) return false;
-    const sid = creep.memory.other && creep.memory.other.source;
-    if (!sid || !assigned.has(sid)) return false;
-    const dest = creep.memory.destination;
-    const colony = creep.memory.colony;
-    if (dest && colony && remoteMining.skGuardBlocksWork(colony, dest)) return false;
-    return true;
-}
 
 function countCappedRemoteHarvesters(roomName, assigned) {
     scanColonyRemoteCreeps();
