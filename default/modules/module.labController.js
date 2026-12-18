@@ -46,11 +46,15 @@ const DRY_MAX_AGE = 500;
 // TTL holds even if its reagents return, so a same-tick re-pick cannot happen.
 const DEAD_TTL = 1000;
 const DRY_STUCK_AGE = 1000;
+// A cook with no busy lab and an empty hub for this long is stuck. The
+// watchdog drops it so the governor can reassign.
+const IDLE_COOK_TICKS = 300;
 // Memory keys a non-combat worker uses to park, hold a rampart, or wait for a
 // boost. They are requests, so an idle worker has them cleared (boostClaim
 // releaseIdleWorkers) instead of being held forever.
 const IDLE_HOLD_FLAGS = ['parked', 'holdPosition', 'rampartHold', 'boostWait'];
 let deadDrops = 0;
+const cookIdleSince = Object.create(null);
 let cookingTick = -1;
 let cookingSet = null;
 // One terminal send. The cook stays put until reagents can arrive.
@@ -179,6 +183,7 @@ class LabManager {
             // Dry cook: reagents are not here. Sleep between rechecks and drop
             // the recipe when its inputs exist nowhere / never arrive.
             if (this.dryHold(room, labs)) return;
+            if (this.idleCookWatchdog(room, labs)) return;
             // A slow cook may hand the reagents to the other pair before the
             // cooldown sleep, so the labs that just reacted are not stuck as
             // outputs. A live boost claim keeps the anchor hub.
@@ -776,7 +781,6 @@ class LabManager {
     isDeadRecipe(room, boost) {
         const dead = room && room.memory && room.memory._labDead;
         if (!dead || !boost) return false;
-        if (this.assignedTarget(room) === boost) return false;
         const until = dead[boost];
         if (!until) return false;
         if (until <= Game.time) {
@@ -813,6 +817,40 @@ class LabManager {
         // Still reachable on this recheck: let the caller retarget and stop-check.
         if (age < DRY_MAX_AGE && this.inputsReachable(room, boost)) return false;
         this.dropDeadCook(room, boost, age);
+        return true;
+    }
+
+    // A cook with no busy lab and no reaction-ready hub for IDLE_COOK_TICKS
+    // is stuck. Mark the recipe dead and clear the hub so the governor can
+    // reassign. Returns true when run() should stop for this tick.
+    idleCookWatchdog(room, labs) {
+        const boost = room.memory.producingBoost;
+        if (!boost || this.hubCanReactNow(room)) {
+            delete cookIdleSince[room.name];
+            return false;
+        }
+        let busy = false;
+        for (let i = 0; i < labs.length; i++) {
+            if (labs[i] && labs[i].cooldown) {
+                busy = true;
+                break;
+            }
+        }
+        if (busy) {
+            delete cookIdleSince[room.name];
+            return false;
+        }
+        const since = cookIdleSince[room.name];
+        if (!since || since.boost !== boost) {
+            cookIdleSince[room.name] = {boost: boost, since: Game.time};
+            return false;
+        }
+        if (Game.time - since.since < IDLE_COOK_TICKS) return false;
+        delete cookIdleSince[room.name];
+        if (!room.memory._labDead) room.memory._labDead = {};
+        room.memory._labDead[boost] = Game.time + DEAD_TTL;
+        deadDrops++;
+        this.stopProduction(room, `Idle ${IDLE_COOK_TICKS} ticks with no reaction; dropping ${boost}.`);
         return true;
     }
 
@@ -947,7 +985,8 @@ class LabManager {
         // Fall through only when this room was not given a chain.
         const assigned = this.assignedTarget(room);
         const runAssigned = () => {
-            if (!assigned || warehouseAmount(room, assigned) >= this.getProductionCutoff(assigned)) return null;
+            if (!assigned || this.isDeadRecipe(room, assigned)
+                || warehouseAmount(room, assigned) >= this.getProductionCutoff(assigned)) return null;
             // Do not return the assignment when the halt check already
             // considers empire stock filled — that start/halts every tick.
             if (this.empireStockWouldSkip(room, assigned)) return null;
@@ -955,6 +994,8 @@ class LabManager {
             const made = this.findProducible(room, assigned, true, true);
             if (made) return made;
             if (this.empireStockWouldSkip(room, assigned)) return null;
+            // Dry and unreachable: do not hand the labs a recipe with no inputs.
+            if (!this.inputsReachable(room, assigned)) return null;
             return assigned;
         };
         // Combat chains keep the labs. Nuker G is the next floor, ahead of
@@ -974,7 +1015,7 @@ class LabManager {
             // XLHO2 here made E43S23 idle: setupProduction then skipped the
             // empire-filled heal T3 and never started the assigned LH cook
             // already loaded in the hub.
-            if (this.inputsReachable(room, heal)) return heal;
+            if (!this.isDeadRecipe(room, heal) && this.inputsReachable(room, heal)) return heal;
         }
         if (!combatOpen) {
             const nuke = this.nukerGhodiumPick(room);
