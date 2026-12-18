@@ -1894,6 +1894,7 @@ Creep.prototype.haulerDelivery = function () {
     return false;
 };
 
+
 // BEGIN warehouseEnergyDump
 function warehouseEnergyDump(room) {
     if (!room) return null;
