@@ -54,7 +54,6 @@ const IDLE_COOK_TICKS = 300;
 // releaseIdleWorkers) instead of being held forever.
 const IDLE_HOLD_FLAGS = ['parked', 'holdPosition', 'rampartHold', 'boostWait'];
 let deadDrops = 0;
-const cookIdleSince = Object.create(null);
 let cookingTick = -1;
 let cookingSet = null;
 // One terminal send. The cook stays put until reagents can arrive.
@@ -243,7 +242,9 @@ class LabManager {
         // the loaded hub sat idle. If the hub can react the assignment now
         // and empire stock would not skip it, start that cook.
         if (!room.memory.producingBoost) {
-            const assigned = this.assignedTarget(room);
+            const assignedRaw = this.assignedTarget(room);
+            // A recipe dropped as dead is not restarted from a loaded hub.
+            const assigned = assignedRaw && !this.isDeadRecipe(room, assignedRaw) ? assignedRaw : null;
             if (assigned && BOOST_COMPONENTS[assigned]
                 && !this.empireStockWouldSkip(room, assigned)
                 && this.hubReadyForRecipe(room, assigned)) {
@@ -826,7 +827,7 @@ class LabManager {
     idleCookWatchdog(room, labs) {
         const boost = room.memory.producingBoost;
         if (!boost || this.hubCanReactNow(room)) {
-            delete cookIdleSince[room.name];
+            delete room.memory._cookIdle;
             return false;
         }
         let busy = false;
@@ -837,16 +838,18 @@ class LabManager {
             }
         }
         if (busy) {
-            delete cookIdleSince[room.name];
+            delete room.memory._cookIdle;
             return false;
         }
-        const since = cookIdleSince[room.name];
+        // Kept in room memory so the marker survives a global reset and
+        // never leaks between rooms or runs.
+        const since = room.memory._cookIdle;
         if (!since || since.boost !== boost) {
-            cookIdleSince[room.name] = {boost: boost, since: Game.time};
+            room.memory._cookIdle = {boost: boost, since: Game.time};
             return false;
         }
         if (Game.time - since.since < IDLE_COOK_TICKS) return false;
-        delete cookIdleSince[room.name];
+        delete room.memory._cookIdle;
         if (!room.memory._labDead) room.memory._labDead = {};
         room.memory._labDead[boost] = Game.time + DEAD_TTL;
         deadDrops++;
@@ -994,8 +997,6 @@ class LabManager {
             const made = this.findProducible(room, assigned, true, true);
             if (made) return made;
             if (this.empireStockWouldSkip(room, assigned)) return null;
-            // Dry and unreachable: do not hand the labs a recipe with no inputs.
-            if (!this.inputsReachable(room, assigned)) return null;
             return assigned;
         };
         // Combat chains keep the labs. Nuker G is the next floor, ahead of
