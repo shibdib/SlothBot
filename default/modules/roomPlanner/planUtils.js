@@ -623,6 +623,28 @@ function isSiteDenylisted(room, x, y) {
     return true;
 }
 
+// Per-room cache of the packed owned-road plan as a Set. Keyed on room name and
+// plan rev so it is rebuilt once per plan version instead of scanned per tile.
+const ownedRoadPlanSetCache = Object.create(null);
+
+/**
+ * O(1) lookup set of packed owned-road plan tiles (x + y * 50).
+ * @param {Room} room
+ * @returns {Set<number>|null} null when there is no packed road plan
+ */
+function getOwnedRoadPlanSet(room) {
+    if (!room || !room.name || !room.memory || !room.memory.plan || !room.memory.plan.layers) return null;
+    const roads = room.memory.plan.layers.roads;
+    const packed = roads && roads.packed;
+    if (!packed || !packed.length) return null;
+    const key = (roads.rev || 0) + ':' + packed.length;
+    const cached = ownedRoadPlanSetCache[room.name];
+    if (cached && cached.key === key) return cached.set;
+    const set = new Set(packed);
+    ownedRoadPlanSetCache[room.name] = {key, set};
+    return set;
+}
+
 /**
  * True when this tile is in the persisted owned-road plan.
  * No packed plan → true (fail closed) so we do not delete roads that will
@@ -631,16 +653,31 @@ function isSiteDenylisted(room, x, y) {
 function isOnOwnedRoadPlan(room, x, y) {
     if (!room) return true;
     try {
-        const packed = room.memory && room.memory.plan && room.memory.plan.layers
-            && room.memory.plan.layers.roads && room.memory.plan.layers.roads.packed;
-        if (packed && packed.length) {
-            const n = x + y * 50;
-            for (let i = 0; i < packed.length; i++) {
-                if (packed[i] === n) return true;
-            }
-            return false;
-        }
+        const set = getOwnedRoadPlanSet(room);
+        if (set) return set.has(x + y * 50);
     } catch (e) { /* keep */
+    }
+    return true;
+}
+
+/**
+ * Off-plan road that a low-frequency sweep may dismantle. Conservative:
+ * requires a non-empty packed plan, no staged rebuild, a non-exit tile, and no
+ * container or rampart on it.
+ * @param {Room} room
+ * @param {RoomPosition} pos
+ * @returns {boolean}
+ */
+function isOffPlanRoadSweepable(room, pos) {
+    if (!room || !pos) return false;
+    if (room.memory && room.memory.rebuild && room.memory.rebuild.on) return false;
+    if (!getOwnedRoadPlanSet(room)) return false;
+    if (isOnOwnedRoadPlan(room, pos.x, pos.y)) return false;
+    if (pos.x <= 0 || pos.x >= 49 || pos.y <= 0 || pos.y >= 49) return false;
+    const structs = pos.lookFor(LOOK_STRUCTURES);
+    for (let i = 0; i < structs.length; i++) {
+        const st = structs[i].structureType;
+        if (st === STRUCTURE_CONTAINER || st === STRUCTURE_RAMPART) return false;
     }
     return true;
 }
@@ -1853,6 +1890,8 @@ module.exports = {
     isNaturalUnbuildableXY,
     isSiteDenylisted,
     isOnOwnedRoadPlan,
+    getOwnedRoadPlanSet,
+    isOffPlanRoadSweepable,
     isPlannedConstructionSite,
     alreadyFreedSiteSlots,
     markFreedSiteSlots,
