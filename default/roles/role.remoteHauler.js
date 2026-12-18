@@ -34,7 +34,6 @@ const {stepInlandOffExit} = require('pathFormation');
 const lootValue = require('lootValue');
 const remoteCpu = require('remoteCpu');
 const skThreat = require('skThreat');
-const skSizing = require('skSizing');
 
 class RoleRemoteHauler {
     constructor(creep) {
@@ -739,7 +738,8 @@ function poolCarryNeed(creep, remote) {
         && harvester.memory.other.haulingWalk;
     if (!(walk > 0)) return peekPooledCarryNeed(remote);
     const avoid = skThreat.skAvoidTicks(remote) || 0;
-    return skSizing.skHaulerCarryTotal(avoid, SOURCE_ENERGY_KEEPER_CAPACITY, walk, HARVEST_POWER)
+    // Lazy require: only keeper pools reach this sizing path.
+    return require('skSizing').skHaulerCarryTotal(avoid, SOURCE_ENERGY_KEEPER_CAPACITY, walk, HARVEST_POWER)
         * CARRY_CAPACITY;
 }
 
