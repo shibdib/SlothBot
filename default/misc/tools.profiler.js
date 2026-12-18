@@ -534,6 +534,9 @@ module.exports = {
     callgrind: Profiler.callgrind,
     isProfiling: Profiler.isProfiling,
 
+    // Labels come from the registered name (or fn.name). Modules split out of a
+    // single file (e.g. spawnRemote -> spawnRemoteStaffing) must keep their
+    // original labels when registered, or profile comparisons break.
     registerObject: profileObjectFunctions,
     registerFN: profileFunction,
     registerClass: profileObjectFunctions,
