@@ -53,10 +53,26 @@ function skHaulerCarryChunks(totalCarry, maxPerCreep) {
     return chunks;
 }
 
+// Energy/tick the saturation WORK of a keeper room can mine, capped at regen.
+// Sized from the room, not from any single creep's current WORK.
+function skSaturationRate(avoidTicks, sourceEnergy, harvestPower) {
+    const energy = Number(sourceEnergy) > 0 ? Number(sourceEnergy) : SK_SOURCE_ENERGY;
+    const power = Number(harvestPower) > 0 ? Number(harvestPower) : 2;
+    const work = skHarvesterWork(avoidTicks, energy);
+    return Math.min(work * power, energy / SK_CYCLE_TICKS);
+}
+
+// Total CARRY parts a keeper room's hauler set needs over a one-way walk of walkTicks.
+function skHaulerCarryTotal(avoidTicks, sourceEnergy, walkTicks, harvestPower) {
+    return skHaulerCarry(skSaturationRate(avoidTicks, sourceEnergy, harvestPower), walkTicks);
+}
+
 module.exports = {
     SK_MAX_CARRY_PER_CREEP,
     skAvoidTicks,
     skHarvesterWork,
     skHaulerCarry,
     skHaulerCarryChunks,
+    skSaturationRate,
+    skHaulerCarryTotal,
 };

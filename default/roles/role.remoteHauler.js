@@ -34,6 +34,7 @@ const {stepInlandOffExit} = require('pathFormation');
 const lootValue = require('lootValue');
 const remoteCpu = require('remoteCpu');
 const skThreat = require('skThreat');
+const skSizing = require('skSizing');
 
 class RoleRemoteHauler {
     constructor(creep) {
@@ -728,14 +729,29 @@ function rankPoolTrimVictims(list, dest) {
 }
 
 /**
- * One keeper-pool trim. Spawn sizes from peekPooledCarryNeed. Recycle the
+ * Keeper pool carry need from the shared skSizing formula, so trim and spawn
+ * agree. Falls back to peekPooledCarryNeed until the harvester has a walk time.
+ */
+function poolCarryNeed(creep, remote) {
+    const other = creep.memory.other || {};
+    const harvester = other.source && getRemoteHarvesterForSource(other.source);
+    const walk = harvester && harvester.memory && harvester.memory.other
+        && harvester.memory.other.haulingWalk;
+    if (!(walk > 0)) return peekPooledCarryNeed(remote);
+    const avoid = skThreat.skAvoidTicks(remote) || 0;
+    return skSizing.skHaulerCarryTotal(avoid, SOURCE_ENERGY_KEEPER_CAPACITY, walk, HARVEST_POWER)
+        * CARRY_CAPACITY;
+}
+
+/**
+ * One keeper-pool trim. Spawn sizes from the shared skSizing need. Recycle the
  * lowest-ranked empty body only when the remainder still covers need plus
  * a margin (10% or one max body, whichever is larger), and only once per
  * HAUL_POOL_STEP window. A missing on-site harvester is not a dump-to-one.
  */
 function shouldTrimPoolHauler(creep, remote) {
     if (poolHaulUrgent(creep, remote)) return false;
-    const need = peekPooledCarryNeed(remote);
+    const need = poolCarryNeed(creep, remote);
     if (!(need > 0)) return false;
     if (!poolTrimReady(remote)) return false;
     const ranked = rankPoolTrimVictims(poolHaulersFor(remote), remote);

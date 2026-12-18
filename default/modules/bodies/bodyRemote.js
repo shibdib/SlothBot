@@ -29,7 +29,7 @@ function liveYieldPerCpu() {
  * or through bodyHelpers.remoteHaulerBodyCarry), so the pad / top-up /
  * CPU-carry rules cannot drift apart.
  *
- * opts: energyAmount, roomLevel, onRoads, padBuilt, harvestAmount, cpuCarry
+ * opts: energyAmount, roomLevel, onRoads, padBuilt, harvestAmount, cpuCarry, keeperCarry
  * Returns {work, carry, halfMove}. Haulers never carry WORK.
  */
 function remoteHaulerBodyCarry(opts) {
@@ -49,6 +49,7 @@ function remoteHaulerBodyCarry(opts) {
         ? (topUp ? Math.max(2, explicitParts) : Math.max(minCarryParts, explicitParts))
         : minCarryParts;
     if (!topUp && padBuilt && opts.cpuCarry > desiredCarry) desiredCarry = opts.cpuCarry;
+    if (opts.keeperCarry > 0) desiredCarry = opts.keeperCarry;
 
     const moveCost = onRoads ? BODYPART_COST[MOVE] * 0.5 : BODYPART_COST[MOVE];
     const halfMove = onRoads ? true : undefined;
@@ -191,7 +192,7 @@ const builders = {
         const baseSaturation = keeperYield
             ? skSizing.skHarvesterWork(avoidTicks, sourceEnergy)
             : keeperSourceRate({sourceEnergy: sourceEnergy, avoidTicks: avoidTicks}).saturationWork;
-        const floor = baseSaturation + (gen.room.level >= 7 ? 1 : 0);
+        const floor = baseSaturation + (!keeperYield && gen.room.level >= 7 ? 1 : 0);
         const fullRouteHasRoads = routeHasBuiltRoads(gen.room.name, gen.creepInfo.destination);
         const halfMove = fullRouteHasRoads || undefined;
         const moveRatio = halfMove ? 0.5 : 1;
@@ -281,6 +282,18 @@ const builders = {
                 maxCarry: 32,
             });
         }
+        let keeperCarry = 0;
+        if (keeper) {
+            let avoid = 0;
+            try {
+                avoid = require('skThreat').skAvoidTicks(remoteRoomName) || 0;
+            } catch (e) {
+                avoid = 0;
+            }
+            const total = skSizing.skHaulerCarryTotal(avoid, SOURCE_ENERGY_KEEPER_CAPACITY,
+                haulOther.haulingWalk || 0, HARVEST_POWER);
+            keeperCarry = skSizing.skHaulerCarryChunks(total)[0] || 0;
+        }
         return remoteHaulerBodyCarry({
             energyAmount: gen.energyAmount,
             roomLevel: gen.room.level,
@@ -289,6 +302,7 @@ const builders = {
             keeper: keeper,
             harvestAmount: haulOther.harvestAmount || 0,
             cpuCarry: cpuCarry,
+            keeperCarry: keeperCarry,
         });
     },
 

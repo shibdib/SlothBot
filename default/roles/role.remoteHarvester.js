@@ -49,6 +49,7 @@ const {
 const {isBumperCandidate} = require('pathTraffic');
 const {getCreepCount} = require('spawnCounts');
 const skThreat = require('skThreat');
+const skSizing = require('skSizing');
 
 class RoleRemoteHarvester {
     constructor(creep) {
@@ -900,11 +901,16 @@ function updateHaulingRequired(creep, sourceInfo, onlyIfChanged) {
     // to cover that round trip plus pickup/dropoff, with 12% margin.
     // Until the search lands, keep the hop-floor buffer.
     const measured = cachedHaulTicks(creep.memory.colony, sourceId, roadsBuilt) > 0;
-    if (measured || keeperYield) {
+    if (keeperYield) {
+        // Same sizing path as the body builder and spawn-need count: the room's
+        // saturation rate over the one-way walk, not this creep's current WORK.
+        const avoid = Math.min(Math.max(0, skThreat.skAvoidTicks(creep.memory.destination) || 0),
+            ENERGY_REGEN_TIME * 0.25);
+        const carryParts = skSizing.skHaulerCarryTotal(avoid, sourceCap, walk, HARVEST_POWER);
+        creep.memory.other.haulingRequired = carryParts * CARRY_CAPACITY;
+    } else if (measured) {
         creep.memory.other.haulingRequired = carryEnergyForRate(actualRate, walk, {
-            keeper: keeperYield,
             onRoads: roadsBuilt,
-            pooled: !!keeperYield,
         });
     } else {
         const roundTripBuffer = roadsBuilt ? 1.25 : 1.4;
