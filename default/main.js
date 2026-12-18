@@ -143,6 +143,8 @@ function loadLoopModules() {
     } else {
         log.e('skSizing unavailable: SK harvester and hauler sizing will diverge');
     }
+    // SK combat decisions (guard/follower TTK). remoteMining re-exports these names.
+    preloadOptional('skCombat');
     tools = require("tools.misc");
     world = require('main.world');
     cleanUp = require('module.cleanup');
