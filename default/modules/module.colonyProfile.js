@@ -20,6 +20,8 @@ const PRESSURE_FRONTIER = 15;
 const SIGHTING_WINDOW = 2000;
 const LAUNCH_ENERGY_MULT = 1.25;
 const FRONTIER_ENERGY_MULT = 1.15;
+/** Liquid storage+terminal energy below this is "thin" for soft storage alerts. Shared by monitor and invariants. */
+const LOW_STOCK_FLOOR = 80000;
 
 // RCL 8 splits liquid operating energy from total wealth (raw + battery equiv).
 // Pre-8 keeps a single pile: upgrade savings have to stay spendable.
@@ -904,5 +906,6 @@ module.exports = {
     funnelUpgraderPackCap,
     FUNNEL_STOCK_FLOOR,
     FUNNEL_TIGHT_CPU,
+    LOW_STOCK_FLOOR,
     setForceRole,
 };
