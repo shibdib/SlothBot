@@ -72,9 +72,17 @@ function preloadOptional(name) {
 // incomplete load (throw, circular reference) starts the retry window and returns null.
 function loadGrafana() {
     if ((global._grafanaDisabledUntil || 0) > Game.time) return null;
-    const mod = typeof global.safeRequireOptional === 'function'
-        ? global.safeRequireOptional('module.grafana')
-        : preloadOptional('module.grafana');
+    let mod = null;
+    try {
+        mod = typeof global.safeRequireOptional === 'function'
+            ? global.safeRequireOptional('module.grafana')
+            : preloadOptional('module.grafana');
+    } catch (e) {
+        // A throw (including a circular reference) is a failed load: open the retry window.
+        log.e(`grafana load: ${e && e.message || e}`);
+        global._grafanaDisabledUntil = Game.time + GRAFANA_RETRY_TICKS;
+        return null;
+    }
     if (!mod || typeof mod.run !== 'function' || typeof mod.loadedTick !== 'number') {
         log.e('grafana load: module incomplete (missing run or loadedTick)');
         global._grafanaDisabledUntil = Game.time + GRAFANA_RETRY_TICKS;

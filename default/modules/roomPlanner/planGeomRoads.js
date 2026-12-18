@@ -2221,6 +2221,12 @@ function fastfillExtRoadFingerprint(room) {
  */
 function ownedRoadFingerprint(room) {
     if (room && room._roadFpTick === Game.time) return room._roadFp;
+    // Planner budget spent: reuse the last fingerprint rather than rehash the avoid set.
+    if (room && plannerCpuLow()) {
+        if (room._roadFp) return room._roadFp;
+        const low = PLAN_CACHE[room.name];
+        if (low && low.fingerprint) return low.fingerprint;
+    }
     // Cold tick: reuse the persisted fingerprint instead of rebuilding geometry.
     if (room && isColdOrRecentlyResetTick()) {
         const cold = PLAN_CACHE[room.name];
