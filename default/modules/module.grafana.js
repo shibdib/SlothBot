@@ -33,6 +33,11 @@ function lazyModule(name) {
         get: function (_target, key) {
             if (!mod) {
                 if (loading) {
+                    // A cycle back into this proxy is a failed load, not a transient one: open the shared retry window.
+                    if (typeof global !== 'undefined') {
+                        const now = typeof Game !== 'undefined' && Game ? Game.time : 0;
+                        global._grafanaDisabledUntil = now + GRAFANA_DISABLE_TICKS;
+                    }
                     throw new Error(`lazyModule ${name}: circular access while loading`);
                 }
                 // No failure cache: a failed load is retried on the next access. Callers gate retries by CPU headroom.
