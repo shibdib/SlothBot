@@ -35,6 +35,34 @@ function rebuildStockStarved(room) {
     return stock <= floor;
 }
 
+// Ticks the pad may stay down before upgraders fall back to mobile upgrading
+// instead of recycling, when no drone is alive to rebuild it.
+const PAD_DOWN_FALLBACK_TICKS = 100;
+
+function roomHasDrone(room) {
+    const creeps = room.myCreeps || [];
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        if (c && c.memory && c.memory.role === 'drone' && !c.spawning) return true;
+    }
+    return false;
+}
+
+/**
+ * True when the pad has been down for PAD_DOWN_FALLBACK_TICKS and no drone
+ * exists to rebuild it. Tracks the down-since tick in room memory.
+ */
+function padDownFallback(room, expectsPad, canStation) {
+    if (!room || !room.memory) return false;
+    if (canStation || !expectsPad) {
+        room.memory.upgraderPadDownSince = undefined;
+        return false;
+    }
+    if (!room.memory.upgraderPadDownSince) room.memory.upgraderPadDownSince = Game.time;
+    if (Game.time - room.memory.upgraderPadDownSince < PAD_DOWN_FALLBACK_TICKS) return false;
+    return !roomHasDrone(room);
+}
+
 function getUpgraderRetireState(room) {
     const prev = retireCache[room.name];
     const builtAt = retireBuiltAt[room.name] || 0;
@@ -162,16 +190,17 @@ class RoleUpgrader {
         const expectsPad = this.room._upgraderPadExpects;
         const noMove = this.creep.memory.other.noMove || !this.creep.hasActiveBodyparts(MOVE);
         // Pad rooms park on a stand even with 1 MOVE (walk-in extras).
+        const padDown = padDownFallback(this.room, expectsPad, canStation);
         let step;
         if (canStation) {
             this.stationaryUpgrading();
             step = 'up.stat';
-        } else if (!canStation && expectsPad && !this.isYoung()) {
+        } else if (!canStation && expectsPad && !this.isYoung() && !padDown) {
             // Pad is down. Do not haul as a moving upgrader — drones rebuild
             // the container/link and cover downgrade. Recycle this slot.
             this.retireForPadRebuild();
             step = 'up.ret';
-        } else if (!canStation && noMove && !this.isYoung()) {
+        } else if (!canStation && noMove && !this.isYoung() && !padDown) {
             this.creep.recycleCreep();
             step = 'up.rec';
         } else {
@@ -245,7 +274,11 @@ class RoleUpgrader {
             return;
         }
         if (!this.container && !this.link) {
-            return this.retireForPadRebuild();
+            const expectsPad = this.room._upgraderPadExpects;
+            if (!padDownFallback(this.room, expectsPad, false)) {
+                return this.retireForPadRebuild();
+            }
+            return this.mobileUpgrading();
         }
         if (!this.creep.hasActiveBodyparts(MOVE)) this.creep.memory.other.noMove = true;
         const canFeed = this.canWithdrawHere();
