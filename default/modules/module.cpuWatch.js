@@ -47,6 +47,8 @@ const PF_RESERVE = 40;
 const PF_CPU_CAP = 50;
 const PF_INCOMPLETE_CAP = 35;
 const PF_INCOMPLETE_CLAMP = 20;
+const STALL_RING_SIZE = 24;
+const STALL_LINES_PER_TICK = 3;
 
 const ROLE_ABBR = {
     remoteHauler: 'rh', remoteHarvester: 'rm', stationaryHarvester: 'sh',
@@ -1366,6 +1368,8 @@ if (typeof global !== 'undefined') {
     global.noteHot = noteHot;
     global.noteSubStep = noteSubStep;
     global.fineSampler = fineSampler;
+    global.noteSpawnStall = noteSpawnStall;
+    global.dumpSpawnStalls = dumpSpawnStalls;
 }
 
 // Sampled intent census (telemetry only). Every INTENT_CENSUS_EVERY ticks the
@@ -1499,6 +1503,63 @@ function censusEnd() {
     c.dupes = null;
 }
 
+// Idle-spawn-with-queue stall diagnostic. The ring lives on Memory so it survives
+// a global reset. Each record names the head queue key, its age in ticks, the room's
+// energy state, the head body cost, the last spawn return code, and whether CPU
+// skipped the spawn. Report lines use tag SS and go through reportLine (segment 33).
+function stallRing() {
+    const watch = watchMem();
+    if (!watch.spawnStalls) watch.spawnStalls = [];
+    return watch.spawnStalls;
+}
+
+function stallLine(rec) {
+    const rc = rec.rc != null ? rec.rc : '-';
+    return `[SS] ${rec.room} t${rec.t} q${rec.key} age${rec.age} e${rec.e}/${rec.cap} cost${rec.cost} rc${rc}` +
+        `${rec.skip ? ' skipCpu' : ''}${rec.spawning ? ' spawning' : ''}`;
+}
+
+/**
+ * Records one idle-spawn-with-queue stall. Call at the end of the spawn pass when a
+ * spawn is idle and its queue is non-empty (once per spawn per tick).
+ * info: {room, key, enqueuedAt, energy, energyCap, headCost, rc, skippedByCpu, spawning}
+ */
+function noteSpawnStall(info) {
+    if (!info) return;
+    const rec = {
+        room: info.room || '?',
+        t: Game.time,
+        key: info.key || '?',
+        age: info.enqueuedAt != null ? Game.time - info.enqueuedAt : -1,
+        e: info.energy || 0,
+        cap: info.energyCap || 0,
+        cost: info.headCost || 0,
+        rc: info.rc,
+        skip: !!info.skippedByCpu,
+        spawning: !!info.spawning,
+    };
+    const ring = stallRing();
+    ring.push(rec);
+    while (ring.length > STALL_RING_SIZE) ring.shift();
+    // Cap report lines per tick; the ring still keeps every record.
+    const h = heap();
+    if (h.stallTick !== Game.time) {
+        h.stallTick = Game.time;
+        h.stallLines = 0;
+    }
+    if (h.stallLines < STALL_LINES_PER_TICK) {
+        h.stallLines++;
+        reportLine(stallLine(rec));
+    }
+}
+
+// Pushes every ring record to the report segment. Returns the record count.
+function dumpSpawnStalls() {
+    const ring = stallRing();
+    for (let i = 0; i < ring.length; i++) reportLine(stallLine(ring[i]));
+    return ring.length;
+}
+
 module.exports = {
     censusBegin,
     censusEnd,
@@ -1526,4 +1587,6 @@ module.exports = {
     fineSummary,
     fineOn,
     armFineSample,
+    noteSpawnStall,
+    dumpSpawnStalls,
 };
