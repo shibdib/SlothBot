@@ -2,6 +2,11 @@
  * Copyright for Bob "Shibdib" Sardinia - See license file for more information,(c) 2023.
  *
  * Remote mining spawn queue and helpers.
+ *
+ * Hauler planning lives in spawnRemoteHaul.js, threat/patrol helpers in
+ * spawnRemotePatrol.js, invader core clearing in spawnRemoteCoreClear.js, and
+ * recovery staffing in spawnRemoteRecovery.js. This file keeps the queue
+ * orchestration and re-exports the public API.
  */
 
 const spawnState = require('spawnState');

@@ -321,7 +321,8 @@ assert(rescue.rescueSpawnStall({energyCapacityAvailable: 12900, energyAvailable:
     '8000/12900 is not a stalled spawn');
 
 const remoteSrc = fs.readFileSync(path.join(ROOT, 'default/modules/spawning/spawnRemote.js'), 'utf8');
-assert(remoteSrc.indexOf('opts.starved && (tally.slots > 0 || tally.have > 0)') !== -1,
+const haulModSrc = fs.readFileSync(path.join(ROOT, 'default/modules/spawning/spawnRemoteHaul.js'), 'utf8');
+assert(haulModSrc.indexOf('opts.starved && (tally.slots > 0 || tally.have > 0)') !== -1,
     'a starving room does not queue a near-max hauler behind a small one');
 assert(remoteSrc.indexOf('starveSpawnBudget(room)') !== -1,
     'the first remote hauler is sized to the starve budget');

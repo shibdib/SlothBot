@@ -268,7 +268,11 @@ function profileObjectFunctions(object, label) {
 function profileFunction(fn, functionName) {
     // Registering the same function twice (for example a deferred registerFN
     // call repeated by a dependent) must be idempotent, not throw.
-    if (typeof fn === 'function' && fn.profilerWrapped) {
+    // Nothing to wrap (undefined export from a split module, a primitive, ...).
+    if (typeof fn !== 'function') {
+        return fn;
+    }
+    if (fn.profilerWrapped) {
         return fn;
     }
     const fnName = functionName || fn.name;

@@ -324,10 +324,11 @@ assert(haulSrc.indexOf("clearRoomRoleQueue(room.name, 'remoteBuilder')") === -1,
 assert(queueSrc.indexOf("clearRoomRoleQueue(room.name, 'remoteHarvester')") !== -1,
     'a full room still drops remote harvester replacements');
 
-const planStart = remoteSrc.indexOf('const REMOTE_PROFIT_ENERGY');
-const planEnd = remoteSrc.indexOf('function roomRemoteRecoveryView');
+const recoverySrc = fs.readFileSync(path.join(ROOT, 'default/modules/spawning/spawnRemoteRecovery.js'), 'utf8');
+const planStart = recoverySrc.indexOf('const REMOTE_PROFIT_ENERGY');
+const planEnd = recoverySrc.indexOf('function roomRemoteRecoveryView');
 const planFns = new Function(
-    remoteSrc.slice(planStart, planEnd)
+    recoverySrc.slice(planStart, planEnd)
     + '\nreturn {remoteCanProfit: remoteCanProfit, remoteRecoveryPlan: remoteRecoveryPlan};'
 )();
 const matureRemote = {
