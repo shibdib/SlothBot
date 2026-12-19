@@ -33,6 +33,8 @@ let dealInstalled = false;
 let nativeSend = null;
 let nativeDeal = null;
 let guardTick = -1;
+let feedTick = -1;
+let feedCache = Object.create(null);
 
 function errNoPath() {
     return typeof ERR_NO_PATH !== 'undefined' ? ERR_NO_PATH : -2;
@@ -402,6 +404,50 @@ function guardKeyNodes() {
     return queued;
 }
 
+function nodeRoomCandidates(targetRoom) {
+    const out = [];
+    const intelNames = typeof INTEL !== 'undefined' && INTEL ? Object.keys(INTEL) : [];
+    const owned = ownedNames();
+    for (let i = 0; i < intelNames.length; i++) {
+        const name = intelNames[i];
+        if (!name || name === targetRoom) continue;
+        const intel = INTEL[name];
+        const room = typeof Game !== 'undefined' && Game.rooms ? Game.rooms[name] : null;
+        const node = room ? findNode(room) : null;
+        const hasNode = node ? true : !!(intel && intel.terminalNode);
+        if (!hasNode) continue;
+        if (!roomsConnected(name, targetRoom)) continue;
+        let fed = false;
+        for (let j = 0; j < owned.length && !fed; j++) {
+            fed = roomsConnected(owned[j], name);
+        }
+        if (!fed) continue;
+        const guarded = node ? hostilesOnNode(room, node) : false;
+        const towers = intel && intel.towers ? intel.towers : 0;
+        out.push({name, guarded, towers});
+    }
+    // Unguarded first, then fewest towers (outside tower range preferred).
+    out.sort((a, b) => (a.guarded - b.guarded) || (a.towers - b.towers));
+    return out.map(o => o.name);
+}
+
+/**
+ * Node rooms that relay traffic into targetRoom from one of our owned rooms.
+ * Cached per tick because the candidate scan walks all of INTEL.
+ */
+function nodesFeeding(targetRoom) {
+    if (!targetRoom) return [];
+    const tick = nowTick();
+    if (feedTick !== tick) {
+        feedTick = tick;
+        feedCache = Object.create(null);
+    }
+    if (feedCache[targetRoom]) return feedCache[targetRoom];
+    const list = nodeRoomCandidates(targetRoom);
+    feedCache[targetRoom] = list;
+    return list;
+}
+
 function resetForTest() {
     connTick = -1;
     connCache = Object.create(null);
@@ -430,5 +476,6 @@ module.exports = {
     wrapDeal,
     install,
     guardKeyNodes,
+    nodesFeeding,
     resetForTest,
 };

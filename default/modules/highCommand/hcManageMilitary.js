@@ -103,7 +103,32 @@ function dropSiegeQueue(key) {
     }
 }
 
+const NODE_DENIAL_STALE_MULTI = 3;
+
+function manageNodeDenials() {
+    if (!Memory.auxiliaryTargets) return;
+    const warTargetUsers = warTargetUserSet();
+    for (const key in Memory.auxiliaryTargets) {
+        const op = Memory.auxiliaryTargets[key];
+        if (!op || op.type !== 'nodeDenial') continue;
+        const intel = typeof INTEL !== 'undefined' ? INTEL[key] : null;
+        const owner = intel ? intelOwner(intel) : '';
+        const lastKill = op.lastEnemyKilled && op.lastEnemyKilled.deathTime;
+        const lastActivity = Math.max(op.tick || 0, lastKill || 0, op.lastWave || 0);
+        let reason = null;
+        if (lastActivity + CREEP_LIFE_TIME * NODE_DENIAL_STALE_MULTI < Game.time) reason = 'stale';
+        else if (owner && FRIENDLIES.includes(owner)) reason = 'friendly room';
+        else if (owner && owner === MY_USERNAME) reason = 'our own room';
+        else if (owner && checkForNap(owner)) reason = 'allied/NAP room';
+        else if (owner && !keepOffensiveOp(owner, key, warTargetUsers)) reason = `${owner} no longer a threat`;
+        if (!reason) continue;
+        log.a(`Canceling nodeDenial in ${roomLink(key)} — ${reason}.`, 'HIGH COMMAND: ');
+        delete Memory.auxiliaryTargets[key];
+    }
+}
+
 function manageMilitary() {
+    manageNodeDenials();
     if (!strongholdAttacksEnabled() && Memory.auxiliaryTargets) {
         for (const k in Memory.auxiliaryTargets) {
             const a = Memory.auxiliaryTargets[k];

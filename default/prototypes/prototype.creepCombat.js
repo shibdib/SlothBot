@@ -4,6 +4,7 @@ const {remoteIsHeld, remoteOriginStillHot} = require('remoteMining');
 
 const UNCONTROLLED_RECYCLE = 200;
 const PLAYER_CAMP_RECYCLE = 500;
+const NODE_STRUCTURE_TYPE = typeof STRUCTURE_TERMINAL_NODE !== 'undefined' ? STRUCTURE_TERMINAL_NODE : 'terminalNode';
 
 function structOwner(s) {
     if (s && typeof s.safeOwnerName === 'function') return s.safeOwnerName();
@@ -79,8 +80,14 @@ function friendlyRoomBlocksCombat(room) {
 
 function isStructureCombatHostile(structure) {
     if (!structure || !(structure instanceof Structure)) return false;
-    // Season 12: the neutral terminal node is never a target (it self-heals and relays our terminals).
-    if (structure.structureType === 'terminalNode') return false;
+    // Terminal nodes are hostile only inside a nodeDenial op room, never in friendly rooms.
+    if (structure.structureType === NODE_STRUCTURE_TYPE) {
+        if (structMy(structure)) return false;
+        const nodeRoom = structure.room || Game.rooms[structure.pos.roomName];
+        if (!nodeRoom || isFriendlyCombatRoom(nodeRoom)) return false;
+        const op = Memory.auxiliaryTargets && Memory.auxiliaryTargets[nodeRoom.name];
+        return !!(op && op.type === 'nodeDenial');
+    }
     if (structMy(structure)) return false;
     const room = structure.room || Game.rooms[structure.pos.roomName];
     const owner = structOwner(structure);
@@ -424,6 +431,7 @@ Creep.prototype.findClosestEnemy = function (structuresOnly = false, ignoreBorde
             else if (target.structureType === STRUCTURE_SPAWN) score += 850;
             else if (target.structureType === STRUCTURE_RAMPART) score += 50; // bare wall — proxy-scored elsewhere when it covers something
             else if (IMPORTANT_UNDER_RAMPART.has(target.structureType)) score += 500; // storage / terminal / lab / nuker / etc.
+            else if (target.structureType === (typeof STRUCTURE_TERMINAL_NODE !== 'undefined' ? STRUCTURE_TERMINAL_NODE : 'terminalNode')) score += 400; // relay node: above minor structures, below towers/spawns
             else score += 200; // extensions, links, other minor structures
         }
 
@@ -473,7 +481,7 @@ Creep.prototype.findClosestEnemy = function (structuresOnly = false, ignoreBorde
     // attacks chipping walls when there's something real to kill.
     const bareRampartTargets = [];
     for (const s of hostileStructures) {
-        if (!s.isActive() && s.structureType !== STRUCTURE_INVADER_CORE) continue;
+        if (!s.isActive() && s.structureType !== STRUCTURE_INVADER_CORE && s.structureType !== NODE_STRUCTURE_TYPE) continue;
         if (s.structureType === STRUCTURE_RAMPART) {
             const proxy = scoreRampartProxy(s);
             if (proxy === null) {
