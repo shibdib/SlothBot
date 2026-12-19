@@ -55,7 +55,10 @@ const militaryBudget = require("militaryBudget");
 const {getShibSquadMove, clearShibSquadMove} = require("pathUtils");
 const attackIntel = require("pathAttackIntel");
 const siegeLog = require("siegeLog");
-const {trackDbg} = require("role.longbowSquad.trace");
+const {trackDbg: traceDbg} = require("role.longbowSquad.trace");
+// A leftover labWait on a finished body still counts toward a stuck streak.
+const labWaitHolds = (rec, creep) => rec.labWait && require('siegeSquad').boostsPending(creep.memory);
+const trackDbg = (creep) => traceDbg(creep, labWaitHolds);
 
 const stagingCache = {}; // creepId → {x, y, tick, roomName}
 // Last inland 2×2, heap only. The unpack tick reads the previous tick's square
