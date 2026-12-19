@@ -18,6 +18,10 @@
  * Split layout (pure move, no behavior change): constants in module.grafanaConstants,
  * shared helpers in module.grafanaUtil, the transfer log and trade folding in
  * module.grafanaTrade, and the market and ally-request collectors in module.grafanaMarket.
+ * The combat/claim collectors live in module.grafanaCombat, the lab/factory/boost collectors
+ * in module.grafanaLabs, and the diet/shrink size reduction in module.grafanaDiet.
+ * Every leaf is a flat module.grafana* name. A custom loader (see test/telemetry-harness.js)
+ * must resolve all of them: Constants, Util, Trade, Market, Combat, Labs, Diet.
  */
 
 // Lazy module proxy: the dependency is required on first property access, not at load time,
@@ -100,8 +104,8 @@ function warmDeps() {
 // Constants, shared helpers, and the trade/market collectors live in leaf modules
 // (pure move out of this file, no behavior change).
 const {
-    ROLE_CODE, OP_CODE, PHASE_CODE, MAX_SEGMENT, HEADROOM, MAX_REMOTES, MAX_TARGETS,
-    TRANSFER_LOG_MAX, TRANSFER_LOG_BYTES, BOOK_CAP, BOOST_SHORT, CRITICAL_T3, HEAP_MB,
+    ROLE_CODE, MAX_SEGMENT, HEADROOM, MAX_REMOTES,
+    TRANSFER_LOG_MAX, TRANSFER_LOG_BYTES, BOOK_CAP, HEAP_MB,
     SPAWN_IDLE_TICKS, PIXEL_HOUR, DOWNGRADE_WARN, SAFE_MODE_DURATION, EV_ATTACK, EV_DESTROYED,
     PHASE_SKIP, PHASE_RENAME, MODULE_NAMES, COLONY_CPU, GRAFANA_DISABLE_TICKS,
     POST_RESET_DEFAULT, INFO_FIELDS, DIAG_FIELDS, EMPIRE_ENERGY_FIELDS,
@@ -113,6 +117,13 @@ const {
 const {
     collectMyOrders, collectCachedPrices, collectDealsToday, collectAllies, collectRequestsOut, collectRequestsIn,
 } = require('module.grafanaMarket');
+const {
+    hostileCombatParts, claimInProgress, claimEtaFor, claimCandidateCount, invaderCoreCount, foldDenial, collectCombat,
+} = require('module.grafanaCombat');
+const {
+    collectLabs, collectFactory, collectNuker, collectPowerSpawn, collectBoostGaps, collectBoostsReady, topCounts,
+} = require('module.grafanaLabs');
+const {diet, shrink} = require('module.grafanaDiet');
 
 const last = {tick: 0, cpu: 0, bytes: 0, skipped: ''};
 
@@ -557,68 +568,6 @@ function sendQueueLen(roomName) {
     }
 }
 
-function hostileCombatParts(creep) {
-    if (!creep || !creep.body || typeof creep.getActiveBodyparts !== 'function') return 0;
-    return creep.getActiveBodyparts(ATTACK)
-        + creep.getActiveBodyparts(RANGED_ATTACK)
-        + creep.getActiveBodyparts(HEAL)
-        + creep.getActiveBodyparts(WORK);
-}
-
-function opProgress(roomName, op, intel) {
-    const type = op && op.type;
-    if (type === 'claim' || type === 'rebuild') {
-        const room = Game.rooms[roomName];
-        if (room && room.controller && room.controller.my) return 100;
-        return 0;
-    }
-    if (!intel) return 0;
-    if (!intel.owner || intel.owner === MY_USERNAME) return 100;
-    const towers = num(intel.towers);
-    return Math.max(0, Math.min(100, Math.round((1 - Math.min(towers, 6) / 6) * 100)));
-}
-
-function claimInProgress() {
-    const aux = Memory.auxiliaryTargets;
-    if (aux) {
-        for (const k in aux) {
-            const t = aux[k];
-            if (t && (t.type === 'claim' || t.type === 'rebuild')) return k;
-        }
-    }
-    return (Memory.claimTarget && Memory.claimTarget.room) || '';
-}
-
-function claimEtaFor(roomName) {
-    if (!roomName) return 0;
-    for (const n in Game.creeps) {
-        const c = Game.creeps[n];
-        const mem = c && c.memory;
-        if (!mem || (mem.role !== 'claimer' && mem.role !== 'claimAttacker')) continue;
-        if (mem.destination !== roomName) continue;
-        if (c.room && c.room.name === roomName) return 1;
-        if (c.room) return Math.max(1, Game.map.getRoomLinearDistance(c.room.name, roomName) * 50);
-    }
-    const owned = global.MY_ROOMS || [];
-    let min = 99;
-    for (let i = 0; i < owned.length; i++) {
-        const d = Game.map.getRoomLinearDistance(owned[i], roomName);
-        if (d < min) min = d;
-    }
-    return min >= 99 ? 0 : min * 50;
-}
-
-function claimCandidateCount() {
-    const idx = global.INTEL_INDEX;
-    if (idx && idx.claimCandidates && idx.claimCandidates.size) return idx.claimCandidates.size;
-    return 0;
-}
-
-function invaderCoreCount() {
-    const idx = global.INTEL_INDEX;
-    if (idx && idx.invaderCores && idx.invaderCores.size) return idx.invaderCores.size;
-    return 0;
-}
 
 function pixelLastHour() {
     const ticks = global._grafanaPixelTicks;
@@ -636,147 +585,7 @@ function pixelLastHour() {
     return n;
 }
 
-function roomStock(room, resource) {
-    if (!room || !resource) return 0;
-    const storage = room.storage && room.storage.store;
-    const terminal = room.terminal && room.terminal.store;
-    return num(storage && storage[resource]) + num(terminal && terminal[resource]);
-}
 
-function boostTarget(room, boost) {
-    if (!boost || typeof BOOST_AMOUNT !== 'function') return 0;
-    const level = room && (room.level || (room.controller && room.controller.level)) || 0;
-    try {
-        return num(BOOST_AMOUNT(room && room.level ? room : {level: level}, boost));
-    } catch (e) {
-        return 0;
-    }
-}
-
-function collectLabs(room) {
-    const labs = room && room.labs;
-    if (!labs || !labs.length) return null;
-    let active = 0;
-    const boosts = Object.create(null);
-    for (let i = 0; i < labs.length; i++) {
-        const lab = labs[i];
-        if (!lab) continue;
-        if ((lab.cooldown || 0) > 0) active++;
-        const boost = lab.memory && lab.memory.neededBoost;
-        if (!boost) continue;
-        const k = keyName(boost);
-        boosts[k] = (boosts[k] || 0) + 1;
-    }
-    const out = {active: active, idle: Math.max(0, labs.length - active)};
-    const reaction = room.memory && room.memory.producingBoost;
-    if (reaction) {
-        out.reaction = String(reaction);
-        const target = boostTarget(room, reaction);
-        const deficit = target - roomStock(room, reaction);
-        if (deficit > 0) out.deficit = Math.round(deficit);
-    }
-    if (countKeys(boosts)) out.boosts = boosts;
-    return out;
-}
-
-function collectFactory(room) {
-    const fac = room && room.factory;
-    if (!fac) return null;
-    const product = fac.memory && fac.memory.producing;
-    const cooldown = num(fac.cooldown);
-    return {
-        level: num(fac.level),
-        producing: product ? 1 : 0,
-        cooldown: cooldown,
-        state: !product ? 0 : (cooldown > 0 ? 1 : 2),
-        product: product ? String(product) : '',
-    };
-}
-
-function collectNuker(room) {
-    const nuker = room && room.nuker;
-    if (!nuker || !nuker.store) return null;
-    const gKey = typeof RESOURCE_GHODIUM !== 'undefined' ? RESOURCE_GHODIUM : 'G';
-    const eKey = typeof RESOURCE_ENERGY !== 'undefined' ? RESOURCE_ENERGY : 'energy';
-    const ghodium = num(nuker.store[gKey]);
-    const energy = num(nuker.store[eKey]);
-    const cooldown = num(nuker.cooldown);
-    const gCap = typeof NUKER_GHODIUM_CAPACITY === 'number' ? NUKER_GHODIUM_CAPACITY : 5000;
-    const eCap = typeof NUKER_ENERGY_CAPACITY === 'number' ? NUKER_ENERGY_CAPACITY : 300000;
-    let ready = 0;
-    if (cooldown <= 0) {
-        if (typeof nuker.store.getFreeCapacity === 'function') {
-            ready = (!nuker.store.getFreeCapacity(gKey) && !nuker.store.getFreeCapacity(eKey)) ? 1 : 0;
-        } else {
-            ready = (ghodium >= gCap && energy >= eCap) ? 1 : 0;
-        }
-    }
-    return {ready: ready, ghodium: ghodium, energy: energy, cooldown: cooldown};
-}
-
-function collectPowerSpawn(room) {
-    const ps = room && room.powerSpawn;
-    if (!ps || !ps.store) return null;
-    const pKey = typeof RESOURCE_POWER !== 'undefined' ? RESOURCE_POWER : 'power';
-    const eKey = typeof RESOURCE_ENERGY !== 'undefined' ? RESOURCE_ENERGY : 'energy';
-    const power = num(ps.store[pKey]);
-    const energy = num(ps.store[eKey]);
-    const need = typeof POWER_SPAWN_ENERGY_RATIO === 'number' ? POWER_SPAWN_ENERGY_RATIO : 50;
-    return {
-        power: power,
-        energy: energy,
-        processing: (power > 0 && energy >= need) ? 1 : 0,
-    };
-}
-
-function collectBoostGaps() {
-    let missing = 0;
-    let short = 0;
-    for (let i = 0; i < CRITICAL_T3.length; i++) {
-        let amt = 0;
-        if (typeof getResourceTotal === 'function') amt = num(getResourceTotal(CRITICAL_T3[i]));
-        if (amt <= 0) missing++;
-        if (amt < BOOST_SHORT) short++;
-    }
-    return {missing: missing, short: short};
-}
-
-function topCounts(bag, cap) {
-    const rows = [];
-    if (bag) {
-        for (const k in bag) {
-            const n = bag[k] || 0;
-            if (n > 0) rows.push([keyName(k), n]);
-        }
-    }
-    rows.sort(function (a, b) {
-        return b[1] - a[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
-    });
-    const out = Object.create(null);
-    const limit = cap > 0 ? cap : rows.length;
-    for (let i = 0; i < rows.length && i < limit; i++) out[rows[i][0]] = rows[i][1];
-    return out;
-}
-
-function collectBoostsReady() {
-    const out = Object.create(null);
-    const list = typeof TIER_3_BOOSTS !== 'undefined' ? TIER_3_BOOSTS : [];
-    if (typeof getResourceTotal !== 'function') return out;
-    for (let i = 0; i < list.length; i++) {
-        const k = list[i];
-        const amt = getResourceTotal(k);
-        if (amt > 0) out[keyName(k)] = amt;
-    }
-    return out;
-}
-
-function pruneOpLoss(assignedTargets) {
-    const g = Memory._grafana;
-    if (!g || !g.opLoss) return;
-    for (const roomName in g.opLoss) {
-        if (!assignedTargets[roomName]) delete g.opLoss[roomName];
-    }
-}
 
 function postResetTicks() {
     const v = global.POST_RESET_DANGER_TICKS;
@@ -1164,36 +973,6 @@ function collectRemote(roomName) {
     return out;
 }
 
-function collectOps(cache, byType, targets, targetCount, military, assigned) {
-    let count = 0;
-    if (!cache) return 0;
-    const lossBag = Memory._grafana && Memory._grafana.opLoss;
-    for (const roomName in cache) {
-        const op = cache[roomName];
-        if (!op) continue;
-        count++;
-        const type = op.type || 'other';
-        byType[type] = (byType[type] || 0) + 1;
-        targetCount.seen[roomName] = 1;
-        if (targetCount.n >= MAX_TARGETS) continue;
-        targetCount.n++;
-        const intel = (typeof INTEL !== 'undefined' && INTEL[roomName]) || {};
-        targets[roomName] = {
-            type: OP_CODE[type] || 0,
-            level: num(op.level),
-            waves: num(op.waves),
-            threat: num(intel.threatLevel),
-            towers: num(intel.towers),
-            mil: military ? 1 : 0,
-            progress: opProgress(roomName, op, intel),
-            assigned: num(assigned && assigned[roomName]),
-            losses: num(lossBag && lossBag[roomName]),
-            routeLosses: num(op.routeLosses),
-            backoff: 0,
-        };
-    }
-    return count;
-}
 
 function sumEnergySpend(roomMap) {
     const out = {spawn: 0};
@@ -1206,85 +985,6 @@ function sumEnergySpend(roomMap) {
     return out;
 }
 
-function foldDenial(targets) {
-    const bag = Memory._denial;
-    const rooms = Object.create(null);
-    let n = 0;
-    if (!bag) return {n: 0, rooms: rooms};
-    for (const room in bag) {
-        const row = bag[room];
-        const left = (row && row.u || 0) - Game.time;
-        if (!(left > 0)) {
-            delete bag[room];
-            continue;
-        }
-        n++;
-        if (n <= 8) rooms[room] = left;
-        if (targets && targets[room]) {
-            targets[room].backoff = left;
-            if (row.l && !targets[room].routeLosses) targets[room].routeLosses = num(row.l);
-        }
-    }
-    return {n: n, rooms: rooms};
-}
-
-const POWER_ATTACKER_DPS = 750;
-
-/**
- * Active power ops whose bank will outlive its decay timer at the assigned
- * unboosted attacker count. Best-effort gauge: any failure reports 0.
- */
-function countPowerAtRisk() {
-    try {
-        let n = 0;
-        const cache = Memory.auxiliaryTargets || {};
-        for (const k in cache) {
-            const op = cache[k];
-            if (!op || op.type !== 'power' || op.complete) continue;
-            const intel = typeof INTEL !== 'undefined' ? INTEL[k] : null;
-            if (!intel || !(intel.power > Game.time)) continue;
-            let hits = intel.powerHits != null ? intel.powerHits : 2000000;
-            const room = Game.rooms[k];
-            if (room) {
-                const bank = room.find(FIND_STRUCTURES, {filter: s => s.structureType === STRUCTURE_POWER_BANK})[0];
-                if (!bank) continue;
-                hits = bank.hits;
-            }
-            const dps = Math.max(1, op.attackers || 1) * POWER_ATTACKER_DPS;
-            if (hits / dps > intel.power - Game.time) n++;
-        }
-        return n;
-    } catch (e) {
-        return 0;
-    }
-}
-
-function collectCombat(assigned) {
-    const byType = Object.create(null);
-    const targets = Object.create(null);
-    const targetCount = {n: 0, seen: Object.create(null)};
-    const ops = collectOps(Memory.targetRooms, byType, targets, targetCount, true, assigned);
-    const auxOps = collectOps(Memory.auxiliaryTargets, byType, targets, targetCount, false, assigned);
-    pruneOpLoss(targetCount.seen);
-    const camp = Memory._campaign;
-    return {
-        ops,
-        auxOps,
-        byType,
-        targets,
-        campaignPhase: camp && camp.phase ? (PHASE_CODE[camp.phase] || 0) : 0,
-        campaignRooms: camp && camp.rooms && camp.rooms.length ? camp.rooms.length : 0,
-        strongholdOps: byType.stronghold || 0,
-        powerAtRisk: countPowerAtRisk(),
-        strongholdBlocked: (function () {
-            try {
-                return require('hcTargets').strongholdBlockedCount();
-            } catch (e) {
-                return 0;
-            }
-        })(),
-    };
-}
 
 function bankerTotals() {
     const out = {
@@ -1848,165 +1548,6 @@ function eventBlock(win, empireAlerts) {
     return out;
 }
 
-function omitZeroMap(obj) {
-    if (!obj) return;
-    for (const k in obj) {
-        if (!(obj[k] > 0)) delete obj[k];
-    }
-}
-
-function dietSpend(spend) {
-    if (!spend) return false;
-    for (const k in spend) {
-        if (!(spend[k] > 0)) delete spend[k];
-    }
-    return countKeys(spend) > 0;
-}
-
-function capBookSide(side) {
-    if (!side) return;
-    const keys = [];
-    for (const k in side) {
-        const rec = side[k];
-        if (!rec || !(rec.remaining > 0)) {
-            delete side[k];
-            continue;
-        }
-        keys.push(k);
-    }
-    if (keys.length <= BOOK_CAP) return;
-    keys.sort(function (a, b) {
-        return (side[b].remaining || 0) - (side[a].remaining || 0);
-    });
-    for (let i = BOOK_CAP; i < keys.length; i++) delete side[keys[i]];
-}
-
-function dietTrade(side) {
-    if (!side) return;
-    for (const player in side) {
-        const rec = side[player];
-        if (!rec || typeof rec !== 'object') {
-            delete side[player];
-            continue;
-        }
-        for (const k in rec) {
-            if (k === 'count') continue;
-            const row = rec[k];
-            if (!row || typeof row !== 'object' || (!(row.amount > 0) && !(row.credits > 0))) delete rec[k];
-        }
-    }
-}
-
-function diet(stats) {
-    if (!stats) return stats;
-    const rooms = stats.rooms;
-    if (rooms) {
-        for (const name in rooms) {
-            const rec = rooms[name];
-            if (!rec) continue;
-            if (rec.minerals) {
-                omitZeroMap(rec.minerals);
-                if (!countKeys(rec.minerals)) delete rec.minerals;
-            }
-            if (rec.roles) {
-                omitZeroMap(rec.roles);
-                if (!countKeys(rec.roles)) delete rec.roles;
-            }
-            if (rec.energySpend && !dietSpend(rec.energySpend)) delete rec.energySpend;
-            if (rec.labs && rec.labs.boosts) {
-                omitZeroMap(rec.labs.boosts);
-                if (!countKeys(rec.labs.boosts)) delete rec.labs.boosts;
-            }
-            if (!(rec.repairBacklog > 0)) delete rec.repairBacklog;
-        }
-    }
-    if (stats.empire) {
-        if (stats.empire.minerals) {
-            omitZeroMap(stats.empire.minerals);
-            if (!countKeys(stats.empire.minerals)) delete stats.empire.minerals;
-        }
-        if (stats.empire.roles) {
-            omitZeroMap(stats.empire.roles);
-            if (!countKeys(stats.empire.roles)) delete stats.empire.roles;
-        }
-        if (stats.empire.energySpend && !dietSpend(stats.empire.energySpend)) delete stats.empire.energySpend;
-        if (stats.empire.boostsReady) {
-            omitZeroMap(stats.empire.boostsReady);
-            if (!countKeys(stats.empire.boostsReady)) delete stats.empire.boostsReady;
-        }
-    }
-    const market = stats.market;
-    if (market && market.book) {
-        capBookSide(market.book.buy);
-        capBookSide(market.book.sell);
-        if (market.book.buy && !countKeys(market.book.buy)) delete market.book.buy;
-        if (market.book.sell && !countKeys(market.book.sell)) delete market.book.sell;
-        if (!countKeys(market.book)) delete market.book;
-    }
-    if (stats.trade) {
-        dietTrade(stats.trade.out);
-        dietTrade(stats.trade.in);
-    }
-    return stats;
-}
-
-function dropRoomKey(stats, key) {
-    const rooms = stats.rooms;
-    if (!rooms) return;
-    for (const name in rooms) {
-        if (rooms[name]) delete rooms[name][key];
-    }
-}
-
-function hasField(obj, key) {
-    return !!obj && obj[key] !== undefined;
-}
-
-// Each helper returns true only if it removed something.
-function removeField(obj, key) {
-    if (!hasField(obj, key)) return false;
-    delete obj[key];
-    return true;
-}
-
-function removeRoomKeyAny(stats, key) {
-    const rooms = stats.rooms;
-    if (!rooms) return false;
-    let removed = false;
-    for (const name in rooms) {
-        if (removeField(rooms[name], key)) removed = true;
-    }
-    return removed;
-}
-
-function anyTrue() {
-    for (let i = 0; i < arguments.length; i++) {
-        if (arguments[i]) return true;
-    }
-    return false;
-}
-
-// Optional blocks dropped by shrink, in order. Each step returns true only if it
-// removed something, so shrink can skip the re-stringify after a no-op step.
-const SHRINK_STEPS = [
-    (s) => removeField(s, 'remotes'),
-    (s) => removeField(s.combat, 'targets'),
-    (s) => anyTrue(removeRoomKeyAny(s, 'minerals'), removeField(s.empire, 'minerals')),
-    (s) => anyTrue(removeRoomKeyAny(s, 'roles'), removeField(s.empire, 'roles')),
-    (s) => anyTrue(removeRoomKeyAny(s, 'defense'), removeRoomKeyAny(s, 'repairBacklog')),
-    (s) => anyTrue(removeField(s, 'trade'), removeField(s, 'allies'), removeField(s, 'requests')),
-    (s) => anyTrue(removeField(s.market, 'book'), removeField(s.market, 'prices'), removeField(s.market, 'dealsToday')),
-];
-
-function shrink(stats, json) {
-    if (json.length <= MAX_SEGMENT) return json;
-    for (let i = 0; i < SHRINK_STEPS.length; i++) {
-        if (!SHRINK_STEPS[i](stats)) continue;
-        json = JSON.stringify(stats);
-        if (json.length <= MAX_SEGMENT) return json;
-    }
-    return json;
-}
 
 function monitorSegmentId() {
     const id = typeof GRAFANA_MONITOR_SEGMENT === 'number' ? GRAFANA_MONITOR_SEGMENT : 32;

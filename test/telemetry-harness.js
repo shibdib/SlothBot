@@ -26,6 +26,9 @@ const LEAF_MODULES = [
     'module.grafanaUtil',
     'module.grafanaTrade',
     'module.grafanaMarket',
+    'module.grafanaCombat',
+    'module.grafanaLabs',
+    'module.grafanaDiet',
 ];
 
 function loadScreepsFile(file, localRequire) {
