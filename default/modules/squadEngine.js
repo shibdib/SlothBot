@@ -102,8 +102,44 @@ function heapPop(h) {
     return top;
 }
 
-// First step of a mask path. incomplete when the goal is not reached.
+// Module-level buffers reused by every search. Each call rewrites all 2500
+// entries before reading them, so no per-call typed-array allocation is needed.
+const SP_DIST = new Uint32Array(2500);
+const SP_PARENT = new Int16Array(2500);
+
+// Memo of searchPath results, keyed per cached costAt grid. A new tick builds
+// new grids, so the memo is dropped with them.
+const SEARCH_MEMO = new WeakMap();
+
+function maskKey(mask) {
+    let s = '';
+    for (let i = 0; i < mask.length; i++) s += mask[i][0] + ',' + mask[i][1] + ';';
+    return s;
+}
+
+// Same result as searchPathRaw. Only grids from the per-tick costFor cache are
+// memoized. Callers get a copy of path, so the cached entry is never mutated.
 function searchPath(start, goal, costAt, mask, range, maxOps) {
+    if (!start || !goal || !costAt || !mask || !CACHED_COSTS.has(costAt)) {
+        return searchPathRaw(start, goal, costAt, mask, range, maxOps);
+    }
+    let memo = SEARCH_MEMO.get(costAt);
+    if (!memo) {
+        memo = new Map();
+        SEARCH_MEMO.set(costAt, memo);
+    }
+    const key = start.x + ',' + start.y + '>' + goal.x + ',' + goal.y
+        + '|' + maskKey(mask) + '|' + range + '|' + maxOps;
+    let hit = memo.get(key);
+    if (!hit) {
+        hit = searchPathRaw(start, goal, costAt, mask, range, maxOps);
+        memo.set(key, hit);
+    }
+    return {dir: hit.dir, path: hit.path.slice(), incomplete: hit.incomplete, cost: hit.cost};
+}
+
+// First step of a mask path. incomplete when the goal is not reached.
+function searchPathRaw(start, goal, costAt, mask, range, maxOps) {
     const out = {dir: 0, path: [], incomplete: true, cost: 0};
     if (!start || !goal || !costAt) return out;
     const limit = range > 0 ? range : 0;
@@ -113,8 +149,8 @@ function searchPath(start, goal, costAt, mask, range, maxOps) {
         out.path = [{x: start.x, y: start.y}];
         return out;
     }
-    const dist = new Uint32Array(2500);
-    const parent = new Int16Array(2500);
+    const dist = SP_DIST;
+    const parent = SP_PARENT;
     for (let i = 0; i < 2500; i++) {
         dist[i] = 0xffffffff;
         parent[i] = -1;
@@ -5395,7 +5431,40 @@ function isOwnObstacleSite(site) {
 // the door choice only (dojo SB-24: two of our scouts bouncing on the W0N2
 // north exit made the only 2-wide lane look blocked, so the quad filed
 // through one column and staged on x=26-27 beside the walled 27,0).
+// Per-tick cache of cost grids. Reset when Game.time changes.
+const COST_CACHE = {time: null, map: null};
+// Grids that came from costFor. Only these may be memoized by searchPath.
+const CACHED_COSTS = new WeakSet();
+
+// Order-independent key for a squad id set.
+function squadIdKey(squadIds) {
+    if (!squadIds) return '';
+    const keys = Object.keys(squadIds).filter(function (k) { return !!squadIds[k]; });
+    keys.sort();
+    return keys.join(',');
+}
+
+// Cached per tick. A cached call returns the same costAt function, so its
+// identity is stable across calls within the tick. Without Game.time the
+// grid is built fresh.
 function costFor(roomName, squadIds, opts) {
+    const now = typeof Game !== 'undefined' && Game ? Game.time : undefined;
+    if (typeof now !== 'number') return costForRaw(roomName, squadIds, opts);
+    if (COST_CACHE.time !== now || !COST_CACHE.map) {
+        COST_CACHE.time = now;
+        COST_CACHE.map = new Map();
+    }
+    const key = roomName + '|' + (opts && opts.ownPass ? 1 : 0) + '|' + squadIdKey(squadIds);
+    let soft = COST_CACHE.map.get(key);
+    if (!soft) {
+        soft = costForRaw(roomName, squadIds, opts);
+        COST_CACHE.map.set(key, soft);
+        CACHED_COSTS.add(soft);
+    }
+    return soft;
+}
+
+function costForRaw(roomName, squadIds, opts) {
     const ownPass = !!(opts && opts.ownPass);
     const grid = plainTiles(roomName);
     const tired = Object.create(null);
