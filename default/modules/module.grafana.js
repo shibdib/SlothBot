@@ -14,6 +14,10 @@
  * rclEta, heap) run only on the write tick. Existing keys keep their meaning.
  *
  * Console: grafanaStatus()  grafanaTest()
+ *
+ * Split layout (pure move, no behavior change): constants in module.grafanaConstants,
+ * shared helpers in module.grafanaUtil, the transfer log and trade folding in
+ * module.grafanaTrade, and the market and ally-request collectors in module.grafanaMarket.
  */
 
 // Lazy module proxy: the dependency is required on first property access, not at load time,
