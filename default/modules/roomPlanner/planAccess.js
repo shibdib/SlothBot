@@ -56,6 +56,10 @@ function isPassableStructure(structureType) {
 }
 
 const terrainCache = new WeakMap();
+// Keyed by room name. Terrain never changes, so a room's access walk is built once.
+const terrainByRoom = new Map();
+const accessGroupsByRoom = new Map();
+const emptyFloodByRoom = new Map();
 const planCache = new WeakMap();
 // Per-room result cache, keyed by room name so results persist across ticks
 // even when the terrain object is rebuilt.
@@ -90,10 +94,15 @@ function planBucket(terrain, spec) {
  * every later tick in this process: open-terrain reachability is "same
  * component", not a fresh flood.
  */
-function terrainAccess(terrain) {
+function terrainAccess(terrain, spec) {
     if (!terrain) return {walls: new Set(), comp: null};
+    const roomName = spec && spec.roomName;
+    if (roomName && terrainByRoom.has(roomName)) return terrainByRoom.get(roomName);
     const hit = terrainCache.get(terrain);
-    if (hit) return hit;
+    if (hit) {
+        if (roomName) terrainByRoom.set(roomName, hit);
+        return hit;
+    }
     if (global._plannerStats) global._plannerStats.flood = (global._plannerStats.flood || 0) + 1;
     const comp = new Int16Array(2500);
     for (let i = 0; i < 2500; i++) comp[i] = -1;
@@ -132,6 +141,7 @@ function terrainAccess(terrain) {
     }
     const built = {walls, comp};
     terrainCache.set(terrain, built);
+    if (roomName) terrainByRoom.set(roomName, built);
     return built;
 }
 
@@ -152,7 +162,7 @@ function groupSharesComponent(index, hub, group) {
 
 function wallKeys(terrain, spec) {
     if (spec && spec.walls) return spec.walls;
-    const walls = terrain ? terrainAccess(terrain).walls : new Set();
+    const walls = terrain ? terrainAccess(terrain, spec).walls : new Set();
     if (spec) spec.walls = walls;
     return walls;
 }
@@ -394,13 +404,24 @@ function exitEdge(terrain, dir) {
  * Groups that matter on this terrain. A group with no open tile is omitted:
  * the room never had a harvest or exit there.
  */
+/** Identity of the harvest/exit inputs that shape the access groups. */
+function accessGroupsSignature(spec) {
+    if (!spec) return '';
+    const pts = (list) => (list || []).map(p => (p && p.x != null ? p.x + ',' + p.y : '')).join(';');
+    const exits = spec.exits ? Object.keys(spec.exits).filter(k => spec.exits[k]).join(',') : '';
+    const ctrl = spec.controller && spec.controller.x != null ? spec.controller.x + ',' + spec.controller.y : '';
+    return pts(spec.sources) + '|' + pts(spec.minerals) + '|' + ctrl + '|' + exits;
+}
+
 function accessGroups(terrain, spec) {
-    if (spec && spec._groups && spec._groupsTerrain === terrain) return spec._groups;
-    const built = computeAccessGroups(terrain, spec);
-    if (spec) {
-        spec._groups = built;
-        spec._groupsTerrain = terrain;
+    const roomName = spec && spec.roomName;
+    const sig = accessGroupsSignature(spec);
+    if (roomName) {
+        const hit = accessGroupsByRoom.get(roomName);
+        if (hit && hit.sig === sig) return hit.groups;
     }
+    const built = computeAccessGroups(terrain, spec);
+    if (roomName) accessGroupsByRoom.set(roomName, {sig, groups: built});
     return built;
 }
 
@@ -589,7 +610,7 @@ function spawnsCanLeave(terrain, hub, template, obstacles, spec) {
 function reservePaths(terrain, hub, obstacles, spec) {
     const empty = {ok: false, failed: ['no-hub'], reserved: new Set(), groups: []};
     if (!terrain || !hub) return empty;
-    const index = terrainAccess(terrain);
+    const index = terrainAccess(terrain, spec);
     const all = accessGroups(terrain, spec);
     // Open-terrain reachability is the cached component id. Only the obstacle
     // flood depends on this hub, and that result is cached by cachedAccess.
@@ -715,7 +736,7 @@ function keyPathsStayOpen(terrain, hub, obstacles, spec, slack) {
         return {ok: true, failed: [], groups: [], deferred: true,
             emptyPath: new Set(), harvestPath: new Set(), plannedPath: new Set()};
     }
-    const index = terrainAccess(terrain);
+    const index = terrainAccess(terrain, spec);
     const all = accessGroups(terrain, spec);
     const groups = [];
     for (let g = 0; g < all.length; g++) {
@@ -740,15 +761,12 @@ function keyPathsStayOpen(terrain, hub, obstacles, spec, slack) {
             if (coreList[i] && coreList[i].x != null) emptyKey += coreList[i].x + ',' + coreList[i].y + ';';
         }
     }
-    let emptyFlood = spec && spec._emptyFlood && spec._emptyFloodKey === emptyKey
-        && spec._emptyFloodTerrain === terrain ? spec._emptyFlood : null;
+    const roomName = spec && spec.roomName;
+    const memo = roomName && emptyKey !== null ? emptyFloodByRoom.get(roomName) : null;
+    let emptyFlood = memo && memo.key === emptyKey ? memo.flood : null;
     if (!emptyFlood) {
         emptyFlood = floodMeta(walkSeeds(hub, walls, spec), walls, groups, true);
-        if (spec) {
-            spec._emptyFlood = emptyFlood;
-            spec._emptyFloodKey = emptyKey;
-            spec._emptyFloodTerrain = terrain;
-        }
+        if (roomName && emptyKey !== null) emptyFloodByRoom.set(roomName, {key: emptyKey, flood: emptyFlood});
     }
     const blocked = blockedSet(terrain, obstacles, spec);
     const plannedFlood = floodMeta(walkSeeds(hub, blocked, spec), blocked, groups, true);
@@ -811,7 +829,7 @@ function exitKeyPaths(terrain, hub, spec) {
         const hit = exitPathCache.get(ck);
         if (hit) return hit;
     }
-    const index = terrainAccess(terrain);
+    const index = terrainAccess(terrain, spec);
     const all = accessGroups(terrain, spec);
     const groups = [];
     for (let g = 0; g < all.length; g++) {
