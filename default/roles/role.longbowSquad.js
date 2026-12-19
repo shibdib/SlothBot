@@ -55,6 +55,7 @@ const militaryBudget = require("militaryBudget");
 const {getShibSquadMove, clearShibSquadMove} = require("pathUtils");
 const attackIntel = require("pathAttackIntel");
 const siegeLog = require("siegeLog");
+const {trackDbg} = require("role.longbowSquad.trace");
 
 const stagingCache = {}; // creepId → {x, y, tick, roomName}
 // Last inland 2×2, heap only. The unpack tick reads the previous tick's square
@@ -65,63 +66,6 @@ const musterCache = {}; // roomName → {x, y, tick}
 const STAGING_CACHE_TTL = 20;
 const MUSTER_CACHE_TTL = 50;
 
-// Survives the tick. Creep objects are new every tick, so a field on the
-// creep cannot remember last tick's room.
-const dbgTrack = Object.create(null);
-
-function trackDbg(creep) {
-    const id = (creep && (creep.id || creep.name)) || '';
-    let rec = dbgTrack[id];
-    if (!rec) rec = dbgTrack[id] = {intents: 0, sites: []};
-    if (!creep || !creep.pos || typeof Game === 'undefined') return rec;
-    const now = {x: creep.pos.x, y: creep.pos.y, room: creep.pos.roomName};
-    if (rec.tick !== Game.time) {
-        const shape = require('siegeSquad');
-        // now is last tick's end position. Compare the move to that, not to
-        // the sample from two ticks ago.
-        rec.moved = shape.posChanged(rec.pos, now);
-        rec.ends = rec.ends || [];
-        rec.ends.push(now);
-        if (rec.ends.length > 4) rec.ends.shift();
-        rec.stuck = null;
-        const swung = shape.oscillateFault(rec.ends);
-        if (swung) {
-            rec.stuck = {
-                oscillate: true,
-                caller: rec.issuedCaller || rec.prevCaller || rec.path || rec.via || '',
-                tile: rec.tile || '',
-                path: rec.issuedCaller || rec.prevCaller || rec.path || '',
-                via: rec.via || '',
-            };
-            rec.stuckStreak = 0;
-        } else if (rec.labWait && require('siegeSquad').boostsPending(creep.memory)) {
-            rec.stuckStreak = 0;
-        } else if (rec.hadMove && rec.lastRc === 0 && !(rec.lastFat > 0) && rec.pos && !shape.posChanged(rec.pos, now)) {
-            if (rec.tileBlocked && !rec.swap) {
-                rec.stuckStreak = (rec.stuckStreak || 0) + 1;
-                rec.stuck = {tile: rec.tile || '', path: rec.path || '', via: rec.via || '', blocked: true, streak: rec.stuckStreak};
-            } else if (!rec.swap) {
-                rec.stuckStreak = (rec.stuckStreak || 0) + 1;
-                if (rec.stuckStreak >= 3) {
-                    rec.stuck = {tile: rec.tile || '', path: rec.path || '', via: rec.via || '', streak: rec.stuckStreak};
-                }
-            } else {
-                rec.stuckStreak = 0;
-            }
-        } else if (shape.posChanged(rec.pos, now)) {
-            rec.stuckStreak = 0;
-        }
-        rec.prevCaller = rec.issuedCaller || '';
-        rec.issuedCaller = '';
-        rec.pos = now;
-        rec.tick = Game.time;
-        rec.intents = 0;
-        rec.sites = [];
-        rec.hadMove = false;
-        rec.labWait = false;
-    }
-    return rec;
-}
 
 function quadMoveCaller() {
     let stack = '';
