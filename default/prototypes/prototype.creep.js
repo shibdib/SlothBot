@@ -1910,6 +1910,18 @@ function warehouseEnergyDump(room) {
 }
 // END warehouseEnergyDump
 
+// Extensions set spawn body size. Until a rebuild finishes or the room reaches
+// its RCL extension cap, spawn and extension sites go before the urgent list.
+function extensionsStarved(room) {
+    if (!room || !room.controller || !room.controller.my) return false;
+    if (room.memory && room.memory.rebuild && room.memory.rebuild.on) return true;
+    const table = typeof CONTROLLER_STRUCTURES !== 'undefined' ? CONTROLLER_STRUCTURES[STRUCTURE_EXTENSION] : null;
+    const cap = table ? (table[room.controller.level] || 0) : 0;
+    if (!cap) return false;
+    if ((room.extensions || []).length >= cap) return false;
+    return (room.constructionSites || []).some(s => s.structureType === STRUCTURE_EXTENSION);
+}
+
 Creep.prototype.constructionWork = function (scope) {
     const barriersOnly = scope === 'barriers';
     const roadsOnly = scope === 'roads';
@@ -2070,6 +2082,11 @@ Creep.prototype.constructionWork = function (scope) {
     }
 
     const deferSourcePads = droneDefersSourcePadSites(room);
+    if (extensionsStarved(room)) {
+        const starvedFirst = available(sites.byType[STRUCTURE_SPAWN] || [])
+            .concat(available(sites.byType[STRUCTURE_EXTENSION] || []));
+        if (starvedFirst.length) return build(starvedFirst[0]);
+    }
     for (const type of URGENT_BUILD_TYPES) {
         const list = sites.byType[type];
         if (!list || !list.length) continue;
