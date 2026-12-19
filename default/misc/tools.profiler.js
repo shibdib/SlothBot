@@ -225,8 +225,8 @@ function hookUpPrototypes() {
 }
 
 function profileObjectFunctions(object, label) {
-    // prevent profiling undefined
-    if (!object) {
+    // prevent profiling undefined and primitives; only objects/functions have wrappable members
+    if (!object || (typeof object !== 'object' && typeof object !== 'function')) {
         return;
     }
 
