@@ -44,8 +44,10 @@ function planFastFillerAction(state) {
         if (ext) return {act: 'transfer', id: ext.id, resource: 'energy'};
         const tower = pickSink(adjacent, 'tower');
         if (tower) return {act: 'transfer', id: tower.id, resource: 'energy'};
-        const box = pickSink(adjacent, 'container');
-        if (box) return {act: 'transfer', id: box.id, resource: 'energy'};
+        if (pickSource(adjacent, 'link')) {
+            const box = pickSink(adjacent, 'container');
+            if (box) return {act: 'transfer', id: box.id, resource: 'energy'};
+        }
     }
     if (free > 0) {
         const order = ['link', 'container', 'storage'];
@@ -143,7 +145,7 @@ function liveList(creep, ids, want) {
         const freeEnergy = s.store.getFreeCapacity ? (s.store.getFreeCapacity(RESOURCE_ENERGY) || 0) : 0;
         const energy = s.store[RESOURCE_ENERGY] || 0;
         if (want === 'sink' && freeEnergy <= 0) continue;
-        if (want === 'source' && energy <= 0) continue;
+        if (want === 'source' && energy <= 0 && !(kind === 'container' && freeEnergy > 0)) continue;
         out.push({id: s.id, type: kind, energy, freeEnergy, obj: s});
     }
     if (missing && creep.memory.other) creep.memory.other.ffAdj = 0;
