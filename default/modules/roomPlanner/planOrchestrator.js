@@ -260,10 +260,15 @@ function isSoftLayoutWork(c) {
  * Classify work pressure for a room (diagnostics + queue membership).
  * @param {Room} room
  */
+/** Per-room classify memo, valid for the tick it was computed on (behavior-neutral). */
+const classifyMemo = new Map();
+
 function classifyRoom(room) {
     if (!room || !room.controller || !room.controller.my) {
         return {room: room && room.name, owned: false};
     }
+    const memo = classifyMemo.get(room.name);
+    if (memo && memo.tick === Game.time && memo.room === room) return memo.value;
     const hub = hasBunkerHub(room);
     const towerDeficit = hub ? getTowerDeficit(room) : 0;
     const extensionDeficit = hub && room.controller.level >= 2 ? getExtensionDeficit(room) : 0;
@@ -289,7 +294,7 @@ function classifyRoom(room) {
     else if (isSoftLayoutWork(soft)) queue = QUEUE.SOFT_LAYOUT;
     else if (earlyRush) queue = QUEUE.EARLY_RUSH;
 
-    return {
+    const value = {
         room: room.name,
         owned: true,
         hasHub: hub,
@@ -308,6 +313,8 @@ function classifyRoom(room) {
         shadow: isPlannerShadow(room),
         flagEnabled: isPlannerEnabled(room),
     };
+    classifyMemo.set(room.name, {tick: Game.time, room, value});
+    return value;
 }
 
 /**

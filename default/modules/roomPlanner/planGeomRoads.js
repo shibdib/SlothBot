@@ -73,6 +73,15 @@ const PLANNER_CPU_YIELD = 0.8;
 
 /** Heap counter of CPU yields; a solve compares it before/after to know it was cut short. */
 let plannerYieldCount = 0;
+/** Per-room heap memos (survive across ticks; room objects are rebuilt each tick). */
+const roadFpMemo = new Map();
+const needsRoadWorkMemo = new Map();
+
+/** Last computed owned-road fingerprint for this room, or null. */
+function lastRoadFp(room) {
+    const memo = roadFpMemo.get(room.name);
+    return memo ? memo.fp : null;
+}
 
 /**
  * True when this tick has spent most of its CPU. Callers skip further
@@ -2220,10 +2229,12 @@ function fastfillExtRoadFingerprint(room) {
  * so placing a site does not force a PathFinder recompute.
  */
 function ownedRoadFingerprint(room) {
-    if (room && room._roadFpTick === Game.time) return room._roadFp;
+    const fpMemo = room && roadFpMemo.get(room.name);
+    if (fpMemo && fpMemo.tick === Game.time) return fpMemo.fp;
     // Planner budget spent: reuse the last fingerprint rather than rehash the avoid set.
     if (room && plannerCpuLow()) {
-        if (room._roadFp) return room._roadFp;
+        const lastFp = lastRoadFp(room);
+        if (lastFp) return lastFp;
         const low = PLAN_CACHE[room.name];
         if (low && low.fingerprint) return low.fingerprint;
     }
@@ -2235,7 +2246,8 @@ function ownedRoadFingerprint(room) {
     // The fill pass yielded this tick: reuse the last fingerprint instead of
     // recomputing the avoid-set hash (the expensive part) on a spent tick.
     if (room && room._fillYieldTick === Game.time) {
-        if (room._roadFp) return room._roadFp;
+        const lastFp = lastRoadFp(room);
+        if (lastFp) return lastFp;
         const yielded = PLAN_CACHE[room.name];
         if (yielded && yielded.fingerprint) return yielded.fingerprint;
         // Heap lost (global reset): fall back to the persisted fingerprint.
@@ -2290,10 +2302,7 @@ function ownedRoadFingerprint(room) {
         const prev = layer && layer.extra && layer.extra.fingerprint;
         if (prev) return prev;
     }
-    if (room) {
-        room._roadFp = fp;
-        room._roadFpTick = Game.time;
-    }
+    if (room) roadFpMemo.set(room.name, {fp, tick: Game.time});
     return fp;
 }
 
@@ -2442,7 +2451,7 @@ function persistOwnedRoadPlan(room, plan, extraMeta) {
         setRoadsBuiltFlag(room, plan.complete ? true : undefined);
         room._roadKeepTick = undefined;
         room._roadKeepSet = undefined;
-        room._needsRoadWorkTick = undefined;
+        needsRoadWorkMemo.delete(room.name);
         return doc;
     } catch (e) {
         return null;
@@ -3568,15 +3577,15 @@ const NEEDS_ROAD_WORK_INTERVAL = 10;
 
 function needsOwnedRoadWork(room) {
     if (!room) return false;
-    if (room._needsRoadWorkTick === Game.time) return !!room._needsRoadWork;
+    const memo = needsRoadWorkMemo.get(room.name);
+    if (memo && memo.tick === Game.time) return memo.result;
     // Throttle: the fingerprint and packed scan are not free. persistOwnedRoadPlan
-    // clears _needsRoadWorkTick, so a replan is seen on the next call.
-    if (room._needsRoadWork !== undefined && room._needsRoadWorkTick !== undefined
-        && Game.time - room._needsRoadWorkTick < NEEDS_ROAD_WORK_INTERVAL) {
-        return !!room._needsRoadWork;
+    // drops this memo entry, so a replan is seen on the next call.
+    if (memo && Game.time - memo.tick < NEEDS_ROAD_WORK_INTERVAL) {
+        return memo.result;
     }
     // Planner budget spent: keep the last answer instead of re-fingerprinting.
-    if (plannerCpuLow() && room._needsRoadWork !== undefined) return !!room._needsRoadWork;
+    if (plannerCpuLow() && memo) return memo.result;
     let result = false;
     if (isOwnedHaulSpineEligible(room)
         && !(Memory.pauseOwnedRoads && Memory.pauseOwnedRoads > Game.time)) {
@@ -3595,8 +3604,7 @@ function needsOwnedRoadWork(room) {
             }
         }
     }
-    room._needsRoadWork = result;
-    room._needsRoadWorkTick = Game.time;
+    needsRoadWorkMemo.set(room.name, {result, tick: Game.time});
     return result;
 }
 
