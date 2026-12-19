@@ -20,6 +20,8 @@
  * module.grafanaTrade, and the market and ally-request collectors in module.grafanaMarket.
  * The combat/claim collectors live in module.grafanaCombat, the lab/factory/boost collectors
  * in module.grafanaLabs, and the diet/shrink size reduction in module.grafanaDiet.
+ * Every leaf is a flat module.grafana* name. A custom loader (see test/telemetry-harness.js)
+ * must resolve all of them: Constants, Util, Trade, Market, Combat, Labs, Diet.
  */
 
 // Lazy module proxy: the dependency is required on first property access, not at load time,
