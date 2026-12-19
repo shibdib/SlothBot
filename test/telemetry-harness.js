@@ -20,9 +20,26 @@ function assert(cond, msg) {
     }
 }
 
+// Screeps flat module names (module.grafanaUtil etc.) resolve to files in default/modules.
+const LEAF_MODULES = [
+    'module.grafanaConstants',
+    'module.grafanaUtil',
+    'module.grafanaTrade',
+    'module.grafanaMarket',
+];
+
+function loadScreepsFile(file, localRequire) {
+    const src = fs.readFileSync(file, 'utf8');
+    const mod = {exports: {}};
+    vm.runInThisContext(
+        '(function (exports, require, module) {\n' + src + '\n})',
+        {filename: file}
+    )(mod.exports, localRequire, mod);
+    return mod.exports;
+}
+
 function loadGrafana() {
     const file = path.join(ROOT, 'default/modules/module.grafana.js');
-    const src = fs.readFileSync(file, 'utf8');
     const stubs = {
         'tools.profiler': {registerFN: function () {}},
         'module.energyTracker': {
@@ -35,16 +52,18 @@ function loadGrafana() {
         'cpuPhases': require(path.join(ROOT, 'default/modules/cpuPhases.js')),
         'module.memoryPersist': require(path.join(ROOT, 'default/modules/module.memoryPersist.js')),
     };
-    const mod = {exports: {}};
+    const leaves = Object.create(null);
     const localRequire = function (name) {
         if (stubs[name]) return stubs[name];
+        if (LEAF_MODULES.indexOf(name) !== -1) {
+            if (!leaves[name]) {
+                leaves[name] = loadScreepsFile(path.join(ROOT, 'default/modules', name + '.js'), localRequire);
+            }
+            return leaves[name];
+        }
         throw new Error('unexpected require ' + name);
     };
-    vm.runInThisContext(
-        '(function (exports, require, module) {\n' + src + '\n})',
-        {filename: file}
-    )(mod.exports, localRequire, mod);
-    return mod.exports;
+    return loadScreepsFile(file, localRequire);
 }
 
 function testEmp() {

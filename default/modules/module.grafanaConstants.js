@@ -1,0 +1,58 @@
+/*
+ * Constants for module.grafana. Pure values moved out of module.grafana.js.
+ * Values and evaluation order are unchanged.
+ */
+
+const ROLE_CODE = {core: 0, frontier: 1, launch: 2, outpost: 3};
+const OP_CODE = {
+    scout: 1, guard: 2, harass: 3, remoteDenial: 4, roomDenial: 5,
+    stronghold: 6, borderPatrol: 7, power: 8, commodity: 9, claim: 10,
+    clean: 11, rebuild: 12,
+};
+const PHASE_CODE = {strip: 1, siege: 2, occupy: 3, claim: 4, hold: 5};
+const MAX_SEGMENT = 99000;
+const HEADROOM = 15;
+const MAX_REMOTES = 40;
+const MAX_TARGETS = 24;
+const TRANSFER_LOG_MAX = 200;
+const TRANSFER_LOG_BYTES = 100000;
+const BOOK_CAP = 12;
+const BOOST_SHORT = 1000;
+const CRITICAL_T3 = ['XGHO2', 'XLHO2', 'XZH2O', 'XZHO2', 'XUHO2', 'XLH2O', 'XUH2O', 'XKHO2'];
+const HEAP_MB = 1048576;
+const SPAWN_IDLE_TICKS = 300;
+const PIXEL_HOUR = 3600;
+const DOWNGRADE_WARN = 5000;
+const SAFE_MODE_DURATION = typeof CONTROLLER_SAFE_MODE_DURATION === 'number' ? CONTROLLER_SAFE_MODE_DURATION : 20000;
+const EV_ATTACK = typeof EVENT_ATTACK !== 'undefined' ? EVENT_ATTACK : 1;
+const EV_DESTROYED = typeof EVENT_OBJECT_DESTROYED !== 'undefined' ? EVENT_OBJECT_DESTROYED : 2;
+const PHASE_SKIP = {end: 1, colony: 1, colonies: 1};
+const PHASE_RENAME = {graf: 'stats', start: 'init', world: 'toolsRun'};
+const MODULE_NAMES = ['spawning', 'creeps', 'towers', 'links', 'market', 'military', 'planner', 'stats'];
+const COLONY_CPU = [
+    ['_colonyCreepsCpu', 'creeps'],
+    ['_colonySpawnCpu', 'spawning'],
+    ['_colonyDefenseCpu', 'towers'],
+    ['_colonyLinkCpu', 'links'],
+    ['_colonyTermCpu', 'market'],
+    ['_colonyLabCpu', 'labs'],
+    ['_colonyObsCpu', 'observer'],
+    ['_colonyFacCpu', 'factory'],
+];
+const KEY_UNSAFE = /[^A-Za-z0-9_]/g;
+
+// Ticks to hold module.grafana off after a dependency load fails (matches main.js GRAFANA_RETRY_TICKS).
+const GRAFANA_DISABLE_TICKS = 1000;
+
+const POST_RESET_DEFAULT = 150;
+const INFO_FIELDS = ['income', 'expense', 'spare', 'trend'];
+const DIAG_FIELDS = ['rawEnergy', 'stockEnergy', 'rawPct', 'stockPct'];
+const EMPIRE_ENERGY_FIELDS = ['income', 'expense', 'spare', 'stockEnergy', 'rawEnergy'];
+
+module.exports = {
+    ROLE_CODE, OP_CODE, PHASE_CODE, MAX_SEGMENT, HEADROOM, MAX_REMOTES, MAX_TARGETS,
+    TRANSFER_LOG_MAX, TRANSFER_LOG_BYTES, BOOK_CAP, BOOST_SHORT, CRITICAL_T3, HEAP_MB,
+    SPAWN_IDLE_TICKS, PIXEL_HOUR, DOWNGRADE_WARN, SAFE_MODE_DURATION, EV_ATTACK, EV_DESTROYED,
+    PHASE_SKIP, PHASE_RENAME, MODULE_NAMES, COLONY_CPU, KEY_UNSAFE, GRAFANA_DISABLE_TICKS,
+    POST_RESET_DEFAULT, INFO_FIELDS, DIAG_FIELDS, EMPIRE_ENERGY_FIELDS,
+};
