@@ -33,6 +33,9 @@ const {
     maxRemoteHarvesters, assignedRemoteSourceSet, mustStaffRemoteCount,
     spawnRemoteHarvesterCap, remoteHarvesterCountsTowardCap,
 } = require('./spawnRemoteStaffing');
+const {
+    countQueuedHarvestersForAssigned, countQueuedRole, countQueuedHaulers, queuedHarvesterForSource,
+} = require('./spawnRemoteQueueCounts');
 
 
 
@@ -52,19 +55,6 @@ function countCappedRemoteHarvesters(roomName, assigned) {
     return n;
 }
 
-function countQueuedHarvestersForAssigned(colonyName, assigned) {
-    const queue = CREEP_QUEUES[colonyName];
-    if (!queue) return 0;
-    let n = 0;
-    for (const key in queue) {
-        const entry = queue[key];
-        if (!entry || entry.role !== 'remoteHarvester') continue;
-        const sid = entry.assignment || (entry.other && entry.other.source);
-        if (sid && !assigned.has(sid)) continue;
-        n++;
-    }
-    return n;
-}
 
 function shouldDeprioritizeRemotes(room) {
     const {spareIncome, flowHealthy} = getFlowContext(room);
@@ -100,40 +90,6 @@ function ensureSkIntel(roomName) {
     if (global.updateIntelIndex) global.updateIntelIndex(roomName, old, INTEL[roomName]);
 }
 
-function countQueuedRole(colonyName, role, destination) {
-    const queue = CREEP_QUEUES[colonyName];
-    if (!queue) return 0;
-    let n = 0;
-    for (const key in queue) {
-        const entry = queue[key];
-        if (entry.role === role && entry.destination === destination) n++;
-    }
-    return n;
-}
-
-function countQueuedHaulers(colonyName) {
-    const queue = CREEP_QUEUES[colonyName];
-    if (!queue) return 0;
-    let n = 0;
-    for (const key in queue) {
-        if (queue[key] && queue[key].role === 'remoteHauler') n++;
-    }
-    return n;
-}
-
-function queuedHarvesterForSource(colonyName, sourceId) {
-    if (!sourceId) return false;
-    const queue = CREEP_QUEUES[colonyName];
-    if (!queue) return false;
-    for (const key in queue) {
-        const entry = queue[key];
-        if (!entry || entry.role !== 'remoteHarvester') continue;
-        if (entry.assignment === sourceId) return true;
-        if (entry.other && entry.other.source === sourceId) return true;
-        if (entry.other && entry.other.pair === sourceId) return true;
-    }
-    return false;
-}
 
 function liveDoubleCovers(colonyName, sourceId) {
     if (!colonyName || !sourceId) return false;
