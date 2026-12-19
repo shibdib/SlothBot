@@ -111,9 +111,16 @@ const SP_PARENT = new Int16Array(2500);
 // new grids, so the memo is dropped with them.
 const SEARCH_MEMO = new WeakMap();
 
+// Masks are constant arrays or short-lived per-call arrays. Key strings are
+// cached per array identity so the same mask is not re-stringified each search.
+const MASK_KEYS = new WeakMap();
+
 function maskKey(mask) {
+    const known = MASK_KEYS.get(mask);
+    if (known !== undefined) return known;
     let s = '';
     for (let i = 0; i < mask.length; i++) s += mask[i][0] + ',' + mask[i][1] + ';';
+    MASK_KEYS.set(mask, s);
     return s;
 }
 
@@ -151,10 +158,8 @@ function searchPathRaw(start, goal, costAt, mask, range, maxOps) {
     }
     const dist = SP_DIST;
     const parent = SP_PARENT;
-    for (let i = 0; i < 2500; i++) {
-        dist[i] = 0xffffffff;
-        parent[i] = -1;
-    }
+    dist.fill(0xffffffff);
+    parent.fill(-1);
     const startKey = start.y * 50 + start.x;
     dist[startKey] = 0;
     parent[startKey] = startKey;
