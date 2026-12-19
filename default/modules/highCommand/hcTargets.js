@@ -207,8 +207,29 @@ function stampOperationCooldown(roomName, target, force) {
     }
 }
 
+/**
+ * Pick the node room that feeds targetRoom and plan a nodeDenial op on it.
+ * The op lives in Memory.auxiliaryTargets; hcManageMilitary.manageNodeDenials
+ * owns its lifecycle. Kept off roomDenial until sieges are unpaused.
+ */
+function planNodeDenial(targetRoom, level = 1) {
+    let nodes = [];
+    try {
+        nodes = require('termNodes').nodesFeeding(targetRoom) || [];
+    } catch (e) {
+        return null;
+    }
+    if (!nodes.length) return null;
+    const node = nodes[0];
+    const existing = Memory.auxiliaryTargets && Memory.auxiliaryTargets[node];
+    if (existing && existing.type === 'nodeDenial') return node;
+    setTarget(node, 'nodeDenial', level, false);
+    return node;
+}
+
 module.exports = {
     setTarget,
+    planNodeDenial,
     promoteToRoomDenial,
     recordSiegeWave,
     operationRan,
