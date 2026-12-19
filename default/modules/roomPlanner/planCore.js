@@ -961,7 +961,11 @@ function placeCoreStamps(room, options) {
             if (!shadow && entry.have < entry.needed) {
                 const phase = (type === STRUCTURE_TERMINAL || type === STRUCTURE_STORAGE)
                     ? require('planDoc').rebuildPhaseHold(room, type) : null;
-                const held = phase || ((type === STRUCTURE_FACTORY || type === STRUCTURE_POWER_SPAWN
+                // During a rebuild, storage/terminal wait for the extension deficit
+                // to close so spawns get full-size bodies first.
+                const extFirst = (type === STRUCTURE_TERMINAL || type === STRUCTURE_STORAGE)
+                    && rebuildActive(room) && getExtensionDeficit(room) > 0 ? 'extensions-first' : null;
+                const held = phase || extFirst || ((type === STRUCTURE_FACTORY || type === STRUCTURE_POWER_SPAWN
                     || type === STRUCTURE_NUKER || type === STRUCTURE_OBSERVER) && specialsHeldForCore(room)
                     ? 'core-first' : null);
                 if (held) {
