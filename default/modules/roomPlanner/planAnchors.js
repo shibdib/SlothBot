@@ -94,7 +94,6 @@ const {plannerShouldStop, canAffordMinCut, cpuBudgetExhausted, noteHeavySolve, c
 const planLabs = require('planLabs');
 const {
     isValidXY,
-    syncAnchorsToPlan,
     clearLabHubAnchor,
 } = require('planAnchorsDoc');
 
@@ -150,6 +149,15 @@ const LAB_HUB_INPUT_INDICES = [0, 1];
 // ---------------------------------------------------------------------------
 // Plan doc dual-write
 // ---------------------------------------------------------------------------
+
+/**
+ * Mirror legacy keys into plan (or plan to legacy when V2). Prefer ensurePlan resync.
+ * Safe to call after direct legacy writes.
+ */
+function syncAnchorsToPlan(room) {
+    if (!room || !room.memory) return null;
+    return ensurePlan(room, {resync: true});
+}
 
 function removeLabSitesOnHub(room, hub) {
     if (!room || !hub || !labTemplate || isPlannerShadow(room)) return 0;
