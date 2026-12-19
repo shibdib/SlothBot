@@ -20,6 +20,7 @@ function assert(cond, msg) {
 
 const remoteSrc = fs.readFileSync(path.join(ROOT, 'default/modules/spawning/remoteMining.js'), 'utf8');
 const spawnSrc = fs.readFileSync(path.join(ROOT, 'default/modules/spawning/spawnRemote.js'), 'utf8');
+const coreSrc = fs.readFileSync(path.join(ROOT, 'default/modules/spawning/spawnRemoteCoreClear.js'), 'utf8');
 
 const fnMatch = remoteSrc.match(/function visHasHostileTower\([\s\S]*?\nfunction clearableInvaderCore\([\s\S]*?\n}\n/);
 assert(fnMatch !== null, 'coreBlocksRoom + clearableInvaderCore are defined in remoteMining.js');
@@ -87,8 +88,8 @@ assert(guardMatch !== null, 'remotePersistentBlock starts with the clearableInva
 assert(spawnSrc.indexOf('queueLevelZeroCoreClears(room, activeRemotes);') !== -1,
     'spawnRemote.js calls queueLevelZeroCoreClears(room, activeRemotes)');
 
-const queueMatch = spawnSrc.match(/function queueLevelZeroCoreClears\([\s\S]*?\n}\n/);
-assert(queueMatch !== null, 'queueLevelZeroCoreClears is defined in spawnRemote.js');
+const queueMatch = coreSrc.match(/function queueLevelZeroCoreClears\([\s\S]*?\n}\n/);
+assert(queueMatch !== null, 'queueLevelZeroCoreClears is defined in spawnRemoteCoreClear.js');
 if (queueMatch) {
     assert(queueMatch[0].indexOf('handleInvaderCore(room, remoteName)') !== -1,
         'queueLevelZeroCoreClears calls handleInvaderCore');
@@ -98,13 +99,13 @@ if (queueMatch) {
         'queueLevelZeroCoreClears does not walk INTEL per colony');
 }
 
-assert(spawnSrc.indexOf('function coreClearAssignments()') !== -1,
-    'coreClearAssignments is defined in spawnRemote.js');
-assert(spawnSrc.indexOf('if (coreClearAssignTick === Game.time) return coreClearByColony;') !== -1,
+assert(coreSrc.indexOf('function coreClearAssignments()') !== -1,
+    'coreClearAssignments is defined in spawnRemoteCoreClear.js');
+assert(coreSrc.indexOf('if (coreClearAssignTick === Game.time) return coreClearByColony;') !== -1,
     'coreClearAssignments is cached for the current tick');
 
 // Behavioral checks: extract the real core-clear functions from spawnRemote.js and run them with mocked globals.
-const coreClearMatch = spawnSrc.match(/const CORE_CLEAR_MAX_ROOMS[\s\S]*?\nfunction handleInvaderCore\([\s\S]*?\n}\n/);
+const coreClearMatch = coreSrc.match(/const CORE_CLEAR_MAX_ROOMS[\s\S]*?\nfunction handleInvaderCore\([\s\S]*?\n}\n/);
 assert(coreClearMatch !== null, 'core clear block (CORE_CLEAR_MAX_ROOMS..handleInvaderCore) is extractable');
 
 function coreClearHarness(opts) {
@@ -116,6 +117,7 @@ function coreClearHarness(opts) {
     };
     const remoteMiningMock = {
         clearableInvaderCore: () => true,
+        isSkRoomName: (name) => name.indexOf('SK') === 0,
         allyHoldsRemote: opts.allyHoldsRemote || (() => false),
     };
     const api = new Function(

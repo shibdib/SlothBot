@@ -20,6 +20,8 @@ const sched = require(path.join(ROOT, 'default/modules/module.scheduler.js'));
 const mb = require(path.join(ROOT, 'default/modules/militaryBudget.js'));
 
 const spawnSrc = fs.readFileSync(path.join(ROOT, 'default/modules/spawning/spawnRemote.js'), 'utf8');
+const patrolModSrc = fs.readFileSync(path.join(ROOT, 'default/modules/spawning/spawnRemotePatrol.js'), 'utf8');
+const coreModSrc = fs.readFileSync(path.join(ROOT, 'default/modules/spawning/spawnRemoteCoreClear.js'), 'utf8');
 const miscSrc = fs.readFileSync(path.join(ROOT, 'default/modules/spawning/spawnMisc.js'), 'utf8');
 const remoteSrc = fs.readFileSync(path.join(ROOT, 'default/modules/spawning/remoteMining.js'), 'utf8');
 const roomSrc = fs.readFileSync(path.join(ROOT, 'default/prototypes/prototype.room.js'), 'utf8');
@@ -40,7 +42,7 @@ function makeClearable() {
 }
 
 function makePatrolNeed() {
-    const fnMatch = spawnSrc.match(/function assignedRemoteNeedsPatrol\([\s\S]*?\n}\n/);
+    const fnMatch = patrolModSrc.match(/function isAssignedRemote\([\s\S]*?\nfunction assignedRemoteNeedsPatrol\([\s\S]*?\n}\n/);
     assert(fnMatch !== null, 'assignedRemoteNeedsPatrol is defined');
     return fnMatch[0];
 }
@@ -193,9 +195,9 @@ function scenarioL0Core() {
         '3: leftover invaderCore still refreshes so a gone core can resume');
     delete global.Game;
 
-    assert(spawnSrc.indexOf('if (!remoteMining.clearableInvaderCore(remoteName)) return;') !== -1,
+    assert(coreModSrc.indexOf('if (!remoteMining.clearableInvaderCore(remoteName)) return;') !== -1,
         '3: handleInvaderCore refuses L2+ cores');
-    assert(spawnSrc.indexOf('require(\'spawnMisc\').queueBorderPatrol(room, remoteName)') !== -1,
+    assert(patrolModSrc.indexOf('require(\'spawnMisc\').queueBorderPatrol(room, remoteName)') !== -1,
         '3: a spotted threat queues the patrol on the remote pass, not 12 ticks later');
     assert(roomSrc.indexOf('collectInvaderCoreIntel') !== -1,
         '3: invader cores stamp on every vision, not the 150-tick light cadence');
