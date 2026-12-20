@@ -52,11 +52,28 @@ function onEdge(x, y) {
 // exit tiles are impassable, so search never returns a step the filter
 // would reject. With allowEdge, only the destination slot on the ring
 // is walkable — not a path along the exit row.
+// Derived grids are memoized per base costAt. Same base grid, same allowEdge,
+// same slot returns the same function, so searchPath can memoize its results.
+const DERIVED_GRIDS = new WeakMap();
+const DERIVED_KEY_EDGE_OFF = 'off';
+
 function inRoomCost(costAt, allowEdge, slot) {
-    return function (x, y) {
+    const base = costAt || null;
+    const key = (allowEdge ? 'on' : DERIVED_KEY_EDGE_OFF)
+        + ':' + (slot ? slot.x + ',' + slot.y : '-');
+    let byKey = base ? DERIVED_GRIDS.get(base) : null;
+    if (base && !byKey) {
+        byKey = new Map();
+        DERIVED_GRIDS.set(base, byKey);
+    }
+    const known = byKey ? byKey.get(key) : undefined;
+    if (known) return known;
+    const grid = function (x, y) {
         if (onEdge(x, y) && !(allowEdge && slot && x === slot.x && y === slot.y)) return BLOCKED;
         return costAt ? costAt(x, y) : PLAIN;
     };
+    if (byKey) byKey.set(key, grid);
+    return grid;
 }
 
 function slotStepLegal(nx, ny, slot, costAt, allowEdge) {

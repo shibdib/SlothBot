@@ -127,7 +127,7 @@ function maskKey(mask) {
 // Same result as searchPathRaw. Only grids from the per-tick costFor cache are
 // memoized. Callers get a copy of path, so the cached entry is never mutated.
 function searchPath(start, goal, costAt, mask, range, maxOps) {
-    if (!start || !goal || !costAt || !mask || !CACHED_COSTS.has(costAt)) {
+    if (!start || !goal || !costAt || !mask || !isCacheableGrid(costAt)) {
         return searchPathRaw(start, goal, costAt, mask, range, maxOps);
     }
     let memo = SEARCH_MEMO.get(costAt);
@@ -3493,6 +3493,28 @@ function sideSlideDir(min, dir, anchor, costAt) {
     return step;
 }
 
+// alignWalk per (base grid, depth, dir). Same grid, same depth and dir gives
+// the same function, so the align search can be memoized within the tick.
+const ALIGN_WALKS = new WeakMap();
+
+function alignWalkFor(walk, inland, depth, dir) {
+    let byKey = ALIGN_WALKS.get(walk);
+    if (!byKey) {
+        byKey = new Map();
+        ALIGN_WALKS.set(walk, byKey);
+    }
+    const key = depth + ':' + dir;
+    const known = byKey.get(key);
+    if (known) return known;
+    const fn = function (x, y) {
+        if (approachDepth({x: x, y: y}, dir) > depth) return BLOCKED;
+        return inland(x, y);
+    };
+    registerDerived(fn, walk);
+    byKey.set(key, fn);
+    return fn;
+}
+
 function scriptedCross(members, dir, along, fromRoom, toRoom, costAt, saved, costAtFar, forced, holdTicks, alignCost) {
     let bodyNote = '';
     const arrived = [];
@@ -3541,11 +3563,8 @@ function scriptedCross(members, dir, along, fromRoom, toRoom, costAt, saved, cos
         // route round through the home room and walked it, then came back 20 ticks later.
         // Own creeps that can step aside do not block the align route; run() shoves them.
         const depth = approachDepth(min, dir);
-        const inland = inRoomCost(walk, false, null);
-        const alignWalk = function (x, y) {
-            if (approachDepth({x: x, y: y}, dir) > depth) return BLOCKED;
-            return inland(x, y);
-        };
+        const inland = registerDerived(inRoomCost(walk, false, null), walk);
+        const alignWalk = alignWalkFor(walk, inland, depth, dir);
         const fitted = searchPath(
             min, {x: anchor.x, y: anchor.y}, alignWalk,
             [[0, 0], [1, 0], [0, 1], [1, 1]], 0, 2000
@@ -5440,6 +5459,18 @@ function isOwnObstacleSite(site) {
 const COST_CACHE = {time: null, map: null};
 // Grids that came from costFor. Only these may be memoized by searchPath.
 const CACHED_COSTS = new WeakSet();
+
+// A grid is cacheable when costFor built it, or when it was derived from a
+// cacheable grid by inRoomCost. Derived grids are registered on first use.
+function isCacheableGrid(costAt) {
+    if (CACHED_COSTS.has(costAt)) return true;
+    return false;
+}
+
+function registerDerived(grid, base) {
+    if (base && CACHED_COSTS.has(base) && grid) CACHED_COSTS.add(grid);
+    return grid;
+}
 
 // Order-independent key for a squad id set.
 function squadIdKey(squadIds) {
