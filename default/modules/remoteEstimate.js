@@ -27,6 +27,10 @@
  * for a parked room and leaves bNet / bCpu / bEpc on the pre-harvest
  * estimate. The decayed actual/estimate correction that re-admits such a
  * room is applied by remoteBudget on top of this unblended estimate.
+ * A parked normal (non-keeper) remote is scored as reserved here, in
+ * inputsOf, so every caller shares one cache key for it. The reserved
+ * assumption is bounded by remoteBudget: once the probe arms, the estimate
+ * reverts to the actual reservation state and the trial is judged on real data.
  *
  * The cache key is derived from the estimator's inputs: every field that
  * inputsOf returns and the role-CPU values staffScore reads. Any change to
@@ -426,9 +430,10 @@ function inputsOf(colonyRoom, remoteName, opts) {
     const intel = typeof INTEL !== 'undefined' && INTEL[remoteName];
     const keeper = o.keeper != null ? !!o.keeper : isKeeperName(remoteName);
     const level = (colonyRoom && (colonyRoom.level || (colonyRoom.controller && colonyRoom.controller.level))) || 0;
+    const ownReserved = !keeper && !!(intel && intel.reservation === (typeof MY_USERNAME !== 'undefined' ? MY_USERNAME : ''));
     const reserved = o.reserved != null
         ? !!o.reserved
-        : (!keeper && !!(intel && intel.reservation === (typeof MY_USERNAME !== 'undefined' ? MY_USERNAME : '')));
+        : (ownReserved || (!keeper && residualParked(remoteName)));
     return {
         sources: o.sources > 0 ? o.sources : sourceCount(remoteName, o.sources),
         keeper: keeper,

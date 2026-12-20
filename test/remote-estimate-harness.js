@@ -525,6 +525,28 @@ assert(stats.estEpc >= FLOOR, '(h) the compact epc matches the estimate');
     assert(two.cpu > 0 && one.cpu > 0, '(e) staffing CPU is charged for both cases');
 })();
 
+// (l) a parked non-keeper room is scored as reserved, so re-admission sees reserved economics.
+(function parkedReservedAssumption() {
+    delete global._remoteEst;
+    const prev = {Game: global.Game, INTEL: global.INTEL, Memory: global.Memory};
+    global.INTEL = {E4N4: {name: 'E4N4', sources: 1}};
+    global.Game = {
+        time: 9000,
+        cpu: {bucket: 10000, limit: 20, getUsed() { return 0; }},
+        rooms: {},
+        map: {getRoomLinearDistance() { return 1; }},
+    };
+    global.Memory = {_netPark: {E4N4: {probe: 5000, reset: 0, floor: 1}}};
+    const room = {name: 'E1S1', level: 7, energyCapacityAvailable: 5600, controller: {level: 7}};
+    const row = est.forRemote(room, 'E4N4', {sources: 1, keeper: false, hops: 1, walk: 50, roads: true});
+    assert(row.reserved === 1, '(l) a parked non-keeper room is scored as reserved');
+    const faded = rb.correctedEstimate(row, {an: -5, ac: 2.5, en: 6, ec: 2, t: 0}, 1000000);
+    assert(faded.epc >= RESTORE, '(l) a parked 1-source room with a faded snapshot reaches restore, epc ' + faded.epc);
+    if (prev.Game === undefined) delete global.Game; else global.Game = prev.Game;
+    if (prev.INTEL === undefined) delete global.INTEL; else global.INTEL = prev.INTEL;
+    if (prev.Memory === undefined) delete global.Memory; else global.Memory = prev.Memory;
+})();
+
 if (failed) {
     console.error(failed + ' failed');
     process.exit(1);
