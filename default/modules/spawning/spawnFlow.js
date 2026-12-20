@@ -608,7 +608,8 @@ function towerCoverage(room, pos) {
 function towerHubCoverageScore(room, towerPositions, spots, layoutKey, sealKey) {
     if (!room || !towerPositions || !towerPositions.length || !spots || !spots.length) return 0;
     const key = (layoutKey || '') + '|' + (sealKey || '');
-    if (room._towerHubScoreKey === key && room._towerHubScore != null) return room._towerHubScore;
+    const heap = (typeof global.roomHeap === 'function' && room.name) ? global.roomHeap(room.name) : room;
+    if (heap._towerHubScoreKey === key && heap._towerHubScore != null) return heap._towerHubScore;
     let total = 0;
     for (let i = 0; i < spots.length; i++) {
         const spot = spots[i];
@@ -620,8 +621,8 @@ function towerHubCoverageScore(room, towerPositions, spots, layoutKey, sealKey) 
             total += towerPowerAtRange(range);
         }
     }
-    room._towerHubScoreKey = key;
-    room._towerHubScore = total;
+    heap._towerHubScoreKey = key;
+    heap._towerHubScore = total;
     return total;
 }
 
