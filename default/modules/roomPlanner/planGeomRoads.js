@@ -63,8 +63,9 @@ const OWNED_ROAD_CLEANUP_REV = 1;
  * Bump when the connector solve changes but the persisted net must stay the
  * seed (OWNED_ROAD_PLAN_REV would drop the seed and redraw every corridor).
  * 1: anchors and extension spurs only count roads that reach the origin.
+ * 2: fingerprint no longer depends on the tick's CPU budget (one-time replan).
  */
-const OWNED_ROAD_LINK_REV = 1;
+const OWNED_ROAD_LINK_REV = 2;
 
 const TARGET_ORDER = {controller: 0, source: 1, thorium: 2, mineral: 3, exit: 4};
 
@@ -2261,13 +2262,6 @@ function fastfillExtRoadFingerprint(room) {
 function ownedRoadFingerprint(room) {
     const fpMemo = room && roadFpMemo.get(room.name);
     if (fpMemo && fpMemo.tick === Game.time) return fpMemo.fp;
-    // Planner budget spent: reuse the last fingerprint rather than rehash the avoid set.
-    if (room && plannerCpuLow()) {
-        const lastFp = lastRoadFp(room);
-        if (lastFp) return lastFp;
-        const low = PLAN_CACHE[room.name];
-        if (low && low.fingerprint) return low.fingerprint;
-    }
     // Cold tick: reuse the persisted fingerprint instead of rebuilding geometry.
     if (room && isColdOrRecentlyResetTick()) {
         const cold = PLAN_CACHE[room.name];
@@ -3617,8 +3611,6 @@ function needsOwnedRoadWork(room) {
     if (memo && Game.time - memo.tick < NEEDS_ROAD_WORK_INTERVAL) {
         return memo.result;
     }
-    // Planner budget spent: keep the last answer instead of re-fingerprinting.
-    if (plannerCpuLow() && memo) return memo.result;
     let result = false;
     if (isOwnedHaulSpineEligible(room)
         && !(Memory.pauseOwnedRoads && Memory.pauseOwnedRoads > Game.time)) {
