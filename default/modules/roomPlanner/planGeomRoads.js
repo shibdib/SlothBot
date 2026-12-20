@@ -1574,6 +1574,8 @@ function getRoadTargets(room, options) {
 
     // Tower refill points: a short spur to the nearest trunk tile. Tower tiles
     // are blocked in the matrix, so the goal is range 1 (no exit flood here).
+    // Tower positions are hashed through targetKeys in ownedRoadFingerprint;
+    // a tower change bumps that hash without touching the exit-flood inputs.
     if (!spineOnly && room.towers) {
         for (const tower of room.towers) {
             if (!tower || !tower.pos) continue;
