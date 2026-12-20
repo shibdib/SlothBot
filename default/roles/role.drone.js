@@ -51,6 +51,13 @@ class RoleDrone {
         // Boosting
         if (this.creep.tryToBoost()) return true;
 
+        // Rebuild drones retreat to hub cover when an armed hostile is close.
+        if (isRebuildBootstrap(this.creep, this.room) && rebuildHostileNear(this.creep)) {
+            this.creep.say('Retreat!', true);
+            this.creep.goToHub();
+            return true;
+        }
+
         const flags = droneRoomFlags(this.room);
         const sitter = flags.harvestSitters && flags.harvestSitters[this.creep.id];
         const usedCapacity = this.creep.store.getUsedCapacity();
@@ -712,6 +719,21 @@ function isRebuildBootstrap(creep, room) {
     const aux = Memory.auxiliaryTargets && Memory.auxiliaryTargets[room.name];
     if (aux && aux.type === 'rebuild') return true;
     return !!room.memory.buildersNeeded;
+}
+
+const REBUILD_HOSTILE_RANGE = 5;
+
+// Armed hostile (ATTACK or RANGED_ATTACK) close enough to kill a drone this tick.
+function rebuildHostileNear(creep) {
+    const hostiles = creep.pos.findInRange(FIND_HOSTILE_CREEPS, REBUILD_HOSTILE_RANGE);
+    for (let i = 0; i < hostiles.length; i++) {
+        const body = hostiles[i].body || [];
+        for (let j = 0; j < body.length; j++) {
+            const p = body[j];
+            if (p.hits > 0 && (p.type === ATTACK || p.type === RANGED_ATTACK)) return true;
+        }
+    }
+    return false;
 }
 
 function rebuildAux(roomName) {
