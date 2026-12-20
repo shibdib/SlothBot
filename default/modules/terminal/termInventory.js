@@ -20,6 +20,10 @@ const {
 
 const TerminalControl = require('termClass');
 
+// Keep in sync with PARK_STORAGE_FREE_MIN in termTransfers. A core or hub
+// only counts as a warehouse while its storage has this much free space.
+const PARK_STORAGE_FREE_MIN = 0.2;
+
 Object.assign(TerminalControl.prototype, {
 
     // Loose G (and melt, while nukers are short) needed to fill empty nukers.
@@ -219,6 +223,18 @@ Object.assign(TerminalControl.prototype, {
         const terminal = room.terminal;
         if (!terminal) return false;
         return terminal.store.getFreeCapacity() < TERMINAL_CAPACITY * 0.15;
+    },
+
+    /**
+     * Mirrors termTransfers.warehouseHasRoom (duplicated to avoid a circular
+     * require). True when there is no storage, or storage has real headroom.
+     * A full core or hub is not a warehouse for pressure/hub sends.
+     */
+    warehouseHasRoom(room) {
+        if (!room) return false;
+        const storage = room.storage;
+        if (!storage) return true;
+        return storage.store.getFreeCapacity() >= STORAGE_CAPACITY * PARK_STORAGE_FREE_MIN;
     },
 
     /**

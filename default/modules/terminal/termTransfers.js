@@ -78,6 +78,17 @@ function isRoomCapacityPressured(room) {
     return terminal.store.getFreeCapacity() < TERMINAL_CAPACITY * 0.15;
 }
 
+/**
+ * A core or hub destination counts as a warehouse only with real storage
+ * headroom. A full core falls through to destParkFree or underKeep.
+ */
+function warehouseHasRoom(room) {
+    if (!room) return false;
+    const storage = room.storage;
+    if (!storage) return true;
+    return storage.store.getFreeCapacity() >= STORAGE_CAPACITY * PARK_STORAGE_FREE_MIN;
+}
+
 function shouldEvacuateToHub(room) {
     if (isRoomCapacityPressured(room)) return true;
     const role = getColonyRole(room);
@@ -1304,7 +1315,7 @@ function listCoreWarehouses(profiles, resource) {
     for (const profile of profiles) {
         const room = Game.rooms[profile.name];
         if (!room?.terminal || !isCoreRoom(room)) continue;
-        if (!canUseTerminal(profile.name) || isRoomCapacityPressured(room)) continue;
+        if (!canUseTerminal(profile.name) || isRoomCapacityPressured(room) || !warehouseHasRoom(room)) continue;
         const inbound = inboundOf(profile.name, resource);
         const destFree = room.terminal.store.getFreeCapacity(resource) - inbound;
         if (destFree < RESOURCE_SEND_MIN) continue;
@@ -1353,7 +1364,8 @@ function planHubConsolidation(transfers, ledger, profiles) {
             let dest = pickNearestWarehouse(profile.name, dests);
             if (!dest && fallbackHub && fallbackHub !== profile.name) {
                 const hubRoom = Game.rooms[fallbackHub];
-                if (hubRoom?.terminal && canUseTerminal(fallbackHub) && !isRoomCapacityPressured(hubRoom)) {
+                if (hubRoom?.terminal && canUseTerminal(fallbackHub)
+                    && !isRoomCapacityPressured(hubRoom) && warehouseHasRoom(hubRoom)) {
                     const hubFree = hubRoom.terminal.store.getFreeCapacity(resource);
                     if (hubFree >= RESOURCE_SEND_MIN) dest = {name: fallbackHub, free: hubFree};
                 }
@@ -1433,7 +1445,7 @@ function planPressureTransfers(transfers, profiles) {
                 const demand = getRoomResourceDemand(destRoom, resource);
                 const effective = getRoomEffective(destRoom, resource);
                 const underKeep = demand ? Math.max(0, demand - effective - inbound) : 0;
-                const warehouse = isCoreRoom(destRoom) || isHubRoom(destRoom);
+                const warehouse = (isCoreRoom(destRoom) || isHubRoom(destRoom)) && warehouseHasRoom(destRoom);
                 // Demand and core warehouses always accept. Parking elsewhere requires unused
                 // terminal/storage headroom so we don't stuff a working satellite.
                 if (underKeep < RESOURCE_SEND_MIN && !warehouse && !destParkFree(destRoom, resource, inbound)) continue;
