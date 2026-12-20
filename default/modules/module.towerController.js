@@ -192,14 +192,16 @@ module.exports.towerController = function (room) {
         return;
     }
     if (!repair.list.length) return;
-    // Round-robin to spread repairs — focus-firing 6 towers on one rampart wastes
-    // throughput while other barriers continue dropping.
-    let repairIndex = 0;
+    // Each eligible tower takes the nearest target no other tower has claimed this
+    // tick, so towers do not focus-fire one rampart while others keep dropping.
+    const claimed = new Set();
     for (let i = 0; i < towers.length; i++) {
         const tower = towers[i];
         if ((tower.store[RESOURCE_ENERGY] || 0) < repair.minEnergy) continue;
-        tower.repair(repair.list[repairIndex % repair.list.length]);
-        repairIndex++;
+        const target = nearestRepairTarget(tower, repair.list, claimed);
+        if (!target) continue;
+        claimed.add(target);
+        tower.repair(target);
     }
 };
 
@@ -291,6 +293,31 @@ function peaceRepairList(cache, towers) {
         return {list: cache.peaceRoads, minEnergy: TOWER_ENERGY_COST};
     }
     return {list: [], minEnergy: TOWER_ENERGY_COST};
+}
+
+/**
+ * Nearest target in the list that no other tower has claimed this tick. If every
+ * target is already claimed, fall back to the nearest overall.
+ */
+function nearestRepairTarget(tower, list, claimed) {
+    let best = null;
+    let bestRange = Infinity;
+    let fallback = null;
+    let fallbackRange = Infinity;
+    for (let i = 0; i < list.length; i++) {
+        const target = list[i];
+        if (!target || !target.pos) continue;
+        const range = tower.pos.getRangeTo(target);
+        if (range < fallbackRange) {
+            fallbackRange = range;
+            fallback = target;
+        }
+        if (!claimed.has(target) && range < bestRange) {
+            bestRange = range;
+            best = target;
+        }
+    }
+    return best || fallback;
 }
 
 function ownSafeModeActive(room) {
@@ -1126,3 +1153,4 @@ module.exports.noteHealerFocus = noteHealerFocus;
 module.exports.healsOthersFirst = healsOthersFirst;
 module.exports.getTowerBoost = getTowerBoost;
 module.exports.nearAnchors = nearAnchors;
+module.exports.nearestRepairTarget = nearestRepairTarget;
