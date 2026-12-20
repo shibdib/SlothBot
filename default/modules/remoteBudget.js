@@ -56,6 +56,12 @@
  * returns only at ENERGY_PER_CPU_RESTORE (2.0). A floor hold is marked
  * floor:1, so dropUnchosen drops that remote through dropRemoteFromColony
  * and the remoteMining prune does not re-keep it.
+ *
+ * Re-admission of a parked normal remote is judged on the estimate scored as
+ * reserved (remoteEstimate.inputsOf). The trial then runs on the actual
+ * reservation state once the probe arms, so a wrong reserved assumption
+ * costs at most one staffed window before FLOOR_STREAK_PARK / DRIFT_PARK
+ * apply again.
  */
 
 // One energy-per-CPU floor, owned by remoteCpu. remoteCpu has no requires,
