@@ -120,7 +120,11 @@ Object.assign(TerminalControl.prototype, {
         let feedReserve = 0;
         try {
             const siege = require('siegeReserve');
-            feedReserve = siege.feedstockReserve(resource) || 0;
+            // Empire stock below the finite feedstock reserve is not for sale.
+            if (siege.blockHealFeedSale(resource)) return 0;
+            if (typeof siege.feedstockReserve === 'function') {
+                feedReserve = siege.feedstockReserve(resource) || 0;
+            }
             // Melt is a compressed commodity and would otherwise skip the
             // empire-keep path below. Do not sell G or melt while nukers are short.
             if (siege.nukerGhodiumMeltBlocked && siege.nukerGhodiumMeltBlocked()) {

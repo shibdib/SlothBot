@@ -763,11 +763,10 @@ function healLabTarget(xlho2, lho2, roomStock) {
     return null;
 }
 
-// Reagent input for the missing heal wave. X and LO are 1:1 with XLHO2.
+// X and LO are 1:1 with XLHO2: the heal wave's reagent input.
 function holdHealFeed(resource, xlho2) {
-    if (resource !== 'X' && resource !== 'LO') return 0;
-    const short = HEAL_WAVE - (xlho2 || 0);
-    return short > 0 ? short : 0;
+    if (resource !== 'X' && resource !== 'LO') return false;
+    return (xlho2 || 0) < HEAL_WAVE;
 }
 
 let xlTick = -1;
@@ -787,15 +786,16 @@ function empireHealT3() {
 }
 
 // Finite amount of a feedstock that stays home: the input for the missing
-// heal wave, or one combat wave when the resource feeds a live chain.
-// Zero when the resource is not feedstock for anything live.
+// heal wave, or one lab batch (at least one combat wave) when the resource
+// feeds a live chain. Zero when the resource is not feedstock for anything
+// live. Stock above this amount is ordinary surplus.
 function feedstockReserve(resource) {
     if (!resource) return 0;
     const xl = empireHealT3();
-    let reserve = xl != null ? holdHealFeed(resource, xl) : 0;
+    let reserve = xl != null && holdHealFeed(resource, xl) ? HEAL_WAVE - (xl || 0) : 0;
     if (!feedstockSaleSet()[resource]) return reserve;
     const roots = combatRoots();
-    let wave = 0;
+    let wave = typeof REACTION_AMOUNT === 'number' ? REACTION_AMOUNT : 10000;
     for (let i = 0; i < roots.length; i++) {
         const amt = waveAmount(roots[i]);
         if (amt > wave) wave = amt;
