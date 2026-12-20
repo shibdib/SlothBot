@@ -465,6 +465,7 @@ function setRampartsPublic(room, ramparts, wantPublic) {
 profiler.registerClass(DefenseManager, 'DefenseManager');
 module.exports = DefenseManager;
 module.exports.ramboAlreadySent = ramboAlreadySent;
+module.exports.homeUnderBreach = homeUnderBreach;
 
 const RAMBO_STAMP = 50;
 const PICKET_ORDER_TTL = 12;
@@ -588,6 +589,47 @@ function boostedOnBreach(room, hostiles) {
         if (!threat.boosted || !(threat.attack || threat.ranged || threat.work)) continue;
         if (structureNear(hostile.pos, ramparts, 2) || structureNear(hostile.pos, cores, 5)) return true;
     }
+    return false;
+}
+
+let breachTick = -1;
+let breachRoomName = null;
+let breachValue = false;
+
+/**
+ * Room-level breach predicate, computed once per tick per room.
+ * True when a boosted armed hostile is at a rampart or core, or when the
+ * spawn or storage is taking damage while armed hostiles are present.
+ */
+function homeUnderBreach(room) {
+    if (!room) return false;
+    const now = Game.time;
+    if (breachTick === now && breachRoomName === room.name) return breachValue;
+    breachTick = now;
+    breachRoomName = room.name;
+    breachValue = computeHomeUnderBreach(room);
+    return breachValue;
+}
+
+function computeHomeUnderBreach(room) {
+    const hostiles = room.hostileCreeps || [];
+    let armed = false;
+    for (let i = 0; i < hostiles.length; i++) {
+        const profile = towers.combatProfile(hostiles[i]);
+        if (profile.attack || profile.ranged || profile.work) {
+            armed = true;
+            break;
+        }
+    }
+    if (!armed) return false;
+    if (boostedOnBreach(room, hostiles)) return true;
+
+    const spawns = room.spawns || [];
+    for (let i = 0; i < spawns.length; i++) {
+        const spawn = spawns[i];
+        if (spawn && spawn.hits < spawn.hitsMax) return true;
+    }
+    if (room.storage && room.storage.hits < room.storage.hitsMax) return true;
     return false;
 }
 
