@@ -1562,7 +1562,18 @@ function publishMonitor(stats) {
         return;
     }
     try {
-        const ok = require('module.monitor').write(stats, getWin(), lastSpawnMap());
+        const mon = require('module.monitor');
+        const ok = mon.write(stats, getWin(), lastSpawnMap());
+        const skipped = ok ? '' : mon.skippedNow();
+        if (skipped) {
+            // Skipped under CPU pressure: not a fresh write. Keep the previous payload (its
+            // own t shows its age); the next real write reports the skip count in `sk`.
+            // Only an empty segment gets a stub so a consumer never reads nothing.
+            if (!RawMemory.segments[id]) {
+                RawMemory.segments[id] = JSON.stringify({t: Game.time, v: 'm32', err: 'skip', why: skipped});
+            }
+            return;
+        }
         if (!ok || !RawMemory.segments[id]) {
             RawMemory.segments[id] = JSON.stringify({t: Game.time, v: 'm32', err: 'nowrite'});
         }
