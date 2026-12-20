@@ -22,6 +22,8 @@ const SOLID = {
 // Self-check is optional work: defer it when the tick is already close to its hard limit.
 const VALIDATE_MIN_HEADROOM = 100;
 const VALIDATE_LOG_EVERY = 100;
+// After a deferred validation, wait this many ticks before retrying.
+const VALIDATE_RETRY_TICKS = 20;
 
 const DIRS8 = [];
 for (let dy = -1; dy <= 1; dy++) {
@@ -211,48 +213,98 @@ function flood(starts, walk) {
     return dist;
 }
 
-function shortest(starts, goals, walk) {
-    const want = {};
-    for (let i = 0; i < goals.length; i++) want[goals[i].x + ',' + goals[i].y] = 1;
-    const seen = {};
-    const prev = {};
-    const q = [];
+// Returns the walkable tile indexes (y * 50 + x) that are separators between
+// the starts and the goal-adjacent tiles, in one Tarjan-style DFS pass over the
+// 8-connected grid. A virtual sink T is joined to every adj tile; starts act as
+// children of a virtual source S (low = 0). A tile v on the DFS-tree path from
+// S to T is a separator when the child c on that path has low[c] >= disc[v].
+function chokeTiles(walkable, starts, adj) {
+    const N = 2500;
+    const T = N;
+    const disc = new Int16Array(N + 1).fill(-1);
+    const low = new Int16Array(N + 1);
+    const parent = new Int16Array(N + 1).fill(-1);
+    const iter = new Uint8Array(N + 1);
+    const isStart = new Uint8Array(N + 1);
+    const isGoal = new Uint8Array(N + 1);
+    for (let i = 0; i < starts.length; i++) isStart[starts[i]] = 1;
+    for (let i = 0; i < adj.length; i++) isGoal[adj[i]] = 1;
+
+    const degree = (u) => (u === T ? adj.length : 9);
+    const neighbor = (u, k) => {
+        if (u === T) return adj[k];
+        if (k < 8) {
+            const x = u % 50;
+            const y = (u - x) / 50;
+            const nx = x + DIRS8[k][0];
+            const ny = y + DIRS8[k][1];
+            if (nx < 0 || ny < 0 || nx > 49 || ny > 49) return -1;
+            const v = ny * 50 + nx;
+            return walkable[v] ? v : -1;
+        }
+        return isGoal[u] ? T : -1;
+    };
+
+    let timer = 1;
+    const stack = [];
+    const visit = (u, p) => {
+        disc[u] = timer;
+        low[u] = isStart[u] ? 0 : timer;
+        timer++;
+        parent[u] = p;
+        iter[u] = 0;
+        stack.push(u);
+    };
+
     for (let i = 0; i < starts.length; i++) {
         const s = starts[i];
-        if (!s || !walk(s.x, s.y)) continue;
-        const k = s.x + ',' + s.y;
-        if (seen[k]) continue;
-        seen[k] = 1;
-        q.push(s.x, s.y);
-    }
-    let hit = null;
-    let qi = 0;
-    while (qi < q.length) {
-        const x = q[qi++];
-        const y = q[qi++];
-        const k = x + ',' + y;
-        if (want[k]) { hit = k; break; }
-        for (let i = 0; i < DIRS8.length; i++) {
-            const nx = x + DIRS8[i][0];
-            const ny = y + DIRS8[i][1];
-            if (nx < 0 || ny < 0 || nx > 49 || ny > 49) continue;
-            const nk = nx + ',' + ny;
-            if (seen[nk]) continue;
-            if (!walk(nx, ny) && !want[nk]) continue;
-            seen[nk] = 1;
-            prev[nk] = k;
-            q.push(nx, ny);
+        if (disc[s] !== -1) continue;
+        visit(s, -1);
+        while (stack.length) {
+            const u = stack[stack.length - 1];
+            if (iter[u] < degree(u)) {
+                const k = iter[u];
+                iter[u] = k + 1;
+                const v = neighbor(u, k);
+                if (v < 0) continue;
+                if (disc[v] === -1) {
+                    visit(v, u);
+                } else if (v !== parent[u] && disc[v] < low[u]) {
+                    low[u] = disc[v];
+                }
+            } else {
+                stack.pop();
+                const p = parent[u];
+                if (p >= 0 && low[u] < low[p]) low[p] = low[u];
+            }
         }
     }
-    if (!hit) return null;
-    const path = [];
-    for (let k = hit; k; k = prev[k]) {
-        const c = k.indexOf(',');
-        path.push({x: +k.slice(0, c), y: +k.slice(c + 1)});
-        if (path.length > 80) break;
+
+    if (disc[T] === -1) return [];
+    const chokes = [];
+    let child = T;
+    let v = parent[T];
+    while (v >= 0) {
+        if (!isStart[v] && !isGoal[v] && low[child] >= disc[v]) chokes.push(v);
+        child = v;
+        v = parent[v];
     }
-    path.reverse();
-    return path;
+    return chokes;
+}
+
+// True when a start tile is within one step of a goal-adjacent tile, i.e. the
+// shortest start-to-goal path has fewer than 3 tiles (nothing to check).
+function startsNearGoal(starts, adj) {
+    for (let i = 0; i < starts.length; i++) {
+        const sx = starts[i] % 50;
+        const sy = (starts[i] - sx) / 50;
+        for (let j = 0; j < adj.length; j++) {
+            const ax = adj[j] % 50;
+            const ay = (adj[j] - ax) / 50;
+            if (cheb(sx, sy, ax, ay) <= 1) return true;
+        }
+    }
+    return false;
 }
 
 function seatBlocked(pack) {
@@ -508,22 +560,31 @@ function failLabs(pack) {
     return fails;
 }
 
-function failTraffic(pack) {
+// state.deferred is set when the CPU headroom runs low mid-check; the caller
+// then records a retry marker instead of a result.
+function failTraffic(pack, state) {
     const fails = [];
     const hub = pack.plan && pack.plan.anchors && pack.plan.anchors.hub;
     if (!hub) return fails;
     const terrain = pack.layout.terrain;
     const tiles = tileMap(pack.objects);
-    const seats = seatBlocked(pack);
-    const walk = (x, y) => ownerWalkable(terrain, tiles, x, y, seats);
-    const walkAny = (x, y) => ownerWalkable(terrain, tiles, x, y, null);
+    const walkable = new Uint8Array(2500);
+    for (let y = 0; y < 50; y++) {
+        for (let x = 0; x < 50; x++) {
+            if (ownerWalkable(terrain, tiles, x, y, null)) walkable[y * 50 + x] = 1;
+        }
+    }
     const starts = [];
     for (let i = 0; i < DIRS8.length; i++) {
         const x = hub.x + DIRS8[i][0];
         const y = hub.y + DIRS8[i][1];
-        if (walkAny(x, y)) starts.push({x: x, y: y});
+        if (x < 0 || y < 0 || x > 49 || y > 49) continue;
+        if (walkable[y * 50 + x]) starts.push(y * 50 + x);
     }
-    if (walkAny(hub.x, hub.y)) starts.unshift({x: hub.x, y: hub.y});
+    if (hub.x >= 0 && hub.y >= 0 && hub.x <= 49 && hub.y <= 49 && walkable[hub.y * 50 + hub.x]) {
+        starts.unshift(hub.y * 50 + hub.x);
+    }
+    if (!starts.length) return fails;
     const goals = [];
     const sources = pack.layout.sources || [];
     for (let i = 0; i < sources.length; i++) goals.push({kind: 'source', x: sources[i].x, y: sources[i].y});
@@ -531,30 +592,30 @@ function failTraffic(pack) {
         goals.push({kind: 'controller', x: pack.layout.controller.x, y: pack.layout.controller.y});
     }
     for (let g = 0; g < goals.length; g++) {
+        if (lowHeadroom()) {
+            if (state) state.deferred = 1;
+            return fails;
+        }
         const goal = goals[g];
         const adj = [];
         for (let i = 0; i < DIRS8.length; i++) {
             const x = goal.x + DIRS8[i][0];
             const y = goal.y + DIRS8[i][1];
-            if (walkAny(x, y)) adj.push({x: x, y: y});
+            if (x < 0 || y < 0 || x > 49 || y > 49) continue;
+            if (walkable[y * 50 + x]) adj.push(y * 50 + x);
         }
-        let path = shortest(starts, adj, walk);
-        if (!path || path.length < 3) path = shortest(starts, adj, walkAny);
-        if (!path || path.length < 3) continue;
-        for (let i = 1; i < path.length - 1; i++) {
-            const p = path[i];
-            const blocked = {};
-            blocked[p.x + ',' + p.y] = 1;
-            const altWalk = (x, y) => !blocked[x + ',' + y] && walkAny(x, y);
-            const alt = shortest(starts, adj, altWalk);
-            if (!alt) {
-                fails.push({
-                    name: 'traffic',
-                    reason: 'single-tile choke on hub-to-' + goal.kind + ' road at (' + p.x + ',' + p.y + ')',
-                    x: p.x, y: p.y,
-                });
-                break;
-            }
+        if (!adj.length) continue;
+        if (startsNearGoal(starts, adj)) continue;
+        const chokes = chokeTiles(walkable, starts, adj);
+        if (chokes.length) {
+            const p = chokes[0];
+            const px = p % 50;
+            const py = (p - px) / 50;
+            fails.push({
+                name: 'traffic',
+                reason: 'single-tile choke on hub-to-' + goal.kind + ' road at (' + px + ',' + py + ')',
+                x: px, y: py,
+            });
         }
     }
     return fails;
@@ -678,8 +739,12 @@ function validateRoomPlan(room) {
     if (!planReady(room)) return null;
     const key = planFingerprint(room);
     const cached = room.memory.planCheck;
-    if (cached && cached.key === key) return cached;
+    if (cached && cached.key === key) {
+        if (!cached.deferUntil) return cached;
+        if (Game.time < cached.deferUntil) return null;
+    }
     if (lowHeadroom()) {
+        room.memory.planCheck = {key: key, deferUntil: Game.time + VALIDATE_RETRY_TICKS, deferred: 1};
         if (Game.time % VALIDATE_LOG_EVERY === 0) {
             console.log('planValidate', room.name, 'deferred reason=low-cpu-headroom');
         }
@@ -694,7 +759,15 @@ function validateRoomPlan(room) {
     for (let i = 0; i < seal.length; i++) fails.push(seal[i]);
     const labs = failLabs(pack);
     for (let i = 0; i < labs.length; i++) fails.push(labs[i]);
-    const traffic = failTraffic(pack);
+    const trafficState = {deferred: 0};
+    const traffic = failTraffic(pack, trafficState);
+    if (trafficState.deferred) {
+        room.memory.planCheck = {key: key, deferUntil: Game.time + VALIDATE_RETRY_TICKS, deferred: 1};
+        if (Game.time % VALIDATE_LOG_EVERY === 0) {
+            console.log('planValidate', room.name, 'deferred reason=traffic-low-cpu-headroom');
+        }
+        return null;
+    }
     for (let i = 0; i < traffic.length; i++) fails.push(traffic[i]);
     const keys = failKeyPaths(room, pack);
     for (let i = 0; i < keys.length; i++) fails.push(keys[i]);
