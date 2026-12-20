@@ -143,12 +143,27 @@ class RoleRemoteHauler {
             console.log('rh.recycle', this.memory.colony, remoteRoom, this.creep.name, 'reason=surplus');
             return this.creep.recycleCreep();
         }
+        if (this.colonyIdleExpired()) return this.creep.recycleCreep();
         if (!this.memory.exitLinkCheck && this.store.getUsedCapacity() > 0 && this.room.name === this.memory.colony) this.exitLinkCheck();
         if (this.store[RESOURCE_ENERGY] && this.room.name === this.memory.colony) {
             this.creep.opportunisticFill();
         }
         this.creep.say(ICONS.haul2, true);
         return false;
+    }
+
+    /**
+     * Counts ticks an empty hauler spends in its colony with no pickup or trip out.
+     * findResource clears the count when it travels, and aimWithdraw clears it on a pickup.
+     */
+    colonyIdleExpired() {
+        const memory = this.memory;
+        if (!memory.colony || this.room.name !== memory.colony || this.store.getUsedCapacity()) {
+            delete memory.colonyIdle;
+            return false;
+        }
+        memory.colonyIdle = (memory.colonyIdle || 0) + 1;
+        return memory.colonyIdle >= COLONY_IDLE_LIMIT;
     }
 
     deliverResource() {
@@ -239,6 +254,7 @@ class RoleRemoteHauler {
                 this.creep.fleeHome(true);
                 return true;
             }
+            delete this.memory.colonyIdle;
             if (this.pickupColonyDroppedEnergy()) return true;
             if (pathFlagOn('PATH_FIELDS_RH')) {
                 const {fieldTravel} = require('pathField');
@@ -613,6 +629,9 @@ function isHarvestDumpLink(room, link) {
 }
 
 const USEFUL_CARRY_PARTS = 16;
+
+// Empty hauler idling in its colony this many ticks without a pickup or trip out is recycled.
+const COLONY_IDLE_LIMIT = 75;
 
 function bodyCarryEnergy(creep) {
     const body = creep && creep.body;
@@ -1220,6 +1239,7 @@ function assignmentAnchor(other, room) {
 }
 
 function aimWithdraw(creep, targetId, resource) {
+    delete creep.memory.colonyIdle;
     creep.memory.energyDestination = targetId;
     if (resource && resource !== RESOURCE_ENERGY) creep.memory.lootResource = resource;
     else delete creep.memory.lootResource;
