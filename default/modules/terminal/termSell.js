@@ -128,12 +128,11 @@ Object.assign(TerminalControl.prototype, {
     },
 
     /**
-     * Deal surplus into live buy orders when net credits beat energy cost.
-     * Runs on healthy rooms — do not wait for storage to overflow.
+     * Pass 1 of surplus selling: find the single highest net-credit deal across
+     * all candidate resources. Returns {resource, sellAmount, order, net} or null.
+     * Uses the same energy/battery gates as placeSellOrders.
      */
-    sellSurplus(terminal, globalOrders) {
-        if (!globalOrders || !globalOrders.length) return false;
-
+    selectBestSurplusDeal(terminal, globalOrders) {
         const from = terminal.pos.roomName;
         const energy = terminal.store[RESOURCE_ENERGY] || 0;
         const energyPrice = this.getEnergyValue(globalOrders);
@@ -146,11 +145,7 @@ Object.assign(TerminalControl.prototype, {
             return Math.floor(energy / factor);
         };
         const isHostile = roomName => INTEL[roomName] && HOSTILES.includes(INTEL[roomName].user);
-
-        const netProfit = (order, amount) => {
-            const fee = transactionCost(amount, order.roomName);
-            return amount * order.price - fee * energyPrice;
-        };
+        const netProfit = (order, amount) => amount * order.price - transactionCost(amount, order.roomName) * energyPrice;
 
         const sortedKeys = Object.keys(terminal.store).sort((a, b) => {
             const rank = (r) => (r === RESOURCE_ENERGY ? 2 : r === RESOURCE_BATTERY ? 1 : 0);
@@ -161,13 +156,17 @@ Object.assign(TerminalControl.prototype, {
         });
 
         const boosts = boostSet();
+        let best = null;
         for (const resource of sortedKeys) {
             if (resource === RESOURCE_OPS) continue;
-            if ((resource === RESOURCE_ENERGY || resource === RESOURCE_BATTERY)
-                && !this.allowEnergySell(terminal)) continue;
+            if (resource === RESOURCE_ENERGY) {
+                if (!this.allowEnergySell(terminal) || terminal.room.energyState < 3) continue;
+            } else if (resource === RESOURCE_BATTERY && !this.allowEnergySell(terminal)) {
+                continue;
+            }
             if ((!SELL_BOOSTS || terminal.room.level < 8) && boosts && boosts.has(resource)) continue;
 
-            let sellAmount = this.computeSellableAmount(terminal, resource);
+            const sellAmount = this.computeSellableAmount(terminal, resource);
             if (sellAmount < FIRE_SALE_MIN) continue;
 
             const candidates = ordersFor(resource, ORDER_BUY, true);
@@ -189,45 +188,74 @@ Object.assign(TerminalControl.prototype, {
             }
             if (!orders.length) continue;
 
-            let best = null;
+            let bestOrder = null;
             let bestNet = MIN_SALE_PROFIT;
             for (let i = 0; i < orders.length; i++) {
                 const o = orders[i];
                 const amount = Math.min(sellAmount, o.remainingAmount, maxAffordable(o.roomName));
                 const net = netProfit(o, amount);
                 if (net > bestNet) {
-                    best = o;
+                    bestOrder = o;
                     bestNet = net;
                 }
             }
-            if (!best) continue;
+            if (!bestOrder) continue;
 
-            let amount = Math.min(sellAmount, best.remainingAmount);
-            if (resource === RESOURCE_ENERGY) {
-                while (amount >= FIRE_SALE_MIN) {
-                    const fee = transactionCost(amount, best.roomName);
-                    if (amount + fee <= energy) break;
-                    amount = Math.floor(amount * 0.75);
-                }
-            } else if (transactionCost(amount, best.roomName) > energy) {
-                amount = maxAffordable(best.roomName);
+            if (!best || bestNet > best.net) {
+                best = {resource: resource, sellAmount: sellAmount, order: bestOrder, net: bestNet};
             }
-            if (amount < FIRE_SALE_MIN) continue;
-            if (amount * best.price < 5) continue;
-
-            const txCost = transactionCost(amount, best.roomName);
-            if (!canAffordSend(txCost)) continue;
-            if (resource !== RESOURCE_ENERGY && !mineralFeeAllowed(energy, txCost, {room: terminal.room})) continue;
-            if (Game.market.deal(best.id, amount, from) !== OK) continue;
-
-            recordMarketEnergyCost(terminal.room.name, txCost, {resource: resource, amount: amount, dir: 'sell'});
-            const credits = best.price * amount;
-            log.w(`Surplus sell: ${amount} ${resource} for ${credits} credits from ${roomLink(terminal.room.name)}`, "Market: ");
-            if (Memory._banker) Memory._banker.spendingAccount += credits * 0.75;
-            this.recordBankerDeal('sell', resource, amount, credits);
-            return true;
         }
-        return false;
+        return best;
+    },
+
+    /**
+     * Deal surplus into live buy orders when net credits beat energy cost.
+     * Runs on healthy rooms — do not wait for storage to overflow.
+     * Pass 2: executes only the single highest net-credit deal from selectBestSurplusDeal.
+     */
+    sellSurplus(terminal, globalOrders) {
+        if (!globalOrders || !globalOrders.length) return false;
+
+        const from = terminal.pos.roomName;
+        const energy = terminal.store[RESOURCE_ENERGY] || 0;
+
+        const transferFactor = destRoom => 1 - Math.exp(-Game.map.getRoomLinearDistance(from, destRoom) / 30);
+        const transactionCost = (amount, destRoom) => Math.ceil(amount * transferFactor(destRoom));
+        const maxAffordable = (destRoom) => {
+            const factor = transferFactor(destRoom);
+            if (factor <= 0) return energy;
+            return Math.floor(energy / factor);
+        };
+
+        const deal = this.selectBestSurplusDeal(terminal, globalOrders);
+        if (!deal) return false;
+
+        const resource = deal.resource;
+        const best = deal.order;
+        let amount = Math.min(deal.sellAmount, best.remainingAmount);
+        if (resource === RESOURCE_ENERGY) {
+            while (amount >= FIRE_SALE_MIN) {
+                const fee = transactionCost(amount, best.roomName);
+                if (amount + fee <= energy) break;
+                amount = Math.floor(amount * 0.75);
+            }
+        } else if (transactionCost(amount, best.roomName) > energy) {
+            amount = maxAffordable(best.roomName);
+        }
+        if (amount < FIRE_SALE_MIN) return false;
+        if (amount * best.price < 5) return false;
+
+        const txCost = transactionCost(amount, best.roomName);
+        if (!canAffordSend(txCost)) return false;
+        if (resource !== RESOURCE_ENERGY && !mineralFeeAllowed(energy, txCost, {room: terminal.room})) return false;
+        if (Game.market.deal(best.id, amount, from) !== OK) return false;
+
+        recordMarketEnergyCost(terminal.room.name, txCost, {resource: resource, amount: amount, dir: 'sell'});
+        const credits = best.price * amount;
+        log.w(`Surplus sell: ${amount} ${resource} for ${credits} credits from ${roomLink(terminal.room.name)}`, "Market: ");
+        if (Memory._banker) Memory._banker.spendingAccount += credits * 0.75;
+        this.recordBankerDeal('sell', resource, amount, credits);
+        return true;
     },
 
     /**
