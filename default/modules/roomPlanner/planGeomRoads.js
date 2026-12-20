@@ -1461,9 +1461,11 @@ function inwardFromExit(pos) {
  * One inward tile per exit side the hub can already reach on open terrain.
  * Same flood as keyPathsStayOpen, so the paved lane is the scored key path.
  */
-function collectExitKeyPathGoals(room) {
+function collectExitKeyPathGoals(room, allowFlood) {
     const out = [];
     if (!room) return out;
+    // Fingerprint callers pass allowFlood=false: never reach PathFinder from there.
+    if (allowFlood === false) return out;
     const hub = room.hub || getRoadOrigin(room);
     if (!hub) return out;
     if (room._exitKeyPathTick === Game.time && room._exitKeyPaths) return room._exitKeyPaths;
@@ -1595,7 +1597,7 @@ function getRoadTargets(room, options) {
     // remote/owned neighbor exists (construction-direct and early claims).
     // Fingerprint callers skip the flood; the exit stand-in covers that input.
     const skipExitFlood = !!(options && options.skipExitFlood);
-    const keyExits = skipExitFlood ? [] : collectExitKeyPathGoals(room);
+    const keyExits = collectExitKeyPathGoals(room, !skipExitFlood);
     for (let i = 0; i < keyExits.length; i++) {
         const g = keyExits[i] && keyExits[i].goal;
         if (!g || g.x == null) continue;
