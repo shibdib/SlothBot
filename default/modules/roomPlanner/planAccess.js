@@ -822,6 +822,8 @@ function keyPathsStayOpen(terrain, hub, obstacles, spec, slack) {
 function exitKeyPaths(terrain, hub, spec) {
     const out = [];
     if (!terrain || !hub) return out;
+    // Out of CPU: return empty without caching, so the next tick retries.
+    if (budgetTripped()) return out;
     let ck = null;
     if (spec && spec.roomName) {
         ck = spec.roomName + '#' + planResultKey(hub, null, spec) + '#'

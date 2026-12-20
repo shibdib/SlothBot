@@ -274,7 +274,6 @@ function classifyRoom(room) {
     const extensionDeficit = hub && room.controller.level >= 2 ? getExtensionDeficit(room) : 0;
     const ownSpawn = needsOwnSpawn(room);
     const spawnSite = needsSpawnSite(room);
-    const roadWork = hub ? needsOwnedRoadWork(room) : false;
     const criticalCore = hub ? needsCriticalCore(room) : false;
     const earlyEconomy = hub ? needsEarlyEconomy(room) : false;
     const earlyRush = isColonyEarlyRush(room) && hub;
@@ -283,7 +282,6 @@ function classifyRoom(room) {
         towerDeficit,
         extensionDeficit,
         needsOwnSpawn: ownSpawn,
-        needsRoadWork: roadWork,
         needsCriticalCore: criticalCore,
         needsEarlyEconomy: earlyEconomy,
     };
@@ -303,7 +301,10 @@ function classifyRoom(room) {
         needsOwnSpawn: ownSpawn,
         towerDeficit,
         extensionDeficit,
-        needsRoadWork: roadWork,
+        // Road work is debug-only; it is not read for queue membership.
+        needsRoadWork: hub && typeof Memory !== 'undefined' && Memory.plannerDebug
+            ? needsOwnedRoadWork(room)
+            : undefined,
         needsCriticalCore: criticalCore,
         needsEarlyEconomy: earlyEconomy,
         earlyRush,
