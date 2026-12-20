@@ -67,6 +67,10 @@ function policyLowestTowerUnder(room, floor) {
     return memoOnce(roomPolicy(room), 'lowest:' + floor, () => lowestTowerUnder(room, floor));
 }
 
+// Ticks a shuttle may sit with no assigned pad before its assignment is cleared
+// so the assignment logic can re-pick a container or source.
+const NO_PAD_LIMIT = 5;
+
 class RoleShuttle {
     constructor(creep) {
         this.creep = creep;
@@ -131,13 +135,13 @@ class RoleShuttle {
         if (warehouse && !lowPower.isOn(this.room)) {
             for (const resourceType in this.creep.store) {
                 const result = this.creep.transfer(warehouse, resourceType);
-                if (result === OK) break;
+                if (result === OK) return;
                 if (result === ERR_NOT_IN_RANGE) {
                     this.creep.shibMove(warehouse);
-                    break;
+                    return;
                 }
             }
-            return;
+            // ERR_FULL or another failure: fall through to explicit delivery or idle.
         }
 
         if (!this.creep.haulerDelivery()) {
@@ -234,11 +238,27 @@ class RoleShuttle {
         // Assigned pad is empty. Do not locateEnergy — that claims hub/controller
         // links and walks them onto the bunker with a leftover path, so they
         // never idle and look "leaving" (unbumpable).
-        this.waitIdle();
+        // A missing pad for several ticks in a row clears the assignment so
+        // it is re-picked (linked source, destroyed pad, etc.).
+        if (this.creep.memory.assignment && !container) {
+            this.creep.memory.noPadTicks = (this.creep.memory.noPadTicks || 0) + 1;
+            if (this.creep.memory.noPadTicks >= NO_PAD_LIMIT) {
+                this.creep.memory.assignment = undefined;
+                this.creep.memory.noPadTicks = 0;
+            }
+        } else {
+            this.creep.memory.noPadTicks = 0;
+        }
+        this.waitIdle(container);
     }
 
-    waitIdle() {
+    waitIdle(container) {
         this.creep.memory.energyDestination = undefined;
+        // Wait adjacent to the pad, not wherever the creep last stopped.
+        if (container && !this.creep.pos.isNearTo(container)) {
+            this.creep.shibMove(container, {range: 1});
+            return;
+        }
         this.creep.idleFor(Math.max(5, this.creep.room.level || 1));
     }
 }
