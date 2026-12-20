@@ -1554,6 +1554,15 @@ function monitorSegmentId() {
     return id >= 0 && id <= 99 ? id : 32;
 }
 
+// A grafana-side skip (CPU headroom) never reaches module.monitor.write. Tell the monitor so the
+// skip is counted and the payload left in segment 32 is marked stale (sk.at > t).
+function noteMonitorSkip(why) {
+    try {
+        require('module.monitor').noteSkip(why);
+    } catch (e) { /* monitor optional on a skipped tick */
+    }
+}
+
 function publishMonitor(stats) {
     const id = monitorSegmentId();
     // Not fetched this tick. The segment broker loads it on stats ticks.
@@ -1592,6 +1601,7 @@ function writeNow() {
     const used = Game.cpu.getUsed();
     if (tickLimit - used < HEADROOM) {
         last.skipped = 'cpu';
+        noteMonitorSkip('cpu');
         return false;
     }
     const bucket = Game.cpu.bucket;

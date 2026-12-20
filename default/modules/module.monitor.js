@@ -22,6 +22,11 @@
  * non-zero critical T3, active ops, and the boost hold. It stays until
  * the emergency stub.
  *
+ * `sk` is {n, why, at}. n counts writes skipped under CPU or bucket pressure.
+ * A skip leaves the previous payload in place, so noteSkip() stamps it with
+ * sk.at (the skip tick). A consumer compares sk.at with t: sk.at > t means the
+ * payload is stale, not fresh. The next real write reports the skip count.
+ *
  * `pi` is up to three enemy players from Memory._pi: hate, rooms, stored
  * energy in thousands, recent boost sightings, and rooms we keep failing
  * to crack. Dropped before `emp` if the segment has to shrink.
@@ -1125,6 +1130,35 @@ function pressureReason() {
     return '';
 }
 
+/**
+ * Marks the payload already in the segment as stale. t is left alone, so it
+ * still says when the data was produced; sk.at says when it was last skipped.
+ */
+function markStale() {
+    const id = segmentId();
+    if (id < 0 || typeof RawMemory === 'undefined' || !RawMemory.segments) return;
+    const raw = RawMemory.segments[id];
+    if (typeof raw !== 'string' || !raw) return;
+    try {
+        const obj = JSON.parse(raw);
+        if (!obj || typeof obj !== 'object' || obj.err) return;
+        obj.sk = {n: last.skips, why: last.skipped, at: Game.time};
+        const json = JSON.stringify(obj);
+        if (json.length <= MAX_BYTES) RawMemory.segments[id] = json;
+    } catch (e) { /* leave the previous payload as it is */
+    }
+}
+
+/** Records one skipped write (once per tick) and marks the segment payload stale. */
+function noteSkip(why) {
+    if (!why || typeof Game === 'undefined') return;
+    if (last.skipTick === Game.time) return;
+    last.skipped = why;
+    last.skips++;
+    last.skipTick = Game.time;
+    markStale();
+}
+
 /** The pressure reason if write() skipped on this very tick, else ''. */
 function skippedNow() {
     if (!last.skipped || typeof Game === 'undefined') return '';
@@ -1138,9 +1172,7 @@ function write(stats, win, lastSpawn) {
     // untouched. The caller checks skippedNow() to keep it instead of writing an error stub.
     const why = pressureReason();
     if (why) {
-        last.skipped = why;
-        last.skips++;
-        last.skipTick = Game.time;
+        noteSkip(why);
         return false;
     }
     let ctx = null;
@@ -1197,6 +1229,7 @@ if (typeof global !== 'undefined' && typeof Game !== 'undefined') {
 module.exports = {
     write,
     skippedNow,
+    noteSkip,
     status,
     buildSummary,
     fit,
