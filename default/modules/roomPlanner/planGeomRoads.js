@@ -1416,6 +1416,34 @@ function clearExitKeyPathCache(roomName) {
     }
 }
 
+/** Exit sides with open terrain, memoized per room (terrain never changes). */
+const EXIT_SIDE_MEMO = Object.create(null);
+
+/**
+ * Cheap, deterministic stand-in for the exit key-path flood in the road
+ * fingerprint. Open exit sides are memoized per room; the hub is appended so
+ * a moved hub still changes the stamp. Does not run PathFinder or the flood.
+ */
+function exitSideStamp(room) {
+    if (!room) return '0';
+    let sides = EXIT_SIDE_MEMO[room.name];
+    if (sides === undefined) {
+        const terrain = Game.map.getRoomTerrain(room.name);
+        const wall = typeof TERRAIN_MASK_WALL === 'number' ? TERRAIN_MASK_WALL : 1;
+        const open = [false, false, false, false];
+        for (let i = 0; i < 50; i++) {
+            if (terrain.get(i, 0) !== wall) open[0] = true;
+            if (terrain.get(i, 49) !== wall) open[1] = true;
+            if (terrain.get(0, i) !== wall) open[2] = true;
+            if (terrain.get(49, i) !== wall) open[3] = true;
+        }
+        sides = open.map((o, i) => (o ? 'nsew'[i] : '')).join('');
+        EXIT_SIDE_MEMO[room.name] = sides;
+    }
+    const hub = room.hub || getRoadOrigin(room);
+    return sides + '@' + (hub ? hub.x + ',' + hub.y : 'no');
+}
+
 function inwardFromExit(pos) {
     let x = pos.x;
     let y = pos.y;
@@ -1510,7 +1538,7 @@ function getOwnedExitGoal(room, neighbor) {
     return tiles[mid];
 }
 
-function getRoadTargets(room) {
+function getRoadTargets(room, options) {
     const targets = [];
     const seen = new Set();
     const add = (pos) => {
@@ -1552,7 +1580,9 @@ function getRoadTargets(room) {
 
     // Every exit side with a key path gets a storage-net road, even when no
     // remote/owned neighbor exists (construction-direct and early claims).
-    const keyExits = collectExitKeyPathGoals(room);
+    // Fingerprint callers skip the flood; the exit stand-in covers that input.
+    const skipExitFlood = !!(options && options.skipExitFlood);
+    const keyExits = skipExitFlood ? [] : collectExitKeyPathGoals(room);
     for (let i = 0; i < keyExits.length; i++) {
         const g = keyExits[i] && keyExits[i].goal;
         if (!g || g.x == null) continue;
@@ -2266,8 +2296,11 @@ function ownedRoadFingerprint(room) {
         'ww' + walkwayRoadFingerprint(room),
         'ex' + dynamicExtRoadFingerprint(room),
         'ff' + fastfillExtRoadFingerprint(room),
+        'xs' + exitSideStamp(room),
     ];
-    const targets = getRoadTargets(room);
+    // Fingerprint path: no exit key-path flood (it ran PathFinder on every
+    // classify and made the hash depend on the tick's CPU budget).
+    const targets = getRoadTargets(room, {skipExitFlood: true});
     const targetKeys = [];
     for (let i = 0; i < targets.length; i++) {
         targetKeys.push(getPosKey(targets[i]));
