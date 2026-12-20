@@ -749,6 +749,7 @@ function extraClaimHoldsRemoteBuilders(room) {
 }
 
 function handleRemoteBuilder(room) {
+    if (homeBreachedNow(room)) return;
     if (room.memory.remotePenalty || Game.cpu.bucket < BUCKET_MAX * 0.35) return;
     if (extraClaimHoldsRemoteBuilders(room)) return;
     const colony = room.name;
@@ -988,7 +989,17 @@ function keptRemoteSourceIds(room, ranked) {
     return keep;
 }
 
+/** Economy creeps do not spawn into a home breach. Defenders still queue elsewhere. */
+function homeBreachedNow(room) {
+    try {
+        return !!require('module.defense').homeUnderBreach(room);
+    } catch (e) {
+        return false;
+    }
+}
+
 function handleRemoteHarvesters(room) {
+    if (homeBreachedNow(room)) return;
     scanColonyRemoteCreeps();
     const remoteSource = ROOM_REMOTE_TARGETS[room.name];
     if (!remoteSource || !remoteSource.length) return;
@@ -1132,6 +1143,7 @@ function addQueuedHarvesterSources(colony) {
 }
 
 function handleRemoteHaulers(room) {
+    if (homeBreachedNow(room)) return;
     scanColonyRemoteCreeps();
     const scan = colonyRemoteCreepScan[room.name];
     if (!scan || !scan.harvesters.length) return;
