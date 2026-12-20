@@ -1596,8 +1596,8 @@ function getRoadTargets(room, options) {
     // Every exit side with a key path gets a storage-net road, even when no
     // remote/owned neighbor exists (construction-direct and early claims).
     // Fingerprint callers skip the flood; the exit stand-in covers that input.
-    const skipExitFlood = !!(options && options.skipExitFlood);
-    const keyExits = collectExitKeyPathGoals(room, !skipExitFlood);
+    const allowExitFlood = !(options && options.skipExitFlood);
+    const keyExits = allowExitFlood ? collectExitKeyPathGoals(room, true) : [];
     for (let i = 0; i < keyExits.length; i++) {
         const g = keyExits[i] && keyExits[i].goal;
         if (!g || g.x == null) continue;
