@@ -35,7 +35,7 @@ const MSG_MAX = 120;
 const SPAWN_IDLE = 300;
 const SPAWN_WATCH = 150;
 
-const last = {tick: 0, bytes: 0};
+const last = {tick: 0, bytes: 0, skipped: '', skips: 0, skipTick: 0};
 
 function segmentId() {
     const id = typeof GRAFANA_MONITOR_SEGMENT === 'number' ? GRAFANA_MONITOR_SEGMENT : 32;
@@ -352,6 +352,8 @@ function buildSummary(ctx) {
     if (ctx.ledger) summary.eco = {ledger: ctx.ledger};
     if (ctx.pi && ctx.pi.length) summary.pi = ctx.pi;
     if (ctx.inv) summary.inv = ctx.inv;
+    // Writes skipped under pressure since the previous payload: the gap before this tick was stale, not fresh.
+    if (ctx.skips > 0) summary.sk = {n: ctx.skips, why: ctx.skipWhy || ''};
     return summary;
 }
 
@@ -1114,24 +1116,39 @@ function stub(err) {
     return JSON.stringify({t: typeof Game !== 'undefined' ? Game.time : 0, v: codeVersion(), err: msg});
 }
 
-function writePressured() {
-    if (typeof Game === 'undefined' || !Game.cpu || typeof Game.cpu.getUsed !== 'function') return false;
+/** Why a write should be skipped this tick: 'cpu', 'bucket', or '' when there is room. */
+function pressureReason() {
+    if (typeof Game === 'undefined' || !Game.cpu || typeof Game.cpu.getUsed !== 'function') return '';
     const tickLimit = Game.cpu.tickLimit || 500;
-    if (tickLimit - Game.cpu.getUsed() < WRITE_HEADROOM) return true;
-    if (Game.cpu.bucket != null && Game.cpu.bucket < WRITE_BUCKET_MIN) return true;
-    return false;
+    if (tickLimit - Game.cpu.getUsed() < WRITE_HEADROOM) return 'cpu';
+    if (Game.cpu.bucket != null && Game.cpu.bucket < WRITE_BUCKET_MIN) return 'bucket';
+    return '';
+}
+
+/** The pressure reason if write() skipped on this very tick, else ''. */
+function skippedNow() {
+    if (!last.skipped || typeof Game === 'undefined') return '';
+    return last.skipTick === Game.time ? last.skipped : '';
 }
 
 function write(stats, win, lastSpawn) {
     const id = segmentId();
     if (id < 0 || typeof RawMemory === 'undefined' || RawMemory.segments[id] === undefined) return false;
-    // Leave the previous payload in place. Returning false makes grafana
-    // overwrite the segment with an error stub.
-    if (writePressured()) return !!(RawMemory.segments[id] && RawMemory.segments[id].length);
+    // A pressure skip is not a fresh write: return false and leave the previous payload
+    // untouched. The caller checks skippedNow() to keep it instead of writing an error stub.
+    const why = pressureReason();
+    if (why) {
+        last.skipped = why;
+        last.skips++;
+        last.skipTick = Game.time;
+        return false;
+    }
     let ctx = null;
     let json;
     try {
         ctx = gather(stats, win, lastSpawn);
+        ctx.skips = last.skips;
+        ctx.skipWhy = last.skipped;
         try {
             const inv = require('invariants').latest();
             if (inv) ctx.inv = inv;
@@ -1154,6 +1171,9 @@ function write(stats, win, lastSpawn) {
     clearErrors();
     last.tick = Game.time;
     last.bytes = json.length;
+    last.skipped = '';
+    last.skips = 0;
+    last.skipTick = 0;
     return true;
 }
 
@@ -1161,7 +1181,8 @@ function status() {
     const id = segmentId();
     const age = (last.tick && typeof Game !== 'undefined') ? Math.max(0, Game.time - last.tick) : null;
     console.log('monitor: seg ' + id + ' last ' + (last.tick || '—')
-        + (age != null ? ' (' + age + ' ticks ago)' : '') + ' ' + last.bytes + 'B');
+        + (age != null ? ' (' + age + ' ticks ago)' : '') + ' ' + last.bytes + 'B'
+        + (last.skips ? ' skipped ' + last.skips + ' (' + last.skipped + ')' : ''));
     return last;
 }
 
@@ -1175,6 +1196,7 @@ if (typeof global !== 'undefined' && typeof Game !== 'undefined') {
 
 module.exports = {
     write,
+    skippedNow,
     status,
     buildSummary,
     fit,
