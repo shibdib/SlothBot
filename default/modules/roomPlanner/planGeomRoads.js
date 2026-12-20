@@ -63,10 +63,11 @@ const OWNED_ROAD_CLEANUP_REV = 1;
  * Bump when the connector solve changes but the persisted net must stay the
  * seed (OWNED_ROAD_PLAN_REV would drop the seed and redraw every corridor).
  * 1: anchors and extension spurs only count roads that reach the origin.
+ * 2: tower refill points are road targets (joined via the nearest trunk tile).
  */
-const OWNED_ROAD_LINK_REV = 1;
+const OWNED_ROAD_LINK_REV = 2;
 
-const TARGET_ORDER = {controller: 0, source: 1, thorium: 2, mineral: 3, exit: 4};
+const TARGET_ORDER = {controller: 0, source: 1, tower: 2, thorium: 3, mineral: 4, exit: 5};
 
 /** Fraction of the tick CPU limit after which planner solves yield to a later tick. */
 const PLANNER_CPU_YIELD = 0.8;
@@ -1284,6 +1285,7 @@ function getWalkwayRoadTiles(room) {
 
 function classifyTarget(room, pos) {
     if (pos && pos._exitRoadGoal) return 'exit';
+    if (pos && pos._towerRoadGoal) return 'tower';
     if (room.controller && pos.inRangeTo(room.controller, 1)) return 'controller';
     for (const source of room.sources) {
         if (pos.inRangeTo(source, 1)) return 'source';
@@ -1566,6 +1568,17 @@ function getRoadTargets(room, options) {
     if (!spineOnly) {
         if (room.thorium) addHarvestRoadTarget(room, room.thorium.pos, add);
         if (room.mineral) addHarvestRoadTarget(room, room.mineral.pos, add);
+    }
+
+    // Tower refill points: a short spur to the nearest trunk tile. Tower tiles
+    // are blocked in the matrix, so the goal is range 1 (no exit flood here).
+    if (!spineOnly && room.towers) {
+        for (const tower of room.towers) {
+            if (!tower || !tower.pos) continue;
+            const pos = new RoomPosition(tower.pos.x, tower.pos.y, room.name);
+            pos._towerRoadGoal = true;
+            add(pos);
+        }
     }
 
     const usefulExits = getOwnedExitNeighborRooms(room);
