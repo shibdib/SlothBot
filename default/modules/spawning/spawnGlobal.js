@@ -307,6 +307,8 @@ function rebuildLacksDefense(roomName) {
 // it can win, otherwise an unboosted duo.
 function rebuildGuardPlan(roomName) {
     const intel = typeof INTEL !== 'undefined' ? INTEL[roomName] : null;
+    // Trivial harasser: one cheap longbow escorts the drones instead of a duo.
+    if ((intel && intel.threatLevel || 0) <= 1) return {waitFor: 1, canWin: true, boosted: false};
     if (intel && intel.threatLevel) {
         const plan = planRebuildForce(roomName);
         if (plan.canWin) return plan;
@@ -372,6 +374,17 @@ function logRebuildHold(operation, message) {
 }
 
 function queueRebuildSquad(key, priority, plan) {
+    if (plan.waitFor === 1) {
+        queueCreepIfNeeded({
+            role: 'longbow',
+            priority,
+            numberNeeded: 1,
+            destination: key,
+            closestRoom: true,
+            operation: 'rebuild'
+        });
+        return;
+    }
     const misc = {waitFor: plan.waitFor};
     if (plan.boosted) misc.boosts = [RANGED_ATTACK, HEAL, MOVE];
     queueCreepIfNeeded({

@@ -91,6 +91,10 @@ function logBankSkipOnce(rName, r, reason) {
 const REBUILD_ABANDON_TICKS = 200;
 const REBUILD_ABANDON_MAX_RCL = 3;
 
+// Hostile power at or below this is a harasser one guard handles; it does not
+// make a rebuild unsafe and does not clear the drone queue.
+const REBUILD_TRIVIAL_HOSTILE = 600;
+
 function rebuildIsSafe(roomName) {
     const room = Game.rooms[roomName];
     if (room && room.controller && room.controller.my && room.controller.safeMode) return true;
@@ -98,7 +102,7 @@ function rebuildIsSafe(roomName) {
     if (!intel) return true;
     const hostile = intel.hostilePower || 0;
     const friendly = intel.friendlyPower || 0;
-    if (hostile > friendly) {
+    if (hostile > friendly && hostile > REBUILD_TRIVIAL_HOSTILE) {
         if (intel.requestingSupport) return false;
         if ((intel.threatLevel || 0) >= 2) return false;
         if (room && room.memory && room.memory.dangerousAttack) return false;
