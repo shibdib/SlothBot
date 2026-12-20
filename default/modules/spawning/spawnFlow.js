@@ -597,6 +597,34 @@ function towerCoverage(room, pos) {
     return total / (live * power);
 }
 
+/**
+ * Coverage score for a candidate tower hub: summed tower damage over the
+ * seal's perimeter spots and exit-adjacent tiles. Each spot uses the same
+ * range falloff as towerPowerAtRange. One pass per commit: every
+ * (tower, spot) pair is evaluated once, with no per-tile flood. The result
+ * is cached on the room keyed by layout and seal key, so it is not
+ * recomputed each tick.
+ */
+function towerHubCoverageScore(room, towerPositions, spots, layoutKey, sealKey) {
+    if (!room || !towerPositions || !towerPositions.length || !spots || !spots.length) return 0;
+    const key = (layoutKey || '') + '|' + (sealKey || '');
+    if (room._towerHubScoreKey === key && room._towerHubScore != null) return room._towerHubScore;
+    let total = 0;
+    for (let i = 0; i < spots.length; i++) {
+        const spot = spots[i];
+        if (!spot) continue;
+        for (let t = 0; t < towerPositions.length; t++) {
+            const tp = towerPositions[t];
+            if (!tp) continue;
+            const range = Math.max(Math.abs(tp.x - spot.x), Math.abs(tp.y - spot.y));
+            total += towerPowerAtRange(range);
+        }
+    }
+    room._towerHubScoreKey = key;
+    room._towerHubScore = total;
+    return total;
+}
+
 function edgeDistance(pos) {
     if (!pos) return 99;
     const x = pos.x < 49 - pos.x ? pos.x : 49 - pos.x;
@@ -1601,6 +1629,7 @@ module.exports = {
     hungryWallerPriority,
     HUNGRY_POOR_WALL_CHUNK,
     towerCoverage,
+    towerHubCoverageScore,
     tileNearExit,
     roomAnchorXY,
     innerRampartTile,
