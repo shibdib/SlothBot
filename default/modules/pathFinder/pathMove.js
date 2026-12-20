@@ -396,6 +396,8 @@ const {
     workAnchor,
 } = require('pathTraffic');
 
+// Shuttles waiting at a pad walk there through shibMove (range 1) and then idle
+// in role code. No path-layer change is needed for that.
 function shibMove(creep, heading, options = {}, pathOnly = false) {
     // Same-tick yield/bump: last move() wins in Screeps — do not let role pathing overwrite it.
     // A stamp from an earlier tick is not a hold.

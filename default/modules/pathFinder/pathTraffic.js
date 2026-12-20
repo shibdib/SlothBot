@@ -19,6 +19,7 @@ function creepTrafficPriority(creep) {
 }
 
 // Heap until-tick. Do not read creep.idle — that getter steps off roads.
+// Shuttles parked by role.shuttle waitIdle set this the same way as other idle waiters.
 function isIdleWaiting(creep) {
     if (!creep) return false;
     const heap = typeof global.creepHeap === 'function' ? global.creepHeap(creep.name) : null;
