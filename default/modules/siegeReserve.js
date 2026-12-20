@@ -763,9 +763,11 @@ function healLabTarget(xlho2, lho2, roomStock) {
     return null;
 }
 
+// Reagent input for the missing heal wave. X and LO are 1:1 with XLHO2.
 function holdHealFeed(resource, xlho2) {
-    if ((xlho2 || 0) >= HEAL_WAVE) return false;
-    return resource === 'X' || resource === 'LO';
+    if (resource !== 'X' && resource !== 'LO') return 0;
+    const short = HEAL_WAVE - (xlho2 || 0);
+    return short > 0 ? short : 0;
 }
 
 let xlTick = -1;
@@ -784,10 +786,36 @@ function empireHealT3() {
     return xlAmt;
 }
 
-function blockHealFeedSale(resource) {
+// Finite amount of a feedstock that stays home: the input for the missing
+// heal wave, or one combat wave when the resource feeds a live chain.
+// Zero when the resource is not feedstock for anything live.
+function feedstockReserve(resource) {
+    if (!resource) return 0;
     const xl = empireHealT3();
-    if (xl != null && holdHealFeed(resource, xl)) return true;
-    return !!feedstockSaleSet()[resource];
+    let reserve = xl != null ? holdHealFeed(resource, xl) : 0;
+    if (!feedstockSaleSet()[resource]) return reserve;
+    const roots = combatRoots();
+    let wave = 0;
+    for (let i = 0; i < roots.length; i++) {
+        const amt = waveAmount(roots[i]);
+        if (amt > wave) wave = amt;
+    }
+    if (wave > reserve) reserve = wave;
+    return reserve;
+}
+
+// Only true when the empire stock is below the finite feedstock reserve.
+// Kept for callers that still ask a yes/no question.
+function blockHealFeedSale(resource) {
+    const reserve = feedstockReserve(resource);
+    if (!(reserve > 0)) return false;
+    let have = 0;
+    try {
+        have = typeof getResourceTotal === 'function' ? (getResourceTotal(resource) || 0) : 0;
+    } catch (e) {
+        have = 0;
+    }
+    return have < reserve;
 }
 
 function waveAmount(resource) {
@@ -1203,6 +1231,7 @@ module.exports = {
     healLabTarget: healLabTarget,
     holdHealFeed: holdHealFeed,
     blockHealFeedSale: blockHealFeedSale,
+    feedstockReserve: feedstockReserve,
     waveAmount: waveAmount,
     nukerGhodiumState: nukerGhodiumState,
     nukerGhodiumShort: nukerGhodiumShort,

@@ -117,9 +117,10 @@ Object.assign(TerminalControl.prototype, {
     computeSellableAmount(terminal, resource) {
         const inTerminal = terminal.store[resource] || 0;
         if (!inTerminal) return 0;
+        let feedReserve = 0;
         try {
             const siege = require('siegeReserve');
-            if (siege.blockHealFeedSale(resource)) return 0;
+            feedReserve = siege.feedstockReserve(resource) || 0;
             // Melt is a compressed commodity and would otherwise skip the
             // empire-keep path below. Do not sell G or melt while nukers are short.
             if (siege.nukerGhodiumMeltBlocked && siege.nukerGhodiumMeltBlocked()) {
@@ -138,7 +139,8 @@ Object.assign(TerminalControl.prototype, {
         const empireKeep = this.getEmpireKeepAmount(resource);
         const pipeline = this.empireLabPipelineReserve(resource);
         const total = getEffectiveSupply(resource);
-        const surplus = Math.max(0, total - empireKeep - pipeline);
+        const keepFloor = Math.max(empireKeep, feedReserve);
+        const surplus = Math.max(0, total - keepFloor - pipeline);
         let sell = Math.min(inTerminal, surplus);
         // Do not list a launch room's working pile, a live reservation, or
         // the last batch of an intermediate an open T3 still needs.
