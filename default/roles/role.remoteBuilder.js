@@ -25,6 +25,10 @@ const {travelRouteHops} = require('pathRoute');
 
 const ROAD_SKIP_TICKS = 300;
 
+// Placeholder: idle ticks at the colony with no work before a builder recycles.
+// Tune from measured wait times.
+const NO_WORK_RECYCLE_TICKS = 300;
+
 const SCAN_INTERVAL = 5;
 const REMOTE_BUILDER_ROLES = ['remoteBuilder', 'roadBuilder'];
 
@@ -115,6 +119,7 @@ class RoleRemoteBuilder {
         if (this.creep.isFull || (energy && padSite) || (energy && atColony && this.hasReadyWorkRoom())) {
             this.creep.memory.working = true;
             delete this.creep.memory.energyDestination;
+            delete this.creep.memory.noWorkSince;
             return;
         }
         this.creep.memory.constructionSite = undefined;
@@ -123,14 +128,14 @@ class RoleRemoteBuilder {
         if (atColony && !this.hasReadyWorkRoom()) {
             delete this.creep.memory.energyDestination;
             if (this.recycleIfSurplus()) return;
-            waitOffHub(this.creep, 5);
+            this.idleAtColony(5);
             return;
         }
 
         if (atColony && colonyStorageCrowded(here, this.creep)) {
             delete this.creep.memory.energyDestination;
             if (this.recycleIfSurplus()) return;
-            waitOffHub(this.creep, 3);
+            this.idleAtColony(3);
             return;
         }
 
@@ -166,7 +171,7 @@ class RoleRemoteBuilder {
             this.creep.memory.harvest = undefined;
             if (atColony) {
                 if (this.recycleIfSurplus()) return;
-                waitOffHub(this.creep, 5);
+                this.idleAtColony(5);
                 return;
             }
             this.creep.idleFor(5);
@@ -394,6 +399,7 @@ class RoleRemoteBuilder {
         const destination = pickRoadWorkRoom(colony, this.creep.name, skip);
         if (destination) {
             this.creep.memory.destination = destination;
+            delete this.creep.memory.noWorkSince;
             if (!this.creep.memory.other) this.creep.memory.other = {};
             this.creep.memory.other.skRoom = skGuardRoom(colony, destination) || undefined;
             this.creep.memory.other.roadRoom = destination;
@@ -439,7 +445,23 @@ class RoleRemoteBuilder {
         }
 
         if (this.recycleIfSurplus()) return;
-        waitOffHub(this.creep, 10);
+        this.idleAtColony(10);
+    }
+
+    /**
+     * Idles at the colony. Once the creep has waited longer than
+     * NO_WORK_RECYCLE_TICKS with no work, it recycles so the spawner can
+     * replace it when work returns. Returns true when the creep was recycled.
+     */
+    idleAtColony(ticks) {
+        const memory = this.creep.memory;
+        if (memory.noWorkSince === undefined) memory.noWorkSince = Game.time;
+        if (Game.time - memory.noWorkSince >= NO_WORK_RECYCLE_TICKS) {
+            this.creep.recycleCreep();
+            return true;
+        }
+        waitOffHub(this.creep, ticks);
+        return false;
     }
 
     /**
