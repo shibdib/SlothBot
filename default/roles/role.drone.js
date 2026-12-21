@@ -240,9 +240,15 @@ class RoleDrone {
         creep.memory.idleStreak = (now - lastIdle <= 12 ? (creep.memory.idleStreak || 0) : 0) + 1;
         creep.memory.idleTick = now;
 
-        if (creep.memory.idleStreak >= IDLE_RELEASE_STREAK && this.canReleaseIdle()) {
-            creep.memory.idleRecycle = true;
-            return this.recycleSelf();
+        if (creep.memory.idleStreak >= IDLE_RELEASE_STREAK) {
+            if (this.canReleaseIdle()) {
+                creep.memory.idleRecycle = true;
+                return this.recycleSelf();
+            }
+            // Not releasable here: stop parking in place and return to the hub.
+            delete creep.memory.destination;
+            creep.goToHub();
+            return true;
         }
 
         creep.idleFor(5);
@@ -450,10 +456,6 @@ class RoleDrone {
             }
         }
 
-        if (this.creep.store.getUsedCapacity(RESOURCE_ENERGY) > 0 || !this.creep.memory.idleRecycle) {
-            this.idleOutcome();
-            return;
-        }
         this.idleOutcome();
     }
 
