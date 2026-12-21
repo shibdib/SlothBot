@@ -22,6 +22,7 @@ class RoleDrone {
     performRoleActions() {
         this.creep.say('🤖', true);
         if (this.houseKeeping()) return;
+        if (this.creep.memory.idleRecycle && this.recycleSelf()) return;
         const flags = droneRoomFlags(this.room);
         if (flags.harvestSitters && flags.harvestSitters[this.creep.id]) {
             this.creep.memory.working = undefined;
@@ -214,7 +215,65 @@ class RoleDrone {
         if (this.upgrading()) return;
         if ((flags.leftoverUpgrade || this.creep.memory.destination) && this.upgrading(true)) return;
         this.creep.memory.task = undefined;
-        this.creep.idleFor(5);
+        this.idleOutcome();
+    }
+
+    // Terminal idle state. Never park forever: deposit carried energy, and
+    // after a sustained idle streak in a safe RCL8 room with storage, release
+    // the drone for recycling.
+    idleOutcome() {
+        const creep = this.creep;
+        if (creep.store.getUsedCapacity(RESOURCE_ENERGY) > 0) {
+            const dropOff = this.room.storage || this.room.terminal;
+            if (dropOff) {
+                const result = creep.transfer(dropOff, RESOURCE_ENERGY);
+                if (result === OK) return true;
+                if (result === ERR_NOT_IN_RANGE) {
+                    creep.shibMove(dropOff);
+                    return true;
+                }
+            }
+        }
+
+        const now = Game.time;
+        const lastIdle = creep.memory.idleTick || 0;
+        creep.memory.idleStreak = (now - lastIdle <= 12 ? (creep.memory.idleStreak || 0) : 0) + 1;
+        creep.memory.idleTick = now;
+
+        if (creep.memory.idleStreak >= IDLE_RELEASE_STREAK && this.canReleaseIdle()) {
+            creep.memory.idleRecycle = true;
+            return this.recycleSelf();
+        }
+
+        creep.idleFor(5);
+        return true;
+    }
+
+    canReleaseIdle() {
+        const room = this.room;
+        if (!room || !room.controller || !room.controller.my || room.controller.level !== 8) return false;
+        if (!room.storage) return false;
+        if (room.constructionSites && room.constructionSites.length) return false;
+        if (controllerDowngradeUrgent(room)) return false;
+        if (INTEL[room.name] && INTEL[room.name].threatLevel) return false;
+        return true;
+    }
+
+    recycleSelf() {
+        const creep = this.creep;
+        if (!this.canReleaseIdle()) {
+            delete creep.memory.idleRecycle;
+            delete creep.memory.idleStreak;
+            return false;
+        }
+        const spawn = this.room.spawns && this.room.spawns[0];
+        if (!spawn) {
+            delete creep.memory.idleRecycle;
+            return false;
+        }
+        const result = spawn.recycleCreep(creep);
+        if (result === ERR_NOT_IN_RANGE) creep.shibMove(spawn);
+        return true;
     }
 
     taskedOut() {
@@ -391,7 +450,11 @@ class RoleDrone {
             }
         }
 
-        this.creep.idleFor(5);
+        if (this.creep.store.getUsedCapacity(RESOURCE_ENERGY) > 0 || !this.creep.memory.idleRecycle) {
+            this.idleOutcome();
+            return;
+        }
+        this.idleOutcome();
     }
 
     hauling() {
@@ -915,6 +978,7 @@ function pickSpawnFillTarget(creep) {
 }
 
 
+const IDLE_RELEASE_STREAK = 30;
 const RCL1_PRAISE_DRONES = 3;
 
 function countRoomDrones(room) {
