@@ -303,6 +303,7 @@ function countCs(ctx) {
     if (e.c.pos) occupied[e.c.pos.roomName] = true;
   }
   const noBuilder = [];
+  const blocked = [];
   const next = {};
   for (const rn in sums) {
     const prev = ctx.cs[rn];
@@ -314,11 +315,12 @@ function countCs(ctx) {
     if (ctx.now - sinceTick >= 2000) {
       hit(ctx, 'cs', rn);
       if (!occupied[rn]) noBuilder.push(rn);
+      else if (present[rn]) blocked.push(rn);
     }
   }
   ctx.cs = next;
   Memory._inv.cs = next;
-  global._invCsDiag = { t: ctx.now, noBuilder: noBuilder };
+  global._invCsDiag = { t: ctx.now, noBuilder: noBuilder, blocked: blocked };
 }
 
 function countFr(ctx) {
