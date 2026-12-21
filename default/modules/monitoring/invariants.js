@@ -283,10 +283,14 @@ function countRb(ctx) {
 }
 
 function countCs(ctx) {
-  const builders = {};
+  // A room can only build if a builder-class creep is assigned to it or physically in it.
+  const assigned = {};
+  const present = {};
   for (const e of roles(ctx, ['remoteBuilder', 'roadBuilder', 'drone'])) {
-    const rn = e.m.destination || e.m.colony || (e.c.room && e.c.room.name);
-    if (rn) builders[rn] = true;
+    const dest = e.m.destination || e.m.colony;
+    if (dest) assigned[dest] = true;
+    const here = e.c.pos ? e.c.pos.roomName : (e.c.room && e.c.room.name);
+    if (here) present[here] = true;
   }
   const sums = {};
   for (const s of ctx.sites) {
@@ -303,7 +307,8 @@ function countCs(ctx) {
   for (const rn in sums) {
     const prev = ctx.cs[rn];
     const parked = !!(ctx.deps.remoteFloorParked && ctx.deps.remoteFloorParked(rn));
-    const idle = !builders[rn] || parked;
+    // Idle (no alert clock) when no builder is assigned or present, or the remote is floor-parked.
+    const idle = !(assigned[rn] || present[rn]) || parked;
     const sinceTick = prev && prev[0] === sums[rn] && !idle ? prev[1] : ctx.now;
     next[rn] = [sums[rn], sinceTick];
     if (ctx.now - sinceTick >= 2000) {
