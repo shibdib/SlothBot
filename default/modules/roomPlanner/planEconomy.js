@@ -329,6 +329,27 @@ function teardownLinkedSourceContainers(room) {
     return {removed};
 }
 
+/**
+ * Container ids that must survive orphan retirement: source pads, the controller
+ * pad, and the mineral pad (only when memory resolves to a live container).
+ * @param {Room} room
+ * @returns {Object<string, boolean>}
+ */
+function keptContainerIds(room) {
+    const ids = Object.create(null);
+    if (!room) return ids;
+    const sources = room.sources || [];
+    for (let i = 0; i < sources.length; i++) {
+        const c = resolveSourceContainer(sources[i], room, false);
+        if (c && c.id) ids[c.id] = true;
+    }
+    const ctrl = resolveControllerContainer(room, false);
+    if (ctrl && ctrl.id) ids[ctrl.id] = true;
+    const mineralPad = room.memory && Game.getObjectById(room.memory.extractorContainer);
+    if (mineralPad && mineralPad.structureType === STRUCTURE_CONTAINER) ids[mineralPad.id] = true;
+    return ids;
+}
+
 function placeSourceContainers(room) {
     // Site at RCL2 after extensions. Drones skip these pads until RCL3 so
     // harvest overflow still feeds the controller.
@@ -2950,6 +2971,7 @@ function inspectEconomy(room) {
 module.exports = {
     placeSourceContainers,
     teardownLinkedSourceContainers,
+    keptContainerIds,
     placeControllerContainer,
     placeLinks,
     placeLabs,

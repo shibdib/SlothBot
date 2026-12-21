@@ -623,6 +623,75 @@ function tileAlreadyHas(pos, structureType) {
 }
 
 /**
+ * Retire one container that is not a source pad, controller pad, mineral pad,
+ * or buffer tile, so the container cap can be spent on planned fastfill buffers.
+ * Runs only in fastfill mode, when the cap is full, and while a planned buffer
+ * container tile is still unplaced. Prefers the emptiest orphan.
+ * @param {Room} room
+ * @param {RoomPosition|{x:number,y:number}} hub
+ * @returns {{removed: number, reason?: string, x?: number, y?: number}}
+ */
+function retireOrphanContainers(room, hub) {
+    if (!room || !hub || !room.memory) return {removed: 0, reason: 'skip'};
+    if (getPlanMode(room) !== 'fastfill') return {removed: 0, reason: 'mode'};
+    if (isPlannerShadow(room)) return {removed: 0, reason: 'shadow'};
+    if (room.memory.keepLiveLayout) return {removed: 0, reason: 'keep-live'};
+
+    const level = (room.controller && room.controller.level) | 0;
+    const containerCap = (typeof CONTROLLER_STRUCTURES !== 'undefined' && CONTROLLER_STRUCTURES[STRUCTURE_CONTAINER]
+        && CONTROLLER_STRUCTURES[STRUCTURE_CONTAINER][level]) | 0;
+    if (!containerCap) return {removed: 0, reason: 'cap'};
+
+    const containers = (room.structures || []).filter(s => s && s.structureType === STRUCTURE_CONTAINER);
+    const containerSites = (room.constructionSites || []).filter(s => s && s.structureType === STRUCTURE_CONTAINER);
+    if (containers.length + containerSites.length < containerCap) return {removed: 0, reason: 'under-cap'};
+
+    const buffers = geomForRoom(room).buffers || FASTFILL_BUFFER_OFFSETS;
+    const bufferKeys = Object.create(null);
+    let unplaced = false;
+    for (let i = 0; i < buffers.length; i++) {
+        const off = buffers[i];
+        if (off.structureType !== STRUCTURE_CONTAINER) continue;
+        const x = hub.x + off.x;
+        const y = hub.y + off.y;
+        if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+        const key = x + ',' + y;
+        bufferKeys[key] = true;
+        const built = containers.some(c => c.pos.x === x && c.pos.y === y);
+        const sited = containerSites.some(s => s.pos.x === x && s.pos.y === y);
+        if (!built && !sited) unplaced = true;
+    }
+    if (!unplaced) return {removed: 0, reason: 'buffers-done'};
+
+    let keep = Object.create(null);
+    try {
+        keep = require('planEconomy').keptContainerIds(room) || keep;
+    } catch (e) {
+        return {removed: 0, reason: 'keep-unavailable'};
+    }
+
+    const orphans = containers.filter(c => !keep[c.id] && !bufferKeys[c.pos.x + ',' + c.pos.y]);
+    if (!orphans.length) return {removed: 0, reason: 'none'};
+
+    const usedEnergy = (c) => (c.store && c.store.getUsedCapacity) ? c.store.getUsedCapacity() : 0;
+    orphans.sort((a, b) => usedEnergy(a) - usedEnergy(b));
+    const victim = orphans[0];
+    try {
+        if (!require('planRoads').mayRemoveBuilt(room, victim, 'orphan-container')) {
+            return {removed: 0, reason: 'guarded'};
+        }
+        if (victim.destroy() === OK) {
+            if (room._invalidateStructureCaches) room._invalidateStructureCaches();
+            if (typeof log !== 'undefined' && log.a) {
+                log.a(`${room.name} retired orphan container at (${victim.pos.x},${victim.pos.y}) for fastfill buffers`, 'PLANNER');
+            }
+            return {removed: 1, x: victim.pos.x, y: victim.pos.y};
+        }
+    } catch (e) { /* ignore */ }
+    return {removed: 0, reason: 'fail'};
+}
+
+/**
  * Containers as soon as the core is up. Square-center links only when the
  * room still has a link slot after hub, sources, and the controller.
  */
@@ -671,6 +740,19 @@ function placeFastfillBuffers(room, hub, placed, max, details, shadow) {
             details.push({type, x, y, status: 'placed'});
         } else {
             details.push({type, x, y, status: 'fail', result: res.result, code: res.code});
+            if (res.result === ERR_RCL_NOT_ENOUGH) {
+                const failPlan = getPlan(room);
+                if (failPlan) {
+                    pushFailure(failPlan, {
+                        code: 'RCL_NOT_ENOUGH',
+                        layer: 'core',
+                        detail: {type, x, y},
+                        tick: Game.time,
+                        source: 'planCore.placeFastfillBuffers',
+                    });
+                }
+                break;
+            }
             if (res.code === FailureCodes.SITE_BUDGET_GLOBAL
                 || res.code === FailureCodes.SITE_BUDGET_ROOM
                 || res.result === ERR_FULL) {
@@ -934,6 +1016,7 @@ function placeCoreStamps(room, options) {
     if (!stampPlan.length) {
         let bufPlaced = 0;
         if (getPlanMode(room) === 'fastfill' && hub) {
+            retireOrphanContainers(room, hub);
             bufPlaced = placeFastfillBuffers(room, hub, 0, max, details, shadow);
         }
         return {
@@ -1043,6 +1126,7 @@ function placeCoreStamps(room, options) {
         }
 
     if (placed < max && getPlanMode(room) === 'fastfill' && hub) {
+        retireOrphanContainers(room, hub);
         placed = placeFastfillBuffers(room, hub, placed, max, details, shadow);
     }
 
