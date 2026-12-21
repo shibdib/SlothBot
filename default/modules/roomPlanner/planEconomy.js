@@ -1556,12 +1556,25 @@ function classifyRoomLinks(room) {
         const db = Math.max(Math.abs(b.pos.x - origin.x), Math.abs(b.pos.y - origin.y));
         return da - db;
     });
+    // Reserve one seat for the hub while it is missing so leftovers cannot take it.
+    const leftoverLimit = want - (hubKeep ? 0 : 1);
+    let spareKeys = null;
+    try {
+        spareKeys = require('planGeomExtensions').spareLinkKeys(room);
+    } catch (e) { /* optional */
+        spareKeys = null;
+    }
     for (let i = 0; i < leftover.length; i++) {
-        if (keptN < want) {
-            keep[leftover[i].id] = 'storage';
+        const l = leftover[i];
+        const p = l.pos;
+        const nearOrigin = !!(origin && p
+            && Math.max(Math.abs(p.x - origin.x), Math.abs(p.y - origin.y)) <= 8);
+        const onSeat = !!(spareKeys && p && spareKeys.has(p.x + ',' + p.y));
+        if (keptN < leftoverLimit && (nearOrigin || onSeat)) {
+            keep[l.id] = 'storage';
             keptN++;
         } else {
-            extras.push({link: leftover[i], reason: 'stray'});
+            extras.push({link: l, reason: 'stray'});
         }
     }
     // Economy seats next to storage are not a second controller link.
@@ -1574,7 +1587,7 @@ function classifyRoomLinks(room) {
             const reason = ex.reason;
             const p = ex.link.pos;
             if ((reason === 'duplicate-controller' || reason === 'duplicate-remote')
-                && keptN < want && p
+                && keptN < leftoverLimit && p
                 && Math.max(Math.abs(p.x - origin.x), Math.abs(p.y - origin.y)) <= 8) {
                 keep[ex.link.id] = 'storage';
                 keptN++;
@@ -1591,9 +1604,11 @@ function classifyRoomLinks(room) {
         for (let i = 0; i < links.length; i++) {
             const role = keep[links[i].id];
             if (!role || role === 'hub') continue;
-            let rank = 2;
-            if (role === 'remote') rank = 0;
-            else if (role === 'controller') rank = 1;
+            let rank = 3;
+            if (role === 'storage') rank = 0;
+            else if (role === 'source') rank = 1;
+            else if (role === 'controller') rank = 2;
+            else if (role === 'remote') rank = 4;
             demote.push({
                 link: links[i],
                 rank,
