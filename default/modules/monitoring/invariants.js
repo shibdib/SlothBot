@@ -63,6 +63,13 @@ function defaultDeps() {
       const i = (global.INTEL || {})[r];
       return !!(i && ((i.invaderCore > Game.time) || i.towers || (i.invaderTTL > Game.time)));
     },
+    remoteFloorParked(r) {
+      try {
+        return !!require('remoteMining').remoteFloorParked(r);
+      } catch (e) {
+        return false;
+      }
+    },
     neighborThreat(room) {
       try {
         return !!require('spawnEssential').neighborDefenseThreat(room);
@@ -276,6 +283,11 @@ function countRb(ctx) {
 }
 
 function countCs(ctx) {
+  const builders = {};
+  for (const e of roles(ctx, ['remoteBuilder', 'roadBuilder', 'drone'])) {
+    const rn = e.m.destination || e.m.colony || (e.c.room && e.c.room.name);
+    if (rn) builders[rn] = true;
+  }
   const sums = {};
   for (const s of ctx.sites) {
     const rn = s.pos.roomName;
@@ -290,7 +302,9 @@ function countCs(ctx) {
   const next = {};
   for (const rn in sums) {
     const prev = ctx.cs[rn];
-    const sinceTick = prev && prev[0] === sums[rn] ? prev[1] : ctx.now;
+    const parked = !!(ctx.deps.remoteFloorParked && ctx.deps.remoteFloorParked(rn));
+    const idle = !builders[rn] || parked;
+    const sinceTick = prev && prev[0] === sums[rn] && !idle ? prev[1] : ctx.now;
     next[rn] = [sums[rn], sinceTick];
     if (ctx.now - sinceTick >= 2000) {
       hit(ctx, 'cs', rn);
