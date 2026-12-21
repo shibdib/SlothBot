@@ -281,15 +281,25 @@ function countCs(ctx) {
     const rn = s.pos.roomName;
     sums[rn] = (sums[rn] || 0) + s.progress;
   }
+  // Diagnostic only: rooms with stalled sites and no own creep present.
+  const occupied = {};
+  for (const e of ctx.creeps) {
+    if (e.c.pos) occupied[e.c.pos.roomName] = true;
+  }
+  const noBuilder = [];
   const next = {};
   for (const rn in sums) {
     const prev = ctx.cs[rn];
     const sinceTick = prev && prev[0] === sums[rn] ? prev[1] : ctx.now;
     next[rn] = [sums[rn], sinceTick];
-    if (ctx.now - sinceTick >= 2000) hit(ctx, 'cs', rn);
+    if (ctx.now - sinceTick >= 2000) {
+      hit(ctx, 'cs', rn);
+      if (!occupied[rn]) noBuilder.push(rn);
+    }
   }
   ctx.cs = next;
   Memory._inv.cs = next;
+  global._invCsDiag = { t: ctx.now, noBuilder: noBuilder };
 }
 
 function countFr(ctx) {
