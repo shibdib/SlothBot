@@ -11,13 +11,10 @@ const planLabs = require('planLabs');
 const {
     DYNAMIC_EXTENSION_FLOOR,
 } = require('planGeomExtensions');
-const {FASTFILL_HAULER_WALK_MAX, FASTFILL_SEAT_OFFSETS} = require('planTemplates');
-
-const SOLID = {
-    spawn: 1, extension: 1, link: 1, storage: 1, observer: 1, tower: 1,
-    powerSpawn: 1, lab: 1, terminal: 1, factory: 1, nuker: 1,
-    constructedWall: 1, source: 1, mineral: 1, controller: 1,
-};
+const {FASTFILL_SEAT_OFFSETS} = require('planTemplates');
+const {
+    hopCap, terrainWall, tileMap, ownerWalkable, flood, hopDistances, tileWithinHop,
+} = require('planHopGuard');
 
 // Self-check is optional work: defer it when the tick is already close to its hard limit.
 const VALIDATE_MIN_HEADROOM = 100;
@@ -142,76 +139,11 @@ function planReady(room) {
     return true;
 }
 
-function terrainWall(terrain, x, y) {
-    if (x < 0 || y < 0 || x > 49 || y > 49) return true;
-    if (terrain && typeof terrain.get === 'function') {
-        return !!(terrain.get(x, y) & 1);
-    }
-    const ch = terrain[y * 50 + x];
-    if (typeof ch === 'number') return (ch & 1) !== 0;
-    return ch === 1 || ch === '1';
-}
-
-function tileMap(objects) {
-    const m = {};
-    for (let i = 0; i < (objects || []).length; i++) {
-        const o = objects[i];
-        if (!o || o.x == null) continue;
-        const k = o.x + ',' + o.y;
-        if (!m[k]) m[k] = [];
-        m[k].push(o);
-    }
-    return m;
-}
-
-function ownerWalkable(terrain, tiles, x, y, blocked) {
-    if (x < 0 || y < 0 || x > 49 || y > 49) return false;
-    if (blocked && blocked[x + ',' + y]) return false;
-    const list = tiles[x + ',' + y] || [];
-    if (terrainWall(terrain, x, y)) {
-        for (let i = 0; i < list.length; i++) if (list[i].type === 'road') return true;
-        return false;
-    }
-    for (let i = 0; i < list.length; i++) {
-        const t = list[i].type;
-        if (SOLID[t]) return false;
-    }
-    return true;
-}
 
 function emptyWalkable(terrain, x, y) {
     return !terrainWall(terrain, x, y);
 }
 
-function flood(starts, walk) {
-    const dist = Object.create(null);
-    const q = [];
-    for (let i = 0; i < starts.length; i++) {
-        const s = starts[i];
-        if (!s || !walk(s.x, s.y)) continue;
-        const k = s.x + ',' + s.y;
-        if (dist[k] != null) continue;
-        dist[k] = 0;
-        q.push(s.x, s.y);
-    }
-    let qi = 0;
-    while (qi < q.length) {
-        const x = q[qi++];
-        const y = q[qi++];
-        const d = dist[x + ',' + y];
-        for (let i = 0; i < DIRS8.length; i++) {
-            const nx = x + DIRS8[i][0];
-            const ny = y + DIRS8[i][1];
-            if (nx < 0 || ny < 0 || nx > 49 || ny > 49) continue;
-            const nk = nx + ',' + ny;
-            if (dist[nk] != null) continue;
-            if (!walk(nx, ny)) continue;
-            dist[nk] = d + 1;
-            q.push(nx, ny);
-        }
-    }
-    return dist;
-}
 
 // Returns the walkable tile indexes (y * 50 + x) that are separators between
 // the starts and the goal-adjacent tiles, in one Tarjan-style DFS pass over the
@@ -342,16 +274,10 @@ function failHop12(pack) {
         return fails;
     }
     const terrain = pack.layout.terrain;
-    const tiles = tileMap(objects);
     const seats = seatBlocked(pack);
     const sources = (pack.layout.sources || []);
-    const walk = (x, y) => ownerWalkable(terrain, tiles, x, y, null);
-    const starts = [];
-    for (let i = 0; i < DIRS8.length; i++) {
-        starts.push({x: storage.x + DIRS8[i][0], y: storage.y + DIRS8[i][1]});
-    }
-    const dist = flood(starts, walk);
-    const cap = FASTFILL_HAULER_WALK_MAX || 12;
+    const dist = hopDistances(terrain, objects, storage);
+    const cap = hopCap();
     for (let e = 0; e < extras.length; e++) {
         const ex = extras[e];
         if (seats[ex.x + ',' + ex.y]) continue;
@@ -365,15 +291,7 @@ function failHop12(pack) {
             if (cheb(ex.x, ex.y, sources[s].x, sources[s].y) <= 1) nearSource = true;
         }
         if (nearSource) continue;
-        let best = Infinity;
-        const dk = dist[ex.x + ',' + ex.y];
-        if (dk != null) best = dk;
-        for (let i = 0; i < DIRS8.length; i++) {
-            const nk = (ex.x + DIRS8[i][0]) + ',' + (ex.y + DIRS8[i][1]);
-            if (dist[nk] == null) continue;
-            if (dist[nk] < best) best = dist[nk];
-        }
-        if (!isFinite(best) || best > cap) {
+        if (!tileWithinHop(dist, ex.x, ex.y, cap)) {
             fails.push({
                 name: 'hop-12',
                 reason: 'extension at (' + ex.x + ',' + ex.y + ') is past hop ' + cap,

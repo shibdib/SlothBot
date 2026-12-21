@@ -41,7 +41,8 @@ const {
     isHubRelativeExtensionParity,
 } = geom;
 
-const {bunkerTemplate, fastfillExtensionTiles} = require('planTemplates');
+const {bunkerTemplate, fastfillExtensionTiles, geomForRoom} = require('planTemplates');
+const {hopDistances, tileWithinHop} = require('planHopGuard');
 const {invalidateRampartSpots} = require('planGeomRamparts');
 const {recalculateRampartsForRoom} = require('planRamparts');
 const {
@@ -732,6 +733,63 @@ function dropLabCollarExtensions(room, tiles) {
     return out;
 }
 
+/**
+ * Storage position the hauler walk is measured from: the built storage, or
+ * the planned fastfill core storage before it exists.
+ */
+function hopStorageOf(room) {
+    if (room.storage && room.storage.pos) return {x: room.storage.pos.x, y: room.storage.pos.y};
+    if (!room.hub || getPlanMode(room) !== 'fastfill') return null;
+    const core = geomForRoom(room).core || [];
+    for (let i = 0; i < core.length; i++) {
+        if (core[i].structureType === STRUCTURE_STORAGE) {
+            return {x: room.hub.x + core[i].x, y: room.hub.y + core[i].y};
+        }
+    }
+    return null;
+}
+
+/**
+ * Last hop-12 filter for backfill tiles. Stamp tiles (stampKeys) pass through
+ * unchanged; any other tile must pass tileWithinHop (shared with planValidate).
+ * With no storage to measure from, the list passes through.
+ */
+function hopGuardTiles(room, tiles, stampKeys) {
+    if (!room || !tiles || !tiles.length) return tiles || [];
+    const storage = hopStorageOf(room);
+    if (!storage) return tiles;
+    const objects = [];
+    const structs = room.structures || [];
+    for (let i = 0; i < structs.length; i++) {
+        const s = structs[i];
+        if (s && s.pos && s.structureType !== STRUCTURE_ROAD) {
+            objects.push({x: s.pos.x, y: s.pos.y, type: s.structureType});
+        }
+    }
+    const sites = room.constructionSites || [];
+    for (let i = 0; i < sites.length; i++) {
+        const s = sites[i];
+        if (s && s.pos && s.structureType !== STRUCTURE_ROAD) {
+            objects.push({x: s.pos.x, y: s.pos.y, type: s.structureType});
+        }
+    }
+    for (let i = 0; i < tiles.length; i++) {
+        objects.push({x: tiles[i].x, y: tiles[i].y, type: STRUCTURE_EXTENSION});
+    }
+    const terrain = Game.map.getRoomTerrain(room.name);
+    const dist = hopDistances(terrain, objects, storage);
+    const out = [];
+    for (let i = 0; i < tiles.length; i++) {
+        const t = tiles[i];
+        if (stampKeys && stampKeys.has(t.x + ',' + t.y)) {
+            out.push(t);
+            continue;
+        }
+        if (tileWithinHop(dist, t.x, t.y)) out.push(t);
+    }
+    return out;
+}
+
 function computeExtensionPlan(room) {
     const deficit = getExtensionDeficit(room);
     const mode = getPlanMode(room);
@@ -752,9 +810,11 @@ function computeExtensionPlan(room) {
         // punched a 1-wide hub-ring hole that followed whichever lab
         // cluster the CPU slice committed.
         const filled = topUpExtensionTiles(room, planned);
+        const stamp = new Set();
+        for (let i = 0; i < planned.length; i++) stamp.add(planned[i].x + ',' + planned[i].y);
         return {
             mode,
-            extensions: filled.tiles || filled,
+            extensions: hopGuardTiles(room, filled.tiles || filled, stamp),
             corridors: [],
             fallback: [],
             deficit,
@@ -769,7 +829,7 @@ function computeExtensionPlan(room) {
         const corridors = getCorridorPositions(room) || [];
         return {
             mode,
-            extensions: extensions.map(p => ({x: p.x, y: p.y})),
+            extensions: hopGuardTiles(room, extensions.map(p => ({x: p.x, y: p.y})), null),
             corridors: corridors.map(p => ({x: p.x, y: p.y})),
             fallback: [],
             deficit,
@@ -786,6 +846,11 @@ function computeExtensionPlan(room) {
     // Bunker keeps its own stamp fill. The seal backfill is fastfill-only so
     // a bunker room does not pay for a second walk.
     const extensions = extensionTilesForBunker(room);
+    const bunkerStamp = new Set();
+    const bunkerStampTiles = getBunkerExtensionTiles(room);
+    for (let i = 0; i < bunkerStampTiles.length; i++) {
+        bunkerStamp.add(bunkerStampTiles[i].x + ',' + bunkerStampTiles[i].y);
+    }
 
     // Fallback candidates (near-hub flood) only if stamps exhausted and deficit remains
     let fallback = [];
@@ -798,7 +863,7 @@ function computeExtensionPlan(room) {
 
     return {
         mode,
-        extensions,
+        extensions: hopGuardTiles(room, extensions, bunkerStamp),
         corridors: [],
         fallback,
         deficit,
@@ -1031,7 +1096,7 @@ function findFallbackCandidates(room) {
             extensions.push({x: nx, y: ny});
         }
     }
-    return extensions;
+    return hopGuardTiles(room, extensions, null);
 }
 
 /**
@@ -1430,14 +1495,18 @@ function writeExtensionShortfall(room, plan) {
     const doc = plan || getPlan(room);
     if (!doc) return;
     doc.meta = doc.meta || {};
+    // Want follows the RCL extension cap, so a room at its cap reports no shortfall.
+    const want = room.controller
+        ? (CONTROLLER_STRUCTURES[STRUCTURE_EXTENSION][room.controller.level] || 0)
+        : 0;
     const have = extensionPlaceCount(room);
     const prev = doc.meta.extensionBackfillShort;
-    if (have >= 60) {
+    if (have >= want) {
         if (prev) delete doc.meta.extensionBackfillShort;
         return;
     }
-    if (prev && prev.have === have && prev.want === 60) return;
-    doc.meta.extensionBackfillShort = {have, want: 60};
+    if (prev && prev.have === have && prev.want === want) return;
+    doc.meta.extensionBackfillShort = {have, want};
 }
 
 function publishExtensionShortfall(room) {
