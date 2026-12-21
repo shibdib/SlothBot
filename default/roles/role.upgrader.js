@@ -140,6 +140,32 @@ function getUpgraderRetireState(room) {
     return state;
 }
 
+/**
+ * Adjacent feed sources (link/container) that currently hold energy, best first.
+ * A source that can fill the creep ranks above one that cannot; the link wins
+ * a tie. Empty or non-adjacent sources are excluded.
+ */
+function feedSourcesHere(creep, link, container) {
+    const free = (creep.store && creep.store.getFreeCapacity)
+        ? (creep.store.getFreeCapacity(RESOURCE_ENERGY) || 0)
+        : 0;
+    const options = [];
+    if (link && link.store && creep.pos.isNearTo(link) && (link.store[RESOURCE_ENERGY] || 0) > 0) {
+        options.push({target: link, energy: link.store[RESOURCE_ENERGY], isLink: true});
+    }
+    if (container && container.store && creep.pos.isNearTo(container) && (container.store[RESOURCE_ENERGY] || 0) > 0) {
+        options.push({target: container, energy: container.store[RESOURCE_ENERGY], isLink: false});
+    }
+    options.sort((a, b) => {
+        const fillA = a.energy >= free ? 1 : 0;
+        const fillB = b.energy >= free ? 1 : 0;
+        if (fillA !== fillB) return fillB - fillA;
+        if (a.isLink !== b.isLink) return a.isLink ? -1 : 1;
+        return b.energy - a.energy;
+    });
+    return options;
+}
+
 function ensureUpgraderPadState(room) {
     if (!room) return null;
     if (room._upgraderPadStateTick !== Game.time) {
@@ -409,10 +435,7 @@ class RoleUpgrader {
     }
 
     canWithdrawHere() {
-        if (this.container && (this.creep.pos.isEqualTo(this.container.pos) || this.creep.pos.isNearTo(this.container))) {
-            return true;
-        }
-        return !!(this.link && this.creep.pos.isNearTo(this.link));
+        return feedSourcesHere(this.creep, this.link, this.container).length > 0;
     }
 
     tryOccupyStand(targetPos) {
@@ -483,10 +506,9 @@ class RoleUpgrader {
     }
 
     withdraw() {
-        if (this.link && this.link.store && this.creep.pos.isNearTo(this.link) && this.link.store[RESOURCE_ENERGY] > 0) {
-            return this.creep.withdraw(this.link, RESOURCE_ENERGY);
-        } else if (this.container && this.container.store && this.creep.pos.isNearTo(this.container) && this.container.store[RESOURCE_ENERGY] > 0) {
-            return this.creep.withdraw(this.container, RESOURCE_ENERGY);
+        const sources = feedSourcesHere(this.creep, this.link, this.container);
+        if (sources.length) {
+            return this.creep.withdraw(sources[0].target, RESOURCE_ENERGY);
         } else if (this.room.level < 4 && Game.time % 10 === 0) {
             const nearbyUpgrader = this.creep.pos.findInRange(this.room.myCreeps, 1, {filter: c => c.id !== this.creep.id && c.memory.role === 'upgrader' && c.store[RESOURCE_ENERGY] > 0})[0];
             if (nearbyUpgrader) {
