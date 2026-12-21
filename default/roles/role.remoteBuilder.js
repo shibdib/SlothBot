@@ -122,12 +122,14 @@ class RoleRemoteBuilder {
 
         if (atColony && !this.hasReadyWorkRoom()) {
             delete this.creep.memory.energyDestination;
+            if (this.recycleIfSurplus()) return;
             waitOffHub(this.creep, 5);
             return;
         }
 
         if (atColony && colonyStorageCrowded(here, this.creep)) {
             delete this.creep.memory.energyDestination;
+            if (this.recycleIfSurplus()) return;
             waitOffHub(this.creep, 3);
             return;
         }
@@ -163,6 +165,7 @@ class RoleRemoteBuilder {
             || (here.controller && here.controller.my && here.level >= 3)) {
             this.creep.memory.harvest = undefined;
             if (atColony) {
+                if (this.recycleIfSurplus()) return;
                 waitOffHub(this.creep, 5);
                 return;
             }
@@ -435,15 +438,25 @@ class RoleRemoteBuilder {
             return;
         }
 
+        if (this.recycleIfSurplus()) return;
+        waitOffHub(this.creep, 10);
+    }
+
+    /**
+     * Recycles this creep when live remote builders exceed the colony's need.
+     * Returns true when the creep was sent to recycle.
+     */
+    recycleIfSurplus() {
+        const colony = this.creep.memory.colony;
         const liveCount = REMOTE_BUILDER_ROLES.reduce(
             (n, role) => n + getCreepCount(undefined, role, undefined, undefined, colony),
             0
         );
         if (liveCount > remoteBuildersNeeded(colony)) {
             this.creep.recycleCreep();
-            return;
+            return true;
         }
-        waitOffHub(this.creep, 10);
+        return false;
     }
 
     markRoadsComplete(room) {
