@@ -17,6 +17,7 @@
 const {extensionPositionCache, dynamicLayoutCache} = require('planState');
 const planAccess = require('planAccess');
 const planStateMod = require('planState');
+const {hopDistances, tileWithinHop} = require('planHopGuard');
 
 const {
     bunkerTemplate,
@@ -2617,6 +2618,29 @@ function takesLastTowerNeighbor(reach, towers, x, y, taken) {
     return false;
 }
 
+/** Live structures, sites and the tiles being packed: the obstacles the hop walk routes around. */
+function liveHopObjects(room, have) {
+    const out = [];
+    const structs = room.structures || [];
+    for (let i = 0; i < structs.length; i++) {
+        const s = structs[i];
+        if (s && s.pos && s.structureType !== STRUCTURE_ROAD) {
+            out.push({x: s.pos.x, y: s.pos.y, type: s.structureType});
+        }
+    }
+    const sites = room.constructionSites || [];
+    for (let i = 0; i < sites.length; i++) {
+        const s = sites[i];
+        if (s && s.pos && s.structureType !== STRUCTURE_ROAD) {
+            out.push({x: s.pos.x, y: s.pos.y, type: s.structureType});
+        }
+    }
+    for (let i = 0; i < have.length; i++) {
+        out.push({x: have[i].x, y: have[i].y, type: STRUCTURE_EXTENSION});
+    }
+    return out;
+}
+
 function collectBackfillCandidates(room, hub, have) {
     const interior = sealInteriorKeySet(room);
     if (!interior) return null;
@@ -2645,22 +2669,8 @@ function collectBackfillCandidates(room, hub, have) {
         }
     } catch (e) { /* hub+1,0 */
     }
-    const hopRoads = new Set();
-    try {
-        const geom = fastfill ? geomForRoom(room) : null;
-        const roadsOff = geom && geom.roads || [];
-        for (let i = 0; i < roadsOff.length; i++) {
-            hopRoads.add((hub.x + roadsOff[i].x) + ',' + (hub.y + roadsOff[i].y));
-        }
-    } catch (e) { /* geom optional */
-    }
-    const live = room.structures || [];
-    for (let i = 0; i < live.length; i++) {
-        if (live[i].structureType === STRUCTURE_ROAD && live[i].pos) {
-            hopRoads.add(live[i].pos.x + ',' + live[i].pos.y);
-        }
-    }
-    const hopDist = roadHopMap(hopRoads.size ? hopRoads : roads, {x: sx, y: sy});
+    // Hop cap is the shared predicate (planHopGuard), the same one planValidate uses.
+    const walkDist = hopDistances(terrain, liveHopObjects(room, have), {x: sx, y: sy});
     const shoulder = new Set();
     roads.forEach(function (key) {
         const comma = key.indexOf(',');
@@ -2718,7 +2728,7 @@ function collectBackfillCandidates(room, hub, have) {
             }
             if (!roadTouch) return;
         }
-        if (hopDist.size && !extraTouchesHopRoad(nx, ny, hopDist, FASTFILL_HAULER_WALK_MAX)) return;
+        if (!tileWithinHop(walkDist, nx, ny)) return;
         if (chebyNear(nx, ny, stands, 1) || (!fastfill && chebyNear(nx, ny, lane, 1))) return;
         if (chebyNear(nx, ny, harvest, 1)) return;
         if (controller && Math.max(Math.abs(nx - controller.x), Math.abs(ny - controller.y)) <= 3) return;
