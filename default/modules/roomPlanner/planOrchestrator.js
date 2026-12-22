@@ -27,12 +27,12 @@ const {
 // Wave D: pure signals from geom facades
 const {needsOwnedRoadWork} = require('planGeomRoads');
 // planRoads / planRamparts loaded lazily in phases to avoid circular requires
+const geomExtensions = require('planGeomExtensions');
 const {
     getExtensionDeficit,
     DYNAMIC_ACCESS_REPAIR_INTERVAL,
     wantsPlannedSpecials,
-    capacityBootstrapPending,
-} = require('planGeomExtensions');
+} = geomExtensions;
 
 const {
     isPlannerEnabled,
@@ -47,6 +47,19 @@ const actors = require('planActors');
 const extLayer = require('planExtensions');
 const coreLayer = require('planCore');
 const economyLayer = require('planEconomy');
+
+/**
+ * Capacity bootstrap signal (see planGeomExtensions.capacityBootstrapPending).
+ * Looked up on the module object so a facade without it reads as "not pending"
+ * instead of throwing.
+ * @param {Room} room
+ * @returns {boolean}
+ */
+function capacityBootstrapPending(room) {
+    return typeof geomExtensions.capacityBootstrapPending === 'function'
+        ? !!geomExtensions.capacityBootstrapPending(room)
+        : false;
+}
 
 /** Empire-level room selection queues (highest first). */
 const QUEUE = {
