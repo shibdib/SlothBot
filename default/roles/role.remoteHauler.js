@@ -52,6 +52,13 @@ class RoleRemoteHauler {
         if (this.memory.borderCountDown != null && !this.creep.pos.isExit()) {
             this.memory.borderCountDown = undefined;
         }
+        // The park clock only measures a continuous empty wait at home.
+        // Any trip out or any cargo restarts it, so a stale stamp cannot
+        // recycle a working hauler on its next short park.
+        if (this.memory.parkedSince !== undefined
+            && (this.room.name !== this.memory.colony || this.store.getUsedCapacity())) {
+            delete this.memory.parkedSince;
+        }
         // Measure before this tick's actions so the store delta is last tick's drop-offs.
         remoteCpu.measureHaulerDelivery(this.creep);
         const t0 = Game.cpu.getUsed();
@@ -1479,7 +1486,10 @@ function parkedTooLong(creep) {
 }
 
 function waitOffOwnedExit(creep) {
-    if (parkedTooLong(creep)) return creep.recycleCreep();
+    if (parkedTooLong(creep)) {
+        console.log('rh.recycle', creep.memory.colony, creep.name, 'reason=parked-too-long');
+        return creep.recycleCreep();
+    }
     if (creep.parkOffBunkerTraffic && creep.parkOffBunkerTraffic(true)) return true;
     const {x, y} = creep.pos;
     if (x <= 2 || x >= 47 || y <= 2 || y >= 47) {

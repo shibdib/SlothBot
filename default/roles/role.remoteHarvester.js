@@ -148,6 +148,12 @@ class RoleRemoteHarvester {
 
     performRoleActions() {
         const t0 = Game.cpu.getUsed();
+        // The park clock only measures a continuous wait at home. Leaving the
+        // colony restarts it, so a stale stamp cannot recycle a working harvester.
+        if (this.creep.memory.parkedSince !== undefined
+            && this.creep.room.name !== this.creep.memory.colony) {
+            delete this.creep.memory.parkedSince;
+        }
         // Armed for a few ticks after a spike/timeout only. Null (no getUsed) otherwise.
         // mark() returns undefined, so `(fs && fs.mark(..)) || pred()` still runs pred().
         const fs = typeof fineSampler === 'function' ? fineSampler(this.room.name) : null;
@@ -714,7 +720,10 @@ function parkedTooLong(creep) {
 }
 
 function waitOffSpawn(creep) {
-    if (parkedTooLong(creep)) return creep.recycleCreep();
+    if (parkedTooLong(creep)) {
+        console.log('rm.recycle', creep.memory.colony, creep.name, 'reason=parked-too-long');
+        return creep.recycleCreep();
+    }
     if (creep.parkOffBunkerTraffic && creep.parkOffBunkerTraffic(true)) return true;
     const {x, y} = creep.pos;
     if (x <= 2 || x >= 47 || y <= 2 || y >= 47) {
