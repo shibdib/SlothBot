@@ -214,9 +214,12 @@ class RoleLongbowSquad {
         const n = shape.trackJam(creep.memory, creep.pos.x, creep.pos.y, creep.room.name, Game.time);
         if (!shape.jamDue(n) || creep.fatigue > 0) return false;
         const spawns = creep.room.spawns || [];
-        let near = this.isSquadCommitted(creep);
+        // Low-tower waves only unjam while still on the apron (range 1).
+        const lowTower = this.lowTowerWave(creep);
+        const apronRange = lowTower ? 1 : 2;
+        let near = !lowTower && this.isSquadCommitted(creep);
         for (let i = 0; !near && i < spawns.length; i++) {
-            if (spawns[i] && spawns[i].my !== false && creep.pos.getRangeTo(spawns[i]) <= 2) { near = true; break; }
+            if (spawns[i] && spawns[i].my !== false && creep.pos.getRangeTo(spawns[i]) <= apronRange) { near = true; break; }
         }
         if (!near) return false;
         const mates = creep.pos.findInRange(FIND_MY_CREEPS, 1);
@@ -348,9 +351,13 @@ class RoleLongbowSquad {
                 const shape = require('siegeSquad');
                 const issuedDir = typeof target === 'number' ? target : 0;
                 const nextRank = shape.movePriority(!!this._engineIssue, this._moveIssuer || this._quadPath || '', issuedDir);
-                const decision = engine
+                // A rank-0 move after an engine move this tick is a second intent. Drop it.
+                const dropped = this._quadMoveDoneTick === Game.time && nextRank === 0
+                    && (name === 'move' || name === 'shibMove');
+                let decision = engine
                     ? shape.squadMoveDecision(this._moveRank || 0, nextRank)
                     : {apply: true, later: false, rank: this._moveRank || 0};
+                if (dropped) decision = {apply: false, later: false, rank: this._moveRank || 0};
                 if (!decision.apply) {
                     if (!direct) this._moveDepth--;
                     this._moveLater = !!decision.later;
@@ -369,6 +376,9 @@ class RoleLongbowSquad {
                     throw err;
                 }
                 if (!direct) this._moveDepth--;
+                if (rc === (typeof OK !== 'undefined' ? OK : 0) || rc === true || rc === null) {
+                    this._quadMoveDoneTick = Game.time;
+                }
                 role.recordQuadMove(this, name, target, rc, nested);
                 return rc;
             };
@@ -1295,6 +1305,23 @@ class RoleLongbowSquad {
         return require('module.boostClaim').boostStillOpen(creep && creep.memory, counts, boostedParts);
     }
 
+    // Low-tower waves are unboosted by design.
+    lowTowerWave(creep) {
+        const dest = creep && creep.memory && creep.memory.destination;
+        if (!dest) return false;
+        try {
+            return require('siegeLowTower').isLowTowerWave(dest);
+        } catch (e) {
+            return false;
+        }
+    }
+
+    dropLowTowerBoosts(creep) {
+        if (!creep || !creep.memory) return;
+        creep.memory.boosts = undefined;
+        creep.memory.neededBoosts = undefined;
+    }
+
     pendingBoostWalk(creep) {
         return this.creepBoostOpen(creep);
     }
@@ -1320,6 +1347,10 @@ class RoleLongbowSquad {
 
     shouldAttemptBoost() {
         const creep = this.creep;
+        if (this.lowTowerWave(creep)) {
+            this.dropLowTowerBoosts(creep);
+            return false;
+        }
         const waitFor = creep.memory.misc && creep.memory.misc.waitFor;
         if (!(waitFor > 1)) return true;
         if (this.isSquadCommitted(creep) && !this.creepBoostOpen(creep)) return false;
@@ -2162,6 +2193,10 @@ class RoleLongbowSquad {
 
     waveMemberBoostSettled(c) {
         if (!c) return false;
+        if (this.lowTowerWave(c)) {
+            this.dropLowTowerBoosts(c);
+            return true;
+        }
         const pending = c.memory.boosts && c.memory.boosts.requestedBoosts;
         if (pending && Object.keys(pending).length) return false;
         if (!this.memberHasPinnedMoveBoost(c)) return false;
@@ -2620,6 +2655,11 @@ class RoleLongbowSquad {
     goToMusterPad(creep) {
         const pad = this.findBoostWaitPos(creep);
         if (!pad) return false;
+        // Low-tower waves walk straight to the muster tile, one move per tick.
+        if (this.lowTowerWave(creep)) {
+            if (creep.pos.getRangeTo(pad) > 0) creep.shibMove(pad, {range: 0, forceSolo: true});
+            return true;
+        }
         // Leader sits on the pad; everyone else fills the ring. Range 1 of a
         // range-3 pad can still be range 2 of a spawn, which is off the apron.
         const range = creep.memory.leader ? 0 : 1;

@@ -186,6 +186,14 @@ function sweep(now) {
     return out;
 }
 
+// True when the roomDenial op for dest is stamped as a low-tower wave.
+// Those waves go unboosted: no lab walk, no boost reserve.
+function isLowTowerWave(dest) {
+    if (!dest || typeof Memory === 'undefined' || !Memory || !Memory.targetRooms) return false;
+    const op = Memory.targetRooms[dest];
+    return !!(op && op.lowTower);
+}
+
 module.exports = {
     LOWTOWER_ENABLED: LOWTOWER_ENABLED,
     LOWTOWER_CAP: LOWTOWER_CAP,
@@ -204,4 +212,5 @@ module.exports = {
     abortReason: abortReason,
     holdsAsDenial: holdsAsDenial,
     sweep: sweep,
+    isLowTowerWave: isLowTowerWave,
 };
