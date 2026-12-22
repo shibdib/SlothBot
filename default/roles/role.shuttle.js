@@ -144,8 +144,9 @@ class RoleShuttle {
             // ERR_FULL or another failure: fall through to explicit delivery or idle.
         }
 
+        // Nothing delivered and nowhere to go: wait in position rather than in place.
         if (!this.creep.haulerDelivery()) {
-            this.creep.idleFor(this.creep.room.level);
+            this.waitIdle(pad);
         }
     }
 
@@ -240,7 +241,7 @@ class RoleShuttle {
         // never idle and look "leaving" (unbumpable).
         // A missing pad for several ticks in a row clears the assignment so
         // it is re-picked (linked source, destroyed pad, etc.).
-        if (this.creep.memory.assignment && !container) {
+        if (!container) {
             this.creep.memory.noPadTicks = (this.creep.memory.noPadTicks || 0) + 1;
             if (this.creep.memory.noPadTicks >= NO_PAD_LIMIT) {
                 this.creep.memory.assignment = undefined;
@@ -252,11 +253,18 @@ class RoleShuttle {
         this.waitIdle(container);
     }
 
+    assignedSource() {
+        if (!this.creep.memory.assignment) return undefined;
+        return Game.getObjectById(this.creep.memory.assignment) || undefined;
+    }
+
     waitIdle(container) {
         this.creep.memory.energyDestination = undefined;
-        // Wait adjacent to the pad, not wherever the creep last stopped.
-        if (container && !this.creep.pos.isNearTo(container)) {
-            this.creep.shibMove(container, {range: 1});
+        // Wait adjacent to the pad (or the assigned source if there is no pad),
+        // not wherever the creep last stopped.
+        const anchor = container || this.assignedSource();
+        if (anchor && !this.creep.pos.isNearTo(anchor)) {
+            this.creep.shibMove(anchor, {range: 1});
             return;
         }
         this.creep.idleFor(Math.max(5, this.creep.room.level || 1));
