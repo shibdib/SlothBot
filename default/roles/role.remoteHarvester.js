@@ -220,6 +220,7 @@ class RoleRemoteHarvester {
             return false;
         }
         setHarvestLock(this.creep, true, true);
+        delete this.creep.memory.parkedSince;
         if (!this.source.energy) {
             if (this.handleContainer()) return true;
             this.onSourceEmpty();
@@ -340,6 +341,7 @@ class RoleRemoteHarvester {
 
             if (this.creep.room.name !== dest) {
                 setHarvestLock(this.creep, false, false);
+                delete this.creep.memory.parkedSince;
                 const guardBlocks = skGuardBlocksWork(this.creep.memory.colony, dest);
                 if (guardBlocks) skThreat.noteSkAvoid(dest, 1);
                 if (remoteCombatBlocksMining(dest) || guardBlocks) {
@@ -364,6 +366,7 @@ class RoleRemoteHarvester {
             return this.creep.recycleCreep();
         }
 
+        delete this.creep.memory.parkedSince;
         if (!this.container || Game.time % 5 === 0) this.refreshContainerTarget();
 
         const built = this.container && this.container.hits;
@@ -699,7 +702,22 @@ function bindRemoteSource(creep, pick) {
 }
 
 /** Idle remotes were parking on the spawn and blocking eggs. */
+/** Ticks a harvester may park empty before it recycles. */
+const PARK_LIMIT = 150;
+
+/** Stamps the first park tick. Loaded creeps clear the stamp. True once the wait exceeds PARK_LIMIT. */
+function parkedTooLong(creep) {
+    const memory = creep.memory;
+    if (creep.store && creep.store.getUsedCapacity()) {
+        delete memory.parkedSince;
+        return false;
+    }
+    if (memory.parkedSince === undefined) memory.parkedSince = Game.time;
+    return Game.time - memory.parkedSince > PARK_LIMIT;
+}
+
 function waitOffSpawn(creep) {
+    if (parkedTooLong(creep)) return creep.recycleCreep();
     if (creep.parkOffBunkerTraffic && creep.parkOffBunkerTraffic(true)) return true;
     const {x, y} = creep.pos;
     if (x <= 2 || x >= 47 || y <= 2 || y >= 47) {
