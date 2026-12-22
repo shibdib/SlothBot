@@ -331,6 +331,7 @@ function countCs(ctx) {
   }
   const noBuilder = [];
   const blocked = [];
+  const stalled = [];
   const next = {};
   for (const rn in sums) {
     const prev = ctx.cs[rn];
@@ -341,13 +342,16 @@ function countCs(ctx) {
     next[rn] = [sums[rn], sinceTick];
     if (ctx.now - sinceTick >= 2000) {
       hit(ctx, 'cs', rn);
+      stalled.push(rn);
       if (!occupied[rn]) noBuilder.push(rn);
       else if (present[rn]) blocked.push(rn);
     }
   }
   ctx.cs = next;
   Memory._inv.cs = next;
-  global._invCsDiag = { t: ctx.now, noBuilder: noBuilder, blocked: blocked };
+  // Diagnostic only. stalled = every alerting room; noBuilder = no own creep in the room;
+  // blocked = a builder is in the room but progress is stuck. Nothing here exempts a room.
+  global._invCsDiag = { t: ctx.now, stalled: stalled, noBuilder: noBuilder, blocked: blocked };
 }
 
 function countFr(ctx) {
