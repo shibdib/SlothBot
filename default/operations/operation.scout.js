@@ -117,6 +117,16 @@ function updateHostileUsers(room) {
     }
 }
 
+// A towerless low-tower op that still has spawns or armed defenders stays a
+// roomDenial instead of converting to guard. Flag off: always false.
+function lowTowerHolds(room) {
+    try {
+        return !!require('siegeLowTower').holdsAsDenial(Memory.targetRooms[room.name], room);
+    } catch (e) {
+        return false;
+    }
+}
+
 function handleRoomDenialOperation(room) {
     if (!room.controller || !room.controller.owner || FRIENDLIES.includes(room.controller.owner.username)) {
         log.a(`Canceling room denial operation in ${roomLink(room.name)} as it is no longer owned.`, 'HIGH COMMAND: ');
@@ -127,7 +137,7 @@ function handleRoomDenialOperation(room) {
     }
 
     const towerCount = (room.towers || []).length;
-    if (!towerCount) {
+    if (!towerCount && !lowTowerHolds(room)) {
         convertRoomDenialToGuard(room);
         return;
     }

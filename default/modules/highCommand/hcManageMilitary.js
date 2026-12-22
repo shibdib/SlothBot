@@ -103,6 +103,69 @@ function dropSiegeQueue(key) {
     }
 }
 
+function lowTowerApplies(op, key) {
+    try {
+        return !!require('siegeLowTower').applies(op, typeof INTEL !== 'undefined' ? INTEL[key] : null, key);
+    } catch (e) {
+        return false;
+    }
+}
+
+// Abort actions for a stamped low-tower op. siegeLowTower.sweep only reports
+// {key, why}; the queue drop and backoff live here with the other aborts.
+function abortLowTowerOp(key, why) {
+    const target = Memory.targetRooms && Memory.targetRooms[key];
+    if (!target) return;
+    let intel = typeof INTEL !== 'undefined' ? INTEL[key] : null;
+    if (!intel && typeof INTEL !== 'undefined') intel = INTEL[key] = {name: key};
+    const outcome = offensiveGate.applyDenialBackoff(
+        intel,
+        Game.time,
+        target.routeLosses || 0,
+        target.waves || 0
+    );
+    offensiveGate.tagDenialWhy(intel, why);
+    try {
+        require('playerIntel').noteStruggle(
+            key,
+            intel && intelOwner(intel),
+            why,
+            target.routeLosses || 0,
+            Game.time,
+            intel
+        );
+    } catch (e) { /* intel optional */
+    }
+    if (!Memory._denial) Memory._denial = {};
+    Memory._denial[key] = {u: outcome.until, l: outcome.losses, w: outcome.waves, s: outcome.delay};
+    stampOperationCooldown(key, target, true);
+    dropSiegeQueue(key);
+    try {
+        require('siegeReserve').clearHold(key);
+    } catch (e) { /* reservation optional */
+    }
+    try {
+        require('siegeLog').noteAbort(key, 'roomDenial', why);
+    } catch (e) { /* recorder optional */
+    }
+    log.a(`Canceling low-tower roomDenial in ${roomLink(key)} — ${why}. Backoff ${outcome.delay}.`, 'HIGH COMMAND: ');
+    notifySiegeEnd(key, 'NO_WAVE', target);
+    delete Memory.targetRooms[key];
+}
+
+function sweepLowTower() {
+    let aborts = null;
+    try {
+        const lt = require('siegeLowTower');
+        if (!lt.enabled()) return;
+        aborts = lt.sweep(Game.time);
+    } catch (e) {
+        return;
+    }
+    if (!aborts || !aborts.length) return;
+    for (let i = 0; i < aborts.length; i++) abortLowTowerOp(aborts[i].key, aborts[i].why);
+}
+
 const NODE_DENIAL_STALE_MULTI = 3;
 
 function manageNodeDenials() {
@@ -139,10 +202,12 @@ function manageMilitary() {
             }
         }
     }
+    sweepLowTower();
     if (!siegePause.siegesEnabled() && Memory.targetRooms) {
         for (const k in Memory.targetRooms) {
             const t = Memory.targetRooms[k];
             if (!t || t.type !== 'roomDenial') continue;
+            if (lowTowerApplies(t, k)) continue;
             siegePause.notePaused(k, 'active roomDenial');
             log.a(`Canceling roomDenial in ${roomLink(k)} — sieges paused until dojo-tested (t473u).`, 'HIGH COMMAND: ');
             dropSiegeQueue(k);
