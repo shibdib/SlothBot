@@ -93,6 +93,45 @@ function performCleanup(room, options) {
 }
 
 /**
+ * Gameplay sweep for stranded remote construction sites. A site is removed
+ * only when its room is stranded (per isStranded) and its progress has not
+ * changed since the previous pass, so an actively built site is never removed.
+ * Only rooms with vision are swept.
+ * @param {(roomName: string) => boolean} isStranded
+ * @param {number} now
+ * @returns {number} removed count
+ */
+function sweepStrandedRemoteSites(isStranded, now) {
+    if (typeof Game === 'undefined' || !Game.constructionSites || typeof isStranded !== 'function') return 0;
+    const prevAll = (typeof Memory !== 'undefined' && Memory._siteSweep) || {};
+    const next = {};
+    let removed = 0;
+    for (const id in Game.constructionSites) {
+        const site = Game.constructionSites[id];
+        if (!site || !site.pos) continue;
+        const roomName = site.pos.roomName;
+        if (!Game.rooms[roomName] || !isStranded(roomName)) continue;
+        const progress = site.progress || 0;
+        const prev = prevAll[id];
+        if (prev && prev.p === progress) {
+            try {
+                if (site.remove() === OK) {
+                    removed++;
+                    continue;
+                }
+            } catch (e) { /* ignore */
+            }
+        }
+        next[id] = {p: progress, t: now};
+    }
+    if (typeof Memory !== 'undefined') {
+        if (Object.keys(next).length) Memory._siteSweep = next;
+        else delete Memory._siteSweep;
+    }
+    return removed;
+}
+
+/**
  * Full tick hygiene pass used by the orchestrator AUXILIARY phase.
  * @param {Room} room
  * @param {{force?: boolean}} [options]
@@ -107,4 +146,5 @@ module.exports = {
     removeBadStructures,
     performCleanup,
     roomHygiene,
+    sweepStrandedRemoteSites,
 };
