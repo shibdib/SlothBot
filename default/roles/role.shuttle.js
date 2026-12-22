@@ -4,6 +4,7 @@
 
 const profiler = require("tools.profiler");
 const lowPower = require('module.lowPower');
+const {settleWaiter} = require('pathMove');
 const {
     towerFillFloor, closestTowerUnder, lowestTowerUnder, TOWER_FILL_URGENT, roomTowerThreat,
     colonyControllerPadDump, resolveColonyWarehouse, shouldPreferControllerPad, spawnEnergyHungry,
@@ -267,6 +268,9 @@ class RoleShuttle {
             this.creep.shibMove(anchor, {range: 1});
             return;
         }
+        // In position: drop the stale walk state so a parked shuttle does not
+        // keep an old path/stuck counter while it deliberately waits.
+        settleWaiter(this.creep);
         this.creep.idleFor(Math.max(5, this.creep.room.level || 1));
     }
 }
