@@ -200,6 +200,36 @@ check(dwFlags({role: 'remoteHauler', colony: 'W1N1', _eb: 3050, _parkRecycle: 30
 check(dwFlags({role: 'remoteHarvester', colony: 'W1N1', _eb: 1000, _parkRecycle: 1000}) === 0,
   '(e) an old recycled body is not counted');
 
+// (f) inv.cs: energy-gated misc sites (nuker/observer) in an owned room are skipped on
+// purpose while the room's misc energy gate is closed, so they must not count as frozen.
+function csFlags(sites, roomOpts) {
+  resetWorld();
+  global.MY_ROOMS = ['W1N1'];
+  const home = room('W1N1', Object.assign({controller: {my: true, level: 8, ticksToDowngrade: 150000}}, roomOpts || {}));
+  creep('dr1', 'drone', home);
+  sites.forEach((st, i) => {
+    Game.constructionSites['cs' + i] = {structureType: st, pos: {roomName: 'W1N1'}, progress: 100};
+  });
+  runAt(1000, deps);
+  return runAt(3100, deps).c.cs[0];
+}
+check(csFlags(['nuker', 'observer'], {energyState: 0, energyInfo: {spareIncome: 6, trend: -3.7}}) === 0,
+  '(f) gated nuker/observer sites at energyState 0 do not flag cs');
+check(csFlags(['nuker', 'observer'], {energyState: 0, energyInfo: {spareIncome: 15, trend: 1}}) === 0,
+  '(f) gated nuker/observer sites at energyState 0 with spare income do not flag cs');
+check(csFlags(['nuker', 'observer'], {energyState: 3, energyInfo: {spareIncome: 15, trend: 0}}) === 1,
+  '(f) nuker/observer sites with the misc gate open still flag cs');
+check(csFlags(['nuker', 'observer'], {energyState: 2, energyInfo: {spareIncome: 15, trend: 1}}) === 1,
+  '(f) nuker/observer sites at energyState 2 with non-negative trend still flag cs');
+check(csFlags(['nuker', 'observer'], {energyState: 3, energyInfo: {spareIncome: 6, trend: 1}}) === 0,
+  '(f) nuker/observer sites below the spare-income floor do not flag cs');
+check(csFlags(['extension'], {energyState: 0, energyInfo: {spareIncome: 6, trend: -3.7}}) === 1,
+  '(f) a priority extension site at energyState 0 still flags cs');
+check(csFlags(['nuker', 'container'], {energyState: 0, energyInfo: {spareIncome: 6, trend: -3.7}}) === 1,
+  '(f) a gated nuker plus an ungated container still flags cs');
+check(csFlags(['road'], {energyState: 0, energyInfo: {spareIncome: 6, trend: -3.7}}) === 1,
+  '(f) a road site at energyState 0 still flags cs');
+
 if (failures.length) {
   console.error(failures.join('\n'));
   process.exit(1);
