@@ -150,7 +150,7 @@ class RoleRemoteHarvester {
         const t0 = Game.cpu.getUsed();
         // The park clock only measures a continuous wait at home. Leaving the
         // colony restarts it, so a stale stamp cannot recycle a working harvester.
-        if (this.creep.memory.parkedSince !== undefined
+        if (this.creep && this.creep.memory.parkedSince !== undefined
             && this.creep.room.name !== this.creep.memory.colony) {
             delete this.creep.memory.parkedSince;
         }
