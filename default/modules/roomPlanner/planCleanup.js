@@ -140,7 +140,60 @@ function roomHygiene(room, options) {
     return performCleanup(room, options);
 }
 
+const REAP_INTERVAL = 100;
+const REAP_STALL_TICKS = 1500;
+/** Heap map: site id -> {p: progress, t: first tick seen at this progress}. */
+const reapMemo = Object.create(null);
+let reapTick = -REAP_INTERVAL;
+
+function isParkedRemoteRoom(roomName) {
+    if (!roomName) return false;
+    if (typeof MY_ROOMS !== 'undefined' && MY_ROOMS && MY_ROOMS.indexOf(roomName) !== -1) return false;
+    try {
+        return !!require('remoteBudget').floorParked(roomName);
+    } catch (e) {
+        return false;
+    }
+}
+
+/**
+ * Remove our own construction sites in floor-parked remote rooms whose
+ * progress has not moved for REAP_STALL_TICKS. Runs at most every REAP_INTERVAL
+ * ticks. Only our sites are touched, and an actively built site is never removed.
+ * @returns {number} removed count
+ */
+function reapParkedRemoteSites() {
+    if (typeof Game === 'undefined' || !Game.constructionSites) return 0;
+    if (Game.time - reapTick < REAP_INTERVAL) return 0;
+    reapTick = Game.time;
+    let removed = 0;
+    const seen = Object.create(null);
+    for (const id in Game.constructionSites) {
+        const site = Game.constructionSites[id];
+        if (!site || !site.pos || !site.my) continue;
+        if (!isParkedRemoteRoom(site.pos.roomName)) continue;
+        seen[id] = 1;
+        const progress = site.progress || 0;
+        const memo = reapMemo[id];
+        if (!memo || memo.p !== progress) {
+            reapMemo[id] = {p: progress, t: Game.time};
+            continue;
+        }
+        if (Game.time - memo.t < REAP_STALL_TICKS) continue;
+        try {
+            if (site.remove() === OK) removed++;
+        } catch (e) { /* no vision or already gone */
+        }
+        delete reapMemo[id];
+    }
+    for (const id in reapMemo) {
+        if (!seen[id]) delete reapMemo[id];
+    }
+    return removed;
+}
+
 module.exports = {
+    reapParkedRemoteSites,
     clearStaleLinkMemory,
     isBadStructure,
     removeBadStructures,

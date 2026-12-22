@@ -1472,6 +1472,16 @@ function writeHold(roomName, hold) {
     Memory._netPark[roomName] = row;
 }
 
+/**
+ * True while the remote is parked by a floor verdict (energy-per-CPU or dead window).
+ * @param {string} roomName
+ * @returns {boolean}
+ */
+function floorParked(roomName) {
+    const hold = holdOf(roomName);
+    return !!(hold && hold.floor);
+}
+
 function cpuDropUntil(entry) {
     if (entry == null) return 0;
     if (typeof entry === 'number') return entry;
@@ -1717,6 +1727,7 @@ module.exports = {
     netStaff: netStaff,
     applyNetDecision: applyNetDecision,
     netHeld: netHeld,
+    floorParked: floorParked,
     cpuDropHeld: cpuDropHeld,
     netHeldBlocksRole: netHeldBlocksRole,
     sourceStaffed: sourceStaffed,
