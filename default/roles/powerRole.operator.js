@@ -40,7 +40,8 @@ const {
 } = require('powerSpec');
 const {
     shouldDepositOps, opsDepositAmount, shouldGenerateOps,
-    threatDefense, operateTowerFires, operatorHoldsRampart, opsWithdrawAmount,
+    threatDefense, operateTowerFires, operateSpawnFires, operatePowerFires,
+    operatorHoldsRampart, opsWithdrawAmount,
 } = require('powerPlan');
 
 const SOURCE_REFRESH = 40;
@@ -515,6 +516,32 @@ function tryExtensions(powerCreep) {
     return abilitySwitch(powerCreep, PWR_OPERATE_EXTENSION, store);
 }
 
+function spawnQueueDepth(room) {
+    try {
+        if (typeof CREEP_QUEUES === 'undefined' || !CREEP_QUEUES || !room) return 0;
+        const queue = CREEP_QUEUES[room.name];
+        return queue ? _.size(queue) : 0;
+    } catch (e) {
+        return 0;
+    }
+}
+
+function spawnGateOpen(room, spawns) {
+    try {
+        let busy = 0;
+        for (let i = 0; i < spawns.length; i++) {
+            if (spawns[i] && spawns[i].spawning) busy++;
+        }
+        return operateSpawnFires({
+            threatLevel: liveThreat(room),
+            busySpawns: busy,
+            queueDepth: spawnQueueDepth(room),
+        });
+    } catch (e) {
+        return true;
+    }
+}
+
 function trySpawn(powerCreep) {
     if (!canUse(powerCreep, PWR_OPERATE_SPAWN)) return false;
     const spawns = powerCreep.room.spawns && powerCreep.room.spawns.length
@@ -522,17 +549,21 @@ function trySpawn(powerCreep) {
         : _.filter(powerCreep.room.impassibleStructures, s => isMine(s) && s.structureType === STRUCTURE_SPAWN);
     let best = null;
     let bestTicks = Infinity;
+    let bestBusy = false;
     for (let i = 0; i < spawns.length; i++) {
         const s = spawns[i];
         if (!isMine(s)) continue;
         const ticks = powerEffectTicks(s, PWR_OPERATE_SPAWN);
         if (ticks >= SPAWN_REFRESH) continue;
-        if (ticks < bestTicks) {
-            bestTicks = ticks;
+        const busy = !!s.spawning;
+        if (busy !== bestBusy ? busy : ticks < bestTicks) {
             best = s;
+            bestTicks = ticks;
+            bestBusy = busy;
         }
     }
     if (!best) return false;
+    if (!spawnGateOpen(powerCreep.room, spawns)) return false;
     powerCreep.say('SPAWN', true);
     return abilitySwitch(powerCreep, PWR_OPERATE_SPAWN, best);
 }
@@ -582,6 +613,16 @@ function tryStorage(powerCreep) {
     return abilitySwitch(powerCreep, PWR_OPERATE_STORAGE, storage);
 }
 
+function powerStockAvailable(room) {
+    const sources = [room.powerSpawn, room.storage, room.terminal];
+    let total = 0;
+    for (let i = 0; i < sources.length; i++) {
+        const src = sources[i];
+        if (src && src.store) total += src.store[RESOURCE_POWER] || 0;
+    }
+    return total;
+}
+
 function tryOperatePower(powerCreep) {
     if (!canUse(powerCreep, PWR_OPERATE_POWER)) return false;
     try {
@@ -590,6 +631,10 @@ function tryOperatePower(powerCreep) {
         return false;
     }
     if (!isProcessCandidate(powerCreep.room)) return false;
+    try {
+        const stock = powerStockAvailable(powerCreep.room);
+        if (!operatePowerFires({canProcessPower: true, powerAvailable: stock})) return false;
+    } catch (e) { /* keep the old gating when the stock read fails */ }
     const processRooms = getPowerProcessRoomNames();
     if (!processRooms.length || processRooms.indexOf(powerCreep.room.name) === -1) return false;
     const spawn = _.find(powerCreep.room.impassibleStructures, s => isMine(s) && s.structureType === STRUCTURE_POWER_SPAWN

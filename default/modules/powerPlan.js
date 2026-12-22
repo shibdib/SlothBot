@@ -117,6 +117,26 @@ function operateTowerFires(threatLevel, lowRisk) {
 }
 
 /**
+ * OPERATE_SPAWN. Threat 2+ always fires so defenders rebuild faster. Otherwise
+ * it fires only when a spawn is busy or a spawn queue is waiting.
+ */
+function operateSpawnFires(opts) {
+    const o = opts || {};
+    if ((o.threatLevel || 0) >= 2) return true;
+    if ((o.busySpawns || 0) > 0) return true;
+    if ((o.queueDepth || 0) > 0) return true;
+    return false;
+}
+
+/**
+ * OPERATE_POWER needs a room that can process power and power stock to spend.
+ */
+function operatePowerFires(opts) {
+    const o = opts || {};
+    return !!o.canProcessPower && (o.powerAvailable || 0) > 0;
+}
+
+/**
  * Stop wandering. Invaders and worse, or a power creep under half hits.
  * Idle parking is separate and always prefers a rampart.
  */
@@ -351,6 +371,8 @@ module.exports = {
     shouldGenerateOps,
     threatDefense,
     operateTowerFires,
+    operateSpawnFires,
+    operatePowerFires,
     operatorHoldsRampart,
     opsWithdrawAmount,
     pickOperatorRampart,
