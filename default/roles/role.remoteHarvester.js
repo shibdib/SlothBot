@@ -708,10 +708,7 @@ const PARK_LIMIT = 150;
 /** Stamps the first park tick. Loaded creeps clear the stamp. True once the wait exceeds PARK_LIMIT. */
 function parkedTooLong(creep) {
     const memory = creep.memory;
-    if (creep.store && creep.store.getUsedCapacity()) {
-        delete memory.parkedSince;
-        return false;
-    }
+    // A harvester's store is pad energy, not a delivery run. Cargo must not reset the park clock.
     if (memory.parkedSince === undefined) memory.parkedSince = Game.time;
     return Game.time - memory.parkedSince > PARK_LIMIT;
 }
