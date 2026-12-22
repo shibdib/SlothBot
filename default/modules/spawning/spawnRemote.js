@@ -760,7 +760,12 @@ function handleRemoteBuilder(room) {
     const builderRooms = remoteMining.remoteBuilderRooms(colony);
     if (builderRooms.any && !builderRooms.alive) return;
     if (!getCreepCount(undefined, 'remoteHarvester', undefined, undefined, colony)) return;
-    if (!colonyNeedsRoadWork(colony)) return;
+    if (!colonyNeedsRoadWork(colony)) {
+        // Parked or finished remotes leave no road work: drop queued builders too.
+        clearRoomRoleQueue(colony, 'remoteBuilder');
+        clearRoomRoleQueue(colony, 'roadBuilder');
+        return;
+    }
     let needed = remoteBuildersNeeded(colony);
     if (builderRooms.alive) needed = Math.min(needed, builderRooms.alive);
     // Throttle keeps one builder. Stopping the crew left haulers on full MOVE,

@@ -76,6 +76,10 @@ const OBSTACLE_SWEEP_INTERVAL = 15;
 
 function tryPlaceNextRemoteRoad(room, colony, context = {}) {
     if (!canPlaceRoadInRoom(room)) return false;
+    try {
+        if (require('remoteBudget').floorParked(room.name)) return false;
+    } catch (e) { /* budget optional */
+    }
     if (Game.time % OBSTACLE_SWEEP_INTERVAL === (room.name.charCodeAt(0) % OBSTACLE_SWEEP_INTERVAL)) {
         removeRoadsUnderObstacles(room);
     }
@@ -822,6 +826,11 @@ function placeOwnedRoadsProgress(room, verify) {
  * Room-phase placement is verify-only.
  */
 function ensureOwnedRoadsProgress() {
+    // Runs before the CPU and bucket early returns so stalled remote sites are reaped on any tick.
+    try {
+        require('planCleanup').reapParkedRemoteSites();
+    } catch (e) { /* cleanup optional */
+    }
     if (Memory.pauseOwnedRoads && Memory.pauseOwnedRoads > Game.time) return 0;
     if (isColdOrRecentlyResetTick()) return 0;
     if (Game.cpu && typeof Game.cpu.getUsed === 'function' && Game.cpu.limit) {

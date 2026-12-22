@@ -1776,6 +1776,18 @@ function ensureSourceContainerSite(source, room) {
         source._ensuredSite = null;
         return null;
     }
+    if (room && !isExtraClaimOwnedName(room.name)) {
+        let parked = false;
+        try {
+            parked = require('remoteBudget').floorParked(room.name);
+        } catch (e) { /* budget optional */
+        }
+        if (parked) {
+            source._ensuredSiteTick = Game.time;
+            source._ensuredSite = null;
+            return null;
+        }
+    }
     const built = resolveSourceContainer(source, room);
     if (built) {
         source._ensuredSiteTick = Game.time;
@@ -1825,6 +1837,11 @@ function ensureSourceContainerSite(source, room) {
     source._ensuredSiteTick = Game.time;
     source._ensuredSite = null;
     return null;
+}
+
+/** True when the room name is one of our owned rooms (MY_ROOMS). */
+function isExtraClaimOwnedName(roomName) {
+    return typeof MY_ROOMS !== 'undefined' && !!MY_ROOMS && MY_ROOMS.indexOf(roomName) !== -1;
 }
 
 function hasControllerContainerSite(room) {

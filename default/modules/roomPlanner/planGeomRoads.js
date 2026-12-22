@@ -28,6 +28,15 @@ const {
 const {getMiningRouteRooms, skGuardBlocksWork, remoteCombatBlocksMining} = require('remoteMining');
 const planAccess = require('planAccess');
 
+/** True while the remote is floor-parked by the budget. Parked remotes get no road work. */
+function remoteFloorParked(roomName) {
+    try {
+        return !!require('remoteBudget').floorParked(roomName);
+    } catch (e) {
+        return false;
+    }
+}
+
 const COSTS = {
     // Swamp matches plain: a paved swamp tile is the same move cost as a paved
     // plain, so the owned net is the shortest tile path. 75 vs 45 used to add
@@ -3334,6 +3343,7 @@ function getColonyRoadWorkRooms(colony) {
         return cached.rooms.slice();
     }
     const rooms = getColonyRoadRooms(colony).filter((entry) => {
+        if (remoteFloorParked(entry.room)) return false;
         if (skGuardBlocksWork(colony, entry.room) || remoteCombatBlocksMining(entry.room)) return false;
         const vis = Game.rooms[entry.room];
         if (vis && roomHasUnbuiltSourcePad(vis)) return true;
