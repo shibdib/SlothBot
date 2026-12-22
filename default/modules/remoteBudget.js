@@ -1322,6 +1322,32 @@ function poolAdmit(homes, byColony, colonies, chosen, skip, budget, used) {
     return total;
 }
 
+/**
+ * A room is stranded when it is not owned and either no colony lists it in
+ * ROOM_REMOTE_TARGETS, it is parked, or it is not in the chosen set and has
+ * no live harvester.
+ */
+function strandedRemoteRoom(roomName, saved) {
+    if (!roomName || isOwnedName(roomName)) return false;
+    const targets = typeof ROOM_REMOTE_TARGETS !== 'undefined' && ROOM_REMOTE_TARGETS
+        ? ROOM_REMOTE_TARGETS : Object.create(null);
+    let listed = false;
+    for (const colony in targets) {
+        const list = targets[colony] || [];
+        for (let i = 0; i < list.length; i++) {
+            if (list[i] && list[i].room === roomName) {
+                listed = true;
+                break;
+            }
+        }
+        if (listed) break;
+    }
+    if (!listed) return true;
+    if (netHeld(roomName)) return true;
+    const chosenNow = !!(saved && saved.rooms && saved.rooms.indexOf(roomName) !== -1);
+    return !chosenNow && !liveHarvesterFor(roomName);
+}
+
 function refresh() {
     if (typeof Game === 'undefined') return null;
     const prev = read();
@@ -1412,6 +1438,15 @@ function refresh() {
         estEpc: estEpc,
     };
     if (typeof Memory !== 'undefined') Memory._remoteBudget = saved;
+    const sweep = loadOptional('planCleanup');
+    if (sweep && sweep.sweepStrandedRemoteSites) {
+        try {
+            sweep.sweepStrandedRemoteSites(function (r) {
+                return strandedRemoteRoom(r, saved);
+            }, Game.time);
+        } catch (e) { /* optional */
+        }
+    }
     return saved;
 }
 
