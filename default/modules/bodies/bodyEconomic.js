@@ -129,6 +129,15 @@ function noteWallerBody(room, work, dripped) {
     }
 }
 
+/** True when at least one extension construction site is queued in the room. */
+function extensionSitesQueued(room) {
+    const sites = room.constructionSites || [];
+    for (let i = 0; i < sites.length; i++) {
+        if (sites[i] && sites[i].structureType === STRUCTURE_EXTENSION) return true;
+    }
+    return false;
+}
+
 function buildRoadDroneWaller(gen) {
     const leanColony = gen.room.level >= 7 && !gen.creepInfo.destination;
     const isDrone = gen.role === 'drone';
@@ -192,6 +201,12 @@ function buildRoadDroneWaller(gen) {
             work *= scale;
             carry *= scale;
         }
+    }
+    // Capacity bootstrap: room is still at 300 with extension sites queued.
+    // Trade one CARRY for one WORK so builders finish the extensions sooner.
+    if (isDrone && gen.room.energyCapacityAvailable < 550 && extensionSitesQueued(gen.room)) {
+        work = Math.min(work + 1, workCap);
+        carry = Math.max(1, carry - 1);
     }
     ({work, carry} = clampWorkCarryPair(work, carry, maxNonMove));
     if (gen.role === 'waller') noteWallerBody(gen.room, work, work <= WALLER_DRIP_WORK);

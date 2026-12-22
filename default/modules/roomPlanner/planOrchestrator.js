@@ -27,7 +27,12 @@ const {
 // Wave D: pure signals from geom facades
 const {needsOwnedRoadWork} = require('planGeomRoads');
 // planRoads / planRamparts loaded lazily in phases to avoid circular requires
-const {getExtensionDeficit, DYNAMIC_ACCESS_REPAIR_INTERVAL, wantsPlannedSpecials} = require('planGeomExtensions');
+const geomExtensions = require('planGeomExtensions');
+const {
+    getExtensionDeficit,
+    DYNAMIC_ACCESS_REPAIR_INTERVAL,
+    wantsPlannedSpecials,
+} = geomExtensions;
 
 const {
     isPlannerEnabled,
@@ -42,6 +47,19 @@ const actors = require('planActors');
 const extLayer = require('planExtensions');
 const coreLayer = require('planCore');
 const economyLayer = require('planEconomy');
+
+/**
+ * Capacity bootstrap signal (see planGeomExtensions.capacityBootstrapPending).
+ * Looked up on the module object so a facade without it reads as "not pending"
+ * instead of throwing.
+ * @param {Room} room
+ * @returns {boolean}
+ */
+function capacityBootstrapPending(room) {
+    return typeof geomExtensions.capacityBootstrapPending === 'function'
+        ? !!geomExtensions.capacityBootstrapPending(room)
+        : false;
+}
 
 /** Empire-level room selection queues (highest first). */
 const QUEUE = {
@@ -253,7 +271,8 @@ function isSoftLayoutWork(c) {
         || c.extensionDeficit > 0
         || c.needsOwnSpawn
         || c.needsCriticalCore
-        || c.needsEarlyEconomy);
+        || c.needsEarlyEconomy
+        || c.needsCapacityBootstrap);
 }
 
 /**
@@ -277,6 +296,7 @@ function classifyRoom(room) {
     const criticalCore = hub ? needsCriticalCore(room) : false;
     const earlyEconomy = hub ? needsEarlyEconomy(room) : false;
     const earlyRush = isColonyEarlyRush(room) && hub;
+    const capBoot = hub ? capacityBootstrapPending(room) : false;
 
     const soft = {
         towerDeficit,
@@ -284,6 +304,7 @@ function classifyRoom(room) {
         needsOwnSpawn: ownSpawn,
         needsCriticalCore: criticalCore,
         needsEarlyEconomy: earlyEconomy,
+        needsCapacityBootstrap: capBoot,
     };
 
     let queue = QUEUE.STEADY;
@@ -707,9 +728,12 @@ function runRoomPhases(room, lastRun, ctx, report) {
     // needsEarlyEconomy alone must force a layout/aux tick so containers place
     // even when extension deficit is low and criticalCore is already satisfied.
     const earlyEconomyNeed = needsEarlyEconomy(room);
+    // Capacity bootstrap: first extension sites before anything else at 300 capacity.
+    const capBoot = capacityBootstrapPending(room);
     const forceLayout = earlyRush || needsOwnSpawn(room) || extDeficit > 5
         || !!criticalCore
         || earlyEconomyNeed
+        || capBoot
         || !!(ctx && ctx.forceLayout);
 
     const layoutPending = computeLayoutPending(room);
@@ -779,8 +803,11 @@ function runRoomPhases(room, lastRun, ctx, report) {
     const hasBuiltSpawn = !!(room.spawns && room.spawns.length);
     // Extension deficit is the RCL 2–4 bottleneck. A controller container first
     // would spend a site slot (and drone time) before the 5/10/20 extensions.
+    // Containers wait only while the first 5 capacity extensions are still
+    // being queued. Once they are sited, containers go next.
+    const capacityLow = (room.energyCapacityAvailable || 0) < 550;
     const deferEconomyForExtensions = !!(room.controller && room.controller.level <= 4
-        && !room.storage && extDeficit > 0);
+        && !room.storage && extDeficit > 0 && !(capacityLow && !capBoot));
     if (earlyEconomyNeed && (hasBuiltSpawn || shadow) && !deferEconomyForExtensions) {
         // Drop unused soft holds so container layers see real remaining budget.
         releaseLayoutSoftReserves(room);
@@ -829,7 +856,7 @@ function runRoomPhases(room, lastRun, ctx, report) {
         const extFp = extDeficit + '|' + (room.structures ? room.structures.length : 0)
             + '|' + (room.constructionSites ? room.constructionSites.length : 0);
         const noSpotMemo = noSpot[room.name];
-        if (!accessDue && noSpotMemo && noSpotMemo.fp === extFp
+        if (!accessDue && !capBoot && noSpotMemo && noSpotMemo.fp === extFp
             && Game.time - noSpotMemo.tick < NOSPOT_MAX_TICKS) return;
         safeRun(PHASE.EXTENSIONS, () => {
             const extRes = extLayer.placeExtensions(room);
@@ -1161,7 +1188,7 @@ function buildRoom() {
     // Treat storage/container backlog like rush so throttle does not insert a skip
     // tick after a critical room turn (27 rooms × every-other-tick is too slow).
     const criticalWork = hasBunkerHub(room)
-        && (needsCriticalCore(room) || needsEarlyEconomy(room));
+        && (needsCriticalCore(room) || needsEarlyEconomy(room) || capacityBootstrapPending(room));
     const earlyRush = isColonyEarlyRush(room) || forced || criticalWork;
     report.room = room.name;
     report.queue = queue;
