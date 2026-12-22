@@ -2588,6 +2588,21 @@ function defenseIntents(members, model, towers, threats, walkable) {
     return {kind: turned.kind, why: why, intents: intents, orientation: turned.orientation};
 }
 
+// True when any body is outside dest or within the two-tile exit ring.
+// Pure so the role file does not carry it.
+function squadTouchedExit(squad, dest) {
+    const list = squad || [];
+    for (let i = 0; i < list.length; i++) {
+        const body = list[i];
+        if (!body || !body.pos) continue;
+        if (dest && body.pos.roomName !== dest) return true;
+        const x = body.pos.x;
+        const y = body.pos.y;
+        if (x <= 1 || y <= 1 || x >= 48 || y >= 48) return true;
+    }
+    return false;
+}
+
 const SQUARE_MASK = [[0, 0], [1, 0], [0, 1], [1, 1]];
 
 function squareCanAdvance(anchor, dir, costAt) {
@@ -6521,6 +6536,7 @@ function intentDisagrees(intent, phase, why, pullFlag) {
 
 module.exports = {
     sideSlideDir: sideSlideDir,
+    squadTouchedExit: squadTouchedExit,
     shoveOff: shoveOff,
     squareTravelDir: squareTravelDir,
     lockFormedSquare: lockFormedSquare,
