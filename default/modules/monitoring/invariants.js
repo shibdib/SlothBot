@@ -282,6 +282,30 @@ function countRb(ctx) {
   }
 }
 
+// Construction drone (constructionWork) only builds these types regardless of energy.
+// Everything else it builds (nuker, observer, ...) waits behind the misc energy gate.
+const CS_UNGATED_TYPES = ['spawn', 'extension', 'storage', 'extractor', 'terminal', 'container', 'link',
+  'lab', 'factory', 'powerSpawn', 'tower', 'road', 'rampart', 'constructedWall'];
+// Mirrors ENERGY_ACCRUAL_FLOOR in modules/spawning/spawnFlow.js.
+const CS_ENERGY_ACCRUAL_FLOOR = 10;
+
+/** True when an owned room's drone will not build misc sites (nuker, observer) right now. */
+function miscGateClosed(room) {
+  if (!room || !room.controller || !room.controller.my) return false;
+  const trend = (room.energyInfo && room.energyInfo.trend) || 0;
+  const spareIncome = (room.energyInfo && room.energyInfo.spareIncome) || 0;
+  return !(spareIncome >= CS_ENERGY_ACCRUAL_FLOOR
+    && (room.energyState >= 3 || (room.energyState >= 1 && trend >= 0)));
+}
+
+/** A gated misc site is intentionally not being built, so it must not age the cs freeze clock. */
+function gatedMiscSite(s, closed) {
+  if (!s.structureType || inList(CS_UNGATED_TYPES, s.structureType)) return false;
+  const rn = s.pos.roomName;
+  if (closed[rn] === undefined) closed[rn] = miscGateClosed(Game.rooms[rn]);
+  return closed[rn];
+}
+
 function countCs(ctx) {
   // A room can only build if a builder-class creep is assigned to it or physically in it.
   const assigned = {};
@@ -293,8 +317,11 @@ function countCs(ctx) {
     if (here) present[here] = true;
   }
   const sums = {};
+  const gateClosed = {};
   for (const s of ctx.sites) {
     const rn = s.pos.roomName;
+    // Energy-gated misc sites in an owned room are skipped on purpose; do not count them.
+    if (gatedMiscSite(s, gateClosed)) continue;
     sums[rn] = (sums[rn] || 0) + s.progress;
   }
   // Diagnostic only: rooms with stalled sites and no own creep present.
