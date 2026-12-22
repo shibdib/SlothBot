@@ -99,9 +99,14 @@ const lowPowerStub = {
     isOn(room) { return !!(room && room.lowPower); },
 };
 
+const pathMoveStub = {
+    settleWaiter() { return false; },
+};
+
 const stubs = {
     'tools.profiler': profilerStub,
     'module.lowPower': lowPowerStub,
+    pathMove: pathMoveStub,
     spawnFlow: spawnFlowStub,
 };
 

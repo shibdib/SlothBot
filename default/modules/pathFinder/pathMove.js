@@ -1628,8 +1628,23 @@ function shouldTravelerRepath(stuck, roll, creep, options) {
     return roll < 0.5;
 }
 
+/**
+ * A creep that has reached its waiting spot and will idle on purpose should not
+ * keep a leftover path or stuck counter. Same cleanup as the "arrived" branch
+ * of shibMove, callable by roles that stop calling shibMove while they wait.
+ * @returns {boolean} true if there was state to clear
+ */
+function settleWaiter(creep) {
+    if (!creep) return false;
+    if (!getShibMove(creep)) return false;
+    clearShibMove(creep);
+    clearTrailerTowState(creep);
+    return true;
+}
+
 module.exports = {
     shibMove,
+    settleWaiter,
     executePath,
     handleBarrier,
     shibPath,
