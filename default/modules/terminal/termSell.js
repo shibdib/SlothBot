@@ -508,12 +508,7 @@ Object.assign(TerminalControl.prototype, {
                 if (!this.allowEnergySell(terminal)) continue;
             }
 
-            // Feedstock for a live wave, and minerals a lab pipeline still
-            // needs, stay off the market. Owned dumps above already ran.
-            try {
-                if (require('siegeReserve').blockHealFeedSale(resourceType)) continue;
-            } catch (e) { /* sale gate optional */
-            }
+            // The feedstock reserve is already out of dumpAmount (computeSellableAmount).
             let marketAmount = dumpAmount;
             if (typeof this.empireLabPipelineReserve === 'function') {
                 const pipeline = this.empireLabPipelineReserve(resourceType) || 0;
