@@ -506,9 +506,15 @@ class RoleUpgrader {
     }
 
     withdraw() {
+        // Every adjacent link/container holding energy, best first. If the top
+        // pick refuses (e.g. it emptied this tick), fall through to the next.
         const sources = feedSourcesHere(this.creep, this.link, this.container);
+        for (let i = 0; i < sources.length; i++) {
+            const result = this.creep.withdraw(sources[i].target, RESOURCE_ENERGY);
+            if (result === OK) return result;
+        }
         if (sources.length) {
-            return this.creep.withdraw(sources[0].target, RESOURCE_ENERGY);
+            return ERR_NOT_ENOUGH_RESOURCES;
         } else if (this.room.level < 4 && Game.time % 10 === 0) {
             const nearbyUpgrader = this.creep.pos.findInRange(this.room.myCreeps, 1, {filter: c => c.id !== this.creep.id && c.memory.role === 'upgrader' && c.store[RESOURCE_ENERGY] > 0})[0];
             if (nearbyUpgrader) {
