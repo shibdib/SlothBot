@@ -217,7 +217,8 @@ class RoleLongbowSquad {
         // Low-tower waves only unjam while still on the apron (range 1).
         const lowTower = this.lowTowerWave(creep);
         const apronRange = lowTower ? 1 : 2;
-        let near = !lowTower && this.isSquadCommitted(creep);
+        let near = this.isSquadCommitted(creep);
+        if (lowTower) near = false;
         for (let i = 0; !near && i < spawns.length; i++) {
             if (spawns[i] && spawns[i].my !== false && creep.pos.getRangeTo(spawns[i]) <= apronRange) { near = true; break; }
         }
@@ -259,7 +260,8 @@ class RoleLongbowSquad {
         // Spawn-unjam (range 1 for low-tower waves) and the low-tower muster
         // walk each issue this tick's move/request, then stop. Falling
         // through let form-up/engine add a second move intent.
-        if (this.unjamSpawnApron()) return;
+        const unjammed = this.unjamSpawnApron();
+        if (unjammed) return;
         if (this.lowTowerMusterStep(this.creep)) return;
         if (this.creep.memory.idleMil) {
             idleMilitary.run(this.creep);

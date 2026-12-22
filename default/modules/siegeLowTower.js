@@ -191,7 +191,8 @@ function sweep(now) {
 function isLowTowerDest(dest) {
     if (!dest || typeof Memory === 'undefined' || !Memory || !Memory.targetRooms) return false;
     const op = Memory.targetRooms[dest];
-    return !!(op && op.lowTower);
+    // The stamp is only ever written on roomDenial ops (see stamp()).
+    return !!(op && op.type === 'roomDenial' && op.lowTower);
 }
 
 function isLowTowerWave(dest) {
