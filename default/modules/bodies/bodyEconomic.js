@@ -75,8 +75,7 @@ function wallerRampartsAtTarget(room) {
  */
 function wallerLowIncomeDrip(room) {
     if (!room || !room.controller || (room.controller.level || 0) < 8) return false;
-    if (room.hostileCreeps && room.hostileCreeps.length) return false;
-    if (room.memory && typeof room.memory.nuke === 'number') return false;
+    if (roomHasThreat(room)) return false;
     if (typeof roomLowIncomeEconomy !== 'function') return false;
     return !!roomLowIncomeEconomy(room);
 }
@@ -85,16 +84,44 @@ function wallerLowIncomeDrip(room) {
 const HOLD_RAMPART_FLOOR = 1000000;
 
 /**
+ * Room threat as the waller role reads it: live hostiles, a nuke, or the
+ * shared readThreat() signal. Missing modules fall back to the local checks.
+ */
+function roomHasThreat(room) {
+    if (!room) return false;
+    if (room.hostileCreeps && room.hostileCreeps.length) return true;
+    if (room.memory && typeof room.memory.nuke === 'number') return true;
+    const mods = ['module.threat', 'threat', 'roomThreat', 'module.roomThreat'];
+    for (let i = 0; i < mods.length; i++) {
+        try {
+            const mod = require(mods[i]);
+            const fn = mod && (mod.readThreat || mod.roomThreat || mod.threatLevel);
+            if (typeof fn === 'function') return !!fn(room);
+        } catch (e) { /* try next */ }
+    }
+    return false;
+}
+
+/** Safety floor for hold-only drip; prefer the shared constant when present. */
+function holdRampartFloor() {
+    try {
+        const sf = require('spawnFlow');
+        if (sf && typeof sf.SAFE_RAMPART_HITS === 'number') return sf.SAFE_RAMPART_HITS;
+    } catch (e) { /* optional */ }
+    if (typeof SAFE_RAMPART_HITS === 'number') return SAFE_RAMPART_HITS;
+    return HOLD_RAMPART_FLOOR;
+}
+
+/**
  * Hold-only predicate, checked before surplus logic: usable energy below
- * state 2, no hostiles or nuke, and the lowest rampart at or above the floor.
- * Applies to every owned room with ramparts, not just RCL8.
+ * state 2, no hostiles, nuke or room threat, and the lowest rampart at or
+ * above the floor. Applies to every owned room with ramparts, not just RCL8.
  */
 function wallerHoldOnly(room) {
     if (!room || !room.ramparts || !room.ramparts.length) return false;
     if (bodyEnergyState(room) >= 2) return false;
-    if (room.hostileCreeps && room.hostileCreeps.length) return false;
-    if (room.memory && typeof room.memory.nuke === 'number') return false;
-    return minRampartHits(room) >= HOLD_RAMPART_FLOOR;
+    if (roomHasThreat(room)) return false;
+    return minRampartHits(room) >= holdRampartFloor();
 }
 
 function wallerShouldDrip(room, spareIncome) {
@@ -104,7 +131,9 @@ function wallerShouldDrip(room, spareIncome) {
     return wallerRampartsAtTarget(room);
 }
 
-function applyLowIncomeWallerCap(wallerCount, spendState, spareIncome, nukePlan, atTarget, lowIncome, holdOnly) {
+function applyLowIncomeWallerCap(wallerCount, spendState, spareIncome, nukePlan, atTarget, lowIncome, holdOnly, room) {
+    // One hold-only predicate drives both the 2 WORK body and the count cap.
+    if (holdOnly === undefined && room) holdOnly = wallerHoldOnly(room);
     // A low-income room, or a hold-only room, keeps one waller even when the
     // seal is not at target.
     if ((lowIncome || holdOnly) && !nukePlan) return Math.min(wallerCount, 1);
@@ -1148,6 +1177,7 @@ module.exports = {
     wallerShouldDrip,
     wallerLowIncomeDrip,
     wallerHoldOnly,
+    roomHasThreat,
     applyLowIncomeWallerCap,
     LEAN_HAULER_CARRY,
     roomHomeLinked,
