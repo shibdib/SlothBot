@@ -204,7 +204,8 @@ function buildRoadDroneWaller(gen) {
     }
     // Capacity bootstrap: room is still at 300 with extension sites queued.
     // Trade one CARRY for one WORK so builders finish the extensions sooner.
-    if (isDrone && gen.room.energyCapacityAvailable < 550 && extensionSitesQueued(gen.room)) {
+    if ((isDrone || gen.role === 'remoteBuilder') && gen.room.energyCapacityAvailable < 550
+        && extensionSitesQueued(gen.room)) {
         work = Math.min(work + 1, workCap);
         carry = Math.max(1, carry - 1);
     }

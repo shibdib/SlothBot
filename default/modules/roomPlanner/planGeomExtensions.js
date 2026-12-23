@@ -209,6 +209,8 @@ const DYNAMIC_SPECIAL_EXTENSION_DEFICIT_GATE = 5;
  * Capacity bootstrap: at RCL2+ while energyCapacityAvailable is below this,
  * the first extension sites are placed ahead of other layout work.
  * 5 extensions take a 300-energy spawn room to 550.
+ * planOrchestrator.runRoomPhases enforces the ordering (extensions before
+ * core/economy) and logs report.capBootstrap for diagnosis.
  */
 const CAPACITY_BOOTSTRAP_MIN_CAPACITY = 550;
 const CAPACITY_BOOTSTRAP_EXTENSIONS = 5;

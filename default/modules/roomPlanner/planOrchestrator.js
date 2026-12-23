@@ -742,6 +742,14 @@ function runRoomPhases(room, lastRun, ctx, report) {
     report.forceLayout = forceLayout;
     report.extensionDeficit = extDeficit;
     report.criticalCore = criticalCore;
+    // Diagnostic: why extension work is or is not reachable during capacity bootstrap.
+    if (capBoot) {
+        report.capBootstrap = {
+            deficit: extDeficit,
+            hasSpawnOrSite: actors.hasSpawnOrSpawnSite(room),
+            capacity: room.energyCapacityAvailable || 0,
+        };
+    }
     // Full layer snapshot is expensive (available() per layer). Hot path: raw counts only.
     if (typeof Memory !== 'undefined' && Memory.plannerDebug) {
         report.budget = siteBudget.snapshot(room, {layoutPending});
@@ -867,7 +875,14 @@ function runRoomPhases(room, lastRun, ctx, report) {
         }, report);
     };
 
-    if (criticalCore) {
+    if (capBoot) {
+        // Capacity bootstrap rule: first extension sites are placed before
+        // core/economy compete for the room site cap. Still goes through
+        // planExtensions + siteBudget (no direct createConstructionSite).
+        runExtensions();
+        releaseLayoutSoftReserves(room);
+        runCoreAndSpecials();
+    } else if (criticalCore) {
         // Drop unused spawn/tower holds before core so storage can use leftover budget.
         releaseLayoutSoftReserves(room);
         runCoreAndSpecials();
