@@ -42,6 +42,10 @@ const PRESSURE_DEST_FREE_MIN = 5000;
 const PARK_TERMINAL_USED_MAX = 0.5;
 const PARK_STORAGE_FREE_MIN = 0.2;
 const DEST_TERMINAL_BUSY = 0.7;
+// Planner CPU gate. Skip planning when the tick already used this share of the
+// CPU limit, or when the bucket is under the steady floor (see the rollback of PR 610).
+const PLAN_CPU_FRACTION = 0.8;
+const PLAN_BUCKET_FLOOR = 7000;
 // Ally minerals still travel farther than energy. Energy and batteries use
 // module.energyGovernor fee caps (25% ordinary, 35% rescue, 50% battery cargo).
 const ALLY_FEE_MAX = 0.75;
@@ -87,6 +91,14 @@ function warehouseHasRoom(room) {
     const storage = room.storage;
     if (!storage) return true;
     return storage.store.getFreeCapacity() >= STORAGE_CAPACITY * PARK_STORAGE_FREE_MIN;
+}
+
+/**
+ * A core or hub whose storage is under the park floor is never a pressure or
+ * hub sink, even when it still has keep demand to fill.
+ */
+function warehouseFull(room) {
+    return (isCoreRoom(room) || isHubRoom(room)) && !warehouseHasRoom(room);
 }
 
 function shouldEvacuateToHub(room) {
@@ -1435,6 +1447,7 @@ function planPressureTransfers(transfers, profiles) {
                 const destRoom = Game.rooms[profile.name];
                 if (!destRoom?.terminal || !canUseTerminal(profile.name)) continue;
                 if (isRoomCapacityPressured(destRoom)) continue;
+                if (warehouseFull(destRoom)) continue;
 
                 if (balancePairBlocked(srcName, profile.name, resource, destRoom)) continue;
 
@@ -1531,6 +1544,7 @@ function planPressureTransfers(transfers, profiles) {
             const destRoom = Game.rooms[profile.name];
             if (!destRoom?.terminal || !canUseTerminal(profile.name)) continue;
             if (isRoomCapacityPressured(destRoom)) continue;
+            if (warehouseFull(destRoom)) continue;
             // Only ship energy to rooms that actually need it — not free-space parking.
             if (liquidGrade(destRoom) >= 2) continue;
             if (balancePairBlocked(srcName, profile.name, RESOURCE_ENERGY, destRoom)) continue;
@@ -1717,7 +1731,16 @@ function planRecoveryRescue(transfers, profiles) {
     }
 }
 
+/** True when the planner should sit out this tick. */
+function planCpuOverBudget() {
+    const cpu = typeof Game !== 'undefined' ? Game.cpu : null;
+    if (!cpu || typeof cpu.getUsed !== 'function') return false;
+    if (cpu.bucket < PLAN_BUCKET_FLOOR) return true;
+    return cpu.getUsed() > cpu.limit * PLAN_CPU_FRACTION;
+}
+
 function planTransfers(ledger) {
+    if (planCpuOverBudget()) return [];
     pruneEnergyFlow();
     resetInboundIndex();
     const profiles = MY_ROOMS
