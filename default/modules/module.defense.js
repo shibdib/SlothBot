@@ -592,9 +592,7 @@ function boostedOnBreach(room, hostiles) {
     return false;
 }
 
-let breachTick = -1;
-let breachRoomName = null;
-let breachValue = false;
+const breachCache = Object.create(null);
 
 /**
  * Room-level breach predicate, computed once per tick per room.
@@ -604,11 +602,11 @@ let breachValue = false;
 function homeUnderBreach(room) {
     if (!room) return false;
     const now = Game.time;
-    if (breachTick === now && breachRoomName === room.name) return breachValue;
-    breachTick = now;
-    breachRoomName = room.name;
-    breachValue = computeHomeUnderBreach(room);
-    return breachValue;
+    const hit = breachCache[room.name];
+    if (hit && hit.tick === now) return hit.value;
+    const value = computeHomeUnderBreach(room);
+    breachCache[room.name] = {tick: now, value};
+    return value;
 }
 
 function computeHomeUnderBreach(room) {
@@ -622,7 +620,6 @@ function computeHomeUnderBreach(room) {
         }
     }
     if (!armed) return false;
-    if (boostedOnBreach(room, hostiles)) return true;
 
     const spawns = room.spawns || [];
     for (let i = 0; i < spawns.length; i++) {
@@ -630,7 +627,7 @@ function computeHomeUnderBreach(room) {
         if (spawn && spawn.hits < spawn.hitsMax) return true;
     }
     if (room.storage && room.storage.hits < room.storage.hitsMax) return true;
-    return false;
+    return boostedOnBreach(room, hostiles);
 }
 
 function structureNear(pos, list, range) {
