@@ -101,12 +101,21 @@ function applies(op, intel, dest) {
 function stamp(op, intel, dest) {
     if (!op) return false;
     if (op.lowTower) {
-        // Legacy stamped ops (persisted Memory) may lack the sticky fields.
-        // Backfill them once from the stamp-time verdict instead of
-        // re-evaluating eligibility: a stamped op is never unstamped here.
-        if (op.lowTowerCover === undefined) op.lowTowerCover = true;
-        if (op.lowTowerTowers === undefined) op.lowTowerTowers = (intel && intel.towers) || 0;
-        return true;
+        if (applies(op, intel, dest)) {
+            // Legacy stamped ops (persisted Memory) may lack the stamp-time
+            // fields. Backfill them from the current verdict.
+            if (op.lowTowerCover === undefined) op.lowTowerCover = true;
+            if (op.lowTowerTowers === undefined) op.lowTowerTowers = (intel && intel.towers) || 0;
+            return true;
+        }
+        // No longer applies. A squad that is committed or already in the room
+        // keeps the stamp so the op cannot flip phase under it; the sweep
+        // reports the abort and the caller defers it until the squad is gone.
+        if (squadOut(dest)) return true;
+        op.lowTower = undefined;
+        op.lowTowerCover = undefined;
+        op.lowTowerTowers = undefined;
+        return false;
     }
     if (applies(op, intel, dest)) {
         // Freeze the verdict before publishing the stamp. Once lowTower is
@@ -148,11 +157,13 @@ function capOk(exceptKey) {
 function abortReason(op, intel, now) {
     if (!enabled() || !op || op.type !== 'roomDenial') return '';
     if (!op.lowTower) return '';
-    // Cover was fixed at stamp time (see stamp()). Never re-read intel here:
-    // a tower-count or cover change mid-wave must not drop the op, and a
-    // stored cover verdict must not bypass the wave limit either. Only the
-    // wave limit ends a stamped op. intel/now are accepted for callers that
-    // still pass them, but are deliberately not re-evaluated.
+    // The verdict is re-read from intel so the abort is reported. The caller
+    // (hcManageMilitary.sweepLowTower) defers acting on it while a squad is
+    // committed or in the room, so a re-read never drops a live wave.
+    if (intel) {
+        if ((intel.towers || 0) > MAX_TOWERS) return 'towers';
+        if (!unboostedCovers(intel, intel.name)) return 'cover';
+    }
     const waves = op.waves || 0;
     if (waves >= LOWTOWER_WAVE_LIMIT) return 'waves';
     return '';
@@ -252,6 +263,26 @@ function squadReached(dest) {
     return false;
 }
 
+// True when a squad for dest is committed (sealed or in its initial form-up)
+// or has already reached the target room.
+function squadOut(dest) {
+    if (!dest || typeof Game === 'undefined' || !Game.creeps) return false;
+    if (squadReached(dest)) return true;
+    const list = typeof global !== 'undefined' && global.world && global.world.allCreeps;
+    const check = (c) => {
+        if (!c || !c.my || !c.memory || c.memory.destination !== dest) return false;
+        const op = c.memory.operation;
+        if (op !== 'roomDenial' && op !== 'stronghold') return false;
+        return !!(c.memory.initialFormUp || (c.memory.misc && c.memory.misc.sealed));
+    };
+    if (list) {
+        for (let i = 0; i < list.length; i++) if (check(list[i])) return true;
+        return false;
+    }
+    for (const name in Game.creeps) if (check(Game.creeps[name])) return true;
+    return false;
+}
+
 module.exports = {
     LOWTOWER_ENABLED: LOWTOWER_ENABLED,
     LOWTOWER_CAP: LOWTOWER_CAP,
@@ -274,4 +305,5 @@ module.exports = {
     isLowTowerDest: isLowTowerDest,
     isLowTowerCreep: isLowTowerCreep,
     squadReached: squadReached,
+    squadOut: squadOut,
 };

@@ -186,7 +186,7 @@ function sweepLowTower() {
         // reached the room must not be dropped under it by a re-read,
         // including on waves. Defer the abort until the squad is gone;
         // sweep() will report it again on a later tick.
-        if (hasCommittedSquad(key) || squadReached(key)) continue;
+        if (deferLowTowerAbort(key)) continue;
         abortLowTowerOp(key, why);
     }
 }
@@ -560,6 +560,9 @@ function manageMilitary() {
         }
 
         if (!occupyHold && !nukePending && target.waves && target.waves >= (target.waveLimit || (type === 'roomDenial' ? 12 : 8))) {
+            // sweepLowTower owns the low-tower wave abort. Generic cleanup
+            // must not bypass its committed/reached-squad gate.
+            if (target.lowTower && deferLowTowerAbort(key)) continue;
             if (type === 'roomDenial') {
                 const nuke = tryOffensiveNuke(key);
                 if (nuke === true || nuke === 'pending') continue;
