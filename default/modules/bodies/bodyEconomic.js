@@ -149,7 +149,7 @@ function roomHasThreat(room) {
  * but cap it at HOLD_RAMPART_FLOOR so a SAFE_RAMPART_HITS at/near the 10M
  * RCL8 target cannot disable hold-only for rooms below that target.
  */
-function holdRampartFloor() {
+function holdRampartFloor(room) {
     let floor = HOLD_RAMPART_FLOOR;
     try {
         const sf = require('spawnFlow');
@@ -161,6 +161,12 @@ function holdRampartFloor() {
         floor = SAFE_RAMPART_HITS;
     }
     if (floor > HOLD_RAMPART_FLOOR) floor = HOLD_RAMPART_FLOOR;
+    // RCL8 rooms hold the full barrier floor: a hungry RCL8 room below it must
+    // keep building toward it unless the low-income drip applies.
+    const rcl = room && room.controller && room.controller.level;
+    if (rcl >= 8) {
+        return typeof RCL8_BARRIER_FLOOR === 'number' ? RCL8_BARRIER_FLOOR : 10000000;
+    }
     return floor;
 }
 
@@ -180,11 +186,13 @@ function wallerHoldOnly(room) {
     }
     if (state >= 2) return false;
     if (roomHasThreat(room)) return false;
-    return minRampartHits(room) >= holdRampartFloor();
+    return minRampartHits(room) >= holdRampartFloor(room);
 }
 
 function wallerShouldDrip(room, spareIncome) {
-    if (wallerHoldOnly(room)) return true;
+    // Surplus income means the room can afford a full waller; hold-only is for
+    // poor rooms only.
+    if (!(spareIncome >= WALLER_LOW_INCOME_SPARE) && wallerHoldOnly(room)) return true;
     if (wallerLowIncomeDrip(room)) return true;
     if (!(spareIncome < WALLER_LOW_INCOME_SPARE)) return false;
     return wallerRampartsAtTarget(room);
@@ -217,7 +225,7 @@ function applyLowIncomeWallerCap(wallerCount, spendState, spareIncome, nukePlan,
     // A low-income room keeps one waller even when the seal is not at target.
     if (lowIncome && !nukePlan) return Math.min(wallerCount, 1);
     // Legacy callers that provide no hold information retain the old cap.
-    if (!holdKnown && spendState < 2 && !nukePlan && atTarget) {
+    if (!holdKnown && spendState < 2 && spareIncome < WALLER_LOW_INCOME_SPARE && !nukePlan && atTarget) {
         return Math.min(wallerCount, 1);
     }
     return wallerCount;
