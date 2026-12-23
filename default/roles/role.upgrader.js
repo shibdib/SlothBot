@@ -14,19 +14,18 @@ const {clearTrailerTowState} = require('pathUtils');
 
 const RETIRE_INTERVAL = 10;
 const SURPLUS_GRACE = 50;
+// Upgraders above this TTL are never recycled, suicided or culled. In
+// particular, an immobile body cannot walk to a spawn and killing it only opens
+// a quota gap. A fresh body is never surplus (isYoung).
+const CULL_SAFE_TTL = 500;
 const retireCache = {};
 const retireBuiltAt = {};
-
-function standRecheckDue(creep) {
-    const n = creep.name;
-    let h = 0;
-    for (let i = 0; i < n.length; i++) h = (h + n.charCodeAt(i) * (i + 1)) | 0;
-    return (Game.time + (h >>> 0)) % 100 === 0;
-}
 
 /**
  * Rebuild funding floor. While a dynamic rebuild runs, storage at or below
  * this (or no storage at all) drops upgrade spend to the 1-WORK keeper.
+ * Kept local to the role (no bodyEconomic export dependency); must match
+ * rebuildStockStarved in bodyEconomic.js.
  */
 function rebuildStockStarved(room) {
     if (!room || !room.memory || !room.memory.rebuild || !room.memory.rebuild.on) return false;
@@ -35,22 +34,38 @@ function rebuildStockStarved(room) {
     return stock <= floor;
 }
 
-// Ticks the pad may stay down before upgraders fall back to mobile upgrading
-// instead of recycling, when no drone is alive to rebuild it.
-const PAD_DOWN_FALLBACK_TICKS = 100;
-
-function roomHasDrone(room) {
-    const creeps = room.myCreeps || [];
-    for (let i = 0; i < creeps.length; i++) {
-        const c = creeps[i];
-        if (c && c.memory && c.memory.role === 'drone' && !c.spawning) return true;
-    }
-    return false;
+function creepTTL(creep) {
+    const ttl = creep && creep.ticksToLive;
+    return typeof ttl === 'number' && isFinite(ttl) ? ttl : 1500;
 }
 
+function isCullProtected(creep) {
+    const ttl = creep && creep.ticksToLive;
+    // Unknown TTL is never protected. Any creep above the threshold is protected,
+    // mobile or not: a mobile body can still be stranded off-pad and must not be
+    // recycled while its TTL is high.
+    if (typeof ttl !== 'number' || !isFinite(ttl) || ttl <= CULL_SAFE_TTL) return false;
+    return true;
+}
+
+function standRecheckDue(creep) {
+    const n = creep.name;
+    let h = 0;
+    for (let i = 0; i < n.length; i++) h = (h + n.charCodeAt(i) * (i + 1)) | 0;
+    return (Game.time + (h >>> 0)) % 100 === 0;
+}
+
+
+ // Ticks the pad may stay down before upgraders fall back to mobile upgrading.
+ // Drone existence is not a coverage check: a live drone may be building or
+ // travelling while the controller receives no upgrade energy.
+const PAD_DOWN_FALLBACK_TICKS = 100;
+
 /**
- * True when the pad has been down for PAD_DOWN_FALLBACK_TICKS and no drone
- * exists to rebuild it. Tracks the down-since tick in room memory.
+ * True when the pad has been down for PAD_DOWN_FALLBACK_TICKS. Tracks the
+ * down-since tick in room memory. After the grace period, use the mobile
+ * fallback even if a drone exists; otherwise a busy drone can keep every
+ * replacement upgrader in the recycle path and stall the controller forever.
  */
 function padDownFallback(room, expectsPad, canStation) {
     if (!room || !room.memory) return false;
@@ -60,7 +75,7 @@ function padDownFallback(room, expectsPad, canStation) {
     }
     if (!room.memory.upgraderPadDownSince) room.memory.upgraderPadDownSince = Game.time;
     if (Game.time - room.memory.upgraderPadDownSince < PAD_DOWN_FALLBACK_TICKS) return false;
-    return !roomHasDrone(room);
+    return true;
 }
 
 function getUpgraderRetireState(room) {
@@ -75,12 +90,31 @@ function getUpgraderRetireState(room) {
     });
     const creeps = room.myCreeps || [];
     const pack = [];
+    const ctrl = room.controller;
+    const padLink = room._upgraderPadLink;
+    const padContainer = room._upgraderPadContainer;
+    // A creep is effective when it can actually reach the controller and work:
+    // mobile bodies can walk, and 0-MOVE bodies must already be in range with
+    // energy or adjacent to a pad they can withdraw from. A stranded protected
+    // body must never be chosen as the rebuild keeper or counted as live work,
+    // or the effective upgrader is retired and the controller stalls.
+    const isEffective = (c) => {
+        if (!c || !c.pos) return false;
+        if (c.hasActiveBodyparts(MOVE)) return true;
+        if (!ctrl) return false;
+        if (c.pos.getRangeTo(ctrl) > 3) return false;
+        if (c.store && c.store[RESOURCE_ENERGY] > 0) return true;
+        if (padLink && c.pos.getRangeTo(padLink) <= 1) return true;
+        if (padContainer && c.pos.getRangeTo(padContainer) <= 1) return true;
+        return false;
+    };
     let bestLiveWork = 0;
     for (let i = 0; i < creeps.length; i++) {
         const c = creeps[i];
         if (!c || !c.memory || c.memory.role !== 'upgrader' || c.memory.recycling) continue;
         if (c.spawning || (c.ticksToLive || 1500) < 200) continue;
         pack.push(c);
+        if (!isEffective(c)) continue;
         const w = c.getActiveBodyparts(WORK);
         if (w > bestLiveWork) bestLiveWork = w;
     }
@@ -93,18 +127,33 @@ function getUpgraderRetireState(room) {
                 rebuildKeep = c;
                 continue;
             }
+            const ce = isEffective(c);
+            const ke = isEffective(rebuildKeep);
+            if (ce !== ke) {
+                if (ce) rebuildKeep = c;
+                continue;
+            }
             const w = c.getActiveBodyparts(WORK);
             const kw = rebuildKeep.getActiveBodyparts(WORK);
-            if (w < kw || (w === kw && (c.ticksToLive || 0) > (rebuildKeep.ticksToLive || 0))) {
+            if (w > kw || (w === kw && (c.ticksToLive || 0) > (rebuildKeep.ticksToLive || 0))) {
                 rebuildKeep = c;
             }
         }
     }
-    const over = pack.length > plan.count;
+    // Previous pass guarded shouldRetire() against TTL > 500 but left the
+    // cull map built from the whole pack: a protected creep could be marked
+    // cull (and saved only by shouldRetire), while the cullable excess creep
+    // that should have been marked survived. It also counted stranded
+    // protected creeps toward the quota. Only cullable creeps are ever
+    // marked, and only as many as the total pack exceeds plan.count by
+    // (plan.count already includes stranded protected creeps -- see
+    // bodyEconomic planUpgraderNeed).
+    const cullable = pack.filter(c => !isCullProtected(c));
+    const over = pack.length > plan.count && cullable.length > 0;
     let hasLeftover = false;
     if (over) {
-        for (let i = 0; i < pack.length; i++) {
-            const w = pack[i].getActiveBodyparts(WORK);
+        for (let i = 0; i < cullable.length; i++) {
+            const w = cullable[i].getActiveBodyparts(WORK);
             if (w <= 4 || (bestLiveWork >= 8 && w < bestLiveWork * 0.5)) {
                 hasLeftover = true;
                 break;
@@ -115,12 +164,19 @@ function getUpgraderRetireState(room) {
     const cullNow = over && (hasLeftover || (surplusSince && Game.time - surplusSince >= SURPLUS_GRACE));
     const cull = {};
     if (cullNow) {
-        pack.sort((a, b) => {
-            const dw = b.getActiveBodyparts(WORK) - a.getActiveBodyparts(WORK);
+        const excess = pack.length - plan.count;
+        // Cull ineffective, smallest, oldest bodies first. Previous pass
+        // sorted largest-first, so surplus culling killed the only
+        // effective upgrader and kept a small dud on the controller.
+        const sorted = cullable.slice().sort((a, b) => {
+            const ea = isEffective(a) ? 1 : 0;
+            const eb = isEffective(b) ? 1 : 0;
+            if (ea !== eb) return ea - eb;
+            const dw = a.getActiveBodyparts(WORK) - b.getActiveBodyparts(WORK);
             if (dw) return dw;
-            return (b.ticksToLive || 0) - (a.ticksToLive || 0);
+            return (a.ticksToLive || 0) - (b.ticksToLive || 0);
         });
-        for (let i = plan.count; i < pack.length; i++) cull[pack[i].id] = true;
+        for (let i = 0; i < Math.min(excess, sorted.length); i++) cull[sorted[i].id] = true;
     }
     const rcl = (room.controller && room.controller.level) || room.level || 0;
     const stored = (room.rawEnergy || 0) > 1000;
@@ -221,14 +277,25 @@ class RoleUpgrader {
         if (canStation) {
             this.stationaryUpgrading();
             step = 'up.stat';
-        } else if (!canStation && expectsPad && !this.isYoung() && !padDown) {
+        } else if (!canStation && expectsPad && !this.isYoung() && !padDown
+            && !isCullProtected(this.creep)) {
             // Pad is down. Do not haul as a moving upgrader — drones rebuild
             // the container/link and cover downgrade. Recycle this slot.
             this.retireForPadRebuild();
             step = 'up.ret';
-        } else if (!canStation && noMove && !this.isYoung() && !padDown) {
+        } else if (!canStation && noMove && !this.isYoung() && !padDown
+            && !isCullProtected(this.creep)) {
             this.creep.recycleCreep();
             step = 'up.rec';
+        } else if (!canStation && noMove) {
+            // Protected (>500 TTL) immobile creep with the pad down: never
+            // recycle it (zero deaths above 500), but do not send it
+            // mobile-upgrading either -- a 0-MOVE creep cannot withdraw or
+            // walk, so that loop stalls the controller while it occupies
+            // the quota. Park/tow it in controller range to praise, and let
+            // planUpgraderNeed spawn a walking replacement alongside it.
+            this.retireForPadRebuild();
+            step = 'up.ret';
         } else {
             this.mobileUpgrading();
             step = 'up.mob';
@@ -244,7 +311,10 @@ class RoleUpgrader {
 
     housekeeping() {
         // Retire before boost so a surplus body does not eat minerals and then suicide.
-        if (this.shouldRetire()) {
+        // Explicit TTL guard as defense in depth: shouldRetire() already
+        // returns false above CULL_SAFE_TTL, but no path here may ever
+        // recycle/suicide a creep with ticksToLive above 500.
+        if (this.shouldRetire() && !isCullProtected(this.creep)) {
             if (!this.creep.hasActiveBodyparts(MOVE)) this.creep.suicide();
             else this.creep.recycleCreep();
             return true;
@@ -255,7 +325,8 @@ class RoleUpgrader {
 
     shouldRetire() {
         if (this.creep.spawning) return false;
-        if ((this.creep.ticksToLive || 1500) < 200) return false;
+        if (creepTTL(this.creep) < 200) return false;
+        if (isCullProtected(this.creep)) return false;
         // A fresh body is never surplus-culled; the spawn energy is already spent.
         if (this.isYoung()) return false;
         const state = getUpgraderRetireState(this.room);
@@ -278,16 +349,50 @@ class RoleUpgrader {
         return Game.time % work !== 0; // spend on 1 tick in `work`
     }
 
+    /**
+     * Funnel-held bodies duty-cycle to ~1 e/t instead of idling forever.
+     * Previous pass sized the funnel keeper to 1 WORK in bodyEconomic but
+     * left this role idling on funnelSpendHeld() unconditionally, so the
+     * 1W keeper never upgraded and the controller stalled (E43S9). A 1-WORK
+     * body spends at most 1/tick and must be allowed to hold the controller;
+     * larger bodies spend 1 tick in `work`, mirroring rebuildSpendHeld.
+     */
+    funnelSpendAllowed() {
+        const work = this.creep.getActiveBodyparts(WORK);
+        if (work <= 1) return true;
+        return Game.time % work === 0;
+    }
+
+    spendHeld() {
+        if (this.rebuildSpendHeld()) return true;
+        if (funnelSpendHeld(this.room) && !this.funnelSpendAllowed()) return true;
+        return false;
+    }
+
     retireForPadRebuild() {
         const controller = this.room.controller;
         const inRange = controller && this.creep.pos.getRangeTo(controller) <= 3;
-        if (this.creep.store[RESOURCE_ENERGY] > 0 && inRange && !funnelSpendHeld(this.room)) {
+        if (this.creep.store[RESOURCE_ENERGY] > 0 && inRange && !this.spendHeld()) {
             this.creep.upgradeController(controller);
             return;
         }
         // Spawn already dropped the slot while the pad is down. Killing a
         // 0-MOVE that can still praise (or be towed to range) just opens a gap.
-        if (!this.creep.hasActiveBodyparts(MOVE)) {
+        // Protected (TTL above CULL_SAFE_TTL) creeps are never recycled, even
+        // when mobile. Park them in range instead.
+        if (!this.creep.hasActiveBodyparts(MOVE) || isCullProtected(this.creep)) {
+            // Do not leave a stale inPosition flag behind: it made the spawn
+            // planner treat an off-pad zombie as an effective upgrader.
+            this.creep.memory.inPosition = undefined;
+            if (this.creep.memory.other) this.creep.memory.other.stationary = undefined;
+            if (!inRange && controller) this.creep.shibMove(controller, {range: 3});
+            return;
+        }
+        // Only unprotected mobile bodies reach here, so recycling is safe: the
+        // creep can walk to a spawn. Re-check explicitly: no path in this
+        // role may recycle/suicide a creep above CULL_SAFE_TTL, even if the
+        // MOVE check above is bypassed by a future edit or a mock body.
+        if (isCullProtected(this.creep)) {
             if (!inRange && controller) this.creep.shibMove(controller, {range: 3});
             return;
         }
@@ -295,8 +400,10 @@ class RoleUpgrader {
     }
 
     stationaryUpgrading() {
-        if (funnelSpendHeld(this.room) || this.rebuildSpendHeld()) {
-            this.creep.idleFor(5);
+        if (this.spendHeld()) {
+            // Re-check next tick. The previous pass's idleFor(5) could skip the
+            // only tick where Game.time % work === 0 and repeatedly wake on a
+            // held tick, leaving the controller stalled indefinitely.
             return;
         }
         if (!this.container && !this.link) {
@@ -313,7 +420,10 @@ class RoleUpgrader {
         // Only the link-adjacent tiles can withdraw. A funnel pack of 20 still
         // upgrades from the other range-3 tiles. Clearing inPosition on !canFeed
         // made those bodies shibMove every tick (up@room:62).
-        const blockingStand = this.link && cachedLinkUpgradeStandPenalty(this.room, this.creep.pos) <= -40;
+        // A 0-MOVE creep cannot walk off a blocking stand, so it must upgrade
+        // from where it is rather than idling the controller.
+        const blockingStand = this.creep.hasActiveBodyparts(MOVE)
+            && this.link && cachedLinkUpgradeStandPenalty(this.room, this.creep.pos) <= -40;
         if (this.creep.memory.inPosition && (!inUpgradeRange || (!hasEnergy && !canFeed) || blockingStand)) {
             this.creep.memory.inPosition = undefined;
         }
@@ -353,9 +463,15 @@ class RoleUpgrader {
     }
 
     mobileUpgrading() {
-        if (funnelSpendHeld(this.room) || this.rebuildSpendHeld()) {
-            this.creep.idleFor(5);
+        if (this.spendHeld()) {
+            // Do not idle across the next modular spend tick; see
+            // stationaryUpgrading. Held creeps must re-evaluate every tick.
             return;
+        }
+        // The mobile fallback is not viable for a 0-MOVE body, including when
+        // padDown is true. Park/tow it instead of idling while it blocks quota.
+        if (!this.creep.hasActiveBodyparts(MOVE)) {
+            return this.retireForPadRebuild();
         }
         if (this.creep.store[RESOURCE_ENERGY] > 0) {
             const result = this.creep.upgradeController(this.room.controller);
