@@ -692,6 +692,17 @@ function walkingUpgraderBody(energy, work, carry, roads) {
         else if (carry > 1) carry--;
         else break;
     }
+    // Final affordability guard: the spawn fails on an over-budget body and the
+    // slot stays empty. Trim CARRY, then WORK, until WORK + CARRY + MOVE fits.
+    for (let guard = 0; guard < 100; guard++) {
+        const total = BODYPART_COST[WORK] * work + BODYPART_COST[CARRY] * carry + BODYPART_COST[MOVE] * move;
+        if (total <= budget) break;
+        if (carry > 1) carry--;
+        else if (work > 1) work--;
+        else break;
+        const need2 = roads ? Math.ceil((work + carry) / 2) : work + carry;
+        move = Math.max(1, Math.min(need2, 50 - carry - work));
+    }
     return {work, carry, move};
 }
 

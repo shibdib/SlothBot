@@ -28,9 +28,11 @@ function creepTTL(creep) {
 
 function isCullProtected(creep) {
     const ttl = creep && creep.ticksToLive;
-    // Unknown TTL is never protected.
+    // Unknown TTL is never protected. Any creep above the threshold is protected,
+    // mobile or not: a mobile body can still be stranded off-pad and must not be
+    // recycled while its TTL is high.
     if (typeof ttl !== 'number' || !isFinite(ttl) || ttl <= CULL_SAFE_TTL) return false;
-    return !creep.hasActiveBodyparts(MOVE);
+    return true;
 }
 
 function standRecheckDue(creep) {
@@ -328,7 +330,9 @@ class RoleUpgrader {
         }
         // Spawn already dropped the slot while the pad is down. Killing a
         // 0-MOVE that can still praise (or be towed to range) just opens a gap.
-        if (!this.creep.hasActiveBodyparts(MOVE)) {
+        // Protected (TTL above CULL_SAFE_TTL) creeps are never recycled, even
+        // when mobile. Park them in range instead.
+        if (!this.creep.hasActiveBodyparts(MOVE) || isCullProtected(this.creep)) {
             // Do not leave a stale inPosition flag behind: it made the spawn
             // planner treat an off-pad zombie as an effective upgrader.
             this.creep.memory.inPosition = undefined;
@@ -336,8 +340,8 @@ class RoleUpgrader {
             if (!inRange && controller) this.creep.shibMove(controller, {range: 3});
             return;
         }
-        // Only mobile bodies reach here (0-MOVE returned above), so recycling
-        // is safe: the creep can walk to a spawn.
+        // Only unprotected mobile bodies reach here, so recycling is safe: the
+        // creep can walk to a spawn.
         this.creep.recycleCreep();
     }
 
