@@ -128,10 +128,9 @@ function capOk(exceptKey) {
     return count(exceptKey) < cap();
 }
 
-// '' while the op may continue. Sticky once stamped: cover and tower count
-// were decided at stamp time, so a later intel re-read cannot drop a wave that
-// is already forming or out. Only the wave limit ends a stamped op.
-// 'waves' = wave limit spent.
+// '' while the op may continue. Uncommitted: tower growth or cover fail
+// aborts immediately. Committed (wave out): the condition must hold across
+// two consecutive sweeps (lowTowerStrike). 'waves' = wave limit spent.
 function abortReason(op, intel, now) {
     if (!enabled() || !op || op.type !== 'roomDenial') return '';
     if (!op.lowTower) return '';
