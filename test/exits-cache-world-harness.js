@@ -1,6 +1,8 @@
 /*
  * Local checks for the shared roomExits cache routing. Does not need the Screeps VM.
  * Run: node test/exits-cache-world-harness.js
+ * SB-220: loads the real global.roomExits from default/misc/globals.Helpers.js instead of
+ * testing a copy of the cache written inside this harness.
  */
 
 'use strict';
@@ -10,6 +12,7 @@ const fs = require('fs');
 const path = require('path');
 
 const ROOT = path.resolve(__dirname, '..');
+require(path.join(__dirname, 'screeps-resolve.js'));
 
 const EXIT_MAP = Object.freeze({
     E1N1: Object.freeze({1: 'E1S1', 3: 'W1N1', 5: 'E1N2', 7: 'E2N1'}),
@@ -17,7 +20,11 @@ const EXIT_MAP = Object.freeze({
 });
 
 let describeCalls = 0;
+global.Memory = {};
 global.Game = {
+    time: 1,
+    creeps: {},
+    rooms: {},
     map: {
         describeExits(roomName) {
             describeCalls++;
@@ -25,16 +32,12 @@ global.Game = {
         }
     }
 };
+if (!global._) global._ = {forEach(c, f) { Object.values(c || {}).forEach(f); }};
+if (!global.log) global.log = {a() {}};
 
-// Same lifetime-cache contract as globals.Helpers.js: exits never change.
-const ROOM_EXITS_CACHE = Object.create(null);
-global.roomExits = function (roomName) {
-    if (!roomName) return null;
-    if (ROOM_EXITS_CACHE[roomName] !== undefined) return ROOM_EXITS_CACHE[roomName];
-    const exits = global.Game.map.describeExits(roomName);
-    ROOM_EXITS_CACHE[roomName] = exits || null;
-    return ROOM_EXITS_CACHE[roomName];
-};
+const helpers = require(path.join(ROOT, 'default', 'misc', 'globals.Helpers.js'));
+helpers();
+assert.strictEqual(typeof global.roomExits, 'function', 'globals.Helpers installs global.roomExits');
 
 assert.strictEqual(describeCalls, 0, 'cache starts with no describeExits calls');
 
@@ -64,6 +67,7 @@ assert.strictEqual(describeCalls, 3, 'separate room entries do not re-describe')
 assert.strictEqual(global.roomExits(), null, 'no room name keeps the null fallback');
 assert.strictEqual(describeCalls, 3, 'no room name does not call describeExits');
 
+// Wiring: callers route describeExits through the shared cache.
 const FALLBACK_RE = /typeof global\.roomExits === 'function' \? global\.roomExits\([^)]*\) : Game\.map\.describeExits\([^)]*\)/;
 const FALLBACK_GLOBAL = new RegExp(FALLBACK_RE.source, 'g');
 const STABILITY_COMMENT = '// Exits are stable; use the shared roomExits cache when available.';
@@ -88,18 +92,18 @@ for (const rel of Object.keys(EXPECTED_FALLBACKS)) {
     assert.strictEqual(
         describeLines.length,
         EXPECTED_FALLBACKS[rel],
-        `${rel}: expected ${EXPECTED_FALLBACKS[rel]} roomExits fallbacks, found ${describeLines.length}`
+        rel + ': expected ' + EXPECTED_FALLBACKS[rel] + ' roomExits fallbacks, found ' + describeLines.length
     );
     for (const hit of describeLines) {
         assert(
             FALLBACK_RE.test(hit.text),
-            `${rel}:${hit.line} has Game.map.describeExits outside the roomExits fallback: ${hit.text.trim()}`
+            rel + ':' + hit.line + ' has Game.map.describeExits outside the roomExits fallback: ' + hit.text.trim()
         );
     }
 
     const stripped = src.replace(FALLBACK_GLOBAL, '');
-    assert(!stripped.includes('Game.map.describeExits'), `${rel} has an unguarded Game.map.describeExits call`);
-    assert(src.includes(STABILITY_COMMENT), `${rel} is missing the roomExits stability comment`);
+    assert(!stripped.includes('Game.map.describeExits'), rel + ' has an unguarded Game.map.describeExits call');
+    assert(src.includes(STABILITY_COMMENT), rel + ' is missing the roomExits stability comment');
 }
 
 const defenseSrc = fs.readFileSync(path.join(ROOT, 'default/modules/module.defense.js'), 'utf8');
