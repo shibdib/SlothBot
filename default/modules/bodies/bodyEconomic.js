@@ -205,24 +205,19 @@ function applyLowIncomeWallerCap(wallerCount, spendState, spareIncome, nukePlan,
         hold = holdOnly;
         holdKnown = true;
     }
-    if (rm) {
+    if (rm && !holdKnown) {
         try {
-            hold = hold || wallerHoldOnly(rm);
+            hold = wallerHoldOnly(rm);
+            holdKnown = true;
         } catch (e) { /* predicate optional */ }
-        holdKnown = true;
     }
-    // A low-income room, or a hold-only room, keeps one waller even when the
-    // seal is not at target.
-    if ((lowIncome || hold) && !nukePlan) return Math.min(wallerCount, 1);
-    // Fallback for callers that pass neither holdOnly nor room: spendState
-    // below 2 with ramparts at target implies at/above the hold floor in a
-    // poor room, so cap regardless of spare/battery readings. Only infer
-    // when the caller gave no hold information at all; an explicit false
-    // (e.g. threat present) must be respected.
+    // Resolve hold-only before any surplus fallback. An explicit boolean,
+    // including false, is authoritative; otherwise the room predicate is used.
+    if (hold && !nukePlan) return Math.min(wallerCount, 1);
+    // A low-income room keeps one waller even when the seal is not at target.
+    if (lowIncome && !nukePlan) return Math.min(wallerCount, 1);
+    // Legacy callers that provide no hold information retain the old cap.
     if (!holdKnown && spendState < 2 && !nukePlan && atTarget) {
-        return Math.min(wallerCount, 1);
-    }
-    if (spendState < 2 && spareIncome < WALLER_LOW_INCOME_SPARE && !nukePlan && atTarget) {
         return Math.min(wallerCount, 1);
     }
     return wallerCount;
