@@ -205,10 +205,24 @@ Object.assign(TerminalControl.prototype, {
     },
 
     /**
-     * Empire sellable surplus for one resource, computed once per tick and
-     * shared by every terminal. Zero when unsellable or under 100.
+     * Empire sellable surplus for one resource. The expensive part (can-sell,
+     * feedstock gate, keep floor, supply) is computed once per resource per
+     * tick in empireSellBase and shared by every terminal. The lab pipeline
+     * reserve is subtracted live, and only when that base is sellable.
+     * Zero when unsellable or under 100.
      */
     empireSellSurplus(resource) {
+        const base = this.empireSellBase(resource);
+        if (base < 100) return 0;
+        const surplus = base - (this.empireLabPipelineReserve(resource) || 0);
+        return surplus < 100 ? 0 : surplus;
+    },
+
+    /**
+     * Empire supply above the keep and feedstock floors, before the lab
+     * pipeline reserve. Memoized per tick. Zero when under 100.
+     */
+    empireSellBase(resource) {
         const now = Game.time;
         const roomScoped = !(ALL_COMMODITIES.includes(resource)
             || ALL_BOOSTS.includes(resource)
@@ -223,18 +237,26 @@ Object.assign(TerminalControl.prototype, {
         let surplus = 0;
         if (canSellCached(resource)) {
             let feedReserve = 0;
+            let blocked = false;
             try {
                 const siege = require('siegeReserve');
-                if (typeof siege.feedstockReserve === 'function') {
+                // Empire stock below the finite feedstock reserve is not for
+                // sale. Memoized per tick inside siegeReserve, and this whole
+                // result is cached per resource, so it runs once per tick.
+                if (typeof siege.blockHealFeedSale === 'function') {
+                    blocked = !!siege.blockHealFeedSale(resource);
+                }
+                if (!blocked && typeof siege.feedstockReserve === 'function') {
                     feedReserve = siege.feedstockReserve(resource) || 0;
                 }
             } catch (e) { /* feedstock floor optional */
             }
-            const empireKeep = this.getEmpireKeepAmount(resource);
-            const pipeline = this.empireLabPipelineReserve(resource);
-            const total = getEffectiveSupply(resource);
-            const keepFloor = Math.max(empireKeep, feedReserve);
-            surplus = Math.max(0, total - keepFloor - pipeline);
+            if (!blocked) {
+                const empireKeep = this.getEmpireKeepAmount(resource);
+                const total = getEffectiveSupply(resource);
+                const keepFloor = Math.max(empireKeep, feedReserve);
+                surplus = Math.max(0, total - keepFloor);
+            }
         }
         // Cache the zero as well: every terminal must share both the
         // expensive calculation and the below-minimum result for this tick.

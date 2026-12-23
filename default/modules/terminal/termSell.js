@@ -508,12 +508,11 @@ Object.assign(TerminalControl.prototype, {
                 if (!this.allowEnergySell(terminal)) continue;
             }
 
-            // The feedstock reserve and the lab pipeline are already out of
-            // dumpAmount (computePressureDumpAmount -> computeSellableAmount
-            // -> empireSellSurplus, memoized once per resource per tick).
-            // Subtracting empireLabPipelineReserve again here both
-            // double-counts the pipeline and re-walks every room and lab
-            // per terminal per resource.
+            // The feedstock gate, feedstock reserve, and lab pipeline are
+            // already out of dumpAmount (computePressureDumpAmount ->
+            // computeSellableAmount -> empireSellSurplus). Do not subtract
+            // them again here: that double-counts the pipeline and re-walks
+            // every room and lab per terminal per resource.
             const marketAmount = dumpAmount;
             if (marketAmount < FIRE_SALE_MIN) continue;
 
