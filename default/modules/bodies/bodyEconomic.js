@@ -81,15 +81,33 @@ function wallerLowIncomeDrip(room) {
     return !!roomLowIncomeEconomy(room);
 }
 
+/** Lowest rampart hits at which a hold-only room may drip. Placeholder: confirm. */
+const HOLD_RAMPART_FLOOR = 1000000;
+
+/**
+ * Hold-only predicate, checked before surplus logic: usable energy below
+ * state 2, no hostiles or nuke, and the lowest rampart at or above the floor.
+ * Applies to every owned room with ramparts, not just RCL8.
+ */
+function wallerHoldOnly(room) {
+    if (!room || !room.ramparts || !room.ramparts.length) return false;
+    if (bodyEnergyState(room) >= 2) return false;
+    if (room.hostileCreeps && room.hostileCreeps.length) return false;
+    if (room.memory && typeof room.memory.nuke === 'number') return false;
+    return minRampartHits(room) >= HOLD_RAMPART_FLOOR;
+}
+
 function wallerShouldDrip(room, spareIncome) {
+    if (wallerHoldOnly(room)) return true;
     if (wallerLowIncomeDrip(room)) return true;
     if (!(spareIncome < WALLER_LOW_INCOME_SPARE)) return false;
     return wallerRampartsAtTarget(room);
 }
 
-function applyLowIncomeWallerCap(wallerCount, spendState, spareIncome, nukePlan, atTarget, lowIncome) {
-    // A low-income room keeps one waller even when the seal is not at target.
-    if (lowIncome && !nukePlan) return Math.min(wallerCount, 1);
+function applyLowIncomeWallerCap(wallerCount, spendState, spareIncome, nukePlan, atTarget, lowIncome, holdOnly) {
+    // A low-income room, or a hold-only room, keeps one waller even when the
+    // seal is not at target.
+    if ((lowIncome || holdOnly) && !nukePlan) return Math.min(wallerCount, 1);
     if (spendState < 2 && spareIncome < WALLER_LOW_INCOME_SPARE && !nukePlan && atTarget) {
         return Math.min(wallerCount, 1);
     }
@@ -1129,6 +1147,7 @@ module.exports = {
     wallerRampartsAtTarget,
     wallerShouldDrip,
     wallerLowIncomeDrip,
+    wallerHoldOnly,
     applyLowIncomeWallerCap,
     LEAN_HAULER_CARRY,
     roomHomeLinked,
