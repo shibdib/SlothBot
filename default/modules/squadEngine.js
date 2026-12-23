@@ -5515,6 +5515,35 @@ function costFor(roomName, squadIds, opts) {
     return soft;
 }
 
+// Per-tick scan of a room's creeps and own construction sites. Positions and
+// sites do not change inside one tick, so one find pair serves every grid built
+// for that room this tick. Without Game.time the scan is never shared.
+const ROOM_SCAN = {time: null, map: null};
+
+function scanRoomRaw(room) {
+    const findCreeps = typeof FIND_CREEPS !== 'undefined' ? FIND_CREEPS : 2;
+    const findSites = typeof FIND_CONSTRUCTION_SITES !== 'undefined' ? FIND_CONSTRUCTION_SITES : 111;
+    return {
+        creeps: room.find(findCreeps) || [],
+        sites: room.find(findSites) || [],
+    };
+}
+
+function roomScan(room, roomName) {
+    const now = typeof Game !== 'undefined' && Game ? Game.time : undefined;
+    if (typeof now !== 'number') return scanRoomRaw(room);
+    if (ROOM_SCAN.time !== now || !ROOM_SCAN.map) {
+        ROOM_SCAN.time = now;
+        ROOM_SCAN.map = new Map();
+    }
+    let hit = ROOM_SCAN.map.get(roomName);
+    if (!hit) {
+        hit = scanRoomRaw(room);
+        ROOM_SCAN.map.set(roomName, hit);
+    }
+    return hit;
+}
+
 function costForRaw(roomName, squadIds, opts) {
     const ownPass = !!(opts && opts.ownPass);
     const grid = plainTiles(roomName);
@@ -5522,15 +5551,15 @@ function costForRaw(roomName, squadIds, opts) {
     const obstacle = Object.create(null);
     const room = typeof Game !== 'undefined' && Game.rooms ? Game.rooms[roomName] : null;
     if (room && room.find) {
-        const creeps = room.find(typeof FIND_CREEPS !== 'undefined' ? FIND_CREEPS : 2) || [];
+        const scan = roomScan(room, roomName);
+        const creeps = scan.creeps;
         for (let i = 0; i < creeps.length; i++) {
             const c = creeps[i];
             if (!c || !c.pos || (squadIds && squadIds[c.id])) continue;
             if (ownPass && c.my && canShove(c)) continue;
             tired[c.pos.x + ',' + c.pos.y] = 1;
         }
-        const findSites = typeof FIND_CONSTRUCTION_SITES !== 'undefined' ? FIND_CONSTRUCTION_SITES : 111;
-        const sites = room.find(findSites) || [];
+        const sites = scan.sites;
         for (let i = 0; i < sites.length; i++) {
             const site = sites[i];
             if (isOwnObstacleSite(site)) obstacle[site.pos.x + ',' + site.pos.y] = 1;
