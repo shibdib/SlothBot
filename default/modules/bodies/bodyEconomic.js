@@ -603,11 +603,28 @@ function planEarlyDroneNeed(room, ctx = {}) {
  * controller at full speed instead of crawling with 1 MOVE.
  */
 function walkingUpgraderBody(energy, work, carry, roads) {
+    const budget = Math.max(0, energy || 0);
+    const carryCost = BODYPART_COST[CARRY] * carry;
+    // Reserve one MOVE, then size WORK from what is left after carry. Sizing
+    // MOVE from the requested WORK first could return a body the spawn cannot
+    // afford, so the spawn fails and the room stalls with no upgrader.
+    const workBudget = budget - carryCost - BODYPART_COST[MOVE];
+    work = Math.max(1, Math.min(work, Math.floor(workBudget / BODYPART_COST[WORK]) || 1, 49));
+    // Size MOVE to cover the weight at full speed, capped by the 50-part limit
+    // and by what the budget can still afford after WORK and CARRY.
     const need = roads ? Math.ceil((work + carry) / 2) : work + carry;
-    let move = Math.max(1, Math.min(need, 50 - carry - 1));
-    const afford = Math.floor((energy - BODYPART_COST[CARRY] * carry - BODYPART_COST[MOVE] * move) / BODYPART_COST[WORK]);
-    work = Math.max(1, Math.min(work, afford, 49));
-    if (work + carry + move > 50) work = Math.max(1, 50 - carry - move);
+    const maxByParts = Math.max(1, 50 - carry - work);
+    const maxByBudget = Math.max(1, Math.floor((budget - carryCost - BODYPART_COST[WORK] * work) / BODYPART_COST[MOVE]) || 1);
+    let move = Math.max(1, Math.min(need, maxByParts, maxByBudget));
+    // If MOVE cannot cover the weight, trim WORK so the body still moves at
+    // full speed, then spend any leftover budget on more MOVE.
+    if (move < need) {
+        const covered = roads ? move * 2 : move;
+        work = Math.max(1, Math.min(work, covered - carry));
+        const need2 = roads ? Math.ceil((work + carry) / 2) : work + carry;
+        const maxByBudget2 = Math.max(1, Math.floor((budget - carryCost - BODYPART_COST[WORK] * work) / BODYPART_COST[MOVE]) || 1);
+        move = Math.max(1, Math.min(need2, Math.max(1, 50 - carry - work), maxByBudget2));
+    }
     return {work, move};
 }
 
@@ -705,7 +722,7 @@ function buildUpgrader(gen) {
         // Same gate as harvesters: do not stack 0-MOVE waiters on spawn, and
         // walk when no shuttle/hauler can pull this body even empty.
         if (gen.room.controller.level < 8
-            && (roomHasOffPadImmobileUpgrader(gen.room) || !roomCanTowWeight(gen.room, work))) {
+            && (roomHasOffPadImmobileUpgrader(gen.room) || !roomCanTowWeight(gen.room, work + carry))) {
             ({work, move} = walkingUpgraderBody(gen.energyAmount || 0, work, carry, colonyRoadsBuilt(gen.room.name)));
         }
     } else {

@@ -296,6 +296,12 @@ class RoleUpgrader {
             if (!inRange && controller) this.creep.shibMove(controller, {range: 3});
             return;
         }
+        // Never recycle a body with most of its life left; let it keep
+        // upgrading instead of opening a gap that stalls the controller.
+        if ((this.creep.ticksToLive || 1500) > CULL_SAFE_TTL) {
+            this.mobileUpgrading();
+            return;
+        }
         this.creep.recycleCreep();
     }
 
