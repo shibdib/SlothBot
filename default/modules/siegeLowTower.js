@@ -103,6 +103,10 @@ function stamp(op, intel, dest) {
     if (op.lowTower) return true;
     if (applies(op, intel, dest)) {
         op.lowTower = 1;
+        // Cover and tower count are decided once, here, and kept for the life
+        // of the op. A later intel re-read must not change the verdict.
+        op.lowTowerCover = true;
+        op.lowTowerTowers = (intel && intel.towers) || 0;
         op.boostTier = 'none';
         op.boosts = undefined;
         op.optionalBoosts = undefined;
@@ -129,12 +133,16 @@ function capOk(exceptKey) {
 }
 
 // '' while the op may continue. Sticky once stamped: cover and tower count
-// were decided at stamp time, so a later intel re-read cannot drop a wave that
-// is already forming or out. Only the wave limit ends a stamped op.
+// were decided at stamp time (see stamp()), so a later intel re-read cannot
+// drop a wave that is already forming or out. Only the wave limit ends a
+// stamped op; intel and now are accepted for callers but never re-evaluated.
 // 'waves' = wave limit spent.
 function abortReason(op, intel, now) {
     if (!enabled() || !op || op.type !== 'roomDenial') return '';
     if (!op.lowTower) return '';
+    // Cover was fixed at stamp time. Never re-read intel here: a tower count
+    // or cover change mid-wave must not drop the op.
+    if (op.lowTowerCover === false) return '';
     if ((op.waves || 0) >= LOWTOWER_WAVE_LIMIT) return 'waves';
     return '';
 }
@@ -206,6 +214,29 @@ function isLowTowerCreep(creep) {
     return isLowTowerDest(dest);
 }
 
+// True when any committed squad creep for dest has reached the target room.
+// A squad still in transit has never reached it, so a re-read must not drop
+// the op out from under it.
+function squadReached(dest) {
+    if (!dest || typeof Game === 'undefined' || !Game.creeps) return false;
+    const list = typeof global !== 'undefined' && global.world && global.world.allCreeps;
+    const check = (c) => {
+        if (!c || !c.my || !c.memory || c.memory.destination !== dest) return false;
+        const op = c.memory.operation;
+        if (op !== 'roomDenial' && op !== 'stronghold') return false;
+        if (c.room && c.room.name === dest) return true;
+        if (c.memory.reachedRoom || c.memory.arrived) return true;
+        if (c.memory.misc && c.memory.misc.reached) return true;
+        return false;
+    };
+    if (list) {
+        for (let i = 0; i < list.length; i++) if (check(list[i])) return true;
+        return false;
+    }
+    for (const name in Game.creeps) if (check(Game.creeps[name])) return true;
+    return false;
+}
+
 module.exports = {
     LOWTOWER_ENABLED: LOWTOWER_ENABLED,
     LOWTOWER_CAP: LOWTOWER_CAP,
@@ -227,4 +258,5 @@ module.exports = {
     isLowTowerWave: isLowTowerWave,
     isLowTowerDest: isLowTowerDest,
     isLowTowerCreep: isLowTowerCreep,
+    squadReached: squadReached,
 };

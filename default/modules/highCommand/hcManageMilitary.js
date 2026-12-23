@@ -91,6 +91,14 @@ function hasCommittedSquad(key) {
     return false;
 }
 
+function squadReached(key) {
+    try {
+        return !!require('siegeLowTower').squadReached(key);
+    } catch (e) {
+        return false;
+    }
+}
+
 function dropSiegeQueue(key) {
     try {
         const queue = require('spawnQueue');
@@ -169,6 +177,10 @@ function sweepLowTower() {
         // A committed squad is not dropped by a re-read. Only the wave limit
         // can end it while it is out.
         if (why !== 'waves' && hasCommittedSquad(key)) continue;
+        // A squad still in transit has never reached the room. Keep the op so
+        // the wave is not dropped mid-flight; the wave limit only ends a squad
+        // that has actually arrived.
+        if (hasCommittedSquad(key) && !squadReached(key)) continue;
         abortLowTowerOp(key, why);
     }
 }
