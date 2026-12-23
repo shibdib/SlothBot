@@ -19,14 +19,18 @@ function inList(list, v) {
 const LOW_STOCK_WINDOW = 2000;
 
 let cachedLowFloor = null;
+let floorRetryAt = -Infinity;
 
 /**
  * Soft storage floor, owned by module.colonyProfile. Required lazily because
  * colonyProfile pulls in tools.profiler, which needs Game at load time.
  * Returns null when it cannot be loaded; callers skip the soft alert then.
+ * A failed load is retried at most once every 1000 ticks, not on every call.
  */
 function lowStockFloor() {
   if (cachedLowFloor > 0) return cachedLowFloor;
+  if (Game.time < floorRetryAt) return null;
+  floorRetryAt = Game.time + 1000;
   try {
     const floor = require('module.colonyProfile').LOW_STOCK_FLOOR;
     if (floor > 0) cachedLowFloor = floor;
