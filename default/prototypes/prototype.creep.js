@@ -4624,7 +4624,7 @@ const SURPLUS_RECYCLE_HOLD = 300;
 Creep.prototype.surplusHoldElapsed = function (holdTicks) {
     const hold = (typeof holdTicks === 'number' && holdTicks >= 0) ? holdTicks : SURPLUS_RECYCLE_HOLD;
     if (!this.memory) return false;
-    if (!this.memory.surplusSince) this.memory.surplusSince = Game.time;
+    if (this.memory.surplusSince === undefined) this.memory.surplusSince = Game.time;
     if (Game.time - this.memory.surplusSince < hold) return false;
     delete this.memory.surplusSince;
     return true;

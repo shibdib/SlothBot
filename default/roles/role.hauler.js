@@ -316,9 +316,9 @@ class RoleHauler {
         // continuously for HAULER_SURPLUS_HOLD ticks. Reset on returned demand.
         const clearHold = () => {
             if (typeof creep.clearSurplusHold === 'function') creep.clearSurplusHold();
-            else if (creep.memory) {
-                if (creep.memory.surplusSince) delete creep.memory.surplusSince;
-                if (creep.memory.quietSince) delete creep.memory.quietSince;
+            if (creep.memory) {
+                delete creep.memory.surplusSince;
+                delete creep.memory.quietSince;
             }
         };
         if (creep.memory.colony && room.name !== creep.memory.colony) {
@@ -342,7 +342,7 @@ class RoleHauler {
         if (typeof creep.surplusHoldElapsed === 'function') {
             if (!creep.surplusHoldElapsed(HAULER_SURPLUS_HOLD)) return false;
         } else {
-            if (!creep.memory.surplusSince) creep.memory.surplusSince = Game.time;
+            if (creep.memory.surplusSince === undefined) creep.memory.surplusSince = Game.time;
             if (Game.time - creep.memory.surplusSince < HAULER_SURPLUS_HOLD) return false;
             delete creep.memory.surplusSince;
         }

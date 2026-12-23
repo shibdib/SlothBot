@@ -29,6 +29,12 @@ class RoleDefender {
     }
 
     defenseActions() {
+        // An active order is demand even when a duty below returns early.
+        // Clear both holds so finishing the order starts a full quiet window.
+        if (this.creep.memory.operation) {
+            delete this.creep.memory.surplusSince;
+            delete this.creep.memory.quietSince;
+        }
         if (this.picketDuty()) return;
         if (this.standDownHome()) return;
         if (this.travelToAssist()) return;
@@ -72,10 +78,10 @@ class RoleDefender {
         }
         const busy = (intel && intel.threatLevel) || (this.room.hostileCreeps && this.room.hostileCreeps.length) || hold || neighbor;
         if (busy) {
-            if (creep.memory.quietSince) delete creep.memory.quietSince;
+            delete creep.memory.quietSince;
             return false;
         }
-        if (!creep.memory.quietSince) creep.memory.quietSince = Game.time;
+        if (creep.memory.quietSince === undefined) creep.memory.quietSince = Game.time;
         if (creep.ticksToLive > 100 && Game.time - creep.memory.quietSince < DEFENDER_QUIET_RECYCLE) return false;
         creep.recycleCreep();
         return true;
