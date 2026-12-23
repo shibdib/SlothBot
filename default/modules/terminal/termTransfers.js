@@ -1818,8 +1818,19 @@ function executeTransfer(terminal, transfer) {
         : transfer.amount;
     let amount = Math.min(transfer.amount, destFree, terminal.store[resource] || 0);
     const energy = terminal.store[RESOURCE_ENERGY] || 0;
-    amount = clampSendToEnergy(terminal.room.name, to, resource, amount, energy);
+    // Raw energy never leaves below the operating target plus the balance exit.
+    // Amount and fee both come out of that spare, so stale, doubled, or latched
+    // plans cannot drain a donor under its floor.
+    let energyBudget = energy;
+    if (resource === RESOURCE_ENERGY) {
+        const spend = liquidSpend(terminal.room);
+        const floor = spend.target + energyGov().balanceExit(spend.target);
+        const spare = (spend.raw || 0) - floor;
+        energyBudget = Math.min(energy, spare > 0 ? spare : 0);
+    }
+    amount = clampSendToEnergy(terminal.room.name, to, resource, amount, energyBudget);
     if (amount < minSendAmount(resource)) return false;
+    if (resource === RESOURCE_ENERGY && amount < ENERGY_SEND_MIN) return false;
 
     const fee = Game.market.calcTransactionCost(amount, terminal.room.name, to);
     const energyCost = (resource === RESOURCE_ENERGY ? amount : 0) + fee;
