@@ -868,7 +868,10 @@ function runRoomPhases(room, lastRun, ctx, report) {
         const extFp = extDeficit + '|' + (room.structures ? room.structures.length : 0)
             + '|' + (room.constructionSites ? room.constructionSites.length : 0);
         const noSpotMemo = noSpot[room.name];
-        if (!accessDue && !capBoot && noSpotMemo && noSpotMemo.fp === extFp
+        // Rush rooms below 550 capacity are the RCL2 bottleneck: never let the
+        // no-spot memo delay extension retries there.
+        const rushLowCap = earlyRush && (room.energyCapacityAvailable || 0) < 550;
+        if (!accessDue && !capBoot && !rushLowCap && noSpotMemo && noSpotMemo.fp === extFp
             && Game.time - noSpotMemo.tick < NOSPOT_MAX_TICKS) return;
         safeRun(PHASE.EXTENSIONS, () => {
             const extRes = extLayer.placeExtensions(room);
