@@ -373,13 +373,16 @@ function upgradeDumpBacklog(room) {
 const UPGRADE_PROTECTED_TTL = 500;
 
 /**
- * Protected (TTL > 500) immobile upgraders stranded off the controller.
- * Previous pass stopped recycling these creeps but left them counting
- * toward the upgrader quota: spawn saw the slot filled, never built the
- * walking replacement its own walking branch was waiting for, and the
- * controller stalled until the zombie aged down to 500 TTL. These creeps
- * are not effective upgraders, so planUpgraderNeed adds them on top of
- * the effective count instead of letting them block a replacement.
+ * Immobile upgraders stranded off the controller (any TTL).
+ * Previous pass stopped recycling TTL>500 creeps but left them counting
+ * toward the upgrader quota, then only added the TTL>500 subset back in
+ * planUpgraderNeed. That left two holes: a zombie at 499 TTL suddenly
+ * stopped counting (so its walking replacement became "surplus"), and a
+ * zombie at <=500 TTL blocked the only slot for up to 500 ticks because
+ * the role parks 0-MOVE creeps instead of recycling them. Count every
+ * stranded immobile body, at any TTL, on top of the effective count.
+ * The name is kept for existing callers; the role still never culls
+ * a creep above 500 TTL -- this only stops it consuming the quota.
  */
 function strandedProtectedUpgraderCount(room) {
     if (!room || !room.controller || !room.controller.pos) return 0;
@@ -391,7 +394,11 @@ function strandedProtectedUpgraderCount(room) {
     for (let i = 0; i < creeps.length; i++) {
         const c = creeps[i];
         if (!c || c.spawning || !c.memory || c.memory.role !== 'upgrader') continue;
-        if ((c.ticksToLive || 1500) <= UPGRADE_PROTECTED_TTL) continue;
+        // No TTL gate: an immobile zombie at 499 TTL blocks the quota just
+        // as much as one at 501, and this role parks (never recycles) 0-MOVE
+        // creeps, so it would otherwise sit until natural death. Counting
+        // every stranded immobile body spawns a walking replacement now;
+        // the zombie itself is still never culled above 500 TTL in the role.
         if (!c.body || !c.pos) continue;
         let hasMove = false;
         for (let b = 0; b < c.body.length; b++) {
@@ -414,15 +421,41 @@ function strandedProtectedUpgraderCount(room) {
             stranded++;
             continue;
         }
-        // A cached inPosition flag is not proof that a 0-MOVE body can work.
-        // Count it as stranded when it is out of range, or when it has no
-        // energy and no adjacent pad from which it can refill.
+        // Adjacent pad is enough: a cached inPosition flag is not proof of
+        // position, and its absence is not proof of stranding. A 0-MOVE body
+        // in range next to the pad can withdraw and upgrade from here.
         if (inRange && hasEnergy) continue;
-        if (inRange && hasPad && c.memory.inPosition &&
-            (canFeed || typeof c.pos.getRangeTo !== 'function')) continue;
+        if (inRange && hasPad && (canFeed || typeof c.pos.getRangeTo !== 'function')) continue;
         stranded++;
     }
     return stranded;
+}
+
+function upgraderNeedsWalking(room, weight) {
+    if (!room) return true;
+    // Small keeper bodies (1W/1C funnel, recovery and RCL8 holders) walk
+    // unconditionally: 1-2 MOVE is cheap at 300 energy, and a tow that is
+    // merely alive at spawn time is not proof it will pull this body to
+    // the pad. Previous pass trusted roomHasLiveTowTruck at spawn; when
+    // that truck died, was busy, or never took the tow, the 0-MOVE keeper
+    // stranded at spawn, was protected from culling, and every replacement
+    // repeated the same gate -- the E43S9 stall.
+    if (!(weight > 2)) return true;
+    if (strandedProtectedUpgraderCount(room) > 0) return true;
+    try {
+        if (roomHasOffPadImmobileUpgrader(room)) return true;
+    } catch (e) { /* helper optional in tests */ }
+    try {
+        if (!roomHasLiveTowTruck(room)) return true;
+    } catch (e) {
+        return true;
+    }
+    try {
+        if (!roomCanTowWeight(room, weight)) return true;
+    } catch (e) {
+        return true;
+    }
+    return false;
 }
 
 /**
@@ -505,9 +538,9 @@ function planUpgraderNeedBase(room, flow = {}) {
 }
 
 /**
- * Effective desired count plus any protected stranded immobile upgraders.
- * See strandedProtectedUpgraderCount: without this, a TTL>500 creep that
- * cannot reach the controller silently consumes the whole quota.
+ * Effective desired count plus any stranded immobile upgraders (any TTL).
+ * See strandedProtectedUpgraderCount: without this, a creep that cannot
+ * reach the controller silently consumes the whole quota, at any TTL.
  */
 function planUpgraderNeed(room, flow = {}) {
     const plan = planUpgraderNeedBase(room, flow);
@@ -704,12 +737,22 @@ function walkingUpgraderBody(energy, work, carry, roads) {
     for (let guard = 0; guard < 100; guard++) {
         const total = BODYPART_COST[WORK] * work + BODYPART_COST[CARRY] * carry + BODYPART_COST[MOVE] * move;
         if (total <= budget) break;
-        if (carry > 1) carry--;
-        else if (work > 1) work--;
-        else break;
-        const need2 = roads ? Math.ceil((work + carry) / 2) : work + carry;
-        move = Math.max(1, Math.min(need2, 50 - carry - work));
+        if (carry > 1) {
+            carry--;
+            const need2 = roads ? Math.ceil((work + carry) / 2) : work + carry;
+            move = Math.max(1, Math.min(need2, 50 - carry - work));
+        } else if (work > 1) {
+            work--;
+            const need2 = roads ? Math.ceil((work + carry) / 2) : work + carry;
+            move = Math.max(1, Math.min(need2, 50 - carry - work));
+        } else if (move > 1) {
+            move--;
+        } else break;
     }
+    // At the 1W/1C floor the old loop broke with a 2-MOVE plains body still
+    // over budget (250 > 200), so the spawn failed every tick. A crawling
+    // 1-MOVE body that spawns beats a full-speed body that never does.
+    while (move > 1 && BODYPART_COST[WORK] * work + BODYPART_COST[CARRY] * carry + BODYPART_COST[MOVE] * move > budget) move--;
     return {work, carry, move};
 }
 
@@ -733,8 +776,7 @@ function buildUpgrader(gen) {
         // dies (or whose pad is down) is stranded at spawn and blocks the
         // upgrader slot until it ages to 500 TTL -- the E43S9 stall. Walk
         // whenever no live truck can pull this body, at any weight.
-        if (roomHasOffPadImmobileUpgrader(gen.room) || !roomHasLiveTowTruck(gen.room)
-            || !roomCanTowWeight(gen.room, weight)) {
+        if (upgraderNeedsWalking(gen.room, weight)) {
             ({work, carry, move} = walkingUpgraderBody(gen.energyAmount || 0, work, carry, colonyRoadsBuilt(gen.room.name)));
         }
     } else if (hasLink || hasContainer) {
@@ -815,9 +857,7 @@ function buildUpgrader(gen) {
         // Previous pass relied on roomCanTowWeight alone; if the tow truck
         // died after spawn the 0-MOVE body was stranded and, counting toward
         // the quota, blocked the walking replacement (see planUpgraderNeed).
-        if (gen.room.controller.level < 8
-            && (roomHasOffPadImmobileUpgrader(gen.room) || !roomHasLiveTowTruck(gen.room)
-                || !roomCanTowWeight(gen.room, work + carry))) {
+        if (upgraderNeedsWalking(gen.room, work + carry)) {
             ({work, carry, move} = walkingUpgraderBody(gen.energyAmount || 0, work, carry, colonyRoadsBuilt(gen.room.name)));
         }
     } else {
@@ -856,9 +896,7 @@ function buildUpgrader(gen) {
     }
     const energyBudget = gen.energyAmount || (gen.room && gen.room.energyCapacityAvailable) || 0;
     const roadsBuilt = colonyRoadsBuilt(gen.room.name);
-    const needsWalking = roomHasOffPadImmobileUpgrader(gen.room) ||
-        !roomHasLiveTowTruck(gen.room) ||
-        !roomCanTowWeight(gen.room, work + carry);
+    const needsWalking = upgraderNeedsWalking(gen.room, work + carry);
     // Re-check after the funnel/recovery caps. Those caps run after the
     // branch-local sizing and must not leave a 0-MOVE body at spawn or change
     // its weight without re-sizing MOVE for the final body.

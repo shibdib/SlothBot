@@ -168,10 +168,16 @@ function getUpgraderRetireState(room) {
     const cull = {};
     if (cullNow) {
         const excess = pack.length - plan.count;
+        // Cull ineffective, smallest, oldest bodies first. Previous pass
+        // sorted largest-first, so surplus culling killed the only
+        // effective upgrader and kept a small dud on the controller.
         const sorted = cullable.slice().sort((a, b) => {
-            const dw = b.getActiveBodyparts(WORK) - a.getActiveBodyparts(WORK);
+            const ea = isEffective(a) ? 1 : 0;
+            const eb = isEffective(b) ? 1 : 0;
+            if (ea !== eb) return ea - eb;
+            const dw = a.getActiveBodyparts(WORK) - b.getActiveBodyparts(WORK);
             if (dw) return dw;
-            return (b.ticksToLive || 0) - (a.ticksToLive || 0);
+            return (a.ticksToLive || 0) - (b.ticksToLive || 0);
         });
         for (let i = 0; i < Math.min(excess, sorted.length); i++) cull[sorted[i].id] = true;
     }
@@ -346,10 +352,30 @@ class RoleUpgrader {
         return Game.time % work !== 0; // spend on 1 tick in `work`
     }
 
+    /**
+     * Funnel-held bodies duty-cycle to ~1 e/t instead of idling forever.
+     * Previous pass sized the funnel keeper to 1 WORK in bodyEconomic but
+     * left this role idling on funnelSpendHeld() unconditionally, so the
+     * 1W keeper never upgraded and the controller stalled (E43S9). A 1-WORK
+     * body spends at most 1/tick and must be allowed to hold the controller;
+     * larger bodies spend 1 tick in `work`, mirroring rebuildSpendHeld.
+     */
+    funnelSpendAllowed() {
+        const work = this.creep.getActiveBodyparts(WORK);
+        if (work <= 1) return true;
+        return Game.time % work === 0;
+    }
+
+    spendHeld() {
+        if (this.rebuildSpendHeld()) return true;
+        if (funnelSpendHeld(this.room) && !this.funnelSpendAllowed()) return true;
+        return false;
+    }
+
     retireForPadRebuild() {
         const controller = this.room.controller;
         const inRange = controller && this.creep.pos.getRangeTo(controller) <= 3;
-        if (this.creep.store[RESOURCE_ENERGY] > 0 && inRange && !funnelSpendHeld(this.room)) {
+        if (this.creep.store[RESOURCE_ENERGY] > 0 && inRange && !this.spendHeld()) {
             this.creep.upgradeController(controller);
             return;
         }
@@ -366,12 +392,18 @@ class RoleUpgrader {
             return;
         }
         // Only unprotected mobile bodies reach here, so recycling is safe: the
-        // creep can walk to a spawn.
+        // creep can walk to a spawn. Re-check explicitly: no path in this
+        // role may recycle/suicide a creep above CULL_SAFE_TTL, even if the
+        // MOVE check above is bypassed by a future edit or a mock body.
+        if (isCullProtected(this.creep)) {
+            if (!inRange && controller) this.creep.shibMove(controller, {range: 3});
+            return;
+        }
         this.creep.recycleCreep();
     }
 
     stationaryUpgrading() {
-        if (funnelSpendHeld(this.room) || this.rebuildSpendHeld()) {
+        if (this.spendHeld()) {
             this.creep.idleFor(5);
             return;
         }
@@ -432,7 +464,7 @@ class RoleUpgrader {
     }
 
     mobileUpgrading() {
-        if (funnelSpendHeld(this.room) || this.rebuildSpendHeld()) {
+        if (this.spendHeld()) {
             this.creep.idleFor(5);
             return;
         }
