@@ -898,6 +898,12 @@ function markSkKept(roomName) {
     writeSkLife(roomName, life);
 }
 
+/** Park-time decision inputs for a keeper remote, or null when it has none. */
+function parkSampleFor(roomName) {
+    const life = skLifeOf(roomName);
+    return (life && life.parkSample) || null;
+}
+
 /** Compact SK lifecycle fields for seg30/seg33. */
 function skLifePublish(roomName) {
     const life = skLifeOf(roomName);
@@ -1808,4 +1814,5 @@ module.exports = {
     markSkKept: markSkKept,
     skLifePublish: skLifePublish,
     parkSampleOf: parkSampleOf,
+    parkSampleFor: parkSampleFor,
 };
