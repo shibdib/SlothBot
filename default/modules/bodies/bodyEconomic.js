@@ -249,6 +249,7 @@ function maxStationaryUpgraderWork(room, energyAmount) {
 /**
  * Rebuild funding floor. While a dynamic rebuild runs, storage at or below
  * this (or no storage at all) drops upgrade spend to the 1-WORK keeper.
+ * role.upgrader.js keeps its own copy of this check; keep the two in sync.
  */
 function rebuildStockStarved(room) {
     if (!room || !room.memory || !room.memory.rebuild || !room.memory.rebuild.on) return false;

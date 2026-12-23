@@ -3,7 +3,7 @@
  */
 
 const profiler = require("tools.profiler");
-const {planUpgraderNeed, funnelSpendHeld, rebuildStockStarved} = require('bodyEconomic');
+const {planUpgraderNeed, funnelSpendHeld} = require('bodyEconomic');
 const {liveControllerLink, roomExpectsUpgradePad} = require('bodyHelpers');
 const {
     pickLinkUpgradeStand,
@@ -20,6 +20,19 @@ const SURPLUS_GRACE = 50;
 const CULL_SAFE_TTL = 500;
 const retireCache = {};
 const retireBuiltAt = {};
+
+/**
+ * Rebuild funding floor. While a dynamic rebuild runs, storage at or below
+ * this (or no storage at all) drops upgrade spend to the 1-WORK keeper.
+ * Kept local to the role (no bodyEconomic export dependency); must match
+ * rebuildStockStarved in bodyEconomic.js.
+ */
+function rebuildStockStarved(room) {
+    if (!room || !room.memory || !room.memory.rebuild || !room.memory.rebuild.on) return false;
+    const floor = 20000;
+    const stock = (room.storage && room.storage.store && room.storage.store[RESOURCE_ENERGY]) || 0;
+    return stock <= floor;
+}
 
 function creepTTL(creep) {
     const ttl = creep && creep.ticksToLive;
