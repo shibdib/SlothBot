@@ -137,6 +137,41 @@ function operatePowerFires(opts) {
 }
 
 /**
+ * OPERATE_STORAGE. Fires once the store is at least 85% full, so the boost
+ * is spent where capacity is actually under pressure.
+ */
+function operateStorageFires(opts) {
+    const o = opts || {};
+    const base = o.baseCapacity > 0 ? o.baseCapacity : 0;
+    if (!(base > 0)) return false;
+    return (o.usedCapacity || 0) / base >= 0.85;
+}
+
+/**
+ * OPERATE_TERMINAL. Fires for a market hub, a pending transfer, or the
+ * terminal flagged on cooldown, and otherwise once it is at least 80% full.
+ */
+function operateTerminalFires(opts) {
+    const o = opts || {};
+    if (o.isMarketHub || o.hasPendingTransfer || o.onCooldown) return true;
+    const base = o.baseCapacity > 0 ? o.baseCapacity : 0;
+    if (!(base > 0)) return false;
+    return (o.usedCapacity || 0) / base >= 0.80;
+}
+
+/**
+ * OPERATE_FACTORY. Fires while the factory is producing, or when the needed
+ * commodity is leveled (neededCommodity is its level, 0 if none) and matches
+ * the factory level.
+ */
+function operateFactoryFires(opts) {
+    const o = opts || {};
+    if (o.producing) return true;
+    const level = o.factoryLevel || 0;
+    return level > 0 && (o.neededCommodity || 0) === level;
+}
+
+/**
  * Stop wandering. Invaders and worse, or a power creep under half hits.
  * Idle parking is separate and always prefers a rampart.
  */
@@ -373,6 +408,9 @@ module.exports = {
     operateTowerFires,
     operateSpawnFires,
     operatePowerFires,
+    operateStorageFires,
+    operateTerminalFires,
+    operateFactoryFires,
     operatorHoldsRampart,
     opsWithdrawAmount,
     pickOperatorRampart,

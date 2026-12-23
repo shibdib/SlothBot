@@ -42,6 +42,7 @@ const {
     shouldDepositOps, opsDepositAmount, shouldGenerateOps,
     threatDefense, operateTowerFires, operateSpawnFires, operatePowerFires,
     operatorHoldsRampart, opsWithdrawAmount,
+    operateStorageFires, operateTerminalFires, operateFactoryFires,
 } = require('powerPlan');
 
 const SOURCE_REFRESH = 40;
@@ -582,6 +583,7 @@ function tryFactory(powerCreep) {
     const level = powerCreep.powers[PWR_OPERATE_FACTORY].level;
     const factory = powerCreep.room.factory;
     if (!factory || factory.level !== level) return false;
+    if (!operateFactoryFires(factoryGateInputs(powerCreep.room, factory, level))) return false;
     if (powerEffectTicks(factory, PWR_OPERATE_FACTORY) >= FACTORY_REFRESH) return false;
     powerCreep.say('FACTORY', true);
     return abilitySwitch(powerCreep, PWR_OPERATE_FACTORY, factory);
@@ -595,10 +597,36 @@ function tryLab(powerCreep) {
     return abilitySwitch(powerCreep, PWR_OPERATE_LAB, lab);
 }
 
+function storeFillInputs(structure) {
+    const store = structure && structure.store;
+    const used = store && store.getUsedCapacity ? store.getUsedCapacity() : 0;
+    const base = store && store.getCapacity ? store.getCapacity() : 0;
+    return {usedCapacity: used || 0, baseCapacity: base || 0};
+}
+
+function terminalGateInputs(room, terminal) {
+    return Object.assign({
+        isMarketHub: !!(room.memory && room.memory.marketHub),
+        hasPendingTransfer: !!(room.memory && room.memory.pendingTransfer),
+        onCooldown: !!terminal.cooldown,
+    }, storeFillInputs(terminal));
+}
+
+function factoryGateInputs(room, factory, level) {
+    const needed = room.memory && room.memory.neededCommodity;
+    const info = needed && typeof COMMODITIES !== 'undefined' ? COMMODITIES[needed] : null;
+    return {
+        producing: !!factory.cooldown,
+        neededCommodity: (info && info.level) || 0,
+        factoryLevel: level,
+    };
+}
+
 function tryTerminal(powerCreep) {
     if (!canUse(powerCreep, PWR_OPERATE_TERMINAL)) return false;
     const terminal = powerCreep.room.terminal;
     if (!terminal || (terminal.safeIsMy && !terminal.safeIsMy())) return false;
+    if (!operateTerminalFires(terminalGateInputs(powerCreep.room, terminal))) return false;
     if (powerEffectTicks(terminal, PWR_OPERATE_TERMINAL) >= 50) return false;
     powerCreep.say('TERM', true);
     return abilitySwitch(powerCreep, PWR_OPERATE_TERMINAL, terminal);
@@ -608,6 +636,7 @@ function tryStorage(powerCreep) {
     if (!canUse(powerCreep, PWR_OPERATE_STORAGE)) return false;
     const storage = powerCreep.room.storage;
     if (!storage || (storage.safeIsMy && !storage.safeIsMy())) return false;
+    if (!operateStorageFires(storeFillInputs(storage))) return false;
     if (powerEffectTicks(storage, PWR_OPERATE_STORAGE) >= 50) return false;
     powerCreep.say('STORE', true);
     return abilitySwitch(powerCreep, PWR_OPERATE_STORAGE, storage);
