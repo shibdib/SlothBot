@@ -312,7 +312,10 @@ class RoleHauler {
         const creep = this.creep;
         const room = creep.room;
         if (!creep.memory || creep.spawning || !room) return false;
-        if (creep.memory.colony && room.name !== creep.memory.colony) return false;
+        if (creep.memory.colony && room.name !== creep.memory.colony) {
+            if (creep.memory.surplusSince) delete creep.memory.surplusSince;
+            return false;
+        }
         const snap = roomBurstHaulerSnapshot(room);
         const duty = burstTenderRole(creep, snap.haulers, snap.burst);
         if (duty === 'keep') {
@@ -326,9 +329,13 @@ class RoleHauler {
             return false;
         }
         // Keep working while the surplus holds. Recycle only after the timer runs out.
-        if (!creep.memory.surplusSince) creep.memory.surplusSince = Game.time;
-        if (Game.time - creep.memory.surplusSince < HAULER_SURPLUS_HOLD) return false;
-        delete creep.memory.surplusSince;
+        if (typeof creep.surplusHoldElapsed === 'function') {
+            if (!creep.surplusHoldElapsed(HAULER_SURPLUS_HOLD)) return false;
+        } else {
+            if (!creep.memory.surplusSince) creep.memory.surplusSince = Game.time;
+            if (Game.time - creep.memory.surplusSince < HAULER_SURPLUS_HOLD) return false;
+            delete creep.memory.surplusSince;
+        }
         if (typeof creep.recycleCreep === 'function') creep.recycleCreep();
         return true;
     }

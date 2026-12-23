@@ -672,9 +672,13 @@ function holdPreHaulerSurplus() {
             if (mem.surplusSince) delete mem.surplusSince;
             continue;
         }
-        if (!mem.surplusSince) mem.surplusSince = Game.time;
-        if (Game.time - mem.surplusSince < PRE_TERM_HOLD) continue;
-        delete mem.surplusSince;
+        if (typeof creep.surplusHoldElapsed === 'function') {
+            if (!creep.surplusHoldElapsed(PRE_TERM_HOLD)) continue;
+        } else {
+            if (!mem.surplusSince) mem.surplusSince = Game.time;
+            if (Game.time - mem.surplusSince < PRE_TERM_HOLD) continue;
+            delete mem.surplusSince;
+        }
         if (typeof creep.recycleCreep === 'function') {
             creep.recycleCreep();
             recycled++;

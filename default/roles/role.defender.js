@@ -81,11 +81,11 @@ class RoleDefender {
         const intel = typeof INTEL !== 'undefined' ? INTEL[dest] : null;
         if (!destRoom && !intel) {
             // No visibility and no intel: nothing to assist, so do not walk blind.
+            // Drop the order and let recycleWhenQuiet decide after a quiet window.
             console.log('defender', this.creep.name, 'assist dest=' + dest + ' reason=no-visibility-or-intel');
             this.creep.memory.operation = undefined;
             this.creep.memory.destination = undefined;
-            this.creep.recycleCreep();
-            return true;
+            return false;
         }
         // A visible room with no hostiles ends the assist now. The decay tail only
         // holds a room we cannot see, where the line is the only evidence left.
@@ -146,8 +146,9 @@ class RoleDefender {
         if (this.room.name !== this.creep.memory.destination) return false;
         const intel = typeof INTEL !== 'undefined' ? INTEL[this.room.name] : null;
         if (assistStillNeeded(this.room, intel, Game.time, 3, ASSIST_UNSEEN_TICKS)) return false;
-        this.creep.recycleCreep();
-        return true;
+        // Drop the order and let recycleWhenQuiet decide after a quiet window.
+        this.creep.memory.operation = undefined;
+        return false;
     }
 
     picketDuty() {
