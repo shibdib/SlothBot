@@ -14,6 +14,8 @@ const {clearTrailerTowState} = require('pathUtils');
 
 const RETIRE_INTERVAL = 10;
 const SURPLUS_GRACE = 50;
+// Upgraders above this TTL are never recycled or culled; a fresh body is not surplus.
+const CULL_SAFE_TTL = 500;
 const retireCache = {};
 const retireBuiltAt = {};
 
@@ -221,12 +223,14 @@ class RoleUpgrader {
         if (canStation) {
             this.stationaryUpgrading();
             step = 'up.stat';
-        } else if (!canStation && expectsPad && !this.isYoung() && !padDown) {
+        } else if (!canStation && expectsPad && !this.isYoung() && !padDown
+            && (this.creep.ticksToLive || 1500) <= CULL_SAFE_TTL) {
             // Pad is down. Do not haul as a moving upgrader — drones rebuild
             // the container/link and cover downgrade. Recycle this slot.
             this.retireForPadRebuild();
             step = 'up.ret';
-        } else if (!canStation && noMove && !this.isYoung() && !padDown) {
+        } else if (!canStation && noMove && !this.isYoung() && !padDown
+            && (this.creep.ticksToLive || 1500) <= CULL_SAFE_TTL) {
             this.creep.recycleCreep();
             step = 'up.rec';
         } else {
@@ -256,6 +260,7 @@ class RoleUpgrader {
     shouldRetire() {
         if (this.creep.spawning) return false;
         if ((this.creep.ticksToLive || 1500) < 200) return false;
+        if ((this.creep.ticksToLive || 1500) > CULL_SAFE_TTL) return false;
         // A fresh body is never surplus-culled; the spawn energy is already spent.
         if (this.isYoung()) return false;
         const state = getUpgraderRetireState(this.room);
