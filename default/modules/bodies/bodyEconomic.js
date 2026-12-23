@@ -55,11 +55,7 @@ const WALLER_LOW_INCOME_SPARE = 10;
 function wallerRampartsAtTarget(room) {
     const ram = room && room.ramparts;
     if (!ram || !ram.length) return false;
-    let min = Infinity;
-    for (let i = 0; i < ram.length; i++) {
-        const h = ram[i] && ram[i].hits;
-        if (h < min) min = h;
-    }
+    const min = minRampartHits(room);
     if (!(min < Infinity)) return false;
     let target = 200000;
     try {
@@ -80,36 +76,92 @@ function wallerLowIncomeDrip(room) {
     return !!roomLowIncomeEconomy(room);
 }
 
-/** Lowest rampart hits at which a hold-only room may drip. Placeholder: confirm. */
+/**
+ * Lowest rampart hits at which a hold-only room may drip. This is also a
+ * cap on the shared SAFE_RAMPART_HITS constant: E49S21-class rooms sit well
+ * below the 10M RCL8 target, so a floor near that target would never
+ * qualify as hold-only and the room would keep pumping a full waller.
+ */
 const HOLD_RAMPART_FLOOR = 1000000;
+
+function threatValueIsPositive(v) {
+    if (v == null) return false;
+    if (typeof v === 'boolean') return v;
+    if (typeof v === 'number') return v > 0;
+    if (Array.isArray(v)) return v.length > 0;
+    if (typeof v === 'object') {
+        if (typeof v.level === 'number') return v.level > 0;
+        if (typeof v.threat === 'number') return v.threat > 0;
+        if (typeof v.threatLevel === 'number') return v.threatLevel > 0;
+        if (Array.isArray(v.hostiles)) return v.hostiles.length > 0;
+        if (Array.isArray(v.hostileCreeps)) return v.hostileCreeps.length > 0;
+        return true;
+    }
+    return !!v;
+}
 
 /**
  * Room threat as the waller role reads it: live hostiles, a nuke, or the
  * shared readThreat() signal. Missing modules fall back to the local checks.
+ * A readThreat() that throws or returns null/undefined is not definitive:
+ * try the next signal instead of crashing spawn planning or treating an
+ * object-shaped {level: 0} result as a threat.
  */
 function roomHasThreat(room) {
     if (!room) return false;
     if (room.hostileCreeps && room.hostileCreeps.length) return true;
-    if (room.memory && typeof room.memory.nuke === 'number') return true;
-    const mods = ['module.threat', 'threat', 'roomThreat', 'module.roomThreat'];
+    if (room.hostiles && room.hostiles.length) return true;
+    if (room.memory) {
+        if (typeof room.memory.nuke === 'number') return true;
+        if (typeof room.memory.nukeIncoming === 'number') return true;
+        if (typeof room.memory.incomingNuke === 'number') return true;
+        if (typeof room.memory.threatLevel === 'number' && room.memory.threatLevel > 0) return true;
+    }
+    if (typeof room.threatLevel === 'number' && room.threatLevel > 0) return true;
+    try {
+        if (room.readThreat && typeof room.readThreat === 'function') {
+            const v = room.readThreat(room);
+            if (v != null) return threatValueIsPositive(v);
+        }
+    } catch (e) { /* try next signal */ }
+    try {
+        if (typeof readThreat === 'function') {
+            const v = readThreat(room);
+            if (v != null) return threatValueIsPositive(v);
+        }
+    } catch (e) { /* try next signal */ }
+    const mods = ['module.threat', 'threat', 'roomThreat', 'module.roomThreat', 'threatIntel', 'module.threatIntel'];
     for (let i = 0; i < mods.length; i++) {
         try {
             const mod = require(mods[i]);
-            const fn = mod && (mod.readThreat || mod.roomThreat || mod.threatLevel);
-            if (typeof fn === 'function') return !!fn(room);
+            const fn = mod && (mod.readThreat || mod.roomThreat || mod.threatLevel || mod.getThreat || mod.isThreatened);
+            if (typeof fn === 'function') {
+                const v = fn(room);
+                if (v != null) return threatValueIsPositive(v);
+            }
         } catch (e) { /* try next */ }
     }
     return false;
 }
 
-/** Safety floor for hold-only drip; prefer the shared constant when present. */
+/**
+ * Safety floor for hold-only drip; prefer the shared constant when present,
+ * but cap it at HOLD_RAMPART_FLOOR so a SAFE_RAMPART_HITS at/near the 10M
+ * RCL8 target cannot disable hold-only for rooms below that target.
+ */
 function holdRampartFloor() {
+    let floor = HOLD_RAMPART_FLOOR;
     try {
         const sf = require('spawnFlow');
-        if (sf && typeof sf.SAFE_RAMPART_HITS === 'number') return sf.SAFE_RAMPART_HITS;
+        if (sf && typeof sf.SAFE_RAMPART_HITS === 'number' && sf.SAFE_RAMPART_HITS > 0) {
+            floor = sf.SAFE_RAMPART_HITS;
+        }
     } catch (e) { /* optional */ }
-    if (typeof SAFE_RAMPART_HITS === 'number') return SAFE_RAMPART_HITS;
-    return HOLD_RAMPART_FLOOR;
+    if (floor === HOLD_RAMPART_FLOOR && typeof SAFE_RAMPART_HITS === 'number' && SAFE_RAMPART_HITS > 0) {
+        floor = SAFE_RAMPART_HITS;
+    }
+    if (floor > HOLD_RAMPART_FLOOR) floor = HOLD_RAMPART_FLOOR;
+    return floor;
 }
 
 /**
@@ -119,7 +171,14 @@ function holdRampartFloor() {
  */
 function wallerHoldOnly(room) {
     if (!room || !room.ramparts || !room.ramparts.length) return false;
-    if (bodyEnergyState(room) >= 2) return false;
+    if (room.controller && 'my' in room.controller && !room.controller.my) return false;
+    let state;
+    try {
+        state = bodyEnergyState(room);
+    } catch (e) {
+        return false;
+    }
+    if (state >= 2) return false;
     if (roomHasThreat(room)) return false;
     return minRampartHits(room) >= holdRampartFloor();
 }
@@ -133,10 +192,36 @@ function wallerShouldDrip(room, spareIncome) {
 
 function applyLowIncomeWallerCap(wallerCount, spendState, spareIncome, nukePlan, atTarget, lowIncome, holdOnly, room) {
     // One hold-only predicate drives both the 2 WORK body and the count cap.
-    if (holdOnly === undefined && room) holdOnly = wallerHoldOnly(room);
+    // Accept the predicate as a boolean, as a room (7th arg), or as an
+    // explicit room (8th arg) so pre-hold callers and new callers both cap.
+    let hold = false;
+    let rm = room || null;
+    let holdKnown = false;
+    if (holdOnly && typeof holdOnly === 'object') {
+        rm = holdOnly;
+        holdOnly = undefined;
+    }
+    if (typeof holdOnly === 'boolean') {
+        hold = holdOnly;
+        holdKnown = true;
+    }
+    if (rm) {
+        try {
+            hold = hold || wallerHoldOnly(rm);
+        } catch (e) { /* predicate optional */ }
+        holdKnown = true;
+    }
     // A low-income room, or a hold-only room, keeps one waller even when the
     // seal is not at target.
-    if ((lowIncome || holdOnly) && !nukePlan) return Math.min(wallerCount, 1);
+    if ((lowIncome || hold) && !nukePlan) return Math.min(wallerCount, 1);
+    // Fallback for callers that pass neither holdOnly nor room: spendState
+    // below 2 with ramparts at target implies at/above the hold floor in a
+    // poor room, so cap regardless of spare/battery readings. Only infer
+    // when the caller gave no hold information at all; an explicit false
+    // (e.g. threat present) must be respected.
+    if (!holdKnown && spendState < 2 && !nukePlan && atTarget) {
+        return Math.min(wallerCount, 1);
+    }
     if (spendState < 2 && spareIncome < WALLER_LOW_INCOME_SPARE && !nukePlan && atTarget) {
         return Math.min(wallerCount, 1);
     }
@@ -150,7 +235,7 @@ function minRampartHits(room) {
     let min = Infinity;
     if (!ram) return min;
     for (let i = 0; i < ram.length; i++) {
-        const h = ram[i] && ram[i].hits;
+        const h = (ram[i] && typeof ram[i].hits === 'number') ? ram[i].hits : 0;
         if (h < min) min = h;
     }
     return min;
@@ -1179,6 +1264,8 @@ module.exports = {
     wallerHoldOnly,
     roomHasThreat,
     applyLowIncomeWallerCap,
+    HOLD_RAMPART_FLOOR,
+    holdRampartFloor,
     LEAN_HAULER_CARRY,
     roomHomeLinked,
     leanHaulerMode,
