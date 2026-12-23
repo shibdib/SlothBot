@@ -18,6 +18,8 @@ const MAX_PATH = 10;
 const MAX_CHILDREN = 2;
 /** Keep a sticky parent unless another is at least this many rooms closer. */
 const STICKY_SLACK = 2;
+/** An inactive plan's preHauler keeps working this long before it is recycled. */
+const PRE_TERM_HOLD = 300;
 
 /** Pause haulers and workers above this share of the CPU limit. */
 const CPU_ECONOMY_RATIO = 0.9;
@@ -655,6 +657,46 @@ function enqueue(orders) {
     }
 }
 
+/** Demand is back: reset every demand-driven recycle timer on this body. */
+function clearPreHaulerHold(creep, mem) {
+    if (typeof creep.clearSurplusHold === 'function') creep.clearSurplusHold();
+    delete mem.surplusSince;
+    delete mem.quietSince;
+}
+
+/**
+ * Inactive-plan preHaulers keep working until their surplus holds PRE_TERM_HOLD
+ * ticks. Spawn gates still stop new bodies immediately: planEmpire/ordersFor
+ * and the CPU/energy gates in queueSponsorship are unchanged, only the live
+ * body's recycle is held. One rule: reset the timer whenever demand returns.
+ */
+function holdPreHaulerSurplus() {
+    if (typeof Game === 'undefined' || !Game || !Game.creeps) return 0;
+    let recycled = 0;
+    for (const name in Game.creeps) {
+        const creep = Game.creeps[name];
+        if (!creep || !creep.memory || creep.memory.role !== 'preHauler' || creep.spawning) continue;
+        const mem = creep.memory;
+        if (preTermActive(mem, 'haul')) {
+            clearPreHaulerHold(creep, mem);
+            continue;
+        }
+        if (typeof creep.surplusHoldElapsed === 'function') {
+            if (!creep.surplusHoldElapsed(PRE_TERM_HOLD)) continue;
+        } else {
+            if (mem.surplusSince === undefined) mem.surplusSince = Game.time;
+            if (Game.time - mem.surplusSince < PRE_TERM_HOLD) continue;
+            delete mem.surplusSince;
+            delete mem.quietSince;
+        }
+        if (typeof creep.recycleCreep === 'function') {
+            creep.recycleCreep();
+            recycled++;
+        }
+    }
+    return recycled;
+}
+
 let written = '';
 
 function queueSponsorship() {
@@ -668,6 +710,7 @@ function queueSponsorship() {
         applyMemory(plans, Memory);
         written = sig;
     }
+    holdPreHaulerSurplus();
     const orders = ordersFor(plans);
     if (typeof CREEP_QUEUES !== 'undefined') prunePreTermQueues(CREEP_QUEUES, orders);
     enqueue(orders);
@@ -695,6 +738,7 @@ module.exports = {
     PRIORITY_BUILDER: PRIORITY_BUILDER,
     PRIORITY_GUARD: PRIORITY_GUARD,
     WORKER_ROLES: WORKER_ROLES,
+    PRE_TERM_HOLD: PRE_TERM_HOLD,
     roomLinearDistance: roomLinearDistance,
     terminalReady: terminalReady,
     isSponsorChild: isSponsorChild,
@@ -710,5 +754,6 @@ module.exports = {
     applyMemory: applyMemory,
     preTermActive: preTermActive,
     queueSponsorship: queueSponsorship,
+    holdPreHaulerSurplus: holdPreHaulerSurplus,
     withdrawBudget: withdrawBudget,
 };

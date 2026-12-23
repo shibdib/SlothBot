@@ -4553,6 +4553,9 @@ Creep.prototype.recycleCreep = function () {
             this.memory.role = 'drone';
             this.memory.recycling = undefined;
             if (!this.memory.colony && this.room) this.memory.colony = this.room.name;
+            // Not recycling: demand is back, so any surplus/quiet hold resets.
+            if (this.memory.surplusSince) delete this.memory.surplusSince;
+            if (this.memory.quietSince) delete this.memory.quietSince;
         }
         return false;
     }
@@ -4575,6 +4578,9 @@ Creep.prototype.recycleCreep = function () {
     if (this.memory.other) this.memory.other.stationary = undefined;
     // Clear claim-TTL abort so pathing home is not blocked by applyClaimRouting.
     delete this.memory._claimAbort;
+    // A surplus hold timer must not outlive the decision to recycle.
+    delete this.memory.surplusSince;
+    delete this.memory.quietSince;
     if (tryUnboost(this)) return true;
     const spawns = ownSpawnsInRoom(this.room);
     let spawn = spawns.length ? this.pos.findClosestByRange(spawns) : null;
@@ -4609,6 +4615,29 @@ Creep.prototype.recycleCreep = function () {
             this.shibMove(spawn);
     }
     return true;
+};
+
+// One rule for demand-driven recycles: the surplus must hold continuously for
+// N ticks before the body goes back. Reset the timer whenever demand returns.
+const SURPLUS_RECYCLE_HOLD = 300;
+
+Creep.prototype.surplusHoldElapsed = function (holdTicks) {
+    const hold = (typeof holdTicks === 'number' && holdTicks >= 0) ? holdTicks : SURPLUS_RECYCLE_HOLD;
+    const mem = this.memory;
+    if (!mem) return false;
+    if (mem.surplusSince === undefined) mem.surplusSince = Game.time;
+    if (Game.time - mem.surplusSince < hold) return false;
+    delete mem.surplusSince;
+    return true;
+};
+
+Creep.prototype.clearSurplusHold = function () {
+    if (!this.memory) return;
+    if (this.memory.surplusSince) delete this.memory.surplusSince;
+    // Defender quiet timer is the same demand-driven hold under another name;
+    // clearing the hold on returned demand must clear it too, so a stale
+    // timestamp cannot recycle the creep the tick demand clears again.
+    if (this.memory.quietSince) delete this.memory.quietSince;
 };
 
 Creep.prototype.handleRenewing = function (targetTicks) {
