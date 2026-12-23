@@ -218,6 +218,8 @@ const CAPACITY_BOOTSTRAP_EXTENSIONS = 5;
 /**
  * True while the room is still under the capacity bootstrap target and fewer
  * than CAPACITY_BOOTSTRAP_EXTENSIONS extensions exist or are sited.
+ * Source and controller containers are placed after these extensions, not
+ * before, so they do not take the site slots the first 5 extensions need.
  * @param {Room} room
  * @returns {boolean}
  */
