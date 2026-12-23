@@ -3,7 +3,7 @@
  */
 
 const profiler = require("tools.profiler");
-const {planUpgraderNeed, funnelSpendHeld} = require('bodyEconomic');
+const {planUpgraderNeed, funnelSpendHeld, rebuildStockStarved} = require('bodyEconomic');
 const {liveControllerLink, roomExpectsUpgradePad} = require('bodyHelpers');
 const {
     pickLinkUpgradeStand,
@@ -14,9 +14,9 @@ const {clearTrailerTowState} = require('pathUtils');
 
 const RETIRE_INTERVAL = 10;
 const SURPLUS_GRACE = 50;
-// Immobile (0-MOVE) upgraders above this TTL are never recycled, suicided or
-// culled: they cannot walk to a spawn, and killing one only opens a quota gap.
-// Mobile surplus bodies may still retire; a fresh body is never surplus (isYoung).
+// Upgraders above this TTL are never recycled, suicided or culled. In
+// particular, an immobile body cannot walk to a spawn and killing it only opens
+// a quota gap. A fresh body is never surplus (isYoung).
 const CULL_SAFE_TTL = 500;
 const retireCache = {};
 const retireBuiltAt = {};
@@ -42,33 +42,17 @@ function standRecheckDue(creep) {
     return (Game.time + (h >>> 0)) % 100 === 0;
 }
 
-/**
- * Rebuild funding floor. While a dynamic rebuild runs, storage at or below
- * this (or no storage at all) drops upgrade spend to the 1-WORK keeper.
- */
-function rebuildStockStarved(room) {
-    if (!room || !room.memory || !room.memory.rebuild || !room.memory.rebuild.on) return false;
-    const floor = 20000;
-    const stock = (room.storage && room.storage.store && room.storage.store[RESOURCE_ENERGY]) || 0;
-    return stock <= floor;
-}
 
-// Ticks the pad may stay down before upgraders fall back to mobile upgrading
-// instead of recycling, when no drone is alive to rebuild it.
+ // Ticks the pad may stay down before upgraders fall back to mobile upgrading.
+ // Drone existence is not a coverage check: a live drone may be building or
+ // travelling while the controller receives no upgrade energy.
 const PAD_DOWN_FALLBACK_TICKS = 100;
 
-function roomHasDrone(room) {
-    const creeps = room.myCreeps || [];
-    for (let i = 0; i < creeps.length; i++) {
-        const c = creeps[i];
-        if (c && c.memory && c.memory.role === 'drone' && !c.spawning) return true;
-    }
-    return false;
-}
-
 /**
- * True when the pad has been down for PAD_DOWN_FALLBACK_TICKS and no drone
- * exists to rebuild it. Tracks the down-since tick in room memory.
+ * True when the pad has been down for PAD_DOWN_FALLBACK_TICKS. Tracks the
+ * down-since tick in room memory. After the grace period, use the mobile
+ * fallback even if a drone exists; otherwise a busy drone can keep every
+ * replacement upgrader in the recycle path and stall the controller forever.
  */
 function padDownFallback(room, expectsPad, canStation) {
     if (!room || !room.memory) return false;
@@ -78,7 +62,7 @@ function padDownFallback(room, expectsPad, canStation) {
     }
     if (!room.memory.upgraderPadDownSince) room.memory.upgraderPadDownSince = Game.time;
     if (Game.time - room.memory.upgraderPadDownSince < PAD_DOWN_FALLBACK_TICKS) return false;
-    return !roomHasDrone(room);
+    return true;
 }
 
 function getUpgraderRetireState(room) {
@@ -404,7 +388,9 @@ class RoleUpgrader {
 
     stationaryUpgrading() {
         if (this.spendHeld()) {
-            this.creep.idleFor(5);
+            // Re-check next tick. The previous pass's idleFor(5) could skip the
+            // only tick where Game.time % work === 0 and repeatedly wake on a
+            // held tick, leaving the controller stalled indefinitely.
             return;
         }
         if (!this.container && !this.link) {
@@ -465,7 +451,8 @@ class RoleUpgrader {
 
     mobileUpgrading() {
         if (this.spendHeld()) {
-            this.creep.idleFor(5);
+            // Do not idle across the next modular spend tick; see
+            // stationaryUpgrading. Held creeps must re-evaluate every tick.
             return;
         }
         // The mobile fallback is not viable for a 0-MOVE body, including when

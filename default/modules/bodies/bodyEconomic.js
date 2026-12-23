@@ -247,6 +247,17 @@ function maxStationaryUpgraderWork(room, energyAmount) {
 }
 
 /**
+ * Rebuild funding floor. While a dynamic rebuild runs, storage at or below
+ * this (or no storage at all) drops upgrade spend to the 1-WORK keeper.
+ */
+function rebuildStockStarved(room) {
+    if (!room || !room.memory || !room.memory.rebuild || !room.memory.rebuild.on) return false;
+    const floor = 20000;
+    const stock = (room.storage && room.storage.store && room.storage.store[RESOURCE_ENERGY]) || 0;
+    return stock <= floor;
+}
+
+/**
  * Energy/tick kept out of upgrade so storage can move.
  * Overflow (state 2+) keeps the +10 dump floor. Below target, keep a share of
  * gross spare so energyState 0 does not freeze the rest of the economy.
@@ -871,12 +882,12 @@ function buildUpgrader(gen) {
         ({work, carry, move} = walkingUpgraderBody(gen.energyAmount || 0, work, carry, colonyRoadsBuilt(gen.room.name)));
     }
 
-    // A closed funnel drain does not rebuild the pack that was burning
-    // batteries. 1 WORK holds the controller. The 5 WORK floor is above this.
-    // Previous pass clamped MOVE to 1, which on plains makes even a 1W/1C
-    // walking body crawl at half speed. Keep a walking body at full speed
-    // (1 MOVE on roads, 2 on plains); a stationary 0-MOVE body stays 0.
-    if (funnelSpendHeld(gen.room)) {
+    // A closed funnel drain or a starved rebuild keeps a 1-WORK keeper. New
+    // keepers must be 1 WORK: the role lets those spend every tick, while a
+    // larger keeper is duty-cycled. The 5 WORK floor above is overridden.
+    // Keep a walking body at full speed (1 MOVE on roads, 2 on plains); the
+    // final walking check below re-sizes MOVE after these caps.
+    if (funnelSpendHeld(gen.room) || rebuildStockStarved(gen.room)) {
         work = 1;
         carry = 1;
         if (move > 0) move = colonyRoadsBuilt(gen.room.name) ? 1 : 2;
@@ -1291,6 +1302,7 @@ module.exports = {
     maxStationaryUpgraderWork,
     planUpgraderNeed,
     funnelSpendHeld,
+    rebuildStockStarved,
     upgradeDumpBacklog,
     DUMP_BACKLOG_SPAWN,
     planEarlyDroneNeed,
