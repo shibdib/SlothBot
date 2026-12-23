@@ -372,7 +372,6 @@ class RoleRemoteHarvester {
             return this.creep.recycleCreep();
         }
 
-        delete this.creep.memory.parkedSince;
         if (!this.container || Game.time % 5 === 0) this.refreshContainerTarget();
 
         const built = this.container && this.container.hits;
