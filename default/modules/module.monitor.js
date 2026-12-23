@@ -116,16 +116,18 @@ function remoteWhy(row) {
     const hard = [];
     const soft = [];
     if (row.h > 0) pushWhy(hard, soft, 'hostile', 2);
+    // A parked or skipped remote is not expected to haul or mine, so noHauler and sourceIdle do not apply.
+    const parked = !!row.skip;
     if (!row.sk) {
         if (row.res <= 0) pushWhy(hard, soft, 'unreserved', 2);
         else if (row.res < 300) pushWhy(hard, soft, 'unreserved', 1);
     }
     // Hostiles explain an empty haul. Keeper rooms are not "unreserved".
-    if (!row.h && row.haulerKnown && row.total > 0) {
+    if (!row.h && !parked && row.haulerKnown && row.total > 0) {
         if ((row.haul || 0) <= 0 && row.covered === 0) pushWhy(hard, soft, 'noHauler', 2);
         else if (row.covered >= 0 && row.covered < row.total) pushWhy(hard, soft, 'noHauler', 1);
     }
-    const minersKnown = row.minerKnown !== false;
+    const minersKnown = row.minerKnown !== false && !parked;
     if (minersKnown && row.total > 0 && row.active <= 0) pushWhy(hard, soft, 'sourceIdle', 2);
     else if (minersKnown && row.total > 0 && row.active < row.total) pushWhy(hard, soft, 'sourceIdle', 1);
     if (row.samples > 0 && row.net <= -10) pushWhy(hard, soft, 'negativeNet', 2);
@@ -863,6 +865,28 @@ function remoteStaff(scan, own, remoteName, ids) {
     } else {
         out.covered = -1;
     }
+    out.coveredSet = coveredSrc;
+    out.minedSet = mined;
+    return out;
+}
+
+/** Staff across every colony that lists the remote. Sources, miners, and haulers are counted once. */
+function mergeStaff(scan, owns, remoteName, sources) {
+    const out = {covered: -1, haul: 0, active: 0, known: false};
+    const covered = Object.create(null);
+    const mined = Object.create(null);
+    for (let i = 0; i < owns.length; i++) {
+        const s = remoteStaff(scan, owns[i], remoteName, sources);
+        if (!s.known) continue;
+        out.known = true;
+        out.haul += s.haul;
+        for (const sid in s.coveredSet) covered[sid] = 1;
+        for (const sid in s.minedSet) mined[sid] = 1;
+    }
+    if (out.known) {
+        out.covered = Object.keys(covered).length;
+        out.active = Object.keys(mined).length;
+    }
     return out;
 }
 
@@ -924,9 +948,12 @@ function gatherRemotes() {
             const t = list[j];
             if (!t || !t.room) continue;
             let g = grouped[t.room];
-            if (!g) g = grouped[t.room] = {own: own, sources: []};
-            if (g.own !== own) continue;
-            if (t.source) g.sources.push(t.source);
+            if (!g) g = grouped[t.room] = {owns: [], sources: [], seen: Object.create(null)};
+            if (g.owns.indexOf(own) < 0) g.owns.push(own);
+            if (t.source && !g.seen[t.source]) {
+                g.seen[t.source] = 1;
+                g.sources.push(t.source);
+            }
         }
     }
     const scan = remoteCreepScan();
@@ -935,12 +962,12 @@ function gatherRemotes() {
         const intel = typeof INTEL !== 'undefined' && INTEL[name];
         let total = g.sources.length;
         if (!total && intel && intel.sources) total = intel.sources;
-        const staff = remoteStaff(scan, g.own, name, g.sources);
+        const staff = mergeStaff(scan, g.owns, name, g.sources);
         const snap = energySnapshot(name);
         const samples = snap ? (snap.samples || 0) : 0;
         out.push({
             name: name,
-            own: g.own,
+            own: g.owns[0],
             net: snap ? Math.round((snap.income || 0) - (snap.expense || 0)) : 0,
             res: reservationTicks(name),
             h: remoteHostiles(name),
