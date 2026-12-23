@@ -952,6 +952,8 @@ function collectRemote(roomName) {
             if (sk.firstHarvestTick) out.firstHarvestTick = sk.firstHarvestTick;
             if (sk.parkReason) out.parkReason = sk.parkReason;
             if (sk.guard) out.guard = sk.guard;
+            const sample = require('remoteBudget').parkSampleFor(roomName);
+            if (sample) out.parkSample = sample;
         }
     } catch (e) { /* optional */
     }
