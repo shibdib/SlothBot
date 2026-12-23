@@ -952,6 +952,7 @@ function collectRemote(roomName) {
             if (sk.firstHarvestTick) out.firstHarvestTick = sk.firstHarvestTick;
             if (sk.parkReason) out.parkReason = sk.parkReason;
             if (sk.guard) out.guard = sk.guard;
+            if (sk.parkSample) out.parkSample = sk.parkSample;
         }
     } catch (e) { /* optional */
     }
