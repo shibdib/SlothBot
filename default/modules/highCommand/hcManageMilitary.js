@@ -174,13 +174,13 @@ function sweepLowTower() {
     for (let i = 0; i < aborts.length; i++) {
         const key = aborts[i].key;
         const why = aborts[i].why;
-        // A committed squad is not dropped by a re-read. Only the wave limit
-        // can end it while it is out.
-        if (why !== 'waves' && hasCommittedSquad(key)) continue;
-        // A squad still in transit has never reached the room. Keep the op so
-        // the wave is not dropped mid-flight; the wave limit only ends a squad
-        // that has actually arrived.
-        if (hasCommittedSquad(key) && !squadReached(key)) continue;
+        // Sticky gate: abort only a squad that has never reached the room
+        // and is not committed. A committed squad in transit (never
+        // reached) must not be dropped mid-flight, and a squad that has
+        // reached the room must not be dropped under it by a re-read,
+        // including on waves. Defer the abort until the squad is gone;
+        // sweep() will report it again on a later tick.
+        if (hasCommittedSquad(key) || squadReached(key)) continue;
         abortLowTowerOp(key, why);
     }
 }

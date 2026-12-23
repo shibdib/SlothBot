@@ -100,12 +100,19 @@ function applies(op, intel, dest) {
 
 function stamp(op, intel, dest) {
     if (!op) return false;
-    if (op.lowTower) return true;
+    if (op.lowTower) {
+        // Legacy stamped ops (persisted Memory) may lack the sticky fields.
+        // Backfill them once from the stamp-time verdict instead of
+        // re-evaluating eligibility: a stamped op is never unstamped here.
+        if (op.lowTowerCover === undefined) op.lowTowerCover = true;
+        if (op.lowTowerTowers === undefined) op.lowTowerTowers = (intel && intel.towers) || 0;
+        return true;
+    }
     if (applies(op, intel, dest)) {
         op.lowTower = 1;
         // Cover and tower count are decided once, here, and kept for the life
         // of the op. A later intel re-read must not change the verdict.
-        op.lowTowerCover = true;
+        op.lowTowerCover = unboostedCovers(intel, dest || (intel && intel.name));
         op.lowTowerTowers = (intel && intel.towers) || 0;
         op.boostTier = 'none';
         op.boosts = undefined;
@@ -113,7 +120,6 @@ function stamp(op, intel, dest) {
         if (!op.manual) op.waveLimit = LOWTOWER_WAVE_LIMIT;
         return true;
     }
-    if (op.lowTower) op.lowTower = undefined;
     return false;
 }
 
@@ -140,9 +146,11 @@ function capOk(exceptKey) {
 function abortReason(op, intel, now) {
     if (!enabled() || !op || op.type !== 'roomDenial') return '';
     if (!op.lowTower) return '';
-    // Cover was fixed at stamp time. Never re-read intel here: a tower count
-    // or cover change mid-wave must not drop the op.
-    if (op.lowTowerCover === false) return '';
+    // Cover was fixed at stamp time (see stamp()). Never re-read intel here:
+    // a tower-count or cover change mid-wave must not drop the op, and a
+    // stored cover verdict must not bypass the wave limit either. Only the
+    // wave limit ends a stamped op. intel/now are accepted for callers that
+    // still pass them, but are deliberately not re-evaluated.
     if ((op.waves || 0) >= LOWTOWER_WAVE_LIMIT) return 'waves';
     return '';
 }
@@ -151,7 +159,11 @@ function abortReason(op, intel, now) {
 // defenders. Otherwise it is a plain guard job.
 function holdsAsDenial(op, room) {
     if (!op || !room) return false;
-    if (!applies(op, intelFor(room.name), room.name)) return false;
+    // Stamped ops keep their stamp-time cover/tower verdict (see stamp()):
+    // re-reading intel here flipped towerless ops between roomDenial and
+    // guard mid-wave (phase-flip/oscillate). Unstamped ops are evaluated
+    // fresh, as before.
+    if (!op.lowTower && !applies(op, intelFor(room.name), room.name)) return false;
     let spawns = 0;
     try {
         if (typeof FIND_HOSTILE_SPAWNS !== 'undefined' && typeof room.find === 'function') {
