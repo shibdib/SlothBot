@@ -23,7 +23,8 @@ for (let i = 0; i < mates.length; i++) {
 }
 mates[0].memory.misc.sealed = undefined;
 mates[0].memory.initialFormUp = undefined;
-assert(shape.squadCommitted(mates[0].memory) === true, 'released latch survives sealed clearing - no return to muster');
+assert(shape.squadCommitted(mates[0].memory) === false, 'squadCommitted is sealed/form-up, not the released latch');
+assert(!!mates[0].memory.lowTowerReleased, 'released latch survives sealed clearing - no return to muster');
 
 // Four-body wave, one late spawn: muster holds, then one release tick,
 // then engine departure; a dead mate after release does not reopen muster.
