@@ -823,12 +823,12 @@ function feedstockReserve(resource) {
     if (resource in feedResByRes) return feedResByRes[resource];
     const xl = empireHealT3();
     let reserve = xl != null && holdHealFeed(resource, xl) ? HEAL_WAVE - (xl || 0) : 0;
-    if (!feedstockSaleSet()[resource]) {
-        feedResByRes[resource] = reserve;
-        return reserve;
+    if (feedstockSaleSet()[resource]) {
+        const wave = combatWaveAmount();
+        if (wave > reserve) reserve = wave;
     }
-    const wave = combatWaveAmount();
-    if (wave > reserve) reserve = wave;
+    // Cache every result, including zero, so all terminals and sale paths
+    // share one feedstock calculation per resource per tick.
     feedResByRes[resource] = reserve;
     return reserve;
 }

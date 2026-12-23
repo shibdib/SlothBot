@@ -236,7 +236,12 @@ Object.assign(TerminalControl.prototype, {
             const keepFloor = Math.max(empireKeep, feedReserve);
             surplus = Math.max(0, total - keepFloor - pipeline);
         }
-        if (surplus < 100) surplus = 0;
+        // Cache the zero as well: every terminal must share both the
+        // expensive calculation and the below-minimum result for this tick.
+        if (surplus < 100) {
+            surplusByKey[key] = 0;
+            return 0;
+        }
         surplusByKey[key] = surplus;
         return surplus;
     },
