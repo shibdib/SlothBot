@@ -854,13 +854,30 @@ function sameTile(p, q) {
 
 // Two full A-B-A-B cycles with the body stuck on those two tiles.
 // One rotate inside a 2×2 whose centroid is still moving is not this.
+function squadCentroid(members) {
+    const list = members || [];
+    let sx = 0;
+    let sy = 0;
+    let n = 0;
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m || m.x == null || m.y == null) continue;
+        sx += m.x;
+        sy += m.y;
+        n++;
+    }
+    if (!n) return null;
+    return {x: sx / n, y: sy / n};
+}
+
 function oscillateFault(ends, view) {
     if (!ends || ends.length < 4) return '';
     const w = ends.slice(ends.length - 4);
     if (!sameTile(w[0], w[2]) || !sameTile(w[1], w[3]) || sameTile(w[0], w[1])) return '';
     if (view && view.formed && view.centroidMoved) return '';
-    const cx = (w[0].x + w[1].x + w[2].x + w[3].x) / 4;
-    const cy = (w[0].y + w[1].y + w[2].y + w[3].y) / 4;
+    const centroid = squadCentroid(w);
+    const cx = centroid ? centroid.x : 0;
+    const cy = centroid ? centroid.y : 0;
     const start = (w[0].x + w[1].x) / 2;
     const startY = (w[0].y + w[1].y) / 2;
     if (Math.abs(cx - start) > 0.5 || Math.abs(cy - startY) > 0.5) return '';
@@ -1173,7 +1190,10 @@ function engineIntentCount(calls) {
 // Dojo fault codes. Empty string means the sample is fine.
 function dojoFault(view) {
     const v = view || {};
-    if (v.kind === 'oscillate') return 'oscillate';
+    if (v.kind === 'oscillate') {
+        if (v.formed && v.centroidMoved) return '';
+        return 'oscillate';
+    }
     if (v.kind === 'blocked-pad') return 'blocked-pad';
     if (v.kind === 'move-stuck') {
         if (v.rc !== 0 || v.fatigue || v.swap || !v.issued || v.moved) return '';
@@ -1193,7 +1213,8 @@ function dojoFault(view) {
         if (v.rooms > 2) return 'squad-far';
         if (v.rooms > 1 && v.ticks > 50) return 'squad-lag';
     } else if (v.kind === 'still') {
-        if (v.committed && v.ticks >= 25) return 'squad-still';
+        // A formed quad parked in dest on the work tile is firing, not stalled.
+        if (v.committed && v.ticks >= 25 && !(v.inDest && v.formed)) return 'squad-still';
     } else if (v.kind === 'flip') {
         if (v.transitions > 4) return 'phase-flip';
     } else if (v.kind === 'multi') {
@@ -1203,7 +1224,7 @@ function dojoFault(view) {
     } else if (v.kind === 'recycle') {
         if (v.boosted && v.opLive && v.recycled) return 'boost-recycle';
     } else if (v.kind === 'transit') {
-        if (v.ticks >= 100) return 'transit-stall';
+        if (!v.inDest && v.ticks >= 100) return 'transit-stall';
     } else if (v.kind === 'intent') {
         if (v.disagree) return 'intent-phase';
     }
@@ -1474,6 +1495,7 @@ module.exports = {
     SPAWN_JAM_TICKS: SPAWN_JAM_TICKS,
     pickWaveLeader: pickWaveLeader,
     oscillateFault: oscillateFault,
+    squadCentroid: squadCentroid,
     labStand: labStand,
     labTechNeedsStand: labTechNeedsStand,
     labPad: labPad,

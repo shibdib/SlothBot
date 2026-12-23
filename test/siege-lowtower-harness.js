@@ -180,13 +180,20 @@ function testAbort() {
     Memory.targetRooms.W0N4 = op;
     INTEL.W0N4 = mkIntel(2);
     let out = lt.sweep(Game.time);
-    assert(out.length === 0, 'a stamped op that grew to two towers stays, got ' + JSON.stringify(out));
-    assert(lt.abortReason(op, mkIntel(2), Game.time) === '', 'abortReason waits one sweep before escalating tower growth');
-    assert(lt.abortReason(op, mkIntel(2), Game.time) === '', 'abortReason waits two sweeps for a committed squad');
+    assert(out.length === 1 && out[0].why === 'towers', 'an uncommitted stamped op that grew to two towers aborts, got ' + JSON.stringify(out));
+    assert(lt.abortReason(op, mkIntel(2), Game.time) === 'towers', 'abortReason escalates tower growth at once when no squad is committed');
+    assert(lt.handoff(op, mkIntel(2)) === 'abort:towers', 'handoff falls back to abort:towers when no next tier is available');
+    const committed = {type: 'roomDenial', manual: true, lowTower: 1, committed: true};
+    assert(lt.abortReason(committed, mkIntel(2), Game.time) === '', 'abortReason waits one sweep before escalating tower growth for a committed squad');
+    assert(lt.abortReason(committed, mkIntel(2), Game.time) === 'towers', 'abortReason escalates tower growth on the second consecutive sweep for a committed squad');
 
     INTEL.W0N4 = mkIntel(1);
     body.damage = 900;
-    assert(lt.abortReason(op, INTEL.W0N4, Game.time) === 'cover', 'cover fail after stamp escalates');
+    assert(lt.abortReason(op, INTEL.W0N4, Game.time) === 'cover', 'cover fail after stamp escalates at once when uncommitted');
+    const committedCover = {type: 'roomDenial', manual: true, lowTower: 1, committed: true};
+    assert(lt.abortReason(committedCover, INTEL.W0N4, Game.time) === '', 'a committed squad is not aborted on a single cover re-read');
+    assert(lt.abortReason(committedCover, INTEL.W0N4, Game.time) === 'cover', 'cover fail escalates on the second consecutive sweep for a committed squad');
+    assert(lt.handoff(committedCover, INTEL.W0N4) === 'abort:cover', 'handoff falls back to abort:cover when no next tier is available');
     body.damage = 600;
     assert(lt.abortReason(op, INTEL.W0N4, Game.time) === '', 'a healthy stamped op does not abort');
     op.waves = 3;

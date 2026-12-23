@@ -128,33 +128,57 @@ function capOk(exceptKey) {
     return count(exceptKey) < cap();
 }
 
-// '' while the op may continue. Sticky once stamped: cover and tower count
-// were decided at stamp time, so a later intel re-read cannot drop a wave that
-// is already forming or out. Only the wave limit ends a stamped op.
-// 'waves' = wave limit spent.
+// '' while the op may continue. A stamped op is NOT sticky: tower growth
+// past MAX_TOWERS or a failed cover verdict aborts it (via handoff) unless
+// a squad is already committed, in which case the condition must hold
+// across two consecutive sweeps so a single transient re-read cannot pull
+// a wave that is already out. 'waves' = wave limit spent (immediate).
 function abortReason(op, intel, now) {
     if (!enabled() || !op || op.type !== 'roomDenial') return '';
     if (!op.lowTower) return '';
-    if ((op.waves || 0) >= LOWTOWER_WAVE_LIMIT) return 'waves';
-    // A committed squad (wave out) is not pulled back on a single re-read.
-    const committed = !!(op.committed || op.initialFormUp);
+    if ((op.waves || 0) >= LOWTOWER_WAVE_LIMIT) {
+        op.lowTowerStrike = 0;
+        op.lowTowerStrikeReason = '';
+        return 'waves';
+    }
     let reason = '';
     if (intel && (intel.towers || 0) > MAX_TOWERS) reason = 'towers';
     else if (intel && !unboostedCovers(intel, op.name || intel.name)) reason = 'cover';
     if (!reason) {
         op.lowTowerStrike = 0;
+        op.lowTowerStrikeReason = '';
         return '';
     }
-    if (!committed) return reason;
-    // Committed: require the condition across two consecutive sweeps.
+    // No wave out: escalate at once. A forming wave can still be recycled
+    // at home instead of walking into a room it can no longer cover.
+    const committed = !!(op.committed || op.initialFormUp);
+    if (!committed) {
+        op.lowTowerStrike = 0;
+        op.lowTowerStrikeReason = '';
+        return reason;
+    }
+    // Committed: require the same condition across two consecutive sweeps.
+    // A reason change (towers -> cover) restarts the count.
+    if (op.lowTowerStrikeReason !== reason) {
+        op.lowTowerStrikeReason = reason;
+        op.lowTowerStrike = 1;
+        return '';
+    }
     op.lowTowerStrike = (op.lowTowerStrike || 0) + 1;
     return op.lowTowerStrike >= 2 ? reason : '';
 }
 
-// Escalation point. Returns the next tier for a stamped op whose abort
-// reason is set; stage 3 plugs in here before falling back to abort.
-function handoff(op, intel, reason) {
-    if (!op || !reason) return '';
+// Single escalation point for a stamped op whose abort reason is set.
+// Stage 3 plugs in here: return the next tier (e.g. 'boosted') instead of
+// falling back to abort. Callers pass (op, intel[, now]) and get '' while
+// the op may continue, or 'abort:<reason>' when it must stop. The legacy
+// (op, intel, reasonString) form is still accepted for existing callers.
+function handoff(op, intel, reasonOrNow) {
+    if (!op) return '';
+    let reason = '';
+    if (typeof reasonOrNow === 'string') reason = reasonOrNow;
+    else reason = abortReason(op, intel, typeof reasonOrNow === 'number' ? reasonOrNow : undefined);
+    if (!reason) return '';
     return 'abort:' + reason;
 }
 

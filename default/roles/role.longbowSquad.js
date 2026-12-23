@@ -568,7 +568,7 @@ class RoleLongbowSquad {
         if (!tile) return false;
         const block = {
             wall: 1, spawn: 1, extension: 1, lab: 1, tower: 1, storage: 1, terminal: 1,
-            link: 1, constructedWall: 1, observer: 1, nuker: 1, factory: 1, powerSpawn: 1,
+            link: 1, constructedWall: 1, observer: 1, nuker: 1, factory: 1, powerSpawn: 1, extractor: 1,
         };
         const parts = String(tile).split(',');
         for (let i = 0; i < parts.length; i++) {
@@ -579,14 +579,48 @@ class RoleLongbowSquad {
 
     raiseDojo(creep, code, view, detail) {
         if (typeof Memory === 'undefined' || Memory.dojoDebug !== true) return;
-        const fault = require('siegeSquad').dojoFault(view || {kind: code});
+        const v = view || {kind: code};
+        let phase = '';
+        try {
+            phase = (creep && creep.memory && creep.memory.sq && creep.memory.sq.phase) || '';
+            if (v.inDest == null && creep && creep.memory && creep.memory.destination && creep.pos) {
+                v.inDest = creep.pos.roomName === creep.memory.destination;
+            }
+            if (v.engaged == null) {
+                v.engaged = !!(v.inDest && creep && creep.memory && creep.memory.target);
+            }
+            if (v.formed == null && creep) {
+                const bodies = this.debugBodies(creep);
+                const members = [];
+                for (let i = 0; i < bodies.length; i++) {
+                    const c = bodies[i];
+                    if (!c || !c.pos || c.spawning) continue;
+                    let weapon = false;
+                    let healer = false;
+                    const body = c.body || [];
+                    for (let p = 0; p < body.length; p++) {
+                        const type = body[p] && (body[p].type || body[p]);
+                        if (type === HEAL) healer = true;
+                        if (type === ATTACK || type === WORK) weapon = true;
+                    }
+                    members.push({
+                        name: c.name, x: c.pos.x, y: c.pos.y,
+                        weapon: weapon && !healer, healer: healer, spawning: false,
+                    });
+                }
+                v.formed = require('siegeSquad').shapeReady(members);
+            }
+        } catch (e) { /* debug enrichment must not change the move */ }
+        const fault = require('siegeSquad').dojoFault(v);
         if (!fault) return;
         const leader = this.quadLeader(creep);
+        const extra = 'phase=' + (phase || v.phase || '') + ' inDest=' + (v.inDest ? 1 : 0)
+            + ' formed=' + (v.formed ? 1 : 0) + (v.ticks != null ? ' ticks=' + v.ticks : '');
         require('dojoDebug').assertDojo(
             creep && (creep.name || creep.id),
             leader && leader.id,
             fault,
-            detail || ''
+            detail ? (detail + ' ' + extra) : extra
         );
     }
 
