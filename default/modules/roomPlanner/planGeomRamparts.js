@@ -2095,6 +2095,7 @@ const PROTECTIVE_UNDERLAY = {
     [STRUCTURE_OBSERVER]: 1,
     [STRUCTURE_POWER_SPAWN]: 1,
     [STRUCTURE_EXTRACTOR]: 1,
+    [STRUCTURE_CONTAINER]: 1,
 };
 
 function hasBarrierUnderlay(pos) {
