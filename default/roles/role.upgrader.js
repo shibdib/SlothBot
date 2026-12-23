@@ -19,6 +19,15 @@ const CULL_SAFE_TTL = 500;
 const retireCache = {};
 const retireBuiltAt = {};
 
+function creepTTL(creep) {
+    const ttl = creep && creep.ticksToLive;
+    return typeof ttl === 'number' && isFinite(ttl) ? ttl : 1500;
+}
+
+function isCullProtected(creep) {
+    return creepTTL(creep) > CULL_SAFE_TTL;
+}
+
 function standRecheckDue(creep) {
     const n = creep.name;
     let h = 0;
@@ -110,7 +119,7 @@ function getUpgraderRetireState(room) {
     // marked, and only as many as the total pack exceeds plan.count by
     // (plan.count already includes stranded protected creeps -- see
     // bodyEconomic planUpgraderNeed).
-    const cullable = pack.filter(c => (c.ticksToLive || 1500) <= CULL_SAFE_TTL);
+    const cullable = pack.filter(c => !isCullProtected(c));
     const over = pack.length > plan.count && cullable.length > 0;
     let hasLeftover = false;
     if (over) {
@@ -234,16 +243,16 @@ class RoleUpgrader {
             this.stationaryUpgrading();
             step = 'up.stat';
         } else if (!canStation && expectsPad && !this.isYoung() && !padDown
-            && (this.creep.ticksToLive || 1500) <= CULL_SAFE_TTL) {
+            && !isCullProtected(this.creep)) {
             // Pad is down. Do not haul as a moving upgrader — drones rebuild
             // the container/link and cover downgrade. Recycle this slot.
             this.retireForPadRebuild();
             step = 'up.ret';
         } else if (!canStation && noMove && !this.isYoung() && !padDown
-            && (this.creep.ticksToLive || 1500) <= CULL_SAFE_TTL) {
+            && !isCullProtected(this.creep)) {
             this.creep.recycleCreep();
             step = 'up.rec';
-        } else if (!canStation && noMove && !padDown) {
+        } else if (!canStation && noMove) {
             // Protected (>500 TTL) immobile creep with the pad down: never
             // recycle it (zero deaths above 500), but do not send it
             // mobile-upgrading either -- a 0-MOVE creep cannot withdraw or
@@ -270,7 +279,7 @@ class RoleUpgrader {
         // Explicit TTL guard as defense in depth: shouldRetire() already
         // returns false above CULL_SAFE_TTL, but no path here may ever
         // recycle/suicide a creep with ticksToLive above 500.
-        if (this.shouldRetire() && (this.creep.ticksToLive || 1500) <= CULL_SAFE_TTL) {
+        if (this.shouldRetire() && !isCullProtected(this.creep)) {
             if (!this.creep.hasActiveBodyparts(MOVE)) this.creep.suicide();
             else this.creep.recycleCreep();
             return true;
@@ -281,8 +290,8 @@ class RoleUpgrader {
 
     shouldRetire() {
         if (this.creep.spawning) return false;
-        if ((this.creep.ticksToLive || 1500) < 200) return false;
-        if ((this.creep.ticksToLive || 1500) > CULL_SAFE_TTL) return false;
+        if (creepTTL(this.creep) < 200) return false;
+        if (isCullProtected(this.creep)) return false;
         // A fresh body is never surplus-culled; the spawn energy is already spent.
         if (this.isYoung()) return false;
         const state = getUpgraderRetireState(this.room);
@@ -315,12 +324,16 @@ class RoleUpgrader {
         // Spawn already dropped the slot while the pad is down. Killing a
         // 0-MOVE that can still praise (or be towed to range) just opens a gap.
         if (!this.creep.hasActiveBodyparts(MOVE)) {
+            // Do not leave a stale inPosition flag behind: it made the spawn
+            // planner treat an off-pad zombie as an effective upgrader.
+            this.creep.memory.inPosition = undefined;
+            if (this.creep.memory.other) this.creep.memory.other.stationary = undefined;
             if (!inRange && controller) this.creep.shibMove(controller, {range: 3});
             return;
         }
         // Never recycle a body with most of its life left; let it keep
         // upgrading instead of opening a gap that stalls the controller.
-        if ((this.creep.ticksToLive || 1500) > CULL_SAFE_TTL) {
+        if (isCullProtected(this.creep)) {
             this.mobileUpgrading();
             return;
         }
@@ -389,6 +402,11 @@ class RoleUpgrader {
         if (funnelSpendHeld(this.room) || this.rebuildSpendHeld()) {
             this.creep.idleFor(5);
             return;
+        }
+        // The mobile fallback is not viable for a 0-MOVE body, including when
+        // padDown is true. Park/tow it instead of idling while it blocks quota.
+        if (!this.creep.hasActiveBodyparts(MOVE)) {
+            return this.retireForPadRebuild();
         }
         if (this.creep.store[RESOURCE_ENERGY] > 0) {
             const result = this.creep.upgradeController(this.room.controller);

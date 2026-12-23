@@ -381,12 +381,14 @@ const UPGRADE_PROTECTED_TTL = 500;
 function strandedProtectedUpgraderCount(room) {
     if (!room || !room.controller || !room.controller.pos) return 0;
     const creeps = room.myCreeps || [];
+    const link = liveControllerLink(room);
+    const container = liveControllerContainer(room);
+    const hasPad = !!(link || container);
     let stranded = 0;
     for (let i = 0; i < creeps.length; i++) {
         const c = creeps[i];
         if (!c || c.spawning || !c.memory || c.memory.role !== 'upgrader') continue;
         if ((c.ticksToLive || 1500) <= UPGRADE_PROTECTED_TTL) continue;
-        if (c.memory.inPosition) continue;
         if (!c.body || !c.pos) continue;
         let hasMove = false;
         for (let b = 0; b < c.body.length; b++) {
@@ -395,7 +397,19 @@ function strandedProtectedUpgraderCount(room) {
         if (hasMove) continue;
         const dx = Math.abs(c.pos.x - room.controller.pos.x);
         const dy = Math.abs(c.pos.y - room.controller.pos.y);
-        if (Math.max(dx, dy) <= 3) continue;
+        const inRange = Math.max(dx, dy) <= 3;
+        const hasEnergy = !!(c.store && c.store[RESOURCE_ENERGY] > 0);
+        let canFeed = false;
+        if (hasPad && typeof c.pos.getRangeTo === 'function') {
+            canFeed = !!((link && c.pos.getRangeTo(link) <= 1) ||
+                (container && c.pos.getRangeTo(container) <= 1));
+        }
+        // A cached inPosition flag is not proof that a 0-MOVE body can work.
+        // Count it as stranded when it is out of range, or when it has no
+        // energy and no adjacent pad from which it can refill.
+        if (inRange && hasEnergy) continue;
+        if (inRange && hasPad && c.memory.inPosition &&
+            (canFeed || typeof c.pos.getRangeTo !== 'function')) continue;
         stranded++;
     }
     return stranded;
@@ -818,6 +832,18 @@ function buildUpgrader(gen) {
             if (move > 0) move = colonyRoadsBuilt(gen.room.name) ? 1 : 2;
         }
     } catch (e) { /* governor optional */
+    }
+    const energyBudget = gen.energyAmount || (gen.room && gen.room.energyCapacityAvailable) || 0;
+    const roadsBuilt = colonyRoadsBuilt(gen.room.name);
+    const needsWalking = roomHasOffPadImmobileUpgrader(gen.room) ||
+        !roomHasLiveTowTruck(gen.room) ||
+        !roomCanTowWeight(gen.room, work + carry);
+    // Re-check after the funnel/recovery caps. Those caps run after the
+    // branch-local sizing and must not leave a 0-MOVE body at spawn or change
+    // its weight without re-sizing MOVE for the final body.
+    if (move > 0 || needsWalking) {
+        ({work, carry, move} = walkingUpgraderBody(
+            energyBudget, work, carry, roadsBuilt));
     }
     return {work, carry, move, halfMove};
 }
