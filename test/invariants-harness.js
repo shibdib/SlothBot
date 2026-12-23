@@ -230,6 +230,28 @@ check(csFlags(['nuker', 'container'], {energyState: 0, energyInfo: {spareIncome:
 check(csFlags(['road'], {energyState: 0, energyInfo: {spareIncome: 6, trend: -3.7}}) === 1,
   '(f) a road site at energyState 0 still flags cs');
 
+// (g) inv.cs: the misc gate is evaluated once per room per run, not once per gated site,
+// so a large backlog of gated sites costs one room check instead of one per site.
+function csGateReads() {
+  resetWorld();
+  global.MY_ROOMS = ['W1N1'];
+  let reads = 0;
+  const home = room('W1N1', {controller: {my: true, level: 8, ticksToDowngrade: 150000}, energyState: 0});
+  Object.defineProperty(home, 'energyInfo', {
+    get() { reads++; return {spareIncome: 6, trend: -3.7}; },
+    enumerable: true,
+  });
+  creep('dr1', 'drone', home);
+  for (let i = 0; i < 300; i++) {
+    Game.constructionSites['cs' + i] = {structureType: 'nuker', pos: {roomName: 'W1N1'}, progress: 1};
+  }
+  inv.collect(1000, deps);
+  reads = 0;
+  inv.collect(1100, deps);
+  return reads;
+}
+check(csGateReads() <= 4, '(g) gated misc gate is evaluated once per room, not once per site');
+
 if (failures.length) {
   console.error(failures.join('\n'));
   process.exit(1);

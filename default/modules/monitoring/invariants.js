@@ -286,6 +286,8 @@ function countRb(ctx) {
 // Everything else it builds (nuker, observer, ...) waits behind the misc energy gate.
 const CS_UNGATED_TYPES = ['spawn', 'extension', 'storage', 'extractor', 'terminal', 'container', 'link',
   'lab', 'factory', 'powerSpawn', 'tower', 'road', 'rampart', 'constructedWall'];
+const CS_UNGATED = Object.create(null);
+for (const t of CS_UNGATED_TYPES) CS_UNGATED[t] = true;
 // Mirrors ENERGY_ACCRUAL_FLOOR in modules/spawning/spawnFlow.js.
 const CS_ENERGY_ACCRUAL_FLOOR = 10;
 
@@ -300,7 +302,7 @@ function miscGateClosed(room) {
 
 /** A gated misc site is intentionally not being built, so it must not age the cs freeze clock. */
 function gatedMiscSite(s, closed) {
-  if (!s.structureType || inList(CS_UNGATED_TYPES, s.structureType)) return false;
+  if (!s.structureType || CS_UNGATED[s.structureType]) return false;
   const rn = s.pos.roomName;
   if (closed[rn] === undefined) closed[rn] = miscGateClosed(Game.rooms[rn]);
   return closed[rn];
