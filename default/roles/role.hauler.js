@@ -74,6 +74,9 @@ function roomBurstHaulerSnapshot(room) {
 // the E43S9 spawn: a load picked up this late is a load lost.
 const HAULER_PICKUP_MIN_TTL = 30;
 
+// A burst tender is recycled only after its surplus holds this long.
+const HAULER_SURPLUS_HOLD = 300;
+
 function haulerTooOldToPickup(creep) {
     return !!(creep && typeof creep.ticksToLive === 'number'
         && creep.ticksToLive < HAULER_PICKUP_MIN_TTL
@@ -314,10 +317,18 @@ class RoleHauler {
         const duty = burstTenderRole(creep, snap.haulers, snap.burst);
         if (duty === 'keep') {
             if (creep.memory.tender) delete creep.memory.tender;
+            if (creep.memory.surplusSince) delete creep.memory.surplusSince;
             return false;
         }
         creep.memory.tender = 1;
-        if (duty !== 'retire') return false;
+        if (duty !== 'retire') {
+            if (creep.memory.surplusSince) delete creep.memory.surplusSince;
+            return false;
+        }
+        // Keep working while the surplus holds. Recycle only after the timer runs out.
+        if (!creep.memory.surplusSince) creep.memory.surplusSince = Game.time;
+        if (Game.time - creep.memory.surplusSince < HAULER_SURPLUS_HOLD) return false;
+        delete creep.memory.surplusSince;
         if (typeof creep.recycleCreep === 'function') creep.recycleCreep();
         return true;
     }

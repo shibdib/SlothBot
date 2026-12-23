@@ -18,6 +18,8 @@ const MAX_PATH = 10;
 const MAX_CHILDREN = 2;
 /** Keep a sticky parent unless another is at least this many rooms closer. */
 const STICKY_SLACK = 2;
+/** An inactive plan's preHauler keeps working this long before it is recycled. */
+const PRE_TERM_HOLD = 300;
 
 /** Pause haulers and workers above this share of the CPU limit. */
 const CPU_ECONOMY_RATIO = 0.9;
@@ -655,6 +657,32 @@ function enqueue(orders) {
     }
 }
 
+/**
+ * Inactive-plan preHaulers keep working until their surplus holds PRE_TERM_HOLD
+ * ticks. Spawn gates still stop new bodies immediately.
+ */
+function holdPreHaulerSurplus() {
+    if (typeof Game === 'undefined' || !Game || !Game.creeps) return 0;
+    let recycled = 0;
+    for (const name in Game.creeps) {
+        const creep = Game.creeps[name];
+        if (!creep || !creep.memory || creep.memory.role !== 'preHauler' || creep.spawning) continue;
+        const mem = creep.memory;
+        if (preTermActive(mem, 'haul')) {
+            if (mem.surplusSince) delete mem.surplusSince;
+            continue;
+        }
+        if (!mem.surplusSince) mem.surplusSince = Game.time;
+        if (Game.time - mem.surplusSince < PRE_TERM_HOLD) continue;
+        delete mem.surplusSince;
+        if (typeof creep.recycleCreep === 'function') {
+            creep.recycleCreep();
+            recycled++;
+        }
+    }
+    return recycled;
+}
+
 let written = '';
 
 function queueSponsorship() {
@@ -668,6 +696,7 @@ function queueSponsorship() {
         applyMemory(plans, Memory);
         written = sig;
     }
+    holdPreHaulerSurplus();
     const orders = ordersFor(plans);
     if (typeof CREEP_QUEUES !== 'undefined') prunePreTermQueues(CREEP_QUEUES, orders);
     enqueue(orders);
@@ -710,5 +739,6 @@ module.exports = {
     applyMemory: applyMemory,
     preTermActive: preTermActive,
     queueSponsorship: queueSponsorship,
+    holdPreHaulerSurplus: holdPreHaulerSurplus,
     withdrawBudget: withdrawBudget,
 };

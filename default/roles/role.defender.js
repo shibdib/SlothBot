@@ -36,8 +36,8 @@ class RoleDefender {
         if (this.creep.memory.operation === 'picket' && !this.creep.memory.picket) {
             const intel = typeof INTEL !== 'undefined' ? INTEL[this.room.name] : null;
             if (!intel || !intel.threatLevel) {
-                this.creep.recycleCreep();
-                return;
+                // Drop the assist order and let recycleWhenQuiet decide after a quiet window.
+                this.creep.memory.operation = undefined;
             }
         }
         if (this.recycleWhenQuiet()) return;
