@@ -791,6 +791,27 @@ function empireHealT3() {
 // live. Stock above this amount is ordinary surplus.
 let feedResTick = -2;
 let feedResByRes = null;
+let blockTick = -2;
+let blockByRes = null;
+let combatWaveTick = -2;
+let combatWaveAmt = 0;
+
+// Largest combat wave (at least one lab batch), once per tick. Every
+// feedstockReserve call for a different resource previously recomputed
+// the same max over combatRoots().
+function combatWaveAmount() {
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (combatWaveTick === now) return combatWaveAmt;
+    combatWaveTick = now;
+    let wave = typeof REACTION_AMOUNT === 'number' ? REACTION_AMOUNT : 10000;
+    const roots = combatRoots();
+    for (let i = 0; i < roots.length; i++) {
+        const amt = waveAmount(roots[i]);
+        if (amt > wave) wave = amt;
+    }
+    combatWaveAmt = wave;
+    return wave;
+}
 
 function feedstockReserve(resource) {
     if (!resource) return 0;
@@ -806,29 +827,37 @@ function feedstockReserve(resource) {
         feedResByRes[resource] = reserve;
         return reserve;
     }
-    const roots = combatRoots();
-    let wave = typeof REACTION_AMOUNT === 'number' ? REACTION_AMOUNT : 10000;
-    for (let i = 0; i < roots.length; i++) {
-        const amt = waveAmount(roots[i]);
-        if (amt > wave) wave = amt;
-    }
+    const wave = combatWaveAmount();
     if (wave > reserve) reserve = wave;
     feedResByRes[resource] = reserve;
     return reserve;
 }
 
 // Only true when the empire stock is below the finite feedstock reserve.
-// Kept for callers that still ask a yes/no question.
+// Kept for callers that still ask a yes/no question. Memoized per tick:
+// getResourceTotal is an empire walk and this ran per terminal per resource.
 function blockHealFeedSale(resource) {
+    if (!resource) return false;
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (!blockByRes || blockTick !== now) {
+        blockTick = now;
+        blockByRes = Object.create(null);
+    }
+    if (resource in blockByRes) return blockByRes[resource];
     const reserve = feedstockReserve(resource);
-    if (!(reserve > 0)) return false;
+    if (!(reserve > 0)) {
+        blockByRes[resource] = false;
+        return false;
+    }
     let have = 0;
     try {
         have = typeof getResourceTotal === 'function' ? (getResourceTotal(resource) || 0) : 0;
     } catch (e) {
         have = 0;
     }
-    return have < reserve;
+    const blocked = have < reserve;
+    blockByRes[resource] = blocked;
+    return blocked;
 }
 
 function waveAmount(resource) {

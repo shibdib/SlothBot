@@ -30,6 +30,86 @@ let surplusByKey = null;
 // only counts as a warehouse while its storage has this much free space.
 const PARK_STORAGE_FREE_MIN = 0.2;
 
+// Per-tick caches for the other empire-wide inputs to computeSellableAmount.
+// Without these, empireCanSell and the reaction-governor checks ran once
+// per terminal per resource per tick and multiplied CPU by the number of
+// terminals (the PR613 rollback). empireSellSurplus above already memoizes
+// keep, pipeline, feedstockReserve and supply as one number per resource.
+let canSellTick = -1;
+let canSellByRes = null;
+let govTick = -1;
+let govByRes = null;
+let meltTick = -1;
+let meltBlockedCache = false;
+let roomFloorTick = -1;
+let roomFloorByKey = null;
+
+function canSellCached(resource) {
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (canSellTick !== now || !canSellByRes) {
+        canSellTick = now;
+        canSellByRes = Object.create(null);
+    }
+    if (resource in canSellByRes) return canSellByRes[resource];
+    let ok = false;
+    try { ok = !!empireCanSell(resource); } catch (e) { ok = false; }
+    canSellByRes[resource] = ok;
+    return ok;
+}
+
+function meltBlockedCached() {
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (meltTick !== now) {
+        meltTick = now;
+        meltBlockedCache = false;
+        try {
+            const siege = require('siegeReserve');
+            meltBlockedCache = !!(siege.nukerGhodiumMeltBlocked && siege.nukerGhodiumMeltBlocked());
+        } catch (e) {
+            meltBlockedCache = false;
+        }
+    }
+    return meltBlockedCache;
+}
+
+function govInfoCached(resource) {
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (govTick !== now || !govByRes) {
+        govTick = now;
+        govByRes = Object.create(null);
+    }
+    if (resource in govByRes) return govByRes[resource];
+    let info = null;
+    try {
+        const gov = require('module.reactionGovernor');
+        info = {
+            combat: !!gov.isCombatResource(resource),
+            intermediate: !!gov.intermediateInDemand(resource),
+        };
+    } catch (e) {
+        info = null;
+    }
+    govByRes[resource] = info;
+    return info;
+}
+
+function roomFloorCached(room, resource, combat) {
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (roomFloorTick !== now || !roomFloorByKey) {
+        roomFloorTick = now;
+        roomFloorByKey = Object.create(null);
+    }
+    const key = ((room && room.name) || '') + '|' + resource + '|' + (combat ? 1 : 0);
+    if (key in roomFloorByKey) return roomFloorByKey[key];
+    let floor = getRoomKeepAmount(room, resource) || 0;
+    if (combat) {
+        const extra = combatExportFloor(room, resource) || 0;
+        if (extra > floor) floor = extra;
+    }
+    roomFloorByKey[key] = floor;
+    return floor;
+}
+
 Object.assign(TerminalControl.prototype, {
 
     // Loose G (and melt, while nukers are short) needed to fill empty nukers.
@@ -141,7 +221,7 @@ Object.assign(TerminalControl.prototype, {
         if (key in surplusByKey) return surplusByKey[key];
 
         let surplus = 0;
-        if (empireCanSell(resource)) {
+        if (canSellCached(resource)) {
             let feedReserve = 0;
             try {
                 const siege = require('siegeReserve');
@@ -164,22 +244,21 @@ Object.assign(TerminalControl.prototype, {
     computeSellableAmount(terminal, resource) {
         const inTerminal = terminal.store[resource] || 0;
         if (!inTerminal) return 0;
-        try {
-            const siege = require('siegeReserve');
-            // Melt is a compressed commodity and would otherwise skip the
-            // empire-keep path below. Do not sell G or melt while nukers are short.
-            if (siege.nukerGhodiumMeltBlocked && siege.nukerGhodiumMeltBlocked()) {
-                const g = typeof RESOURCE_GHODIUM !== 'undefined' ? RESOURCE_GHODIUM : 'G';
-                const melt = typeof RESOURCE_GHODIUM_MELT !== 'undefined' ? RESOURCE_GHODIUM_MELT : 'ghodium_melt';
-                if (resource === g || resource === melt) return 0;
-            }
-        } catch (e) { /* sale gate optional */
-        }
-        if (!empireCanSell(resource)) return 0;
+        // Melt is a compressed commodity and would otherwise skip the
+        // empire-keep path below. Do not sell G or melt while nukers are short.
+        // Only G/melt consult the gate, evaluated once per tick.
+        const g = typeof RESOURCE_GHODIUM !== 'undefined' ? RESOURCE_GHODIUM : 'G';
+        const melt = typeof RESOURCE_GHODIUM_MELT !== 'undefined' ? RESOURCE_GHODIUM_MELT : 'ghodium_melt';
+        if ((resource === g || resource === melt) && meltBlockedCached()) return 0;
 
         if (COMPRESSED_COMMODITIES.includes(resource)) {
+            if (!canSellCached(resource)) return 0;
             return compressedSellableUnits(resource, inTerminal);
         }
+
+        // empireSellSurplus is memoized once per resource per tick and
+        // returns 0 when empireCanSell is false, so no per-terminal
+        // empireCanSell / keep / pipeline / supply walk happens here.
 
         const surplus = this.empireSellSurplus(resource);
         if (surplus < 100) return 0;
@@ -188,20 +267,12 @@ Object.assign(TerminalControl.prototype, {
         // the last batch of an intermediate an open T3 still needs.
         const isBoost = typeof ALL_BOOSTS !== 'undefined' && ALL_BOOSTS.includes(resource);
         if (sell > 0 && (isCombatT3Boost(resource) || isBoost)) {
-            try {
-                const gov = require('module.reactionGovernor');
-                const combat = gov.isCombatResource(resource);
-                if (combat || gov.intermediateInDemand(resource)) {
-                    const room = terminal.room;
-                    let floor = getRoomKeepAmount(room, resource) || 0;
-                    if (combat) {
-                        const extra = combatExportFloor(room, resource) || 0;
-                        if (extra > floor) floor = extra;
-                    }
-                    const have = warehouseAmount(room, resource) || 0;
-                    sell = Math.min(sell, Math.max(0, have - floor));
-                }
-            } catch (e) { /* empire surplus stands */
+            const gov = govInfoCached(resource);
+            if (gov && (gov.combat || gov.intermediate)) {
+                const room = terminal.room;
+                const floor = roomFloorCached(room, resource, gov.combat);
+                const have = warehouseAmount(room, resource) || 0;
+                sell = Math.min(sell, Math.max(0, have - floor));
             }
         }
         return sell;
