@@ -312,20 +312,30 @@ class RoleHauler {
         const creep = this.creep;
         const room = creep.room;
         if (!creep.memory || creep.spawning || !room) return false;
+        // One rule: a demand-driven recycle needs the surplus to hold
+        // continuously for HAULER_SURPLUS_HOLD ticks. Reset on returned demand.
+        const clearHold = () => {
+            if (typeof creep.clearSurplusHold === 'function') creep.clearSurplusHold();
+            else if (creep.memory) {
+                if (creep.memory.surplusSince) delete creep.memory.surplusSince;
+                if (creep.memory.quietSince) delete creep.memory.quietSince;
+            }
+        };
         if (creep.memory.colony && room.name !== creep.memory.colony) {
-            if (creep.memory.surplusSince) delete creep.memory.surplusSince;
+            clearHold();
             return false;
         }
         const snap = roomBurstHaulerSnapshot(room);
         const duty = burstTenderRole(creep, snap.haulers, snap.burst);
         if (duty === 'keep') {
             if (creep.memory.tender) delete creep.memory.tender;
-            if (creep.memory.surplusSince) delete creep.memory.surplusSince;
+            clearHold();
             return false;
         }
         creep.memory.tender = 1;
         if (duty !== 'retire') {
-            if (creep.memory.surplusSince) delete creep.memory.surplusSince;
+            // Burst (or any non-retire duty): demand is back, reset the hold.
+            clearHold();
             return false;
         }
         // Keep working while the surplus holds. Recycle only after the timer runs out.

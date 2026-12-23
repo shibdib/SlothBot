@@ -4553,6 +4553,9 @@ Creep.prototype.recycleCreep = function () {
             this.memory.role = 'drone';
             this.memory.recycling = undefined;
             if (!this.memory.colony && this.room) this.memory.colony = this.room.name;
+            // Not recycling: demand is back, so any surplus/quiet hold resets.
+            if (this.memory.surplusSince) delete this.memory.surplusSince;
+            if (this.memory.quietSince) delete this.memory.quietSince;
         }
         return false;
     }
@@ -4577,6 +4580,7 @@ Creep.prototype.recycleCreep = function () {
     delete this.memory._claimAbort;
     // A surplus hold timer must not outlive the decision to recycle.
     delete this.memory.surplusSince;
+    delete this.memory.quietSince;
     if (tryUnboost(this)) return true;
     const spawns = ownSpawnsInRoom(this.room);
     let spawn = spawns.length ? this.pos.findClosestByRange(spawns) : null;
@@ -4618,7 +4622,7 @@ Creep.prototype.recycleCreep = function () {
 const SURPLUS_RECYCLE_HOLD = 300;
 
 Creep.prototype.surplusHoldElapsed = function (holdTicks) {
-    const hold = holdTicks || SURPLUS_RECYCLE_HOLD;
+    const hold = (typeof holdTicks === 'number' && holdTicks >= 0) ? holdTicks : SURPLUS_RECYCLE_HOLD;
     if (!this.memory) return false;
     if (!this.memory.surplusSince) this.memory.surplusSince = Game.time;
     if (Game.time - this.memory.surplusSince < hold) return false;
@@ -4627,7 +4631,12 @@ Creep.prototype.surplusHoldElapsed = function (holdTicks) {
 };
 
 Creep.prototype.clearSurplusHold = function () {
-    if (this.memory && this.memory.surplusSince) delete this.memory.surplusSince;
+    if (!this.memory) return;
+    if (this.memory.surplusSince) delete this.memory.surplusSince;
+    // Defender quiet timer is the same demand-driven hold under another name;
+    // clearing the hold on returned demand must clear it too, so a stale
+    // timestamp cannot recycle the creep the tick demand clears again.
+    if (this.memory.quietSince) delete this.memory.quietSince;
 };
 
 Creep.prototype.handleRenewing = function (targetTicks) {

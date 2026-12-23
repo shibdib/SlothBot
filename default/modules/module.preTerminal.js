@@ -659,7 +659,9 @@ function enqueue(orders) {
 
 /**
  * Inactive-plan preHaulers keep working until their surplus holds PRE_TERM_HOLD
- * ticks. Spawn gates still stop new bodies immediately.
+ * ticks. Spawn gates still stop new bodies immediately: planEmpire/ordersFor
+ * and the CPU/energy gates in queueSponsorship are unchanged, only the live
+ * body's recycle is held. One rule: reset the timer whenever demand returns.
  */
 function holdPreHaulerSurplus() {
     if (typeof Game === 'undefined' || !Game || !Game.creeps) return 0;
@@ -669,7 +671,8 @@ function holdPreHaulerSurplus() {
         if (!creep || !creep.memory || creep.memory.role !== 'preHauler' || creep.spawning) continue;
         const mem = creep.memory;
         if (preTermActive(mem, 'haul')) {
-            if (mem.surplusSince) delete mem.surplusSince;
+            if (typeof creep.clearSurplusHold === 'function') creep.clearSurplusHold();
+            else if (mem.surplusSince) delete mem.surplusSince;
             continue;
         }
         if (typeof creep.surplusHoldElapsed === 'function') {
@@ -678,6 +681,7 @@ function holdPreHaulerSurplus() {
             if (!mem.surplusSince) mem.surplusSince = Game.time;
             if (Game.time - mem.surplusSince < PRE_TERM_HOLD) continue;
             delete mem.surplusSince;
+            if (mem.quietSince) delete mem.quietSince;
         }
         if (typeof creep.recycleCreep === 'function') {
             creep.recycleCreep();
@@ -728,6 +732,7 @@ module.exports = {
     PRIORITY_BUILDER: PRIORITY_BUILDER,
     PRIORITY_GUARD: PRIORITY_GUARD,
     WORKER_ROLES: WORKER_ROLES,
+    PRE_TERM_HOLD: PRE_TERM_HOLD,
     roomLinearDistance: roomLinearDistance,
     terminalReady: terminalReady,
     isSponsorChild: isSponsorChild,
