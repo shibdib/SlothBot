@@ -1355,8 +1355,10 @@ class RoleLongbowSquad {
         creep.memory.neededBoosts = undefined;
     }
 
-    // Released latch: top-level memory, survives misc clearing and a dead
-    // mate. Once set, musterStep returns false forever for this body.
+    // Released latch: top-level memory only, survives misc clearing and a
+    // dead mate. This is the single source of truth for the muster
+    // hand-off; the separate commit flag is not a fallback here. Once set,
+    // musterStep returns false forever for this body.
     lowTowerReleased(creep) {
         if (!creep || !creep.memory) return false;
         return !!creep.memory.lowTowerReleased;
@@ -1373,6 +1375,9 @@ class RoleLongbowSquad {
     lowTowerMusterStep(creep) {
         if (!creep || !creep.memory) return false;
         if (!this.lowTowerWave(creep)) return false;
+        // Release latch first: it is the sole low-tower hand-off signal.
+        // The commit check below is a separate engine hand-off, not a
+        // release fallback.
         if (this.lowTowerReleased(creep)) return false;
         if (this.isSquadCommitted(creep)) return false;
         this.dropLowTowerBoosts(creep);

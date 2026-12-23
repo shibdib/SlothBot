@@ -745,6 +745,8 @@ function labTechNeedsStand(me, lab, techs) {
     return false;
 }
 
+ // Commit flag only. The muster release latch is stored separately on
+// top-level creep memory and is not consulted here.
 function squadCommitted(mem) {
     if (!mem) return false;
     return !!(mem.initialFormUp || (mem.misc && mem.misc.sealed));
@@ -1015,8 +1017,8 @@ function markWaveReleased(mates) {
         if (!mem || typeof mem !== 'object') continue;
         if (!mem.misc) mem.misc = {};
         mem.misc.sealed = true;
-        mem.misc.lowTowerReleased = true;
         mem.initialFormUp = true;
+        // Single source of truth: top-level latch only.
         mem.lowTowerReleased = true;
         marked++;
     }
