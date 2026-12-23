@@ -508,12 +508,12 @@ Object.assign(TerminalControl.prototype, {
                 if (!this.allowEnergySell(terminal)) continue;
             }
 
-            // The feedstock reserve is already out of dumpAmount (computeSellableAmount).
-            let marketAmount = dumpAmount;
-            if (typeof this.empireLabPipelineReserve === 'function') {
-                const pipeline = this.empireLabPipelineReserve(resourceType) || 0;
-                if (pipeline > 0) marketAmount = Math.max(0, marketAmount - pipeline);
-            }
+            // The feedstock gate, feedstock reserve, and lab pipeline are
+            // already out of dumpAmount (computePressureDumpAmount ->
+            // computeSellableAmount -> empireSellSurplus). Do not subtract
+            // them again here: that double-counts the pipeline and re-walks
+            // every room and lab per terminal per resource.
+            const marketAmount = dumpAmount;
             if (marketAmount < FIRE_SALE_MIN) continue;
 
             // 3) Profitable market sale.

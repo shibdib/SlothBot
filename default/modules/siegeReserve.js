@@ -788,34 +788,77 @@ function empireHealT3() {
 // Finite amount of a feedstock that stays home: the input for the missing
 // heal wave, or one lab batch (at least one combat wave) when the resource
 // feeds a live chain. Zero when the resource is not feedstock for anything
-// live. Stock above this amount is ordinary surplus.
-function feedstockReserve(resource) {
-    if (!resource) return 0;
-    const xl = empireHealT3();
-    let reserve = xl != null && holdHealFeed(resource, xl) ? HEAL_WAVE - (xl || 0) : 0;
-    if (!feedstockSaleSet()[resource]) return reserve;
-    const roots = combatRoots();
+// live. Stock above this amount is ordinary surplus. Memoized per resource
+// per tick, so every terminal and sale path shares one calculation.
+let feedResTick = -2;
+let feedResByRes = null;
+let blockTick = -2;
+let blockByRes = null;
+let combatWaveTick = -2;
+let combatWaveAmt = 0;
+
+// Largest combat wave (at least one lab batch), once per tick. Every
+// feedstockReserve call for a different resource previously recomputed
+// the same max over combatRoots().
+function combatWaveAmount() {
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (combatWaveTick === now) return combatWaveAmt;
+    combatWaveTick = now;
     let wave = typeof REACTION_AMOUNT === 'number' ? REACTION_AMOUNT : 10000;
+    const roots = combatRoots();
     for (let i = 0; i < roots.length; i++) {
         const amt = waveAmount(roots[i]);
         if (amt > wave) wave = amt;
     }
-    if (wave > reserve) reserve = wave;
+    combatWaveAmt = wave;
+    return wave;
+}
+
+function feedstockReserve(resource) {
+    if (!resource) return 0;
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (!feedResByRes || feedResTick !== now) {
+        feedResTick = now;
+        feedResByRes = Object.create(null);
+    }
+    if (resource in feedResByRes) return feedResByRes[resource];
+    const xl = empireHealT3();
+    let reserve = xl != null && holdHealFeed(resource, xl) ? HEAL_WAVE - (xl || 0) : 0;
+    if (feedstockSaleSet()[resource]) {
+        const wave = combatWaveAmount();
+        if (wave > reserve) reserve = wave;
+    }
+    // Cache every result, including zero, so all terminals and sale paths
+    // share one feedstock calculation per resource per tick.
+    feedResByRes[resource] = reserve;
     return reserve;
 }
 
 // Only true when the empire stock is below the finite feedstock reserve.
-// Kept for callers that still ask a yes/no question.
+// Kept for callers that still ask a yes/no question. Memoized per tick:
+// getResourceTotal is an empire walk and this ran per terminal per resource.
 function blockHealFeedSale(resource) {
+    if (!resource) return false;
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (!blockByRes || blockTick !== now) {
+        blockTick = now;
+        blockByRes = Object.create(null);
+    }
+    if (resource in blockByRes) return blockByRes[resource];
     const reserve = feedstockReserve(resource);
-    if (!(reserve > 0)) return false;
+    if (!(reserve > 0)) {
+        blockByRes[resource] = false;
+        return false;
+    }
     let have = 0;
     try {
         have = typeof getResourceTotal === 'function' ? (getResourceTotal(resource) || 0) : 0;
     } catch (e) {
         have = 0;
     }
-    return have < reserve;
+    const blocked = have < reserve;
+    blockByRes[resource] = blocked;
+    return blocked;
 }
 
 function waveAmount(resource) {
