@@ -742,6 +742,16 @@ function runRoomPhases(room, lastRun, ctx, report) {
     report.forceLayout = forceLayout;
     report.extensionDeficit = extDeficit;
     report.criticalCore = criticalCore;
+    // Diagnostic: why extension work is or is not reachable during capacity bootstrap.
+    if (capBoot) {
+        report.capBootstrap = {
+            deficit: extDeficit,
+            hasSpawnOrSite: actors.hasSpawnOrSpawnSite(room),
+            capacity: room.energyCapacityAvailable || 0,
+            built: (room.extensions || []).length,
+            hub: hasBunkerHub(room),
+        };
+    }
     // Full layer snapshot is expensive (available() per layer). Hot path: raw counts only.
     if (typeof Memory !== 'undefined' && Memory.plannerDebug) {
         report.budget = siteBudget.snapshot(room, {layoutPending});
@@ -808,7 +818,8 @@ function runRoomPhases(room, lastRun, ctx, report) {
     const capacityLow = (room.energyCapacityAvailable || 0) < 550;
     const deferEconomyForExtensions = !!(room.controller && room.controller.level <= 4
         && !room.storage && extDeficit > 0 && !(capacityLow && !capBoot));
-    if (earlyEconomyNeed && (hasBuiltSpawn || shadow) && !deferEconomyForExtensions) {
+    const runEarlyEconomy = () => {
+        if (earlyEconomyRan || !earlyEconomyNeed || !(hasBuiltSpawn || shadow)) return;
         // Drop unused soft holds so container layers see real remaining budget.
         releaseLayoutSoftReserves(room);
         safeRun(PHASE.ECONOMY, () => {
@@ -818,7 +829,8 @@ function runRoomPhases(room, lastRun, ctx, report) {
             report.economyEarly = true;
         }, report);
         earlyEconomyRan = true;
-    }
+    };
+    if (!deferEconomyForExtensions) runEarlyEconomy();
 
     const runCoreAndSpecials = () => {
         if (!actors.hasSpawnOrSpawnSite(room)) return;
@@ -867,7 +879,19 @@ function runRoomPhases(room, lastRun, ctx, report) {
         }, report);
     };
 
-    if (criticalCore) {
+    if (capBoot) {
+        // Capacity bootstrap rule: first extension sites are placed before
+        // core/economy compete for the room site cap. Still goes through
+        // planExtensions + siteBudget (no direct createConstructionSite).
+        runExtensions();
+        if (report.capBootstrap) {
+            report.capBootstrap.extensionsPlaced = report.extensionsPlaced || 0;
+        }
+        releaseLayoutSoftReserves(room);
+        // Source and controller containers follow the bootstrap extensions.
+        runEarlyEconomy();
+        runCoreAndSpecials();
+    } else if (criticalCore) {
         // Drop unused spawn/tower holds before core so storage can use leftover budget.
         releaseLayoutSoftReserves(room);
         runCoreAndSpecials();

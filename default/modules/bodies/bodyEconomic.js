@@ -204,9 +204,15 @@ function buildRoadDroneWaller(gen) {
     }
     // Capacity bootstrap: room is still at 300 with extension sites queued.
     // Trade one CARRY for one WORK so builders finish the extensions sooner.
-    if (isDrone && gen.room.energyCapacityAvailable < 550 && extensionSitesQueued(gen.room)) {
-        work = Math.min(work + 1, workCap);
-        carry = Math.max(1, carry - 1);
+    if ((isDrone || gen.role === 'remoteBuilder') && gen.room.energyCapacityAvailable < 550
+        && extensionSitesQueued(gen.room)) {
+        // Shift up to 2 CARRY to WORK, only as much as the WORK cap allows,
+        // so builders finish the bootstrap extensions sooner.
+        const shift = Math.max(1, Math.min(2, carry - 1));
+        const nextWork = Math.min(work + shift, workCap);
+        const gained = nextWork - work;
+        work = nextWork;
+        carry = Math.max(1, carry - gained);
     }
     ({work, carry} = clampWorkCarryPair(work, carry, maxNonMove));
     if (gen.role === 'waller') noteWallerBody(gen.room, work, work <= WALLER_DRIP_WORK);
