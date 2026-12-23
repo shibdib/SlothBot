@@ -4528,6 +4528,10 @@ function tryUnboost(creep) {
 
 // Own spawns per room, built once per room per tick (keyed on Game.time).
 let ownSpawnTick = -1;
+// One age rule for voluntary recycles. A healthy body (more than this many
+// ticks to live) is kept unless a recycle is already in progress.
+const RECYCLE_MIN_LIFE = 1350;
+
 let ownSpawnByRoom = {};
 function ownSpawnsInRoom(room) {
     if (ownSpawnTick !== Game.time) {
@@ -4561,11 +4565,18 @@ Creep.prototype.recycleCreep = function () {
         }
         return false;
     }
+    // Age gate runs before any recycle state is written, so the creep stays
+    // in spawn counts and no replacement is ordered.
+    if (!this.memory.recycling && this.ticksToLive > RECYCLE_MIN_LIFE) return false;
     // Release labs on the first recycle tick, or when a claim record came
     // back. Repeating it every tick walked every lab (twice with a home
     // room) for every recycling creep; the death sweep still clears names.
     if (!this.memory.recycling || this.memory.boosts || !this.memory.boostAttempt) {
         this.clearBoostLabs('recycled');
+    }
+    if (!this.memory.recycling) {
+        const caller = ((new Error()).stack || '').split('\n')[2] || '';
+        log.d(`recycle start ${this.name} role=${role} room=${this.room.name} ttl=${this.ticksToLive} caller=${caller.trim()}`, 'RECYCLING:');
     }
     if (!this.hasActiveBodyparts(MOVE) && !MY_ROOMS.includes(this.room.name)) return this.suicide();
     this.memory.recycling = true;
