@@ -71,6 +71,8 @@ function factoryUnpackingEnergy(room) {
 // Module-level constants below use the literal Screeps values (STRUCTURE_* are
 // fixed strings) so this file loads without the game's globals, e.g. in node harnesses.
 const REMOTE_REPAIRABLE = new Set(['road', 'container', 'constructedWall', 'rampart']);
+// Upgraders feed from their stand's adjacent link/container (role.upgrader feedSourcesHere)
+// and never take remote pickup. A stationary upgrader keeps inPosition and stationary set while dry.
 const NO_REMOTE_HAULER_PICKUP = new Set(['hauler', 'shuttle', 'remoteHauler', 'upgrader']);
 const CONTAINER_ENERGY_ROLES = new Set(['shuttle', 'remoteHauler', 'drone']);
 

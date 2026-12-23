@@ -320,22 +320,25 @@ class RoleUpgrader {
         const canFeed = this.canWithdrawHere();
         const inUpgradeRange = this.creep.pos.getRangeTo(this.room.controller) <= 3;
         const hasEnergy = (this.creep.store[RESOURCE_ENERGY] || 0) > 0;
+        // On a stand next to the link or container: wait here when dry instead of reselecting.
+        const onSourceStand = inUpgradeRange && ((!!this.link && this.creep.pos.isNearTo(this.link))
+            || (!!this.container && this.creep.pos.isNearTo(this.container)));
         // Only the link-adjacent tiles can withdraw. A funnel pack of 20 still
         // upgrades from the other range-3 tiles. Clearing inPosition on !canFeed
         // made those bodies shibMove every tick (up@room:62).
         const blockingStand = this.link && cachedLinkUpgradeStandPenalty(this.room, this.creep.pos) <= -40;
-        if (this.creep.memory.inPosition && (!inUpgradeRange || (!hasEnergy && !canFeed) || blockingStand)) {
+        if (this.creep.memory.inPosition && (!inUpgradeRange || blockingStand || (!onSourceStand && !hasEnergy))) {
             this.creep.memory.inPosition = undefined;
         }
         const standOk = this.creep.memory.inPosition && inUpgradeRange && !blockingStand
-            && (hasEnergy || canFeed);
+            && (hasEnergy || canFeed || onSourceStand);
         if (standOk) {
             this.creep.memory.other.stationary = true;
         } else {
             this.creep.memory.other.stationary = undefined;
             // Already able to work: lock this tile so leftover dest cannot
             // keep a truck. Spawn waiters are out of range and still path.
-            if (inUpgradeRange && (hasEnergy || canFeed) && !blockingStand) {
+            if (inUpgradeRange && (hasEnergy || canFeed || onSourceStand) && !blockingStand) {
                 this.parkAtStand(this.creep.pos);
             } else if (!this.creep.memory.inPosition || standRecheckDue(this.creep) || blockingStand) {
                 const targetPos = this.findUpgradePosition();
