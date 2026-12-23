@@ -14,7 +14,9 @@ const {clearTrailerTowState} = require('pathUtils');
 
 const RETIRE_INTERVAL = 10;
 const SURPLUS_GRACE = 50;
-// Upgraders above this TTL are never recycled or culled; a fresh body is not surplus.
+// Immobile (0-MOVE) upgraders above this TTL are never recycled, suicided or
+// culled: they cannot walk to a spawn, and killing one only opens a quota gap.
+// Mobile surplus bodies may still retire; a fresh body is never surplus (isYoung).
 const CULL_SAFE_TTL = 500;
 const retireCache = {};
 const retireBuiltAt = {};
@@ -25,7 +27,10 @@ function creepTTL(creep) {
 }
 
 function isCullProtected(creep) {
-    return creepTTL(creep) > CULL_SAFE_TTL;
+    const ttl = creep && creep.ticksToLive;
+    // Unknown TTL is never protected.
+    if (typeof ttl !== 'number' || !isFinite(ttl) || ttl <= CULL_SAFE_TTL) return false;
+    return !creep.hasActiveBodyparts(MOVE);
 }
 
 function standRecheckDue(creep) {
@@ -331,12 +336,8 @@ class RoleUpgrader {
             if (!inRange && controller) this.creep.shibMove(controller, {range: 3});
             return;
         }
-        // Never recycle a body with most of its life left; let it keep
-        // upgrading instead of opening a gap that stalls the controller.
-        if (isCullProtected(this.creep)) {
-            this.mobileUpgrading();
-            return;
-        }
+        // Only mobile bodies reach here (0-MOVE returned above), so recycling
+        // is safe: the creep can walk to a spawn.
         this.creep.recycleCreep();
     }
 

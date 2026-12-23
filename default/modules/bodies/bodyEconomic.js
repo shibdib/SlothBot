@@ -366,7 +366,10 @@ function upgradeDumpBacklog(room) {
     return energy;
 }
 
-/** Must match CULL_SAFE_TTL in role.upgrader.js. */
+/**
+ * Must match CULL_SAFE_TTL in role.upgrader.js. The protection there applies
+ * only to immobile (0-MOVE) upgraders, which is what is counted below.
+ */
 const UPGRADE_PROTECTED_TTL = 500;
 
 /**
