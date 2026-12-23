@@ -992,6 +992,18 @@ function musterHoldRange() {
     return 2;
 }
 
+// Split live wave bodies into the waitFor that stay and the extras. Lowest
+// name first so every body picks the same set this tick. No waitFor keeps all.
+function splitWave(mates, waitFor) {
+    const list = (mates || []).filter(Boolean).slice().sort((a, b) => {
+        const an = a.name || '';
+        const bn = b.name || '';
+        return an < bn ? -1 : an > bn ? 1 : 0;
+    });
+    const cap = waitFor > 1 ? waitFor : list.length;
+    return {keep: list.slice(0, cap), extras: list.slice(cap)};
+}
+
 // Mark every mate released/committed in the same tick. The top-level
 // lowTowerReleased latch survives misc clearing, so a dead mate or a
 // cleared sealed flag never reopens the muster for a survivor.
@@ -1474,6 +1486,7 @@ module.exports = {
     winningMove: winningMove,
     musterReleaseReady: musterReleaseReady,
     musterHoldRange: musterHoldRange,
+    splitWave: splitWave,
     markWaveReleased: markWaveReleased,
     pickLowTowerPad: pickLowTowerPad,
     retreatLatch: retreatLatch,

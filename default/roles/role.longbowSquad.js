@@ -232,7 +232,8 @@ class RoleLongbowSquad {
             const other = mates[i];
             if (!other || other.id === creep.id) continue;
             const role = other.memory && other.memory.role;
-            if (role === 'longbowSquad' || role === 'longbow') continue;
+            if (role === 'longbow') continue;
+            if (role === 'longbowSquad') continue;
             if (other.memory && creep.memory && other.memory.groupLeader && other.memory.groupLeader === creep.id) continue;
             if (other.memory && creep.memory && creep.memory.groupLeader && creep.memory.groupLeader === other.id) continue;
             if (this.lowTowerWave(other) && this.lowTowerWave(creep)
@@ -1391,7 +1392,7 @@ class RoleLongbowSquad {
         if (!pad) return true;
         const mates = this.sameWaveLiveInRoom(creep);
         if (this.lowTowerReleaseReady(creep, pad, mates)) {
-            const keep = this.bindWaveHere(creep);
+            const keep = this.bindLowTowerWave(creep, mates);
             const releaseMates = (keep && keep.length) ? keep.slice()
                 : (mates && mates.length ? mates.slice() : [creep]);
             try { require('siegeSquad').markWaveReleased(releaseMates); } catch (e) { /* marked below */ }
@@ -1406,6 +1407,25 @@ class RoleLongbowSquad {
         creep._moveIssuer = 'lowtower-muster';
         creep.shibMove(pad, {range: range, forceSolo: true});
         return true;
+    }
+
+    // Bind the muster bodies into one squad: waitFor stay, extras are parked
+    // or recycled. Unboosted wave, so none of the boost-wait logic applies.
+    bindLowTowerWave(creep, mates) {
+        const waitFor = (creep.memory.misc && creep.memory.misc.waitFor) || 0;
+        const list = mates && mates.length ? mates : [creep];
+        if (list.length < 2) return list;
+        const split = require('siegeSquad').splitWave(list, waitFor);
+        this.forceWaveGroup(split.keep);
+        for (let i = 0; i < split.extras.length; i++) {
+            const extra = split.extras[i];
+            if (!extra) continue;
+            if (!idleMilitary.park(extra)) {
+                if (extra.ungroupFromSquad) extra.ungroupFromSquad();
+                if (extra.recycleCreep) extra.recycleCreep();
+            }
+        }
+        return split.keep;
     }
 
     // Every waitFor body is alive and within muster range of the pad.
