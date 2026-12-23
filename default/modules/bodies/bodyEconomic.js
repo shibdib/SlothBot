@@ -144,6 +144,11 @@ function buildRoadDroneWaller(gen) {
     const earlyBootstrap = isDrone && isColonyEarlyRush(gen.room);
     // Support drones are sized for the job, not the origin's spare income.
     const supportDrone = isDrone && !!gen.creepInfo.destination && gen.creepInfo.destination !== gen.room.name;
+    // Fixed pre-550 bootstrap drone: exactly 300 energy (2W 1C 1M). Percentage
+    // shares rounded to inconsistent bodies; the 250-energy trim covers W C M.
+    if (earlyBootstrap && !supportDrone && (gen.room.energyCapacityAvailable || 0) < 550) {
+        return {work: 2, carry: 1, move: 1};
+    }
     const halfMove = !gen.creepInfo.destination
         && !['remoteBuilder', 'roadBuilder', 'waller'].includes(gen.role)
         && colonyRoadsBuilt(gen.room.name);
@@ -588,7 +593,7 @@ function planEarlyDroneNeed(room, ctx = {}) {
     let count = sitters + pickups;
     if (rcl === 1 || selfSlots) count = Math.max(count, 3);
 
-    const cap = rcl <= 1 ? 6 : (rcl <= 2 ? 8 : 6);
+    const cap = rcl <= 1 ? 6 : (rcl <= 2 ? 12 : 6);
     return Math.max(1, Math.min(count, cap));
 }
 
