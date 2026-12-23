@@ -102,11 +102,20 @@ function getUpgraderRetireState(room) {
             }
         }
     }
-    const over = pack.length > plan.count;
+    // Previous pass guarded shouldRetire() against TTL > 500 but left the
+    // cull map built from the whole pack: a protected creep could be marked
+    // cull (and saved only by shouldRetire), while the cullable excess creep
+    // that should have been marked survived. It also counted stranded
+    // protected creeps toward the quota. Only cullable creeps are ever
+    // marked, and only as many as the total pack exceeds plan.count by
+    // (plan.count already includes stranded protected creeps -- see
+    // bodyEconomic planUpgraderNeed).
+    const cullable = pack.filter(c => (c.ticksToLive || 1500) <= CULL_SAFE_TTL);
+    const over = pack.length > plan.count && cullable.length > 0;
     let hasLeftover = false;
     if (over) {
-        for (let i = 0; i < pack.length; i++) {
-            const w = pack[i].getActiveBodyparts(WORK);
+        for (let i = 0; i < cullable.length; i++) {
+            const w = cullable[i].getActiveBodyparts(WORK);
             if (w <= 4 || (bestLiveWork >= 8 && w < bestLiveWork * 0.5)) {
                 hasLeftover = true;
                 break;
@@ -117,12 +126,13 @@ function getUpgraderRetireState(room) {
     const cullNow = over && (hasLeftover || (surplusSince && Game.time - surplusSince >= SURPLUS_GRACE));
     const cull = {};
     if (cullNow) {
-        pack.sort((a, b) => {
+        const excess = pack.length - plan.count;
+        const sorted = cullable.slice().sort((a, b) => {
             const dw = b.getActiveBodyparts(WORK) - a.getActiveBodyparts(WORK);
             if (dw) return dw;
             return (b.ticksToLive || 0) - (a.ticksToLive || 0);
         });
-        for (let i = plan.count; i < pack.length; i++) cull[pack[i].id] = true;
+        for (let i = 0; i < Math.min(excess, sorted.length); i++) cull[sorted[i].id] = true;
     }
     const rcl = (room.controller && room.controller.level) || room.level || 0;
     const stored = (room.rawEnergy || 0) > 1000;
@@ -233,6 +243,15 @@ class RoleUpgrader {
             && (this.creep.ticksToLive || 1500) <= CULL_SAFE_TTL) {
             this.creep.recycleCreep();
             step = 'up.rec';
+        } else if (!canStation && noMove && !padDown) {
+            // Protected (>500 TTL) immobile creep with the pad down: never
+            // recycle it (zero deaths above 500), but do not send it
+            // mobile-upgrading either -- a 0-MOVE creep cannot withdraw or
+            // walk, so that loop stalls the controller while it occupies
+            // the quota. Park/tow it in controller range to praise, and let
+            // planUpgraderNeed spawn a walking replacement alongside it.
+            this.retireForPadRebuild();
+            step = 'up.ret';
         } else {
             this.mobileUpgrading();
             step = 'up.mob';
@@ -248,7 +267,10 @@ class RoleUpgrader {
 
     housekeeping() {
         // Retire before boost so a surplus body does not eat minerals and then suicide.
-        if (this.shouldRetire()) {
+        // Explicit TTL guard as defense in depth: shouldRetire() already
+        // returns false above CULL_SAFE_TTL, but no path here may ever
+        // recycle/suicide a creep with ticksToLive above 500.
+        if (this.shouldRetire() && (this.creep.ticksToLive || 1500) <= CULL_SAFE_TTL) {
             if (!this.creep.hasActiveBodyparts(MOVE)) this.creep.suicide();
             else this.creep.recycleCreep();
             return true;

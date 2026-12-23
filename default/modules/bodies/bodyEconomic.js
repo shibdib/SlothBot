@@ -366,13 +366,48 @@ function upgradeDumpBacklog(room) {
     return energy;
 }
 
+/** Must match CULL_SAFE_TTL in role.upgrader.js. */
+const UPGRADE_PROTECTED_TTL = 500;
+
+/**
+ * Protected (TTL > 500) immobile upgraders stranded off the controller.
+ * Previous pass stopped recycling these creeps but left them counting
+ * toward the upgrader quota: spawn saw the slot filled, never built the
+ * walking replacement its own walking branch was waiting for, and the
+ * controller stalled until the zombie aged down to 500 TTL. These creeps
+ * are not effective upgraders, so planUpgraderNeed adds them on top of
+ * the effective count instead of letting them block a replacement.
+ */
+function strandedProtectedUpgraderCount(room) {
+    if (!room || !room.controller || !room.controller.pos) return 0;
+    const creeps = room.myCreeps || [];
+    let stranded = 0;
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        if (!c || c.spawning || !c.memory || c.memory.role !== 'upgrader') continue;
+        if ((c.ticksToLive || 1500) <= UPGRADE_PROTECTED_TTL) continue;
+        if (c.memory.inPosition) continue;
+        if (!c.body || !c.pos) continue;
+        let hasMove = false;
+        for (let b = 0; b < c.body.length; b++) {
+            if (c.body[b] && c.body[b].type === MOVE && c.body[b].hits > 0) { hasMove = true; break; }
+        }
+        if (hasMove) continue;
+        const dx = Math.abs(c.pos.x - room.controller.pos.x);
+        const dy = Math.abs(c.pos.y - room.controller.pos.y);
+        if (Math.max(dx, dy) <= 3) continue;
+        stranded++;
+    }
+    return stranded;
+}
+
 /**
  * How many upgraders a room should run. Prefer one fed body; extras only when
  * the room is at/above target so the pad/link is actually being filled.
  * Funnel used to treat warehouse/1500 as WORK and pack 4 on an empty RCL4
  * container while remotes stockpiled. Pre-storage extras need cargo on the pad.
  */
-function planUpgraderNeed(room, flow = {}) {
+function planUpgraderNeedBase(room, flow = {}) {
     const rcl = (room.controller && room.controller.level) || room.level || 0;
     const maxWork = maxStationaryUpgraderWork(room);
     if (rcl >= 8) return {count: 1, maxWork, backlog: 0};
@@ -443,6 +478,18 @@ function planUpgraderNeed(room, flow = {}) {
     }
     count = Math.min(count, stands, packCap);
     return {count, maxWork, backlog};
+}
+
+/**
+ * Effective desired count plus any protected stranded immobile upgraders.
+ * See strandedProtectedUpgraderCount: without this, a TTL>500 creep that
+ * cannot reach the controller silently consumes the whole quota.
+ */
+function planUpgraderNeed(room, flow = {}) {
+    const plan = planUpgraderNeedBase(room, flow);
+    const stranded = strandedProtectedUpgraderCount(room);
+    if (stranded) plan.count += stranded;
+    return plan;
 }
 
 function sourceOpenSlots(source) {
@@ -604,28 +651,31 @@ function planEarlyDroneNeed(room, ctx = {}) {
  */
 function walkingUpgraderBody(energy, work, carry, roads) {
     const budget = Math.max(0, energy || 0);
-    const carryCost = BODYPART_COST[CARRY] * carry;
+    carry = Math.max(1, carry || 1);
     // Reserve one MOVE, then size WORK from what is left after carry. Sizing
     // MOVE from the requested WORK first could return a body the spawn cannot
     // afford, so the spawn fails and the room stalls with no upgrader.
-    const workBudget = budget - carryCost - BODYPART_COST[MOVE];
+    const workBudget = budget - BODYPART_COST[CARRY] * carry - BODYPART_COST[MOVE];
     work = Math.max(1, Math.min(work, Math.floor(workBudget / BODYPART_COST[WORK]) || 1, 49));
     // Size MOVE to cover the weight at full speed, capped by the 50-part limit
     // and by what the budget can still afford after WORK and CARRY.
-    const need = roads ? Math.ceil((work + carry) / 2) : work + carry;
-    const maxByParts = Math.max(1, 50 - carry - work);
-    const maxByBudget = Math.max(1, Math.floor((budget - carryCost - BODYPART_COST[WORK] * work) / BODYPART_COST[MOVE]) || 1);
-    let move = Math.max(1, Math.min(need, maxByParts, maxByBudget));
-    // If MOVE cannot cover the weight, trim WORK so the body still moves at
-    // full speed, then spend any leftover budget on more MOVE.
-    if (move < need) {
-        const covered = roads ? move * 2 : move;
-        work = Math.max(1, Math.min(work, covered - carry));
-        const need2 = roads ? Math.ceil((work + carry) / 2) : work + carry;
-        const maxByBudget2 = Math.max(1, Math.floor((budget - carryCost - BODYPART_COST[WORK] * work) / BODYPART_COST[MOVE]) || 1);
-        move = Math.max(1, Math.min(need2, Math.max(1, 50 - carry - work), maxByBudget2));
+    // Previous pass trimmed only WORK, to `covered - carry`: when carry alone
+    // met/exceeded the covered weight that went <= 0 (clamped to 1W with the
+    // full CARRY still aboard), so the returned body still crawled and, on
+    // plains, could exceed the 50-part limit. Trim WORK first, then CARRY,
+    // until MOVE covers the remaining weight or both are at their 1 floor.
+    let move = 1;
+    for (let guard = 0; guard < 100; guard++) {
+        const need = roads ? Math.ceil((work + carry) / 2) : work + carry;
+        const maxByParts = Math.max(1, 50 - carry - work);
+        const maxByBudget = Math.max(1, Math.floor((budget - BODYPART_COST[CARRY] * carry - BODYPART_COST[WORK] * work) / BODYPART_COST[MOVE]) || 1);
+        move = Math.max(1, Math.min(need, maxByParts, maxByBudget));
+        if (move >= need) break;
+        if (work > 1) work--;
+        else if (carry > 1) carry--;
+        else break;
     }
-    return {work, move};
+    return {work, carry, move};
 }
 
 function buildUpgrader(gen) {
@@ -643,8 +693,14 @@ function buildUpgrader(gen) {
         carry = work >= 5 ? 4 : 1;
         move = 0;
         const weight = work + carry;
-        if (weight > 2 && (roomHasOffPadImmobileUpgrader(gen.room) || !roomCanTowWeight(gen.room, weight))) {
-            ({work, move} = walkingUpgraderBody(gen.energyAmount || 0, work, carry, colonyRoadsBuilt(gen.room.name)));
+        // Previous pass kept a weight>2 gate and only walked when a tow was
+        // already known-bad at spawn time. A 1W/1C 0-MOVE body whose tow
+        // dies (or whose pad is down) is stranded at spawn and blocks the
+        // upgrader slot until it ages to 500 TTL -- the E43S9 stall. Walk
+        // whenever no live truck can pull this body, at any weight.
+        if (roomHasOffPadImmobileUpgrader(gen.room) || !roomHasLiveTowTruck(gen.room)
+            || !roomCanTowWeight(gen.room, weight)) {
+            ({work, carry, move} = walkingUpgraderBody(gen.energyAmount || 0, work, carry, colonyRoadsBuilt(gen.room.name)));
         }
     } else if (hasLink || hasContainer) {
         carry = upgraderCarryCount(gen.room, gen.energyAmount);
@@ -721,22 +777,34 @@ function buildUpgrader(gen) {
         move = 0;
         // Same gate as harvesters: do not stack 0-MOVE waiters on spawn, and
         // walk when no shuttle/hauler can pull this body even empty.
+        // Previous pass relied on roomCanTowWeight alone; if the tow truck
+        // died after spawn the 0-MOVE body was stranded and, counting toward
+        // the quota, blocked the walking replacement (see planUpgraderNeed).
         if (gen.room.controller.level < 8
-            && (roomHasOffPadImmobileUpgrader(gen.room) || !roomCanTowWeight(gen.room, work + carry))) {
-            ({work, move} = walkingUpgraderBody(gen.energyAmount || 0, work, carry, colonyRoadsBuilt(gen.room.name)));
+            && (roomHasOffPadImmobileUpgrader(gen.room) || !roomHasLiveTowTruck(gen.room)
+                || !roomCanTowWeight(gen.room, work + carry))) {
+            ({work, carry, move} = walkingUpgraderBody(gen.energyAmount || 0, work, carry, colonyRoadsBuilt(gen.room.name)));
         }
     } else {
         work = Math.min(Math.floor(gen.energyAmount * 0.4 / BODYPART_COST[WORK]) || 1, 15);
         carry = Math.min(Math.floor(gen.energyAmount * 0.1 / BODYPART_COST[CARRY]) || 1, 10);
-        if (colonyRoadsBuilt(gen.room.name)) halfMove = true;
+        // No pad to be towed to: this creep must walk to the controller.
+        // Previous pass left this branch on the generic halfMove flag, so
+        // MOVE sizing depended on downstream trimming (50-part/budget caps
+        // applied to MOVE first) and could return a crawling or unaffordable
+        // body. Size MOVE here, explicitly, like the pad branches.
+        ({work, carry, move} = walkingUpgraderBody(gen.energyAmount || 0, work, carry, colonyRoadsBuilt(gen.room.name)));
     }
 
     // A closed funnel drain does not rebuild the pack that was burning
     // batteries. 1 WORK holds the controller. The 5 WORK floor is above this.
+    // Previous pass clamped MOVE to 1, which on plains makes even a 1W/1C
+    // walking body crawl at half speed. Keep a walking body at full speed
+    // (1 MOVE on roads, 2 on plains); a stationary 0-MOVE body stays 0.
     if (funnelSpendHeld(gen.room)) {
         work = 1;
         carry = 1;
-        if (move > 1) move = 1;
+        if (move > 0) move = colonyRoadsBuilt(gen.room.name) ? 1 : 2;
     }
 
     if (work < 1) work = 1;
@@ -747,7 +815,7 @@ function buildUpgrader(gen) {
         if (require('module.energyGovernor').roomInEnergyRecovery(gen.room)) {
             work = 1;
             carry = 1;
-            if (move > 1) move = 1;
+            if (move > 0) move = colonyRoadsBuilt(gen.room.name) ? 1 : 2;
         }
     } catch (e) { /* governor optional */
     }
