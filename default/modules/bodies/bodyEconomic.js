@@ -407,6 +407,13 @@ function strandedProtectedUpgraderCount(room) {
             canFeed = !!((link && c.pos.getRangeTo(link) <= 1) ||
                 (container && c.pos.getRangeTo(container) <= 1));
         }
+        // A 0-MOVE creep parked on the link tile blocks the link from filling
+        // and cannot walk off. Count it as stranded so a walking replacement
+        // spawns alongside it.
+        if (link && c.pos.x === link.pos.x && c.pos.y === link.pos.y) {
+            stranded++;
+            continue;
+        }
         // A cached inPosition flag is not proof that a 0-MOVE body can work.
         // Count it as stranded when it is out of range, or when it has no
         // energy and no adjacent pad from which it can refill.

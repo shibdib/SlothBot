@@ -93,12 +93,31 @@ function getUpgraderRetireState(room) {
     });
     const creeps = room.myCreeps || [];
     const pack = [];
+    const ctrl = room.controller;
+    const padLink = room._upgraderPadLink;
+    const padContainer = room._upgraderPadContainer;
+    // A creep is effective when it can actually reach the controller and work:
+    // mobile bodies can walk, and 0-MOVE bodies must already be in range with
+    // energy or adjacent to a pad they can withdraw from. A stranded protected
+    // body must never be chosen as the rebuild keeper or counted as live work,
+    // or the effective upgrader is retired and the controller stalls.
+    const isEffective = (c) => {
+        if (!c || !c.pos) return false;
+        if (c.hasActiveBodyparts(MOVE)) return true;
+        if (!ctrl) return false;
+        if (c.pos.getRangeTo(ctrl) > 3) return false;
+        if (c.store && c.store[RESOURCE_ENERGY] > 0) return true;
+        if (padLink && c.pos.getRangeTo(padLink) <= 1) return true;
+        if (padContainer && c.pos.getRangeTo(padContainer) <= 1) return true;
+        return false;
+    };
     let bestLiveWork = 0;
     for (let i = 0; i < creeps.length; i++) {
         const c = creeps[i];
         if (!c || !c.memory || c.memory.role !== 'upgrader' || c.memory.recycling) continue;
         if (c.spawning || (c.ticksToLive || 1500) < 200) continue;
         pack.push(c);
+        if (!isEffective(c)) continue;
         const w = c.getActiveBodyparts(WORK);
         if (w > bestLiveWork) bestLiveWork = w;
     }
@@ -111,9 +130,15 @@ function getUpgraderRetireState(room) {
                 rebuildKeep = c;
                 continue;
             }
+            const ce = isEffective(c);
+            const ke = isEffective(rebuildKeep);
+            if (ce !== ke) {
+                if (ce) rebuildKeep = c;
+                continue;
+            }
             const w = c.getActiveBodyparts(WORK);
             const kw = rebuildKeep.getActiveBodyparts(WORK);
-            if (w < kw || (w === kw && (c.ticksToLive || 0) > (rebuildKeep.ticksToLive || 0))) {
+            if (w > kw || (w === kw && (c.ticksToLive || 0) > (rebuildKeep.ticksToLive || 0))) {
                 rebuildKeep = c;
             }
         }
@@ -364,7 +389,10 @@ class RoleUpgrader {
         // Only the link-adjacent tiles can withdraw. A funnel pack of 20 still
         // upgrades from the other range-3 tiles. Clearing inPosition on !canFeed
         // made those bodies shibMove every tick (up@room:62).
-        const blockingStand = this.link && cachedLinkUpgradeStandPenalty(this.room, this.creep.pos) <= -40;
+        // A 0-MOVE creep cannot walk off a blocking stand, so it must upgrade
+        // from where it is rather than idling the controller.
+        const blockingStand = this.creep.hasActiveBodyparts(MOVE)
+            && this.link && cachedLinkUpgradeStandPenalty(this.room, this.creep.pos) <= -40;
         if (this.creep.memory.inPosition && (!inUpgradeRange || (!hasEnergy && !canFeed) || blockingStand)) {
             this.creep.memory.inPosition = undefined;
         }
