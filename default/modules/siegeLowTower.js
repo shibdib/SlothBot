@@ -136,7 +136,26 @@ function abortReason(op, intel, now) {
     if (!enabled() || !op || op.type !== 'roomDenial') return '';
     if (!op.lowTower) return '';
     if ((op.waves || 0) >= LOWTOWER_WAVE_LIMIT) return 'waves';
-    return '';
+    // A committed squad (wave out) is not pulled back on a single re-read.
+    const committed = !!(op.committed || op.initialFormUp);
+    let reason = '';
+    if (intel && (intel.towers || 0) > MAX_TOWERS) reason = 'towers';
+    else if (intel && !unboostedCovers(intel, op.name || intel.name)) reason = 'cover';
+    if (!reason) {
+        op.lowTowerStrike = 0;
+        return '';
+    }
+    if (!committed) return reason;
+    // Committed: require the condition across two consecutive sweeps.
+    op.lowTowerStrike = (op.lowTowerStrike || 0) + 1;
+    return op.lowTowerStrike >= 2 ? reason : '';
+}
+
+// Escalation point. Returns the next tier for a stamped op whose abort
+// reason is set; stage 3 plugs in here before falling back to abort.
+function handoff(op, intel, reason) {
+    if (!op || !reason) return '';
+    return 'abort:' + reason;
 }
 
 // A towerless room stays a roomDenial while it still has spawns or armed
@@ -222,6 +241,7 @@ module.exports = {
     count: count,
     capOk: capOk,
     abortReason: abortReason,
+    handoff: handoff,
     holdsAsDenial: holdsAsDenial,
     sweep: sweep,
     isLowTowerWave: isLowTowerWave,

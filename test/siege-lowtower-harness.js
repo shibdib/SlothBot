@@ -181,11 +181,12 @@ function testAbort() {
     INTEL.W0N4 = mkIntel(2);
     let out = lt.sweep(Game.time);
     assert(out.length === 0, 'a stamped op that grew to two towers stays, got ' + JSON.stringify(out));
-    assert(lt.abortReason(op, mkIntel(2), Game.time) === '', 'abortReason is sticky: tower growth after stamp does not abort');
+    assert(lt.abortReason(op, mkIntel(2), Game.time) === '', 'abortReason waits one sweep before escalating tower growth');
+    assert(lt.abortReason(op, mkIntel(2), Game.time) === '', 'abortReason waits two sweeps for a committed squad');
 
     INTEL.W0N4 = mkIntel(1);
     body.damage = 900;
-    assert(lt.abortReason(op, INTEL.W0N4, Game.time) === '', 'abortReason is sticky: cover fail after stamp does not abort');
+    assert(lt.abortReason(op, INTEL.W0N4, Game.time) === 'cover', 'cover fail after stamp escalates');
     body.damage = 600;
     assert(lt.abortReason(op, INTEL.W0N4, Game.time) === '', 'a healthy stamped op does not abort');
     op.waves = 3;
