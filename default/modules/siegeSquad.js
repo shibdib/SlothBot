@@ -747,8 +747,6 @@ function labTechNeedsStand(me, lab, techs) {
 
 function squadCommitted(mem) {
     if (!mem) return false;
-    if (mem.lowTowerReleased) return true;
-    if (mem.misc && mem.misc.lowTowerReleased) return true;
     return !!(mem.initialFormUp || (mem.misc && mem.misc.sealed));
 }
 

@@ -1359,13 +1359,7 @@ class RoleLongbowSquad {
     // mate. Once set, musterStep returns false forever for this body.
     lowTowerReleased(creep) {
         if (!creep || !creep.memory) return false;
-        if (creep.memory.lowTowerReleased) return true;
-        if (creep.memory.misc && creep.memory.misc.lowTowerReleased) return true;
-        try {
-            return !!require('siegeSquad').squadCommitted(creep.memory);
-        } catch (e) {
-            return false;
-        }
+        return !!creep.memory.lowTowerReleased;
     }
 
     // An unreleased low-tower body is owned by this step. It walks to the
