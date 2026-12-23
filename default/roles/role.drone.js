@@ -234,6 +234,8 @@ class RoleDrone {
                     creep.shibMove(dropOff);
                     return true;
                 }
+            } else if (this.praiseIdleFull()) {
+                return true;
             }
         }
 
@@ -255,6 +257,30 @@ class RoleDrone {
 
         creep.idleFor(5);
         return true;
+    }
+
+    // No storage or terminal: a drone that is still full upgrades the controller
+    // instead of parking. Bypasses the praise cap on purpose.
+    praiseIdleFull() {
+        const creep = this.creep;
+        const controller = this.room.controller;
+        if (!controller || !controller.my || controller.upgradeBlocked) return false;
+        if (!droneMayUpgrade(controller)) return false;
+        if (!creep.store.getUsedCapacity(RESOURCE_ENERGY)) return false;
+        if (!creep.memory.other) creep.memory.other = {};
+        creep.memory.task = 'upgrade';
+        creep.say('Praise!', true);
+        const result = creep.upgradeController(controller);
+        if (result === OK) {
+            creep.memory.other.stationary = true;
+            return true;
+        }
+        if (result === ERR_NOT_IN_RANGE) {
+            creep.shibMove(controller, {range: 3});
+            return true;
+        }
+        delete creep.memory.task;
+        return false;
     }
 
     canReleaseIdle() {
