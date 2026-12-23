@@ -25,6 +25,9 @@ const PRE_TERM_HOLD = 300;
 const CPU_ECONOMY_RATIO = 0.9;
 /** Pause them when the bucket is under this. */
 const BUCKET_ECONOMY = 5000;
+/** Economy opens only below these. Once open it stays open until the lines above. */
+const CPU_ECONOMY_ON = 0.85;
+const BUCKET_ECONOMY_ON = 6000;
 /** A decaying threat waits out a tighter CPU line. Live hostiles do not. */
 const CPU_GUARD_RATIO = 0.95;
 const BUCKET_GUARD = 2000;
@@ -99,8 +102,19 @@ function towerCovered(view) {
     return true;
 }
 
+/** Hysteresis gate: closed opens below the ON lines, open closes above the OFF lines. */
+function economyGate(empire, wasOpen) {
+    if (!empire || !empire.govOn) return false;
+    const cpuLimit = wasOpen ? CPU_ECONOMY_RATIO : CPU_ECONOMY_ON;
+    const bucketLimit = wasOpen ? BUCKET_ECONOMY : BUCKET_ECONOMY_ON;
+    if ((empire.cpuRatio || 0) > cpuLimit) return false;
+    if (empire.bucket != null && empire.bucket < bucketLimit) return false;
+    return true;
+}
+
 function economyOpen(empire) {
     if (!empire || !empire.govOn) return false;
+    if (typeof empire.econOpen === 'boolean') return empire.econOpen;
     if ((empire.cpuRatio || 0) > CPU_ECONOMY_RATIO) return false;
     if (empire.bucket != null && empire.bucket < BUCKET_ECONOMY) return false;
     return true;
@@ -552,11 +566,15 @@ function empireView() {
     } catch (e) {
         avg = (Game.cpu && Game.cpu.getUsed) ? Game.cpu.getUsed() : 0;
     }
-    return {
+    const empire = {
         govOn: !!(Memory && Memory._energyGov === 1),
         cpuRatio: limit > 0 ? avg / limit : 0,
         bucket: (Game.cpu && Game.cpu.bucket != null) ? Game.cpu.bucket : 10000,
     };
+    const wasOpen = !!(Memory && Memory._preTermEcon);
+    empire.econOpen = economyGate(empire, wasOpen);
+    if (Memory) Memory._preTermEcon = empire.econOpen ? 1 : 0;
+    return empire;
 }
 
 function stickyMap() {

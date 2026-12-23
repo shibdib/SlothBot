@@ -319,6 +319,9 @@ const HAULER_BURST_MIN_LEVEL = 6;
 const HAULER_BURST_MIN_CAPACITY = 2000;
 const HAULER_BURST_DEFICIT = 1000;
 const HAULER_BURST_RATIO = 0.6;
+// The burst deficit must hold this many ticks before a second body is ordered.
+// Retire uses the live signal, so a short dip never spawns a body it cannot keep.
+const HAULER_BURST_PERSIST = 25;
 // Nearest-next pocket. Extensions in a bunker row are 1–2 tiles apart.
 // A longer step is a different cluster, filled on a later pass.
 const FILL_CLUSTER_GAP = 2;
@@ -347,6 +350,21 @@ function haulerBurstCount(signals) {
     // avail/cap > 0.6. Integers, so the line does not flicker on a float.
     if (avail * 5 > cap * 3) return 1;
     return 2;
+}
+
+/**
+ * Require the burst signal to persist before a second hauler is ordered.
+ * Any tick without the signal clears the timer.
+ */
+function burstPersisted(room, raw) {
+    const mem = room && room.memory;
+    if (!mem || typeof Game === 'undefined') return raw;
+    if (raw < 2) {
+        delete mem._haulBurstSince;
+        return raw;
+    }
+    if (mem._haulBurstSince === undefined) mem._haulBurstSince = Game.time;
+    return Game.time - mem._haulBurstSince >= HAULER_BURST_PERSIST ? raw : 1;
 }
 
 function roomHaulerBurstCount(room) {
@@ -378,7 +396,7 @@ function roomHaulerBurstCount(room) {
     } catch (e) { /* optional */
     }
     const level = (room.controller && room.controller.level) || room.level || 0;
-    const count = haulerBurstCount({
+    const raw = haulerBurstCount({
         hasStorage: !!room.storage,
         level: level,
         energyAvailable: room.energyAvailable || 0,
@@ -388,6 +406,7 @@ function roomHaulerBurstCount(room) {
         starved: starved,
         lowPower: lowPower,
     });
+    const count = burstPersisted(room, raw);
     if (typeof Game !== 'undefined' && room.energyInfo) {
         room._haulerBurstTick = Game.time;
         room._haulerBurst = count;
