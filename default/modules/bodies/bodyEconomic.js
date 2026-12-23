@@ -276,7 +276,8 @@ function extensionSitesQueued(room) {
 function buildRoadDroneWaller(gen) {
     const leanColony = gen.room.level >= 7 && !gen.creepInfo.destination;
     const isDrone = gen.role === 'drone';
-    const earlyBootstrap = isDrone && isColonyEarlyRush(gen.room);
+    const earlyBootstrap = isDrone && (isColonyEarlyRush(gen.room)
+        || ((gen.room.level || 0) <= 2 && (gen.room.energyCapacityAvailable || 0) < 550));
     // Support drones are sized for the job, not the origin's spare income.
     const supportDrone = isDrone && !!gen.creepInfo.destination && gen.creepInfo.destination !== gen.room.name;
     // Fixed pre-550 bootstrap drone: exactly 300 energy (2W 1C 1M). Percentage
@@ -728,7 +729,7 @@ function planEarlyDroneNeed(room, ctx = {}) {
     let count = sitters + pickups;
     if (rcl === 1 || selfSlots) count = Math.max(count, 3);
 
-    const cap = rcl <= 1 ? 6 : (rcl <= 2 ? 12 : 6);
+    const cap = rcl <= 1 ? 6 : (rcl <= 2 ? 16 : 6);
     return Math.max(1, Math.min(count, cap));
 }
 

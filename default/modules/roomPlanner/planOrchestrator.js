@@ -730,7 +730,7 @@ function runRoomPhases(room, lastRun, ctx, report) {
     const earlyEconomyNeed = needsEarlyEconomy(room);
     // Capacity bootstrap: first extension sites before anything else at 300 capacity.
     const capBoot = capacityBootstrapPending(room);
-    const forceLayout = earlyRush || needsOwnSpawn(room) || extDeficit > 5
+    const forceLayout = earlyRush || needsOwnSpawn(room) || extDeficit > 0
         || !!criticalCore
         || earlyEconomyNeed
         || capBoot
@@ -816,8 +816,11 @@ function runRoomPhases(room, lastRun, ctx, report) {
     // Containers wait only while the first 5 capacity extensions are still
     // being queued. Once they are sited, containers go next.
     const capacityLow = (room.energyCapacityAvailable || 0) < 550;
+    // Extensions are the RCL2-4 bottleneck: defer containers until the
+    // extension sites are queued. The capBoot path already runs extensions
+    // before economy, so deferring there is harmless.
     const deferEconomyForExtensions = !!(room.controller && room.controller.level <= 4
-        && !room.storage && extDeficit > 0 && !(capacityLow && !capBoot));
+        && !room.storage && extDeficit > 0);
     const runEarlyEconomy = () => {
         if (earlyEconomyRan || !earlyEconomyNeed || !(hasBuiltSpawn || shadow)) return;
         // Drop unused soft holds so container layers see real remaining budget.
@@ -868,9 +871,9 @@ function runRoomPhases(room, lastRun, ctx, report) {
         const extFp = extDeficit + '|' + (room.structures ? room.structures.length : 0)
             + '|' + (room.constructionSites ? room.constructionSites.length : 0);
         const noSpotMemo = noSpot[room.name];
-        // Rush rooms below 550 capacity are the RCL2 bottleneck: never let the
-        // no-spot memo delay extension retries there.
-        const rushLowCap = earlyRush && (room.energyCapacityAvailable || 0) < 550;
+        // Any room below 550 capacity is in the RCL1-2 extension bottleneck:
+        // never let the no-spot memo delay extension retries there.
+        const rushLowCap = capacityLow;
         if (!accessDue && !capBoot && !rushLowCap && noSpotMemo && noSpotMemo.fp === extFp
             && Game.time - noSpotMemo.tick < NOSPOT_MAX_TICKS) return;
         safeRun(PHASE.EXTENSIONS, () => {
