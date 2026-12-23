@@ -751,7 +751,10 @@ function labTechNeedsStand(me, lab, techs) {
 function squadCommitted(mem) {
     if (!mem) return false;
     const sealed = !!(mem.misc && mem.misc.sealed);
-    return !!(mem.initialFormUp || sealed);
+    // The top-level lowTowerReleased latch survives misc clearing, so a
+    // released wave never counts as uncommitted. It is read from top-level
+    // memory only, never from misc.
+    return !!(mem.initialFormUp || sealed || mem.lowTowerReleased);
 }
 
 // A squad body whose boosts are done. Until then the lab walk is the move.

@@ -1358,6 +1358,8 @@ class RoleLongbowSquad {
     // Released latch: top-level memory only, survives misc clearing and a
     // dead mate. This is the single source of truth for the muster hand-off.
     // Never fall back to misc.sealed or initialFormUp: those are commit flags.
+    // squadCommitted also honors this top-level latch, so clearing sealed
+    // cannot send a released wave back to muster.
     // Once set, musterStep returns false forever for this body.
     lowTowerReleased(creep) {
         const mem = creep && creep.memory;
