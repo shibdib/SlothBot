@@ -20,6 +20,12 @@ const {
 
 const TerminalControl = require('termClass');
 
+// Per-tick cache of empire sellable surplus, keyed by resource (or room and
+// resource for keep paths that depend on the room). One computation per
+// resource per tick, shared by every terminal.
+let surplusTick = -1;
+let surplusByKey = null;
+
 // Keep in sync with PARK_STORAGE_FREE_MIN in termTransfers. A core or hub
 // only counts as a warehouse while its storage has this much free space.
 const PARK_STORAGE_FREE_MIN = 0.2;
@@ -118,17 +124,48 @@ Object.assign(TerminalControl.prototype, {
         return reserve;
     },
 
+    /**
+     * Empire sellable surplus for one resource, computed once per tick and
+     * shared by every terminal. Zero when unsellable or under 100.
+     */
+    empireSellSurplus(resource) {
+        const now = Game.time;
+        const roomScoped = !(ALL_COMMODITIES.includes(resource)
+            || ALL_BOOSTS.includes(resource)
+            || BASE_MINERALS.includes(resource));
+        if (surplusTick !== now || !surplusByKey) {
+            surplusTick = now;
+            surplusByKey = Object.create(null);
+        }
+        const key = roomScoped ? this.room.name + '|' + resource : resource;
+        if (key in surplusByKey) return surplusByKey[key];
+
+        let surplus = 0;
+        if (empireCanSell(resource)) {
+            let feedReserve = 0;
+            try {
+                const siege = require('siegeReserve');
+                if (typeof siege.feedstockReserve === 'function') {
+                    feedReserve = siege.feedstockReserve(resource) || 0;
+                }
+            } catch (e) { /* feedstock floor optional */
+            }
+            const empireKeep = this.getEmpireKeepAmount(resource);
+            const pipeline = this.empireLabPipelineReserve(resource);
+            const total = getEffectiveSupply(resource);
+            const keepFloor = Math.max(empireKeep, feedReserve);
+            surplus = Math.max(0, total - keepFloor - pipeline);
+        }
+        if (surplus < 100) surplus = 0;
+        surplusByKey[key] = surplus;
+        return surplus;
+    },
+
     computeSellableAmount(terminal, resource) {
         const inTerminal = terminal.store[resource] || 0;
         if (!inTerminal) return 0;
-        let feedReserve = 0;
         try {
             const siege = require('siegeReserve');
-            // Empire stock below the finite feedstock reserve is not for sale.
-            if (siege.blockHealFeedSale(resource)) return 0;
-            if (typeof siege.feedstockReserve === 'function') {
-                feedReserve = siege.feedstockReserve(resource) || 0;
-            }
             // Melt is a compressed commodity and would otherwise skip the
             // empire-keep path below. Do not sell G or melt while nukers are short.
             if (siege.nukerGhodiumMeltBlocked && siege.nukerGhodiumMeltBlocked()) {
@@ -144,11 +181,8 @@ Object.assign(TerminalControl.prototype, {
             return compressedSellableUnits(resource, inTerminal);
         }
 
-        const empireKeep = this.getEmpireKeepAmount(resource);
-        const pipeline = this.empireLabPipelineReserve(resource);
-        const total = getEffectiveSupply(resource);
-        const keepFloor = Math.max(empireKeep, feedReserve);
-        const surplus = Math.max(0, total - keepFloor - pipeline);
+        const surplus = this.empireSellSurplus(resource);
+        if (surplus < 100) return 0;
         let sell = Math.min(inTerminal, surplus);
         // Do not list a launch room's working pile, a live reservation, or
         // the last batch of an intermediate an open T3 still needs.

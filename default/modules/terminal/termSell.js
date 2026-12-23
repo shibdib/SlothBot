@@ -508,7 +508,8 @@ Object.assign(TerminalControl.prototype, {
                 if (!this.allowEnergySell(terminal)) continue;
             }
 
-            // The feedstock reserve is already out of dumpAmount (computeSellableAmount).
+            // The feedstock reserve is already out of dumpAmount (computeSellableAmount,
+            // which reads the per-tick empire surplus).
             let marketAmount = dumpAmount;
             if (typeof this.empireLabPipelineReserve === 'function') {
                 const pipeline = this.empireLabPipelineReserve(resourceType) || 0;
