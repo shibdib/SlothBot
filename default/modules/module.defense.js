@@ -611,15 +611,13 @@ function homeUnderBreach(room) {
 
 function computeHomeUnderBreach(room) {
     const hostiles = room.hostileCreeps || [];
-    let armed = false;
+    // Armed check first. Only armed hostiles feed the structure and boost scans.
+    const armedList = [];
     for (let i = 0; i < hostiles.length; i++) {
         const profile = towers.combatProfile(hostiles[i]);
-        if (profile.attack || profile.ranged || profile.work) {
-            armed = true;
-            break;
-        }
+        if (profile.attack || profile.ranged || profile.work) armedList.push(hostiles[i]);
     }
-    if (!armed) return false;
+    if (!armedList.length) return false;
 
     const spawns = room.spawns || [];
     for (let i = 0; i < spawns.length; i++) {
@@ -627,7 +625,7 @@ function computeHomeUnderBreach(room) {
         if (spawn && spawn.hits < spawn.hitsMax) return true;
     }
     if (room.storage && room.storage.hits < room.storage.hitsMax) return true;
-    return boostedOnBreach(room, hostiles);
+    return boostedOnBreach(room, armedList);
 }
 
 function structureNear(pos, list, range) {

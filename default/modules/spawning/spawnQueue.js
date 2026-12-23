@@ -524,7 +524,7 @@ function noteMilitarySpawn(info, reason) {
     stampSpawnWhy(info.destination, reason);
 }
 
-function prepareQueueItems(merged, room) {
+function prepareQueueItems(merged, room, breached) {
     const items = [];
     const recovery = roomInSpawnRecovery(room);
     // Stocked storage with a filler creep refills the bank, so a low bank alone
@@ -532,7 +532,6 @@ function prepareQueueItems(merged, room) {
     const starved = roomSpawnStarved(room) && !roomStorageCanFillSpawns(room);
     // Gated at consumption, before body generation, so queued entries and any
     // future producer are covered. Skipped entries stay queued and expire by lease.
-    const breached = homeBreachedNow(room);
     let bodyCpu = 0;
     for (const key in merged) {
         const creep = merged[key];
@@ -734,8 +733,8 @@ function displayQueue(room, queue) {
     }
 }
 
-function queueSignature(operationQueue, roomQueue, room) {
-    let sig = (room.level || 0) + ':' + usableEnergyState(room) + ':' + (homeBreachedNow(room) ? 'B' : '') + ':';
+function queueSignature(operationQueue, roomQueue, room, breached) {
+    let sig = (room.level || 0) + ':' + usableEnergyState(room) + ':' + (breached ? 'B' : '') + ':';
     const keys = [];
     if (operationQueue) {
         for (const key in operationQueue) keys.push(key);
@@ -767,7 +766,9 @@ function getQueue(room) {
 
     const operationQueue = collectGlobalOperations(room);
     const roomQueue = CREEP_QUEUES[room.name] || {};
-    const sig = queueSignature(operationQueue, roomQueue, room);
+    // One breach read per room per tick, shared by the signature and consumption gate.
+    const breached = homeBreachedNow(room);
+    const sig = queueSignature(operationQueue, roomQueue, room, breached);
 
     if (cached && cached.sig === sig && cached.builtAt + QUEUE_BODY_TTL > Game.time && cached.queue) {
         refreshQueueRemaining(cached.queue);
@@ -781,7 +782,7 @@ function getQueue(room) {
     for (const key in operationQueue) merged[key] = copyQueueEntry(operationQueue[key], key);
     for (const key in roomQueue) merged[key] = copyQueueEntry(roomQueue[key], key);
     const tPrep = Game.cpu.getUsed();
-    const sorted = prepareQueueItems(merged, room);
+    const sorted = prepareQueueItems(merged, room, breached);
     const prepSpent = Game.cpu.getUsed() - tPrep;
     if (typeof noteHot === 'function') noteHot('q', room.name, prepSpent);
     queueCache[room.name] = {queue: sorted, tick: Game.time, builtAt: Game.time, sig};
