@@ -109,11 +109,13 @@ function stamp(op, intel, dest) {
         return true;
     }
     if (applies(op, intel, dest)) {
+        // Freeze the verdict before publishing the stamp. Once lowTower is
+        // set, later intel reads must never replace these values.
+        const cover = unboostedCovers(intel, dest || (intel && intel.name));
+        const towers = (intel && intel.towers) || 0;
+        op.lowTowerCover = cover;
+        op.lowTowerTowers = towers;
         op.lowTower = 1;
-        // Cover and tower count are decided once, here, and kept for the life
-        // of the op. A later intel re-read must not change the verdict.
-        op.lowTowerCover = unboostedCovers(intel, dest || (intel && intel.name));
-        op.lowTowerTowers = (intel && intel.towers) || 0;
         op.boostTier = 'none';
         op.boosts = undefined;
         op.optionalBoosts = undefined;
@@ -151,7 +153,8 @@ function abortReason(op, intel, now) {
     // stored cover verdict must not bypass the wave limit either. Only the
     // wave limit ends a stamped op. intel/now are accepted for callers that
     // still pass them, but are deliberately not re-evaluated.
-    if ((op.waves || 0) >= LOWTOWER_WAVE_LIMIT) return 'waves';
+    const waves = op.waves || 0;
+    if (waves >= LOWTOWER_WAVE_LIMIT) return 'waves';
     return '';
 }
 

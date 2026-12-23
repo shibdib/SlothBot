@@ -99,6 +99,12 @@ function squadReached(key) {
     }
 }
 
+function deferLowTowerAbort(key) {
+    // Both a committed squad in transit and a squad already in the target
+    // room own the op until they are gone. The next sweep retries the abort.
+    return hasCommittedSquad(key) || squadReached(key);
+}
+
 function dropSiegeQueue(key) {
     try {
         const queue = require('spawnQueue');
