@@ -40,12 +40,19 @@ function rebuildStockStarved(room) {
 const PAD_DOWN_FALLBACK_TICKS = 100;
 
 function roomHasDrone(room) {
+    if (room._hasDroneTick === Game.time) return room._hasDrone;
     const creeps = room.myCreeps || [];
+    let found = false;
     for (let i = 0; i < creeps.length; i++) {
         const c = creeps[i];
-        if (c && c.memory && c.memory.role === 'drone' && !c.spawning) return true;
+        if (c && c.memory && c.memory.role === 'drone' && !c.spawning) {
+            found = true;
+            break;
+        }
     }
-    return false;
+    room._hasDroneTick = Game.time;
+    room._hasDrone = found;
+    return found;
 }
 
 /**
@@ -146,6 +153,7 @@ function getUpgraderRetireState(room) {
  * a tie. Empty or non-adjacent sources are excluded.
  */
 function feedSourcesHere(creep, link, container) {
+    if (creep._feedSrcTick === Game.time && creep._feedSrc) return creep._feedSrc;
     const free = (creep.store && creep.store.getFreeCapacity)
         ? (creep.store.getFreeCapacity(RESOURCE_ENERGY) || 0)
         : 0;
@@ -163,6 +171,8 @@ function feedSourcesHere(creep, link, container) {
         if (a.isLink !== b.isLink) return a.isLink ? -1 : 1;
         return b.energy - a.energy;
     });
+    creep._feedSrcTick = Game.time;
+    creep._feedSrc = options;
     return options;
 }
 
