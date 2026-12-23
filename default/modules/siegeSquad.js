@@ -745,11 +745,13 @@ function labTechNeedsStand(me, lab, techs) {
     return false;
 }
 
- // Commit flag only. The muster release latch is stored separately on
-// top-level creep memory and is not consulted here.
+// Commit flag only. The muster release latch is stored separately in
+// top-level creep memory and is never consulted here. Do not add a
+// lowTowerReleased fallback: release and commit are distinct hand-offs.
 function squadCommitted(mem) {
     if (!mem) return false;
-    return !!(mem.initialFormUp || (mem.misc && mem.misc.sealed));
+    const sealed = !!(mem.misc && mem.misc.sealed);
+    return !!(mem.initialFormUp || sealed);
 }
 
 // A squad body whose boosts are done. Until then the lab walk is the move.

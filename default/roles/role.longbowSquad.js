@@ -1356,12 +1356,12 @@ class RoleLongbowSquad {
     }
 
     // Released latch: top-level memory only, survives misc clearing and a
-    // dead mate. This is the single source of truth for the muster
-    // hand-off; the separate commit flag is not a fallback here. Once set,
-    // musterStep returns false forever for this body.
+    // dead mate. This is the single source of truth for the muster hand-off.
+    // Never fall back to misc.sealed or initialFormUp: those are commit flags.
+    // Once set, musterStep returns false forever for this body.
     lowTowerReleased(creep) {
-        if (!creep || !creep.memory) return false;
-        return !!creep.memory.lowTowerReleased;
+        const mem = creep && creep.memory;
+        return !!(mem && mem.lowTowerReleased);
     }
 
     // An unreleased low-tower body is owned by this step. It walks to the
@@ -1375,9 +1375,8 @@ class RoleLongbowSquad {
     lowTowerMusterStep(creep) {
         if (!creep || !creep.memory) return false;
         if (!this.lowTowerWave(creep)) return false;
-        // Release latch first: it is the sole low-tower hand-off signal.
-        // The commit check below is a separate engine hand-off, not a
-        // release fallback.
+        // Check release before commit. Release is the sole low-tower muster
+        // hand-off; a commit flag is never a release fallback.
         if (this.lowTowerReleased(creep)) return false;
         if (this.isSquadCommitted(creep)) return false;
         this.dropLowTowerBoosts(creep);
