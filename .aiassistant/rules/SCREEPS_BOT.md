@@ -858,7 +858,9 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
 
 ## Changelog
 
-- **2026-12-22** — Siege stage 2 (SB-64), behind `SIEGE_LOWTOWER_ENABLED` (off by default). Hostile rooms with 0–1 towers that an unboosted quad can out-heal may open a `roomDenial` while the general siege pause stays on. Auto-pick is one-tower only (towerless rooms stay occupy/guard); spawn queues an unboosted `longbowSquad` of 4, never `assignBoostTier`. Cap 1, 4 waves, abort on tower growth / cover fail / wave spend. Stamped ops sit outside `SIEGE_LIMIT`. `test/siege-lowtower-harness.js`.
+- **2026-12-23** — Low-tower stamp is sticky: a later intel re-read cannot drop a forming or committed wave on tower growth or cover fail. Only the 4-wave limit aborts a stamped op; a committed squad is kept unless the abort is `waves`. `test/siege-lowtower-harness.js`.
+
+- **2026-12-22** — Siege stage 2 (SB-64), behind `SIEGE_LOWTOWER_ENABLED` (off by default). Hostile rooms with 0–1 towers that an unboosted quad can out-heal may open a `roomDenial` while the general siege pause stays on. Auto-pick is one-tower only (towerless rooms stay occupy/guard); spawn queues an unboosted `longbowSquad` of 4, never `assignBoostTier`. Cap 1, 4 waves. Stamped ops sit outside `SIEGE_LIMIT`. `test/siege-lowtower-harness.js`.
 
 - **2026-12-14** — Terminal Nodes (live 16 Dec 2026, already on season). `termNodes.js` checks `Game.map.hasTerminalConnection` before `StructureTerminal.send` and `Game.market.deal` on **both** shards, not only shardSeason. A miss backs off exponentially (50–5000 ticks, node regen is ~4999). Planned sends hop through an owned terminal that is on the chain. Market loops skip unreachable order rooms. One defender may spawn to an orthogonal neighbour of an owned terminal when a hostile is on that node. No-op until the API exists. `test/terminal-nodes-harness.js`.
 

@@ -169,8 +169,8 @@ function testSeededAndSweep() {
     const other = {type: 'roomDenial'};
     assert(lt.stamp(other, mkIntel(3), 'W0N4') === false && other.lowTower === undefined, 'stamp does not apply to a three-tower room');
     const stale = {type: 'roomDenial', lowTower: 1};
-    lt.stamp(stale, mkIntel(3), 'W0N4');
-    assert(stale.lowTower === undefined, 'stamp clears itself when the op no longer applies');
+    assert(lt.stamp(stale, mkIntel(3), 'W0N4') === true && stale.lowTower === 1,
+        'stamp keeps a stamped op even if intel no longer applies');
 }
 
 function testAbort() {
@@ -180,13 +180,12 @@ function testAbort() {
     Memory.targetRooms.W0N4 = op;
     INTEL.W0N4 = mkIntel(2);
     let out = lt.sweep(Game.time);
-    assert(out.length === 1 && out[0].key === 'W0N4' && out[0].why === 'towers',
-        'a stamped op that grew to two towers aborts as towers, manual included, got ' + JSON.stringify(out));
-    assert(lt.abortReason(op, mkIntel(2), Game.time) === 'towers', 'abortReason is towers over one tower');
+    assert(out.length === 0, 'a stamped op that grew to two towers stays, got ' + JSON.stringify(out));
+    assert(lt.abortReason(op, mkIntel(2), Game.time) === '', 'abortReason is sticky: tower growth after stamp does not abort');
 
     INTEL.W0N4 = mkIntel(1);
     body.damage = 900;
-    assert(lt.abortReason(op, INTEL.W0N4, Game.time) === 'cover', 'abortReason is cover when the quad no longer out-heals');
+    assert(lt.abortReason(op, INTEL.W0N4, Game.time) === '', 'abortReason is sticky: cover fail after stamp does not abort');
     body.damage = 600;
     assert(lt.abortReason(op, INTEL.W0N4, Game.time) === '', 'a healthy stamped op does not abort');
     op.waves = 3;
