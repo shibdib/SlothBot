@@ -639,9 +639,6 @@ function placeOwnedRoads(room, options) {
     }
     // The fill pass yielded this tick: defer road planning to a later tick.
     if (!opts.forceRebuild && room && room._fillYieldTick === Game.time) {
-        if (Game.time % 100 === 0) {
-            console.log('placeOwnedRoads', room.name, 'reason=fill-yield (extension pass deferred, roads wait)');
-        }
         return {ok: false, placed: 0, cleaned: 0, reason: 'fill-yield'};
     }
     // Tick CPU is spent: leave road planning for a later tick.
