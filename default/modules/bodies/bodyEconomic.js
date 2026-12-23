@@ -660,6 +660,49 @@ function droppedEnergyNearSources(room) {
     return amount;
 }
 
+/** Energy/tick the live upgrader bodies draw from the pad, by their WORK count. */
+function liveUpgraderWork(room) {
+    const creeps = room.myCreeps || [];
+    let work = 0;
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        if (!c || c.spawning || !c.memory || c.memory.role !== 'upgrader') continue;
+        work += c.getActiveBodyparts ? c.getActiveBodyparts(WORK) : 0;
+    }
+    return work;
+}
+
+/** Fill ratio of the home source containers. 1 when there are none, so no scale-down. */
+function sourceContainerFillRatio(room) {
+    const sources = room.sources || [];
+    let energy = 0, cap = 0;
+    for (let i = 0; i < sources.length; i++) {
+        const source = sources[i];
+        const cid = source && source.memory && source.memory.container;
+        const container = cid ? Game.getObjectById(cid) : null;
+        if (!container || !container.store) continue;
+        energy += container.store[RESOURCE_ENERGY] || 0;
+        cap += (container.store.getCapacity && container.store.getCapacity(RESOURCE_ENERGY)) || CONTAINER_CAPACITY || 2000;
+    }
+    return cap > 0 ? energy / cap : 1;
+}
+
+/**
+ * Drones needed so spending WORK matches the energy that actually arrives,
+ * after spawn upkeep and live upgrader draw. Sized by WORK, not by a head count.
+ */
+function droneCountForWork(room, work, spendPerWork, upgradePower, supplyRate) {
+    if (!(supplyRate > 0) || !(spendPerWork > 0)) return 0;
+    const upkeep = Math.min(supplyRate * 0.25, 5);
+    const upgraderDraw = liveUpgraderWork(room) * upgradePower;
+    let spendable = supplyRate - upkeep - upgraderDraw;
+    if (spendable <= 0) return 0;
+    // Low source containers: fewer drones so the spawn and pads are not starved.
+    if (sourceContainerFillRatio(room) < 0.25) spendable *= 0.75;
+    const targetWork = Math.ceil(spendable / spendPerWork);
+    return Math.ceil(targetWork / Math.max(1, work));
+}
+
 /**
  * Early-rush drones mine until stationary harvesters land. Self-harvest needs
  * sitters on open source tiles plus pickups so regen is not missed while the
@@ -726,7 +769,11 @@ function planEarlyDroneNeed(room, ctx = {}) {
     if (hasCriticalBuilds) pickups = Math.max(pickups, 2);
     if (roomNeedsRcl3StructureDump(room)) pickups = Math.max(pickups, 3);
 
-    let count = sitters + pickups;
+    const supplyRate = selfHarvestRate + dropRate;
+    const spendPerWork = spendingUpgrade ? upgradePower : buildPower;
+    const workCount = droneCountForWork(room, work, spendPerWork, upgradePower, supplyRate);
+
+    let count = Math.max(sitters + pickups, workCount);
     if (rcl === 1 || selfSlots) count = Math.max(count, 3);
 
     const cap = rcl <= 1 ? 6 : (rcl <= 2 ? 16 : 6);
