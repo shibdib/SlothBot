@@ -657,6 +657,13 @@ function enqueue(orders) {
     }
 }
 
+/** Demand is back: reset every demand-driven recycle timer on this body. */
+function clearPreHaulerHold(creep, mem) {
+    if (typeof creep.clearSurplusHold === 'function') creep.clearSurplusHold();
+    delete mem.surplusSince;
+    delete mem.quietSince;
+}
+
 /**
  * Inactive-plan preHaulers keep working until their surplus holds PRE_TERM_HOLD
  * ticks. Spawn gates still stop new bodies immediately: planEmpire/ordersFor
@@ -671,9 +678,7 @@ function holdPreHaulerSurplus() {
         if (!creep || !creep.memory || creep.memory.role !== 'preHauler' || creep.spawning) continue;
         const mem = creep.memory;
         if (preTermActive(mem, 'haul')) {
-            if (typeof creep.clearSurplusHold === 'function') creep.clearSurplusHold();
-            delete mem.surplusSince;
-            delete mem.quietSince;
+            clearPreHaulerHold(creep, mem);
             continue;
         }
         if (typeof creep.surplusHoldElapsed === 'function') {

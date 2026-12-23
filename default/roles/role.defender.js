@@ -64,7 +64,10 @@ class RoleDefender {
             // Demand is back: reset the quiet hold so it must run continuously
             // for DEFENDER_QUIET_RECYCLE ticks after the operation clears.
             if (typeof creep.clearSurplusHold === 'function') creep.clearSurplusHold();
-            else if (creep.memory.quietSince) delete creep.memory.quietSince;
+            else {
+                delete creep.memory.surplusSince;
+                delete creep.memory.quietSince;
+            }
             return false;
         }
         const intel = typeof INTEL !== 'undefined' ? INTEL[this.room.name] : null;

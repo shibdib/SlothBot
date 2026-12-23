@@ -339,13 +339,10 @@ class RoleHauler {
             return false;
         }
         // Keep working while the surplus holds. Recycle only after the timer runs out.
-        if (typeof creep.surplusHoldElapsed === 'function') {
-            if (!creep.surplusHoldElapsed(HAULER_SURPLUS_HOLD)) return false;
-        } else {
-            if (creep.memory.surplusSince === undefined) creep.memory.surplusSince = Game.time;
-            if (Game.time - creep.memory.surplusSince < HAULER_SURPLUS_HOLD) return false;
-            delete creep.memory.surplusSince;
-        }
+        // Real creeps always carry the shared hold helper (prototype.creep.js).
+        // A bare stand-in without it has no hold timer and recycles at once.
+        if (typeof creep.surplusHoldElapsed === 'function'
+            && !creep.surplusHoldElapsed(HAULER_SURPLUS_HOLD)) return false;
         if (typeof creep.recycleCreep === 'function') creep.recycleCreep();
         return true;
     }
