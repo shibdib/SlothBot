@@ -277,6 +277,7 @@ function pickMatchingFactory(powerCreep) {
         const room = Game.rooms[MY_ROOMS[i]];
         const factory = room && room.factory;
         if (!factory || factory.level !== level) continue;
+        if (!operateFactoryFires(factoryGateInputs(room, factory, level))) continue;
         if (powerEffectTicks(factory, PWR_OPERATE_FACTORY) >= FACTORY_REFRESH) continue;
         const dist = here ? Game.map.getRoomLinearDistance(here, room.name) : 0;
         if (dist < bestScore || (dist === bestScore && (!best || room.name < best.room.name))) {

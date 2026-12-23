@@ -160,13 +160,12 @@ function operateTerminalFires(opts) {
 }
 
 /**
- * OPERATE_FACTORY. Fires while the factory is producing, or when the needed
- * commodity is leveled (neededCommodity is its level, 0 if none) and matches
- * the factory level.
+ * OPERATE_FACTORY. Fires only when the needed commodity is leveled
+ * (neededCommodity is its level, 0 if none) and matches the factory level.
+ * A factory that is merely producing does not qualify on its own.
  */
 function operateFactoryFires(opts) {
     const o = opts || {};
-    if (o.producing) return true;
     const level = o.factoryLevel || 0;
     return level > 0 && (o.neededCommodity || 0) === level;
 }
