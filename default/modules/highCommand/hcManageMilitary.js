@@ -163,7 +163,14 @@ function sweepLowTower() {
         return;
     }
     if (!aborts || !aborts.length) return;
-    for (let i = 0; i < aborts.length; i++) abortLowTowerOp(aborts[i].key, aborts[i].why);
+    for (let i = 0; i < aborts.length; i++) {
+        const key = aborts[i].key;
+        const why = aborts[i].why;
+        // A committed squad is not dropped by a re-read. Only the wave limit
+        // can end it while it is out.
+        if (why !== 'waves' && hasCommittedSquad(key)) continue;
+        abortLowTowerOp(key, why);
+    }
 }
 
 const NODE_DENIAL_STALE_MULTI = 3;

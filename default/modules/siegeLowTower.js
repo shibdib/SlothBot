@@ -100,6 +100,7 @@ function applies(op, intel, dest) {
 
 function stamp(op, intel, dest) {
     if (!op) return false;
+    if (op.lowTower) return true;
     if (applies(op, intel, dest)) {
         op.lowTower = 1;
         op.boostTier = 'none';
@@ -127,12 +128,13 @@ function capOk(exceptKey) {
     return count(exceptKey) < cap();
 }
 
-// '' while the op may continue. 'towers' = grew past one tower, 'cover' = the
-// unboosted quad no longer out-heals the room, 'waves' = wave limit spent.
+// '' while the op may continue. Sticky once stamped: cover and tower count
+// were decided at stamp time, so a later intel re-read cannot drop a wave that
+// is already forming or out. Only the wave limit ends a stamped op.
+// 'waves' = wave limit spent.
 function abortReason(op, intel, now) {
     if (!enabled() || !op || op.type !== 'roomDenial') return '';
-    if (intel && (intel.towers || 0) > MAX_TOWERS) return 'towers';
-    if (intel && !unboostedCovers(intel, intel.name)) return 'cover';
+    if (!op.lowTower) return '';
     if ((op.waves || 0) >= LOWTOWER_WAVE_LIMIT) return 'waves';
     return '';
 }
