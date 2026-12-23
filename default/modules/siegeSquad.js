@@ -969,6 +969,21 @@ function labPad(lab, from, blocked) {
     return best;
 }
 
+// Low-tower release: the wave is released only when at least waitFor bodies
+// are alive and every one is within maxRange of the muster pad. A null range
+// (spawning, or no pad) is not ready.
+function musterReleaseReady(waitFor, ranges, maxRange) {
+    const need = waitFor > 1 ? waitFor : 1;
+    const list = ranges || [];
+    if (list.length < need) return false;
+    const max = maxRange >= 0 ? maxRange : 2;
+    for (let i = 0; i < list.length; i++) {
+        const r = list[i];
+        if (r == null || r > max) return false;
+    }
+    return true;
+}
+
 // A dropped later=1 call is not the move that stuck.
 function winningMove(later) {
     return !later;
@@ -1372,6 +1387,7 @@ module.exports = {
     onBoostPad: onBoostPad,
     labClearTile: labClearTile,
     winningMove: winningMove,
+    musterReleaseReady: musterReleaseReady,
     retreatLatch: retreatLatch,
     survivorRecycle: survivorRecycle,
     dojoFault: dojoFault,

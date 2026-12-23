@@ -362,14 +362,8 @@ class RoleLongbowSquad {
                 const issuedDir = typeof target === 'number' ? target : 0;
                 const nextRank = shape.movePriority(!!this._engineIssue, this._moveIssuer || this._quadPath || '', issuedDir);
                 // A rank-0 move after an engine move this tick is a second intent. Drop it.
-                // A low-tower muster move that already succeeded this tick also
-                // blocks any later move intent for this body this tick.
-                const musterDone = !nested && this._lowTowerMusterTick === Game.time
-                    && this._quadMoveDoneTick === Game.time;
-                const dropped = this._quadMoveDoneTick === Game.time && (nextRank === 0
-                    && (name === 'move' || name === 'shibMove')
-                    || (musterDone && (name === 'move' || name === 'shibMove' || name === 'shibSquadMovement'
-                        || name === 'moveTo' || name === 'moveByPath')));
+                const dropped = this._quadMoveDoneTick === Game.time && nextRank === 0
+                    && (name === 'move' || name === 'shibMove');
                 let decision = engine
                     ? shape.squadMoveDecision(this._moveRank || 0, nextRank)
                     : {apply: true, later: false, rank: this._moveRank || 0};
@@ -1347,11 +1341,11 @@ class RoleLongbowSquad {
         creep.memory.neededBoosts = undefined;
     }
 
-    // Right after spawning, walk a low-tower body to the muster pad (at
-    // least MUSTER_MIN_SPAWN_RANGE from every spawn, per findBoostWaitPos)
-    // with one move, then stop for the tick. Falling through would let
-    // form-up or the squad engine issue a second move intent. At the pad
-    // (leader on it, followers at range 1) this falls through to form-up.
+    // An unreleased low-tower body is owned by this step. It walks to the
+    // muster pad or holds there, and always returns true so no other path
+    // issues a move this tick. Once the whole wave is in range, every body
+    // is bound and committed in the same tick and this step returns false
+    // for good, so a dead member never reopens the muster.
     lowTowerMusterStep(creep) {
         if (!creep || creep.spawning || !creep.pos || !creep.room) return false;
         if (!this.lowTowerWave(creep)) return false;
@@ -1363,24 +1357,37 @@ class RoleLongbowSquad {
         try {
             pad = this.findBoostWaitPos(creep);
         } catch (e) {
+            pad = null;
+        }
+        if (this.lowTowerReleaseReady(creep, pad)) {
+            this.bindWaveHere(creep);
+            this.commitSquad(creep);
             return false;
         }
-        if (!pad) return false;
+        if (!pad) return true;
         const range = creep.memory.leader ? 0 : 1;
         const dist = creep.pos.getRangeTo(pad);
-        if (dist <= range) return false;
-        if (range === 0 && dist <= 1) {
-            try {
-                const lookCreeps = typeof LOOK_CREEPS !== 'undefined' ? LOOK_CREEPS : 'creep';
-                const occupants = creep.room.lookForAt(lookCreeps, pad.x, pad.y) || [];
-                if (occupants.some((o) => o && o.id !== creep.id)) return false;
-            } catch (e) { /* contested-pad check is best-effort */ }
-        }
-        if (typeof creep.shibMove !== 'function') return false;
+        if (dist <= range) return true;
+        if (typeof creep.shibMove !== 'function') return true;
         creep._lowTowerMusterTick = Game.time;
         creep._moveIssuer = 'lowtower-muster';
         creep.shibMove(pad, {range: range, forceSolo: true});
         return true;
+    }
+
+    // Every waitFor body is alive and within muster range of the pad.
+    // Spawning bodies count as not ready. Pure check lives in siegeSquad.
+    lowTowerReleaseReady(creep, pad) {
+        const waitFor = (creep.memory.misc && creep.memory.misc.waitFor) || 0;
+        const mates = this.sameWaveLiveInRoom(creep);
+        const ranges = [];
+        for (let i = 0; i < mates.length; i++) {
+            const m = mates[i];
+            if (!m || !m.pos) continue;
+            const range = (!m.spawning && pad) ? m.pos.getRangeTo(pad) : null;
+            ranges.push(range);
+        }
+        return require('siegeSquad').musterReleaseReady(waitFor, ranges, 2);
     }
 
     pendingBoostWalk(creep) {
