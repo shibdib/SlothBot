@@ -648,5 +648,6 @@ module.exports = {
     powerDebug,
     rebuildIsSafe,
     rebuildShouldAbandon,
+    REBUILD_TRIVIAL_HOSTILE,
 
 };
