@@ -223,20 +223,23 @@ class RoleUpgrader {
         if (fs) fs.mark('up.hk');
         if (!this.creep.memory.other) this.creep.memory.other = {};
         const canStation = !!(this.link || this.container);
-        const expectsPad = this.room._upgraderPadExpects;
-        const noMove = this.creep.memory.other.noMove || !this.creep.hasActiveBodyparts(MOVE);
-        // Pad rooms park on a stand even with 1 MOVE (walk-in extras).
+        // Early room (owned, no storage yet): a missing structure must never
+        // retire or recycle an upgrader. It upgrades as a mobile creep instead
+        // of looping spawn -> recycle while no pad is ever built.
+        const early = !!(this.room.controller && !this.room.storage);
+        const expectsPad = !!this.room._upgraderPadExpects && !early;
+        const noMove = !!this.creep.memory.other.noMove || !this.creep.hasActiveBodyparts(MOVE);
         const padDown = padDownFallback(this.room, expectsPad, canStation);
         let step;
         if (canStation) {
             this.stationaryUpgrading();
             step = 'up.stat';
-        } else if (!canStation && expectsPad && !this.isYoung() && !padDown) {
-            // Pad is down. Do not haul as a moving upgrader — drones rebuild
-            // the container/link and cover downgrade. Recycle this slot.
+        } else if (expectsPad && !this.isYoung() && !padDown) {
+            // Storage room with the pad down: drones rebuild the container/link
+            // and cover downgrade, so this slot is recycled.
             this.retireForPadRebuild();
             step = 'up.ret';
-        } else if (!canStation && noMove && !this.isYoung() && !padDown) {
+        } else if (!early && noMove && !this.isYoung() && !padDown) {
             this.creep.recycleCreep();
             step = 'up.rec';
         } else {
@@ -310,8 +313,8 @@ class RoleUpgrader {
             return;
         }
         if (!this.container && !this.link) {
-            const expectsPad = this.room._upgraderPadExpects;
-            if (!padDownFallback(this.room, expectsPad, false)) {
+            const expectsPad = this.room._upgraderPadExpects && !!this.room.storage;
+            if (expectsPad && !padDownFallback(this.room, expectsPad, false)) {
                 return this.retireForPadRebuild();
             }
             return this.mobileUpgrading();

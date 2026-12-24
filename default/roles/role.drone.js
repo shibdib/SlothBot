@@ -1325,19 +1325,18 @@ function droneHarvestIndex(room) {
             droneSource[c.id] = sid;
         }
         if (c.memory.role !== 'stationaryHarvester') continue;
+        if (c.spawning) continue;
         const assigned = (c.memory.other && c.memory.other.source) || c.memory.source;
         if (!assigned) continue;
-        if (c.memory.onContainer) {
-            stationary[assigned] = true;
-            continue;
-        }
+        // Only a harvester actually seated next to the source (on its
+        // container tile, which is adjacent) or standing adjacent marks
+        // the source taken. An assigned/en-route harvester must not make
+        // the source sourceless for drones: that starved spawn in startup
+        // rooms with no storage, so extensions/pad were never built.
         const src = sourceById[assigned];
         if (src && c.pos && c.pos.isNearTo(src)) {
             stationary[assigned] = true;
-            continue;
         }
-        // 0-MOVE inbound: leave the drone free to tow instead of sitting.
-        if (!c.hasActiveBodyparts(MOVE)) stationary[assigned] = true;
     }
     const idx = {counts, droneSource, stationary};
     room._droneHarvestTick = Game.time;
