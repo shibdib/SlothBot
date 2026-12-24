@@ -54,16 +54,19 @@ function unboostedCovers(intel, dest, fresh) {
     const hit = name ? COVER_CACHE[name] : null;
     // A fresh read bypasses the cache so a stale verdict cannot confirm a failure.
     if (!fresh && hit && hit.towers === towers && now >= hit.at && now - hit.at < COVER_TTL) return hit.ok;
-    const ok = coverVerdict(intel, name, towers);
-    if (name) COVER_CACHE[name] = {at: now, towers: towers, ok: ok};
-    return ok;
+    const detail = coverDetail(intel, towers);
+    // Unknown damage is inconclusive, not a confirmed verdict. Do not cache
+    // it: a transient intel gap must not poison eligibility for a full TTL
+    // and then flip the verdict at expiry (phase-flip / oscillate).
+    if (name && detail.known) COVER_CACHE[name] = {at: now, towers: towers, ok: detail.ok};
+    return detail.ok;
 }
 
 function _resetCacheForTest() {
     for (const k in COVER_CACHE) delete COVER_CACHE[k];
 }
 
-function coverVerdict(intel, name, towers) {
+function coverDetail(intel, towers) {
     let damage = null;
     try {
         damage = require('bodySiegeBoosts').closeTowerDump(intel);
@@ -71,8 +74,10 @@ function coverVerdict(intel, name, towers) {
         damage = null;
     }
     const known = typeof damage === 'number' && isFinite(damage) && damage > 0;
-    // No modeled damage: a towerless room is covered, a towered one fails closed.
-    if (!known) return towers === 0;
+    // No modeled damage: a towerless room is covered, a towered one fails
+    // closed for eligibility. Callers that abort a committed squad must
+    // treat known=false as inconclusive, not as a confirmed cover failure.
+    if (!known) return {known: false, damage: null, ok: towers === 0};
     let healParts = 20;
     try {
         const hp = require('bodySiegeBoosts').getMaxSiegeHealParts(0, 5, 1);
@@ -81,7 +86,11 @@ function coverVerdict(intel, name, towers) {
     }
     const healPower = typeof HEAL_POWER !== 'undefined' ? HEAL_POWER : 12;
     const pool = healParts * QUAD * healPower * 9 / 10;
-    return damage <= pool;
+    return {known: true, damage: damage, ok: damage <= pool};
+}
+
+function coverVerdict(intel, name, towers) {
+    return coverDetail(intel, towers).ok;
 }
 
 function eligible(intel, dest) {
@@ -164,15 +173,30 @@ function traceLowTower(op, name, intel, reason, committed, now) {
     }
 }
 
-// '' while the op may continue. A bad read always resets when it clears.
+// reason is the fail-closed verdict used for uncommitted ops. confirmed is
+// the same failure only when it is actually observed: towers over the cap,
+// or known modeled damage over the unboosted heal pool. Unknown damage on
+// a towered room is reason='cover' but confirmed='' (inconclusive), so a
+// transient or stale reread cannot confirm an abort for a committed squad.
+function badDetail(intel, name) {
+    if (!intel) return {reason: '', confirmed: ''};
+    const towers = intel.towers || 0;
+    if (towers > MAX_TOWERS) return {reason: 'towers', confirmed: 'towers'};
+    const detail = coverDetail(intel, towers);
+    if (name && detail.known) {
+        const now = (typeof Game !== 'undefined' && Game && Game.time) || 0;
+        COVER_CACHE[name] = {at: now, towers: towers, ok: detail.ok};
+    }
+    if (detail.ok) return {reason: '', confirmed: ''};
+    return {reason: 'cover', confirmed: detail.known ? 'cover' : ''};
+}
+
+// '' while the op may continue. A known-good read always resets the latch.
 // Uncommitted: tower growth or cover fail aborts at once. Committed (a wave
-// out, a squad flag, or a live body): the failure must last longer than
-// TRANSIT_WINDOW, so a fresh read at least one transit window later has confirmed it.
+// out, a squad flag, or a live body): repeated confirmed bad samples must
+// span at least TRANSIT_WINDOW before the op aborts (see decide()).
 function badReason(intel, name) {
-    if (!intel) return '';
-    if ((intel.towers || 0) > MAX_TOWERS) return 'towers';
-    if (!unboostedCovers(intel, name, true)) return 'cover';
-    return '';
+    return badDetail(intel, name).reason;
 }
 
 function isCommitted(op, name) {
@@ -200,21 +224,67 @@ function decide(op, intel, now) {
     if (wavesFull && !committed) {
         return {action: 'abort', why: 'waves', tier: 'abort:waves', sustained: true, committed: false};
     }
-    const reason = badReason(intel, name);
-    if (!reason) {
-        op.lowTowerBadSince = undefined;
+    // No intel is no observation: it cannot confirm a failure, and for a
+    // committed squad it must not reset the latch either. A later known-bad
+    // sample can still confirm the earlier known-bad samples.
+    if (!intel) {
+        if (!committed) {
+            op.lowTowerBadSince = undefined;
+            op.lowTowerBadAt = undefined;
+            op.lowTowerBadSamples = undefined;
+        }
         return {action: 'keep', why: '', tier: '', sustained: false, committed: committed};
     }
-    if (op.lowTowerBadSince == null) op.lowTowerBadSince = t;
-    op.lowTowerBadAt = t;
-    traceLowTower(op, name, intel, reason, committed, t);
-    // Committed ops abort only on a fresh bad sample taken at least one transit window after the first bad read.
-    const sustained = t - op.lowTowerBadSince >= TRANSIT_WINDOW;
+    const detail = badDetail(intel, name);
+    const reason = detail.reason;
+    if (!reason) {
+        // A known-good read clears the latch.
+        op.lowTowerBadSince = undefined;
+        op.lowTowerBadAt = undefined;
+        op.lowTowerBadSamples = undefined;
+        return {action: 'keep', why: '', tier: '', sustained: false, committed: committed};
+    }
+    if (!detail.confirmed) {
+        // Fail-closed cover (unknown modeled damage on a towered room) is
+        // not a confirmed bad observation. Uncommitted ops still fail
+        // closed; a committed squad/wave is not torn down mid-transit by
+        // a transient or stale reread, and the latch is preserved.
+        if (!committed) {
+            const why = wavesFull ? 'waves' : reason;
+            return {action: 'abort', why: why, tier: handoff(op, intel, why), sustained: true, committed: committed};
+        }
+        traceLowTower(op, name, intel, reason, committed, t);
+        return {action: 'keep', why: reason, tier: '', sustained: false, committed: committed};
+    }
+    // Confirmed bad sample (towers over cap, or known damage over pool).
+    // Count distinct-tick samples so repeated calls within one tick are
+    // idempotent and a single reread cannot confirm itself.
+    if (op.lowTowerBadSince == null) {
+        op.lowTowerBadSince = t;
+        op.lowTowerBadSamples = 0;
+    }
+    if (op.lowTowerBadSamples == null) {
+        // Latch preset before sample counting existed: the preset first
+        // bad sample counts as one observation.
+        op.lowTowerBadSamples = 1;
+        if (op.lowTowerBadAt == null) op.lowTowerBadAt = op.lowTowerBadSince;
+    }
+    if (op.lowTowerBadAt !== t) {
+        op.lowTowerBadSamples++;
+        op.lowTowerBadAt = t;
+    }
+    traceLowTower(op, name, intel, detail.confirmed, committed, t);
+    // Committed ops abort only on repeated known-bad samples spanning at
+    // least one transit window: a fresh sample at least TRANSIT_WINDOW
+    // after the first, distinct from that first sample. Uncommitted ops
+    // abort on the first confirmed bad sample. This is not sticky: a
+    // sustained confirmed failure still aborts via handoff().
+    const sustained = op.lowTowerBadSamples >= 2 && t - op.lowTowerBadSince >= TRANSIT_WINDOW;
     if (!committed || sustained) {
-        const why = wavesFull ? 'waves' : reason;
+        const why = wavesFull ? 'waves' : detail.confirmed;
         return {action: 'abort', why: why, tier: handoff(op, intel, why), sustained: true, committed: committed};
     }
-    return {action: 'keep', why: reason, tier: '', sustained: false, committed: committed};
+    return {action: 'keep', why: detail.confirmed, tier: '', sustained: false, committed: committed};
 }
 
 function abortReason(op, intel, now) {
