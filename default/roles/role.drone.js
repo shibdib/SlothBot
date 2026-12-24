@@ -306,16 +306,18 @@ class RoleDrone {
             delete creep.memory.idleStreak;
             return false;
         }
-        // Same age rule as every voluntary recycle: a healthy body is kept.
-        if (!creep.memory.recycling && creep.ticksToLive > RECYCLE_MIN_LIFE) return false;
-        const spawn = this.room.spawns && this.room.spawns[0];
-        if (!spawn) {
+        // The previous direct path duplicated the gate and could bypass the
+        // prototype entirely. Fail closed when the shared method is absent.
+        if (typeof creep.recycleCreep !== 'function' || !this.room.spawns || !this.room.spawns.length) {
             delete creep.memory.idleRecycle;
             return false;
         }
-        const result = spawn.recycleCreep(creep);
-        if (result === ERR_NOT_IN_RANGE) creep.shibMove(spawn);
-        return true;
+        // Explicitly opt this idle drone into the common recycleCreep path.
+        // That method alone sets the recycling flag and performs spawn recycling.
+        creep.memory.idleRecycle = true;
+        const result = creep.recycleCreep();
+        if (!result) delete creep.memory.idleRecycle;
+        return result;
     }
 
     taskedOut() {
@@ -1059,8 +1061,6 @@ function pickSpawnFillTarget(creep) {
 
 
 const IDLE_RELEASE_STREAK = 30;
-// Same age rule as the prototype recycleCreep gate.
-const RECYCLE_MIN_LIFE = 1350;
 const RCL1_PRAISE_DRONES = 3;
 
 function countRoomDrones(room) {
