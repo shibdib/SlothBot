@@ -1849,7 +1849,11 @@ function executeTransfer(terminal, transfer) {
         const spend = liquidSpend(terminal.room);
         const floor = spend.target + energyGov().balanceExit(spend.target);
         const spare = (spend.raw || 0) - floor;
-        energyBudget = Math.min(energy, spare > 0 ? spare : 0);
+        // Hard floor: an energy send that would leave raw energy below the
+        // operating target plus the balance exit is refused outright, for
+        // every planner, stale plan, and rescue path.
+        if (spare < ENERGY_SEND_MIN) return false;
+        energyBudget = Math.min(energy, spare);
     }
     amount = clampSendToEnergy(terminal.room.name, to, resource, amount, energyBudget);
     if (amount < minSendAmount(resource)) return false;
