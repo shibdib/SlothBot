@@ -62,6 +62,46 @@ const ROAD_PLAN_CPU_RESERVE = 5;
 // Last tick the road planner was deferred for CPU; used to resume on a later tick.
 let ownedRoadPlanDeferredTick = -1;
 
+// Per-room quiet marks for a complete owned road spine (global heap; a reset just re-checks).
+const ROAD_QUIET_RECHECK_TICKS = VERIFY_EVERY;
+
+function roadSpineLayer(room) {
+    const plan = room.memory && room.memory.plan;
+    const layers = plan && plan.layers;
+    return layers && layers.roads ? layers.roads : null;
+}
+
+/** Cheap obstacle/structure signature: counts only, no fingerprint or tile unpacking. */
+function roadSpineSignature(room) {
+    const roads = room.roads ? room.roads.length : -1;
+    const sites = room.constructionSites ? room.constructionSites.length : -1;
+    const structs = room.structures ? room.structures.length : -1;
+    return roads + ':' + sites + ':' + structs;
+}
+
+function roadSpineQuiet(room) {
+    const layer = roadSpineLayer(room);
+    const extra = layer && layer.extra;
+    if (!extra || !extra.complete) return false;
+    const marks = global._roadQuiet;
+    const mark = marks && marks[room.name];
+    if (!mark) return false;
+    if (Game.time - mark.tick >= ROAD_QUIET_RECHECK_TICKS) return false;
+    return mark.rev === (layer.rev || 0) && mark.sig === roadSpineSignature(room);
+}
+
+function noteRoadSpineQuiet(room) {
+    const layer = roadSpineLayer(room);
+    const extra = layer && layer.extra;
+    if (!extra || !extra.complete) return;
+    const marks = global._roadQuiet || (global._roadQuiet = {});
+    marks[room.name] = {
+        tick: Game.time,
+        rev: layer.rev || 0,
+        sig: roadSpineSignature(room),
+    };
+}
+
 function syncRemoteRoadBuiltFlag(room, colony, context = {}) {
     const intel = INTEL[room.name];
     if (!intel) return;
@@ -857,7 +897,11 @@ function ensureOwnedRoadsProgress() {
     for (let offset = 0; offset < rooms.length && served < maxRooms; offset++) {
         const room = rooms[(start + offset) % rooms.length];
         if (room._fillYieldTick === Game.time) continue;
-        if (!needsOwnedRoadWork(room)) continue;
+        if (roadSpineQuiet(room)) continue;
+        if (!needsOwnedRoadWork(room)) {
+            noteRoadSpineQuiet(room);
+            continue;
+        }
         // Yield: do not start another room's solve once the tick CPU is spent.
         if (plannerCpuLow()) break;
         placed += placeOwnedRoadsProgress(room, false);
