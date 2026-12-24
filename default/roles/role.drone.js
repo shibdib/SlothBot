@@ -11,6 +11,7 @@ const {
 } = require('bodyHelpers');
 const {towerFillFloor, closestTowerUnder, lowestTowerUnder, TOWER_FILL_URGENT} = require('spawnFlow');
 const {rebuildIsSafe} = require('hcAuxiliaryOps');
+const civilianSafety = require('module.civilianSafety');
 
 // Public status speech is for changes, not every tick. A repeat is allowed
 // only after this many ticks.
@@ -75,6 +76,7 @@ class RoleDrone {
 
     performRoleActions() {
         publicStatusSay(this.creep, '🤖');
+        if (civilianSafety.evacuate(this.creep)) return;
         if (this.houseKeeping()) return;
         if (this.creep.memory.idleRecycle && this.recycleSelf()) return;
         const flags = droneRoomFlags(this.room);
@@ -720,7 +722,7 @@ function droneWallState(room) {
         const tripwire = s.structureType === STRUCTURE_WALL
             && quadTrapWalls.has(trapKey)
             && !combatFaces.has(trapKey);
-        if (s.hits < (tripwire ? 20000 : 100000)) pool.push(s);
+        if (s.hits < (tripwire ? 20000 : 100000) && civilianSafety.hasSafeTileInRange(s.pos, 3)) pool.push(s);
     }
 
     const claimed = new Set();
@@ -1109,7 +1111,8 @@ function pickSpawnFillTarget(creep) {
     const open = [];
     for (let i = 0; i < sinks.length; i++) {
         const s = sinks[i];
-        if (s && s.my && s.store && s.store.getFreeCapacity(RESOURCE_ENERGY) > 0) open.push(s);
+        if (s && s.my && s.store && s.store.getFreeCapacity(RESOURCE_ENERGY) > 0
+            && civilianSafety.hasSafeTileInRange(s.pos, 1)) open.push(s);
     }
     if (!open.length) return null;
     const closest = creep.pos.findClosestByRange(open);

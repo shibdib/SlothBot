@@ -17,6 +17,7 @@ const {
     HUNGRY_POOR_WALL_CHUNK,
 } = require('spawnFlow');
 const {readThreat} = require('module.threatDecay');
+const civilianSafety = require('module.civilianSafety');
 
 // Public status speech is for changes, not every tick. A repeat is allowed
 // only after this many ticks.
@@ -286,6 +287,7 @@ class RoleWaller {
 
     performRoleActions() {
         publicStatusSay(this.creep, '🤖');
+        if (civilianSafety.evacuate(this.creep)) return;
         if (this.rebuildRecycle()) return;
         if (this.houseKeeping()) return;
         if (!this.creep.memory.working) {
@@ -430,6 +432,13 @@ class RoleWaller {
             return false;
         }
 
+        if (!civilianSafety.hasSafeTileInRange(target.pos, 3)) {
+            delete this.creep.memory.currentTarget;
+            delete this.creep.memory.targetWallHits;
+            delete this.creep.memory.task;
+            delete this.creep.memory.wallMaintenance;
+            return false;
+        }
         this.creep.memory.task = 'waller';
         const rcl = roomRcl(this.room);
         const floor = bootstrapHits();
@@ -584,7 +593,9 @@ class RoleWaller {
 
         if (!maintenance && !barriersNeedUrgentRepair(this.room) && this.room.constructionSites.length) {
             const barrierSites = barrierSitesOf(this.room);
-            const barrierSite = barrierSites.length ? this.creep.pos.findClosestByRange(barrierSites) : null;
+            const barrierSite = barrierSites.length
+                ? this.creep.pos.findClosestByRange(barrierSites.filter((s) => civilianSafety.hasSafeTileInRange(s.pos, 3)))
+                : null;
             if (barrierSite && barrierSite.id) {
                 this.creep.memory.task = 'build';
                 this.creep.memory.constructionSite = barrierSite.id;
@@ -592,7 +603,8 @@ class RoleWaller {
             }
         }
 
-        const barrierStructures = this.barriersNeedingRepair(maintenance);
+        const barrierStructures = this.barriersNeedingRepair(maintenance)
+            .filter((s) => civilianSafety.hasSafeTileInRange(s.pos, 3));
 
         if (barrierStructures.length && this.room.controller && this.room.controller.my) {
             const floor = bootstrapHits();

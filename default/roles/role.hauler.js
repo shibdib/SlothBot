@@ -7,6 +7,7 @@ const lowPower = require('module.lowPower');
 const {towerFillFloor, closestTowerUnder, spawnEnergyHungry} = require('spawnFlow');
 const {roomHaulerBurstCount, burstTenderRole} = require('spawnHub');
 const RoleLabTech = require('role.labTech');
+const civilianSafety = require('module.civilianSafety');
 
 // Public status speech is for changes, not every tick. A repeat is allowed
 // only after this many ticks.
@@ -164,6 +165,7 @@ class RoleHauler {
         }
         // The newer body is the tender. Once the bank catches up it
         // recycles instead of idling beside the veteran for a full life.
+        if (civilianSafety.evacuate(this.creep)) return;
         if (this.retireBurstTender()) return;
         // Towers and an empty spawn still get this creep. A full room does
         // not spend it scanning pads to pack more energy into storage.
@@ -199,9 +201,23 @@ class RoleHauler {
     }
 
     deliverResource() {
+        this.dropUnsafeDestinations();
         if (this.creep.memory.energyDestination) delete this.creep.memory.energyDestination;
         if (!this.creep.haulerDelivery() && this.creep.store.getUsedCapacity() > 0) {
             this.idleNoWork();
+        }
+    }
+
+    // A pickup or delivery target with no safe tile in working range is dropped,
+    // so the next pick is a safe one.
+    dropUnsafeDestinations() {
+        const mem = this.creep.memory;
+        const keys = ['energyDestination', 'storageDestination'];
+        for (let i = 0; i < keys.length; i++) {
+            const id = mem[keys[i]];
+            if (!id) continue;
+            const obj = Game.getObjectById(id);
+            if (obj && !civilianSafety.hasSafeTileInRange(obj.pos, 1)) delete mem[keys[i]];
         }
     }
 
@@ -221,6 +237,7 @@ class RoleHauler {
     }
 
     findResource() {
+        this.dropUnsafeDestinations();
         const creep = this.creep;
         const room = creep.room;
         // Too close to death to carry a new load anywhere. Not a room miss, so
