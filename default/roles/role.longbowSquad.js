@@ -1341,17 +1341,49 @@ class RoleLongbowSquad {
 
     // Low-tower waves are unboosted by design. A body still mustering stays
     // low-tower even if the op stamp is transiently cleared, so boost logic
-    // cannot issue a second move while the wave walks to the pad.
+    // cannot issue a second move while the wave walks to the pad. A deleted
+    // op is a real abort, not a flicker: mustering bodies then fall out of
+    // musterStep (which clears the flag) instead of holding the pad forever.
+    // Released bodies stay low-tower for good: their one move this tick is
+    // the squad engine's, never a lab walk.
     lowTowerWave(creep) {
         if (!creep || !creep.memory) return false;
-        if (creep.memory.lowTowerMuster) return true;
+        const mem = creep.memory;
+        if (mem.lowTowerReleased) return true;
+        if (mem.lowTowerMuster) {
+            const dest = mem.destination;
+            const targets = (typeof Memory !== 'undefined' && Memory) ? Memory.targetRooms : null;
+            if (targets && dest) {
+                if (targets[dest]) return true;
+                try {
+                    const leaderId = mem.groupLeader;
+                    const leader = leaderId && typeof Game !== 'undefined' && Game && Game.getObjectById
+                        ? Game.getObjectById(leaderId) : null;
+                    const leaderDest = leader && leader.memory && leader.memory.destination;
+                    if (leaderDest && targets[leaderDest]) return true;
+                } catch (e) { /* fall through to the abort verdict below */ }
+                // Op gone while mustering: a real abort, not a stamp
+                // flicker. Return false so musterStep clears the flag
+                // and the recycle paths take over this tick.
+                return false;
+            }
+            // No target table or no destination yet: fall through to the
+            // live op check below instead of trusting the flag alone.
+        }
+        let live = false;
         try {
             const lt = require('siegeLowTower');
-            if (typeof lt.isLowTowerCreep === 'function') return lt.isLowTowerCreep(creep);
-            return lt.isLowTowerWave(creep.memory.destination);
+            if (typeof lt.isLowTowerCreep === 'function') live = !!lt.isLowTowerCreep(creep);
+            else live = !!lt.isLowTowerWave(mem.destination);
         } catch (e) {
-            return false;
+            live = false;
         }
+        if (!live) return false;
+        // Latch mustering now, including while spawning, so a one-sweep
+        // stamp flicker cannot flip this body to the boosted path and
+        // issue a competing lab/muster move on a later tick.
+        mem.lowTowerMuster = 1;
+        return true;
     }
 
     dropLowTowerBoosts(creep) {
@@ -1363,7 +1395,8 @@ class RoleLongbowSquad {
     // One mover per tick: a low-tower muster step must not add a second move
     // after another intent has already moved this creep.
     lowTowerMoveTaken(creep) {
-        return !!(creep && creep._movedThisTick === Game.time);
+        if (!creep || typeof Game === 'undefined' || !Game) return false;
+        return creep._movedThisTick === Game.time || creep._quadMoveDoneTick === Game.time;
     }
 
     // Released latch: top-level memory, survives misc clearing and a dead

@@ -59,13 +59,28 @@ function _resetCacheForTest() {
     for (const k in COVER_CACHE) delete COVER_CACHE[k];
 }
 
-function coverVerdict(intel, name, towers) {
-    let damage = null;
+// One stable cover input: the close-range tower dump. It already carries
+// towerData/defender habit, but not the siegeTile work-tile falloff that
+// let a far tile shrink the count (getSiegeTowerDamage). Fall back to
+// getSiegeTowerDamage only when closeTowerDump is unavailable (harness stub).
+function towerDump(intel) {
+    if (!intel) return null;
     try {
-        damage = require('bodySiegeBoosts').closeTowerDump(intel);
-    } catch (e) {
-        damage = null;
-    }
+        const boosts = require('bodySiegeBoosts');
+        if (boosts && typeof boosts.closeTowerDump === 'function') {
+            const damage = boosts.closeTowerDump(intel);
+            if (typeof damage === 'number' && isFinite(damage)) return damage;
+        }
+        if (boosts && typeof boosts.getSiegeTowerDamage === 'function') {
+            const damage = boosts.getSiegeTowerDamage(intel);
+            if (typeof damage === 'number' && isFinite(damage)) return damage;
+        }
+    } catch (e) { /* no modeled damage */ }
+    return null;
+}
+
+function coverVerdict(intel, name, towers) {
+    const damage = towerDump(intel);
     const known = typeof damage === 'number' && isFinite(damage) && damage > 0;
     // No modeled damage: a towerless room is covered, a towered one fails closed.
     if (!known) return towers === 0;
@@ -137,7 +152,11 @@ function waveLive(name) {
     if (!name || typeof Game === 'undefined' || !Game || !Game.creeps) return false;
     for (const n in Game.creeps) {
         const mem = Game.creeps[n] && Game.creeps[n].memory;
-        if (mem && mem.destination === name && mem.operation === 'roomDenial') return true;
+        if (!mem || mem.operation !== 'roomDenial') continue;
+        if (mem.destination === name) return true;
+        // In transit to the staging room for this dest, still bound to it.
+        if (mem.misc && mem.misc.stagingRoom === name
+            && (mem.lowTowerMuster || mem.lowTowerReleased || mem.lowTower)) return true;
     }
     return false;
 }
@@ -163,11 +182,12 @@ function traceLowTower(op, name, intel, reason, committed, now, damage) {
 // Uncommitted: tower growth or cover fail aborts at once. Committed (a wave
 // out, a squad flag, or a live body): the failure must last longer than
 // COVER_TTL, so at least one fresh read has confirmed it.
-function abortReason(op, intel, now) {
+function abortReason(op, intel, now, dest) {
     if (!enabled() || !op || op.type !== 'roomDenial') return '';
     if (!op.lowTower) return '';
     if ((op.waves || 0) >= LOWTOWER_WAVE_LIMIT) return 'waves';
-    const name = op.name || (intel && intel.name);
+    const t = typeof now === 'number' ? now : ((typeof Game !== 'undefined' && Game && Game.time) || 0);
+    const name = dest || op.name || (intel && intel.name);
     let reason = '';
     if (intel && (intel.towers || 0) > MAX_TOWERS) reason = 'towers';
     else if (intel && !unboostedCovers(intel, name)) reason = 'cover';
@@ -176,16 +196,13 @@ function abortReason(op, intel, now) {
         return '';
     }
     // Checked only on a bad read, so the wave lookup stays off the good path.
-    const committed = !!(op.initialFormUp || op.committed || (op.waves || 0) > 0 || waveLive(name));
-    if (op.lowTowerBadSince == null) op.lowTowerBadSince = now;
-    let damage = null;
-    try {
-        damage = require('bodySiegeBoosts').closeTowerDump(intel);
-    } catch (e) {
-        damage = null;
-    }
-    traceLowTower(op, name, intel, reason, committed, now, damage);
-    if (!committed || now - op.lowTowerBadSince > COVER_TTL) return reason;
+    // Live or in-transit bodies count as committed, not only op flags: a
+    // mustering wave whose op flags were never set must still get a fresh
+    // confirming read before it aborts.
+    const committed = !!(op.initialFormUp || op.committed || op.launchTick || (op.waves || 0) > 0 || waveLive(name));
+    if (op.lowTowerBadSince == null) op.lowTowerBadSince = t;
+    traceLowTower(op, name, intel, reason, committed, t, towerDump(intel));
+    if (!committed || t - op.lowTowerBadSince > COVER_TTL) return reason;
     return '';
 }
 
@@ -237,7 +254,7 @@ function sweep(now) {
         if (!op || op.type !== 'roomDenial') continue;
         const intel = intelFor(key);
         if (op.lowTower) {
-            const why = abortReason(op, intel, t);
+            const why = abortReason(op, intel, t, key);
             if (why) {
                 const tier = handoff(op, intel, why) || 'none';
                 out.push({key: key, why: why, tier: tier});
@@ -263,8 +280,20 @@ function isLowTowerWave(dest) {
 }
 
 function isLowTowerCreep(creep) {
-    const dest = creep && creep.memory && creep.memory.destination;
-    return isLowTowerDest(dest);
+    if (!creep || !creep.memory) return false;
+    const mem = creep.memory;
+    if (mem.lowTowerMuster || mem.lowTowerReleased || mem.lowTower) return true;
+    if (isLowTowerDest(mem.destination)) return true;
+    // A follower whose destination has not synced to the leader's yet is
+    // still part of the low-tower wave.
+    try {
+        const leaderId = mem.groupLeader;
+        if (leaderId && typeof Game !== 'undefined' && Game && Game.getObjectById) {
+            const leader = Game.getObjectById(leaderId);
+            if (leader && leader.memory && isLowTowerDest(leader.memory.destination)) return true;
+        }
+    } catch (e) { /* leader lookup must not change the verdict */ }
+    return false;
 }
 
 module.exports = {
