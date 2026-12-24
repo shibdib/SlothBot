@@ -223,28 +223,13 @@ class RoleUpgrader {
         if (fs) fs.mark('up.hk');
         if (!this.creep.memory.other) this.creep.memory.other = {};
         const canStation = !!(this.link || this.container);
-        const expectsPad = this.room._upgraderPadExpects && !!this.room.storage;
-        const noMove = this.creep.memory.other.noMove || !this.creep.hasActiveBodyparts(MOVE);
-        // Pad rooms park on a stand even with 1 MOVE (walk-in extras).
-        const padDown = padDownFallback(this.room, expectsPad, canStation);
         let step;
         if (canStation) {
             this.stationaryUpgrading();
             step = 'up.stat';
-        } else if (!canStation && expectsPad && !this.isYoung() && !padDown) {
-            // Pad is down. Do not haul as a moving upgrader — drones rebuild
-            // the container/link and cover downgrade. Recycle this slot.
-            this.retireForPadRebuild();
-            step = 'up.ret';
-        } else if (!canStation && expectsPad && noMove && !this.isYoung() && !padDown) {
-            // Only recycle a 0-MOVE body for a missing pad when a pad is
-            // actually expected (storage room). Without storage a missing
-            // structure must never recycle a creep: fall through to
-            // mobileUpgrading so it can praise/tow instead of looping
-            // spawn -> recycle while no pad is ever built.
-            this.creep.recycleCreep();
-            step = 'up.rec';
         } else {
+            // Drones rebuild missing infrastructure. Never stop working or
+            // recycle this slot merely because its pad is absent.
             this.mobileUpgrading();
             step = 'up.mob';
         }

@@ -1282,7 +1282,6 @@ function droneHarvestIndex(room) {
         const src = sourceById[assigned];
         if (src && c.pos && c.pos.isNearTo(src)) {
             stationary[assigned] = true;
-            continue;
         }
     }
     const idx = {counts, droneSource, stationary};
