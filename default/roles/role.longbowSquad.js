@@ -1374,9 +1374,21 @@ class RoleLongbowSquad {
     // reopens the muster.
     lowTowerMusterStep(creep) {
         if (!creep || !creep.memory) return false;
-        if (!this.lowTowerWave(creep)) return false;
         if (this.lowTowerReleased(creep)) return false;
         if (this.isSquadCommitted(creep)) return false;
+        const lowTower = this.lowTowerWave(creep);
+        const mustering = !!creep.memory.lowTowerMuster;
+        if (!lowTower && !mustering) return false;
+        // A transient re-read can drop lowTower for one sweep. Keep mustering
+        // while the op still exists so the wave does not restart form-up.
+        if (!lowTower && mustering) {
+            const dest = creep.memory.destination;
+            const op = dest && typeof Memory !== 'undefined' && Memory.targetRooms && Memory.targetRooms[dest];
+            if (!op) {
+                creep.memory.lowTowerMuster = undefined;
+                return false;
+            }
+        }
         this.dropLowTowerBoosts(creep);
         if (creep.spawning || !creep.pos || !creep.room) return true;
         let pad = null;
@@ -1394,8 +1406,10 @@ class RoleLongbowSquad {
             try { require('siegeSquad').markWaveReleased(releaseMates); } catch (e) { /* marked below */ }
             try { this.commitSquad(creep); } catch (e) { /* marked above */ }
             try { require('siegeSquad').markWaveReleased(releaseMates); } catch (e) { /* already marked */ }
+            creep.memory.lowTowerMuster = undefined;
             return true;
         }
+        creep.memory.lowTowerMuster = 1;
         const range = 2;
         if (creep.pos.getRangeTo(pad) <= range) return true;
         if (typeof creep.shibMove !== 'function') return true;

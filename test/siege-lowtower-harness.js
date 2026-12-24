@@ -180,7 +180,7 @@ function testAbort() {
     Memory.targetRooms.W0N4 = op;
     INTEL.W0N4 = mkIntel(2);
     let out = lt.sweep(Game.time);
-    assert(out.length === 1 && out[0].key === 'W0N4' && out[0].why === 'towers',
+    assert(out.length === 1 && out[0].key === 'W0N4' && out[0].why === 'towers' && out[0].tier === 'none',
         'an uncommitted stamped op that grew to two towers aborts as towers, got ' + JSON.stringify(out));
     assert(lt.abortReason(op, mkIntel(2), Game.time) === 'towers', 'uncommitted abortReason is towers over one tower');
 
@@ -201,14 +201,14 @@ function testAbort() {
     assert(lt.abortReason(committed, INTEL.W0N4, Game.time) === 'cover', 'committed cover fail aborts on the second sweep');
     body.damage = 600;
     assert(lt.abortReason(committed, INTEL.W0N4, Game.time) === '', 'a healthy read resets the strike');
-    assert(lt.handoff(committed, INTEL.W0N4, 'cover') === 'abort:cover', 'handoff falls back to abort until stage 3');
+    assert(lt.handoff(committed, INTEL.W0N4, 'cover') === 'none', 'handoff returns the next tier, none until stage 3');
     assert(lt.handoff(committed, INTEL.W0N4, '') === '', 'handoff with no reason is empty');
     op.waves = 3;
     assert(lt.abortReason(op, INTEL.W0N4, Game.time) === '', 'three waves is still allowed');
     op.waves = 4;
     assert(lt.abortReason(op, INTEL.W0N4, Game.time) === 'waves', 'four waves aborts');
     out = lt.sweep(Game.time);
-    assert(out.length === 1 && out[0].why === 'waves', 'sweep reports the wave abort');
+    assert(out.length === 1 && out[0].why === 'waves' && out[0].tier === 'none', 'sweep reports the wave abort');
     assert(lt.abortReason({type: 'guard'}, INTEL.W0N4, Game.time) === '', 'a non-roomDenial never aborts here');
     delete global.SIEGE_LOWTOWER_ENABLED;
     assert(lt.abortReason(op, INTEL.W0N4, Game.time) === '', 'flag off: no low-tower abort');

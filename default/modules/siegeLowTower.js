@@ -153,9 +153,10 @@ function abortReason(op, intel, now) {
 
 // Escalation point. Returns the next tier for a stamped op whose abort
 // reason is set; stage 3 plugs in here before falling back to abort.
+// 'none' means no escalation tier is available yet, so the caller aborts.
 function handoff(op, intel, reason) {
     if (!op || !reason) return '';
-    return 'abort:' + reason;
+    return 'none';
 }
 
 // A towerless room stays a roomDenial while it still has spawns or armed
@@ -199,7 +200,7 @@ function sweep(now) {
         const intel = intelFor(key);
         if (op.lowTower) {
             const why = abortReason(op, intel, t);
-            if (why) out.push({key: key, why: why});
+            if (why) out.push({key: key, why: why, tier: handoff(op, intel, why)});
             continue;
         }
         if (intel && applies(op, intel, key)) stamp(op, intel, key);

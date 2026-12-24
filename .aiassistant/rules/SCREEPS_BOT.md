@@ -858,7 +858,7 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
 
 ## Changelog
 
-- **2026-12-23** — Low-tower abort: uncommitted stamped ops still drop on tower growth or cover fail. A committed wave needs the condition on two consecutive sweeps (`lowTowerStrike`) before abort; `handoff()` is the stage-3 plug. Stamp stays sticky. `test/siege-lowtower-harness.js`.
+- **2026-12-23** — Low-tower abort: uncommitted stamped ops still drop on tower growth or cover fail. A committed wave needs the condition on two consecutive sweeps (`lowTowerStrike`) before abort; `handoff()` returns the next tier (`'none'` until stage 3 plugs in) and `sweep()` returns escalation entries `{key, why, tier}`. Stamp stays sticky. `test/siege-lowtower-harness.js`.
 
 - **2026-12-22** — Siege stage 2 (SB-64), behind `SIEGE_LOWTOWER_ENABLED` (off by default). Hostile rooms with 0–1 towers that an unboosted quad can out-heal may open a `roomDenial` while the general siege pause stays on. Auto-pick is one-tower only (towerless rooms stay occupy/guard); spawn queues an unboosted `longbowSquad` of 4, never `assignBoostTier`. Cap 1, 4 waves. Stamped ops sit outside `SIEGE_LIMIT`. `test/siege-lowtower-harness.js`.
 
