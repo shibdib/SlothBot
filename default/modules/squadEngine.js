@@ -6514,6 +6514,25 @@ function choosePhase(state) {
 
 function chooseIntent(state) {
     const phase = choosePhase(state);
+    // The low-tower digest does not identify a formation rule. Capture the
+    // decision inputs under dojoDebug rather than guessing at movement.
+    if (typeof Memory !== 'undefined' && Memory && Memory.dojoDebug === true) {
+        const s = state || {};
+        dbg('squad', {
+            decision: phase || 'engage',
+            intent: s.intent || '',
+            prev: s.prev || '',
+            inDest: !!s.inDest,
+            forecast: !!s.forecast,
+            damageOverHeal: !!s.damageOverHeal,
+            sustained: !!s.sustained,
+            recentDamage: !!s.recentDamage,
+            underFire: !!s.underFire,
+            critical: !!s.critical,
+            lethal: !!s.lethal,
+            age: s.age,
+        });
+    }
     if (phase === 'retreat') return 'retreat';
     if (phase === 'pullback') return 'pullback';
     return '';

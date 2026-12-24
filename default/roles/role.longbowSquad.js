@@ -5674,6 +5674,24 @@ class RoleLongbowSquad {
             misc.phaseOrder = order;
             misc.phaseSince = Game.time;
         }
+        // Trace the retreat inputs without changing thresholds from the
+        // low-tower failure digest alone.
+        if (typeof Memory !== 'undefined' && Memory.dojoDebug === true) {
+            require('dojoDebug').dbg('squad', {
+                retreatDecision: next || 'engage',
+                name: creep.name || creep.id,
+                health: Math.round(squadHealth * 100),
+                lowest: Math.round(lowest * 100),
+                trend: trend,
+                forecast: !!incoming,
+                damageOverHeal: !!damageOverHeal,
+                inFire: inFire,
+                sustained: sustained,
+                recentDamage: recentDamage,
+                canTank: canTank,
+                towerDist: towerDist,
+            });
+        }
         this.writeSquadIntent(creep, next);
         return !!next;
     }

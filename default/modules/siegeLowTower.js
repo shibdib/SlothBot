@@ -112,7 +112,7 @@ function stamp(op, intel, dest) {
         if (!op.manual) op.waveLimit = LOWTOWER_WAVE_LIMIT;
         return true;
     }
-    if (op.lowTower) op.lowTower = undefined;
+    // Existing stamps return above; decide() owns their invalidation.
     return false;
 }
 
@@ -180,12 +180,13 @@ function isCommitted(op, name) {
 // stages 3/4 absent, handoff() is the abort tier: callers must stop
 // launching the unboosted attack and clear the op. Idempotent within a
 // tick, so sweep() and the pause loop can both ask it.
-function decide(op, intel, now) {
+function decide(op, intel, now, dest) {
     const t = typeof now === 'number' ? now : ((typeof Game !== 'undefined' && Game.time) || 0);
     if (!enabled() || !op || op.type !== 'roomDenial' || !op.lowTower) {
         return {action: 'keep', why: '', tier: '', sustained: false, committed: false};
     }
-    const name = op.name || (intel && intel.name);
+    // The targetRooms key is authoritative; intel.name is only a fallback.
+    const name = dest || op.name || (intel && intel.name);
     if ((op.waves || 0) >= LOWTOWER_WAVE_LIMIT) {
         return {action: 'abort', why: 'waves', tier: 'abort:waves', sustained: true, committed: isCommitted(op, name)};
     }
@@ -204,8 +205,8 @@ function decide(op, intel, now) {
     return {action: 'keep', why: reason, tier: '', sustained: false, committed: committed};
 }
 
-function abortReason(op, intel, now) {
-    const d = decide(op, intel, now);
+function abortReason(op, intel, now, dest) {
+    const d = decide(op, intel, now, dest);
     return d.action === 'abort' ? d.why : '';
 }
 
@@ -258,7 +259,7 @@ function sweep(now) {
         if (!op || op.type !== 'roomDenial') continue;
         const intel = intelFor(key);
         if (op.lowTower) {
-            const d = decide(op, intel, t);
+            const d = decide(op, intel, t, key);
             if (d.action === 'abort') {
                 out.push({key: key, why: d.why, tier: d.tier, sustained: d.sustained, committed: d.committed});
             }

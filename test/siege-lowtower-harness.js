@@ -215,6 +215,16 @@ function testAbort() {
         'single policy: sustained tower growth aborts to the next tier (abort, stages 3/4 absent), got ' + JSON.stringify(dSustained));
     assert(lt.decide(committed, mkIntel(1), t1 + lt.TRANSIT_WINDOW + 1).action === 'keep',
         'single policy: a healthy re-read clears the bad sample');
+    const keyed = {type: 'roomDenial', lowTower: 1};
+    const unnamed = mkIntel(2);
+    delete unnamed.name;
+    global.Game.creeps = {
+        wave: {memory: {destination: 'W0N4', operation: 'roomDenial'}},
+    };
+    const keyedDecision = lt.decide(keyed, unnamed, t1, 'W0N4');
+    delete global.Game.creeps;
+    assert(keyedDecision.action === 'keep' && keyedDecision.committed === true,
+        'decide uses the destination key to find a live wave when intel has no name');
     assert(typeof lt.policy === 'function' && lt.policy === lt.decide, 'policy is the single decide entry point');
     op.waves = 3;
     assert(lt.abortReason(op, INTEL.W0N4, Game.time) === '', 'three waves is still allowed');
@@ -364,7 +374,7 @@ function testWiring() {
     assert(manage.indexOf('sweepLowTower();') !== -1 && manage.indexOf('sweepLowTower();') < manage.indexOf("'active roomDenial'"), 'the sweep runs before the pause loop');
     assert(manage.indexOf('lt.sweep(Game.time)') !== -1, 'manageMilitary runs the sweep');
     assert(manage.indexOf('hasCommittedSquad(key)) continue') === -1, 'sweepLowTower has no indefinite committed-squad veto; decide() owns transient vs sustained');
-    assert(manage.indexOf('lt.decide(op, intel') !== -1, 'lowTowerApplies asks the single decide policy for transient stamped ops');
+    assert(manage.indexOf('lt.decide(op, intel, now, key)') !== -1, 'lowTowerApplies asks the single decide policy with the destination key');
     const ltSrc = read('default/modules/siegeLowTower.js');
     assert(ltSrc.indexOf('function decide(') !== -1, 'siegeLowTower exposes the single decide policy');
     assert(ltSrc.indexOf('lowTowerStrike') === -1, 'no sticky two-sweep strike policy remains');
