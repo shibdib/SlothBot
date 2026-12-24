@@ -18,6 +18,22 @@ const {
 } = require('spawnFlow');
 const {readThreat} = require('module.threatDecay');
 
+// Public status speech is for changes, not every tick. A repeat is allowed
+// only after this many ticks.
+const PUBLIC_SAY_REFRESH_TICKS = 20;
+
+function publicStatusSay(creep, text) {
+    if (Memory.sayDebug) {
+        creep.say(text, true);
+        return;
+    }
+    const mem = creep.memory;
+    if (mem.sayText === text && Game.time - (mem.sayTick || 0) < PUBLIC_SAY_REFRESH_TICKS) return;
+    mem.sayText = text;
+    mem.sayTick = Game.time;
+    creep.say(text, true);
+}
+
 function roomThreat(room) {
     if (!room || typeof INTEL === 'undefined' || !INTEL) return 0;
     return readThreat(INTEL[room.name], Game.time);
@@ -231,7 +247,7 @@ class RoleWaller {
     }
 
     performRoleActions() {
-        this.creep.say('🤖', true);
+        publicStatusSay(this.creep, '🤖');
         if (this.rebuildRecycle()) return;
         if (this.houseKeeping()) return;
         if (!this.creep.memory.working) {
@@ -406,7 +422,7 @@ class RoleWaller {
             this.creep.memory.targetWallHits = nukeNeed < maxHits ? nukeNeed : maxHits;
         }
 
-        this.creep.say(ICONS.castle, true);
+        publicStatusSay(this.creep, ICONS.castle);
         const result = this.creep.repair(target);
         if (result === OK) {
             if (target.hits >= this.creep.memory.targetWallHits) {
@@ -439,7 +455,7 @@ class RoleWaller {
         if (!this.creep.memory.currentTarget) this.creep.memory.task = undefined;
 
         if (this.creep.memory.energyDestination || this.creep.locateEnergy()) {
-            this.creep.say('Energy!', true);
+            publicStatusSay(this.creep, 'Energy!');
             return this.creep.withdrawResource();
         }
 
@@ -460,7 +476,7 @@ class RoleWaller {
 
         if (this.creep.memory.task === 'haul' || (this.creep.isFull && needsHaul)) {
             this.creep.memory.task = 'haul';
-            this.creep.say('Haul!', true);
+            publicStatusSay(this.creep, 'Haul!');
             if (this.creep.memory.storageDestination || this.creep.haulerDelivery()) {
                 const storageItem = Game.getObjectById(this.creep.memory.storageDestination);
                 if (!storageItem) {

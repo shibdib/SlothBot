@@ -8,6 +8,22 @@ const {towerFillFloor, closestTowerUnder, spawnEnergyHungry} = require('spawnFlo
 const {roomHaulerBurstCount, burstTenderRole} = require('spawnHub');
 const RoleLabTech = require('role.labTech');
 
+// Public status speech is for changes, not every tick. A repeat is allowed
+// only after this many ticks.
+const PUBLIC_SAY_REFRESH_TICKS = 20;
+
+function publicStatusSay(creep, text) {
+    if (Memory.sayDebug) {
+        creep.say(text, true);
+        return;
+    }
+    const mem = creep.memory;
+    if (mem.sayText === text && Game.time - (mem.sayTick || 0) < PUBLIC_SAY_REFRESH_TICKS) return;
+    mem.sayText = text;
+    mem.sayTick = Game.time;
+    creep.say(text, true);
+}
+
 // Same-tick "no energy" share for owned-room locateEnergy misses.
 // Claims only grow within a tick, so a hauler with at least as much free
 // capacity as one that already found nothing would also find nothing.
@@ -137,7 +153,7 @@ class RoleHauler {
     }
 
     housekeeping() {
-        this.creep.say(ICONS.haul, true);
+        publicStatusSay(this.creep, ICONS.haul);
         if (this.creep.store[RESOURCE_ENERGY]
             && this.creep.room.energyAvailable < this.creep.room.energyCapacityAvailable) {
             this.creep.opportunisticFill();

@@ -12,6 +12,22 @@ const {
 const {towerFillFloor, closestTowerUnder, lowestTowerUnder, TOWER_FILL_URGENT} = require('spawnFlow');
 const {rebuildIsSafe} = require('hcAuxiliaryOps');
 
+// Public status speech is for changes, not every tick. A repeat is allowed
+// only after this many ticks.
+const PUBLIC_SAY_REFRESH_TICKS = 20;
+
+function publicStatusSay(creep, text) {
+    if (Memory.sayDebug) {
+        creep.say(text, true);
+        return;
+    }
+    const mem = creep.memory;
+    if (mem.sayText === text && Game.time - (mem.sayTick || 0) < PUBLIC_SAY_REFRESH_TICKS) return;
+    mem.sayText = text;
+    mem.sayTick = Game.time;
+    creep.say(text, true);
+}
+
 class RoleDrone {
     constructor(creep) {
         this.creep = creep;
@@ -20,7 +36,7 @@ class RoleDrone {
     }
 
     performRoleActions() {
-        this.creep.say('🤖', true);
+        publicStatusSay(this.creep, '🤖');
         if (this.houseKeeping()) return;
         if (this.creep.memory.idleRecycle && this.recycleSelf()) return;
         const flags = droneRoomFlags(this.room);
@@ -56,7 +72,7 @@ class RoleDrone {
         if (isRebuildBootstrap(this.creep, this.room)) {
             const threats = rebuildNearbyArmed(this.creep);
             if (threats.length) {
-                this.creep.say('Retreat!', true);
+                publicStatusSay(this.creep, 'Retreat!');
                 if (rebuildFlee(this.creep, threats)) return true;
             }
         }
@@ -279,7 +295,7 @@ class RoleDrone {
         if (!creep.store.getUsedCapacity(RESOURCE_ENERGY)) return false;
         if (!creep.memory.other) creep.memory.other = {};
         creep.memory.task = 'upgrade';
-        creep.say('Praise!', true);
+        publicStatusSay(creep, 'Praise!');
         const result = creep.upgradeController(controller);
         if (result === OK) {
             creep.memory.other.stationary = true;
@@ -372,7 +388,7 @@ class RoleDrone {
             return false;
         }
         if (!this.creep.memory.other) this.creep.memory.other = {};
-        this.creep.say('Praise!', true);
+        publicStatusSay(this.creep, 'Praise!');
         const result = this.creep.upgradeController(controller);
         if (result === OK) {
             this.creep.memory.other.stationary = true;
@@ -399,7 +415,7 @@ class RoleDrone {
             this.creep.memory.targetWallHits = Math.min(target.hits + 50000, RAMPART_HITS_MAX[this.room.controller.level] || 300000000);
         }
 
-        this.creep.say(ICONS.castle, true);
+        publicStatusSay(this.creep, ICONS.castle);
         const result = this.creep.repair(target);
         if (result === OK) {
             if (target.hits >= this.creep.memory.targetWallHits) {
@@ -433,7 +449,7 @@ class RoleDrone {
         // Always re-validate via locateEnergy — a cached id can point at an emptied store.
         // Sitters keep mining (overflow drops) so extras can pick up.
         if (!sitterSourceId && this.creep.locateEnergy()) {
-            this.creep.say('Energy!', true);
+            publicStatusSay(this.creep, 'Energy!');
             return this.creep.withdrawResource();
         }
 
@@ -465,7 +481,7 @@ class RoleDrone {
             const intel = INTEL[this.room.name];
             if (source && (!intel?.owner || intel.owner === MY_USERNAME)) {
                 this.creep.memory.harvest = true;
-                this.creep.say('Harvest!', true);
+                publicStatusSay(this.creep, 'Harvest!');
                 const result = this.creep.harvest(source);
                 if (result === OK) {
                     this.creep.memory.other.stationary = true;
@@ -491,7 +507,7 @@ class RoleDrone {
         // Remote mining ONLY if the room literally has 0 sources (e.g. corridors)
         if (this.room.sources.length === 0) {
             if (this.creep.memory.remoteMining || (Game.time % 20 === 0 && findRemoteSource(this.creep))) {
-                this.creep.say('Remote!', true);
+                publicStatusSay(this.creep, 'Remote!');
                 if (this.creep.memory.remoteMining !== this.room.name) {
                     return this.creep.shibMove(new RoomPosition(25, 25, this.creep.memory.remoteMining), {range: 15});
                 }
@@ -530,7 +546,7 @@ class RoleDrone {
         }
 
         this.creep.memory.task = 'haul';
-        this.creep.say('Haul!', true);
+        publicStatusSay(this.creep, 'Haul!');
         const result = this.creep.transfer(target, RESOURCE_ENERGY);
         if (result === OK) {
             delete this.creep.memory.storageDestination;
@@ -571,7 +587,7 @@ class RoleDrone {
             return false;
         }
         this.creep.memory.task = 'upgrade';
-        this.creep.say('Praise!', true);
+        publicStatusSay(this.creep, 'Praise!');
         if (!this.creep.memory.other) this.creep.memory.other = {};
         const result = this.creep.upgradeController(this.room.controller);
         if (result === OK) {
