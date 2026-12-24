@@ -826,13 +826,17 @@ function decayingRoadInRange(creep, range, ratio) {
     const findType = typeof FIND_STRUCTURES !== 'undefined' ? FIND_STRUCTURES : 1;
     // One range-bounded find around the harvester. Cost follows the (2r+1)^2
     // area, not room.roads, and it returns real structure objects (pos/hits/hitsMax).
-    const roads = pos.findInRange(findType, r, {
-        filter: (s) => s.structureType === roadType && hitsBelowRatio(s, threshold),
-    }) || [];
+    // Normalize the result shape: a stubbed or partial API may return a
+    // non-array, and iterating that would throw or scan the whole room.
+    const found = pos.findInRange(findType, r, {
+        filter: (s) => !!s && s.structureType === roadType && hitsBelowRatio(s, threshold),
+    });
+    if (!Array.isArray(found) || !found.length) return null;
     let best = null;
     let bestRatio = threshold;
-    for (let i = 0; i < roads.length; i++) {
-        const road = roads[i];
+    for (let i = 0; i < found.length; i++) {
+        const road = found[i];
+        if (!road || !road.hits || !road.hitsMax) continue;
         const rr = road.hits / road.hitsMax;
         if (rr < bestRatio) {
             best = road;
