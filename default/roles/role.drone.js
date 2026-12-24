@@ -216,7 +216,10 @@ class RoleDrone {
         if (this.building()) return;
         if (this.upgrading()) return;
         if ((flags.leftoverUpgrade || this.creep.memory.destination) && this.upgrading(true)) return;
+        // A full drone with no storage or terminal upgrades before it parks.
+        // This runs after the spawn-fill and build branches and skips the praise cap.
         this.creep.memory.task = undefined;
+        if (energy > 0 && !this.room.storage && !this.room.terminal && this.praiseIdleFull()) return;
         this.idleOutcome();
     }
 
@@ -234,9 +237,10 @@ class RoleDrone {
                     creep.shibMove(dropOff);
                     return true;
                 }
-            } else if (this.praiseIdleFull()) {
-                return true;
             }
+            // No storage/terminal, or the drop-off refused: a full drone upgrades
+            // instead of parking. Bypasses the praise cap on purpose.
+            if (this.praiseIdleFull()) return true;
         }
 
         const now = Game.time;
