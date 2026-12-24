@@ -46,13 +46,14 @@ function intelFor(name) {
 // An unboosted quad out-heals the room's close-range dump. Pool is four
 // bodies of healParts each, at 12 per part, less the 10% tough/shot margin:
 // 4 * 20 * 12 * 0.9 = 864. One tower dumps 600; two would be 1200.
-function unboostedCovers(intel, dest) {
+function unboostedCovers(intel, dest, fresh) {
     if (!intel) return false;
     const towers = intel.towers || 0;
     const name = dest || intel.name;
     const now = (typeof Game !== 'undefined' && Game && Game.time) || 0;
     const hit = name ? COVER_CACHE[name] : null;
-    if (hit && hit.towers === towers && now >= hit.at && now - hit.at < COVER_TTL) return hit.ok;
+    // A fresh read bypasses the cache so a stale verdict cannot confirm a failure.
+    if (!fresh && hit && hit.towers === towers && now >= hit.at && now - hit.at < COVER_TTL) return hit.ok;
     const ok = coverVerdict(intel, name, towers);
     if (name) COVER_CACHE[name] = {at: now, towers: towers, ok: ok};
     return ok;
@@ -165,7 +166,7 @@ function traceLowTower(op, name, intel, reason, committed, now) {
 function badReason(intel, name) {
     if (!intel) return '';
     if ((intel.towers || 0) > MAX_TOWERS) return 'towers';
-    if (!unboostedCovers(intel, name)) return 'cover';
+    if (!unboostedCovers(intel, name, true)) return 'cover';
     return '';
 }
 
@@ -197,8 +198,11 @@ function decide(op, intel, now) {
     // Checked only on a bad read, so the wave lookup stays off the good path.
     const committed = isCommitted(op, name);
     if (op.lowTowerBadSince == null) op.lowTowerBadSince = t;
+    op.lowTowerBadAt = t;
     traceLowTower(op, name, intel, reason, committed, t);
-    if (!committed || t - op.lowTowerBadSince >= TRANSIT_WINDOW) {
+    // Committed ops abort only on a fresh bad sample taken at least one transit window after the first bad read.
+    const sustained = t - op.lowTowerBadSince >= TRANSIT_WINDOW;
+    if (!committed || sustained) {
         return {action: 'abort', why: reason, tier: handoff(op, intel, reason), sustained: true, committed: committed};
     }
     return {action: 'keep', why: reason, tier: '', sustained: false, committed: committed};
