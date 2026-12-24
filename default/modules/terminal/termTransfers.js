@@ -808,11 +808,18 @@ function considerEnergyDonor(candidates, srcRoom, destRoom, desiredEnergy, minEn
     const destName = destRoom.name;
     const dist = Game.map.getRoomLinearDistance(srcName, destName) || 0;
     const canUnpack = !!destRoom.factory;
+    // A donor cannot ship below its own surplus floor. Cap the ask here so a
+    // blocked donor does not win the slot over a room that can actually send.
+    const spend = liquidSpend(srcRoom);
+    const target = spend.target || 0;
+    const floor = target + gov.balanceExit(target);
+    const spare = Math.max(0, (spend.raw || 0) - floor);
+    const donorCap = Math.min(desiredEnergy, spare);
     let energyAmount = 0;
     let energyCost = 0;
     let energyFee = null;
-    if (desiredEnergy > 0 && !balancePairBlocked(srcName, destName, RESOURCE_ENERGY, destRoom)) {
-        energyAmount = terminalExportableEnergy(srcRoom.terminal, destName, desiredEnergy);
+    if (donorCap > 0 && !balancePairBlocked(srcName, destName, RESOURCE_ENERGY, destRoom)) {
+        energyAmount = terminalExportableEnergy(srcRoom.terminal, destName, donorCap);
         if (energyAmount >= minEnergy) {
             energyCost = txCost(srcName, destName, energyAmount);
             energyFee = energyCost / energyAmount;
@@ -1825,6 +1832,24 @@ function markTerminalsUsed(from, to, resource, kind) {
     }
 }
 
+/**
+ * Raw energy above the surplus floor (operating target + balance exit).
+ * Negative when the room is already below that floor. Defensive about a
+ * governor without balanceExit so the floor still applies at the bare
+ * operating target instead of throwing.
+ */
+function energySpareAboveFloor(room) {
+    const spend = liquidSpend(room) || {};
+    const target = spend.target || 0;
+    let exit = 0;
+    try {
+        const gov = energyGov();
+        if (gov && typeof gov.balanceExit === 'function') exit = gov.balanceExit(target) || 0;
+    } catch (e) { /* governor optional; bare target still floors */ }
+    const floor = target + exit;
+    return {spend, target, floor, spare: (spend.raw || 0) - floor};
+}
+
 function executeTransfer(terminal, transfer) {
     const {to, resource} = transfer;
     if (terminal.pos.roomName !== transfer.from) return false;
@@ -1846,10 +1871,13 @@ function executeTransfer(terminal, transfer) {
     // plans cannot drain a donor under its floor.
     let energyBudget = energy;
     if (resource === RESOURCE_ENERGY) {
-        const spend = liquidSpend(terminal.room);
-        const floor = spend.target + energyGov().balanceExit(spend.target);
-        const spare = (spend.raw || 0) - floor;
-        energyBudget = Math.min(energy, spare > 0 ? spare : 0);
+        const spare = energySpareAboveFloor(terminal.room).spare;
+        // Hard floor: an energy send that would leave raw energy below the
+        // operating target plus the balance exit is refused outright, for
+        // every planner, stale plan, rescue, and ally path. Amount and fee
+        // both come out of spare via clampSendToEnergy below.
+        if (spare < ENERGY_SEND_MIN) return false;
+        energyBudget = Math.min(energy, spare);
     }
     amount = clampSendToEnergy(terminal.room.name, to, resource, amount, energyBudget);
     if (amount < minSendAmount(resource)) return false;
@@ -1912,6 +1940,8 @@ module.exports = {
     planTransfers,
     planResourceTransfers,
     executePlannedTransfers,
+    executeTransfer,
+    energySpareAboveFloor,
     getExportFloor,
     getTerminalExportable,
     getRoomLabNeeds,
