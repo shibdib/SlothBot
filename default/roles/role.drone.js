@@ -130,6 +130,50 @@ function civilianSafeTileInRange(room, pos, range) {
     } catch (e) {}
     return true;
 }
+function civilianShibMove(creep, target, options) {
+    if (!creep) return false;
+    const opts = Object.assign({}, options || {});
+    const room = creep.room;
+    const pos = civilianPosOf(target);
+    const targetRoom = pos && pos.roomName && typeof Game !== 'undefined' && Game.rooms
+        ? Game.rooms[pos.roomName] : room;
+    const threatened = !!(room && armedHostilesInRoom(room).length)
+        || !!(targetRoom && targetRoom !== room && armedHostilesInRoom(targetRoom).length);
+    const civilianThreat = isCivilianCreep(creep) && threatened;
+    if (civilianThreat) {
+        if (typeof opts.range !== 'number') opts.range = 1;
+        const baseCostCallback = opts.costCallback;
+        opts.costCallback = function(roomName, costMatrix) {
+            if (baseCostCallback) costMatrix = baseCostCallback(roomName, costMatrix) || costMatrix;
+            if (!costMatrix) return costMatrix;
+            const currentRoom = room && roomName === room.name ? room :
+                (typeof Game !== 'undefined' && Game.rooms ? Game.rooms[roomName] : null);
+            if (!currentRoom) return costMatrix;
+            const armed = armedHostilesInRoom(currentRoom);
+            for (let i = 0; i < armed.length; i++) {
+                const hostile = armed[i];
+                const radius = hostile.ranged ? 3 : 2;
+                for (let x = Math.max(0, hostile.x - radius); x <= Math.min(49, hostile.x + radius); x++) {
+                    for (let y = Math.max(0, hostile.y - radius); y <= Math.min(49, hostile.y + radius); y++) {
+                        if (isDangerousTileForCivilian(currentRoom, x, y, armed)) costMatrix.set(x, y, 255);
+                    }
+                }
+            }
+            // The current tile must remain enterable so a creep already in
+            // danger can path out instead of being trapped by the callback.
+            if (armed.length && room && roomName === room.name && creep.pos) {
+                costMatrix.set(creep.pos.x, creep.pos.y, 1);
+            }
+            return costMatrix;
+        };
+    }
+    // The engine pathfinder honors costCallback; custom movement may not.
+    if (civilianThreat && typeof creep.moveTo === 'function') return creep.moveTo(target, opts);
+    if (typeof creep.shibMove === 'function') return creep.shibMove(target, opts);
+    if (typeof creep.moveTo === 'function') return creep.moveTo(target, opts);
+    if (typeof creep.idleFor === 'function') creep.idleFor(1);
+    return false;
+}
 function isCivilianCreep(creep) {
     if (!creep) return false;
     const role = creep.memory && creep.memory.role;
@@ -157,23 +201,42 @@ function fleeDangerousTile(creep) {
         }
     }
     if (!best) return false;
+    if (isDangerousTileForCivilian(room, best.x, best.y, armed)) {
+        if (typeof creep.idleFor === 'function') creep.idleFor(1);
+        return true;
+    }
     let dest = {x: best.x, y: best.y, roomName: room.name};
     if (typeof RoomPosition !== 'undefined') {
         try { dest = new RoomPosition(best.x, best.y, room.name); } catch (e) {}
     }
     try {
-        if (typeof creep.shibMove === 'function') creep.shibMove(dest, {range: 0});
-        else if (typeof creep.moveTo === 'function') creep.moveTo(dest);
-        else if (typeof creep.move === 'function' && creep.pos && typeof creep.pos.getDirectionTo === 'function') creep.move(creep.pos.getDirectionTo(dest));
-        else if (typeof creep.idleFor === 'function') creep.idleFor(1);
-    } catch (e) {}
+        const moved = civilianShibMove(creep, dest, {range: 0});
+        if (moved === false && typeof creep.idleFor === 'function') creep.idleFor(1);
+    } catch (e) {
+        if (typeof creep.idleFor === 'function') creep.idleFor(1);
+    }
     return true;
 }
 function holdRangedWorkSafely(creep, target, range) {
-    if (!creep || !target || !civilianPosOf(target)) return false;
+    if (!creep || !target) return false;
+    const targetPos = civilianPosOf(target);
+    if (!targetPos) return false;
     const r = typeof range === 'number' ? range : 3;
-    if (!civilianSafeTileInRange(creep.room, civilianPosOf(target), r)) return false;
+    if (!isCivilianCreep(creep)) {
+        if (typeof creep.holdRangedWork === 'function') creep.holdRangedWork(target, r);
+        return true;
+    }
+    if (!civilianSafeTileInRange(creep.room, targetPos, r)) return false;
     if (creep.pos && isDangerousTileForCivilian(creep.room, creep.pos.x, creep.pos.y)) return false;
+    const targetRoom = targetPos.roomName && typeof Game !== 'undefined' && Game.rooms
+        ? Game.rooms[targetPos.roomName] : creep.room;
+    const threatened = !!(creep.room && armedHostilesInRoom(creep.room).length)
+        || !!(targetRoom && targetRoom !== creep.room && armedHostilesInRoom(targetRoom).length);
+    if (threatened) {
+        if (creep.pos && (!targetPos.roomName || targetPos.roomName === creep.pos.roomName)
+            && Math.max(Math.abs(targetPos.x - creep.pos.x), Math.abs(targetPos.y - creep.pos.y)) <= r) return true;
+        return civilianShibMove(creep, target, {range: r}) !== false;
+    }
     if (typeof creep.holdRangedWork === 'function') creep.holdRangedWork(target, r);
     return true;
 }
@@ -241,8 +304,8 @@ class RoleDrone {
 
     performRoleActions() {
         publicStatusSay(this.creep, '🤖');
-        if (civilianSafety.evacuate(this.creep)) return;
         if (fleeDangerousTile(this.creep)) return;
+        if (civilianSafety.evacuate(this.creep)) return;
         if (this.houseKeeping()) return;
         if (this.creep.memory.idleRecycle && this.recycleSelf()) return;
         const flags = droneRoomFlags(this.room);
@@ -321,7 +384,7 @@ class RoleDrone {
                 return this.creep.goToHub();
             }
             const destination = new RoomPosition(25, 25, this.creep.memory.destination);
-            this.creep.shibMove(destination, {range: 20});
+            civilianShibMove(this.creep, destination, {range: 20});
             return true;
         }
         if (this.creep.memory.destination === this.room.name && rebuildDronesShouldFlee(this.room.name)) {
@@ -338,7 +401,7 @@ class RoleDrone {
                     const result = this.creep.transfer(dropOff, resourceType);
                     if (result === OK) return true;
                     if (result === ERR_NOT_IN_RANGE) {
-                        this.creep.shibMove(dropOff);
+                        civilianShibMove(this.creep, dropOff);
                         return true;
                     }
                 }
@@ -461,7 +524,7 @@ class RoleDrone {
                 const result = creep.transfer(dropOff, RESOURCE_ENERGY);
                 if (result === OK) return true;
                 if (result === ERR_NOT_IN_RANGE) {
-                    creep.shibMove(dropOff);
+                    civilianShibMove(creep, dropOff);
                     return true;
                 }
             }
@@ -509,7 +572,7 @@ class RoleDrone {
             return true;
         }
         if (result === ERR_NOT_IN_RANGE) {
-            creep.shibMove(controller, {range: 3});
+            civilianShibMove(creep, controller, {range: 3});
             return true;
         }
         delete creep.memory.task;
@@ -592,7 +655,7 @@ class RoleDrone {
             return false;
         }
         if (result === ERR_NOT_IN_RANGE) {
-            this.creep.shibMove(storageItem);
+            civilianShibMove(this.creep, storageItem);
             return true;
         }
         delete this.creep.memory.storageDestination;
@@ -616,7 +679,7 @@ class RoleDrone {
         if (result === OK) {
             this.creep.memory.other.stationary = true;
         } else if (result === ERR_NOT_IN_RANGE) {
-            this.creep.shibMove(controller, {range: 3});
+            civilianShibMove(this.creep, controller, {range: 3});
         } else {
             delete this.creep.memory.task;
             return false;
@@ -658,7 +721,7 @@ class RoleDrone {
             return true;
         }
         if (result === ERR_NOT_IN_RANGE) {
-            this.creep.shibMove(target, {range: 3});
+            civilianShibMove(this.creep, target, {range: 3});
             return true;
         }
         delete this.creep.memory.currentTarget;
@@ -725,11 +788,11 @@ class RoleDrone {
                 if (result === OK) {
                     this.creep.memory.other.stationary = true;
                 } else if (result === ERR_NOT_IN_RANGE) {
-                    this.creep.shibMove(source, {range: 1});
+                    civilianShibMove(this.creep, source, {range: 1});
                 } else if (result === ERR_NOT_ENOUGH_RESOURCES) {
                     if (sitterSourceId) {
                         this.creep.memory.other.stationary = true;
-                        if (!this.creep.pos.isNearTo(source)) this.creep.shibMove(source, {range: 1});
+                        if (!this.creep.pos.isNearTo(source)) civilianShibMove(this.creep, source, {range: 1});
                     } else {
                         delete this.creep.memory.source;
                         // Don't path onto an empty source — that stacked the pack waiting.
@@ -748,7 +811,7 @@ class RoleDrone {
             if (this.creep.memory.remoteMining || (Game.time % 20 === 0 && findRemoteSource(this.creep))) {
                 publicStatusSay(this.creep, 'Remote!');
                 if (this.creep.memory.remoteMining !== this.room.name) {
-                    return this.creep.shibMove(new RoomPosition(25, 25, this.creep.memory.remoteMining), {range: 15});
+                    return civilianShibMove(this.creep, new RoomPosition(25, 25, this.creep.memory.remoteMining), {range: 15});
                 }
             }
         }
@@ -798,7 +861,7 @@ class RoleDrone {
             return true;
         }
         if (result === ERR_NOT_IN_RANGE) {
-            this.creep.shibMove(target);
+            civilianShibMove(this.creep, target);
             return true;
         }
         delete this.creep.memory.storageDestination;
@@ -838,7 +901,7 @@ class RoleDrone {
         if (result === OK) {
             this.creep.memory.other.stationary = true;
         } else if (result === ERR_NOT_IN_RANGE) {
-            this.creep.shibMove(this.room.controller, {range: 3});
+            civilianShibMove(this.creep, this.room.controller, {range: 3});
         } else if (result === ERR_NOT_ENOUGH_ENERGY) {
             delete this.creep.memory.task;
             delete this.creep.memory.working;
@@ -1447,7 +1510,7 @@ function parkNearSelfHarvest(creep, room) {
         }
     }
     if (!best || bestRange <= 2) return false;
-    creep.shibMove(best, {range: 2});
+    civilianShibMove(creep, best, {range: 2});
     return true;
 }
 

@@ -126,6 +126,50 @@ function civilianSafeTileInRange(room, pos, range) {
     } catch (e) {}
     return true;
 }
+function civilianShibMove(creep, target, options) {
+    if (!creep) return false;
+    const opts = Object.assign({}, options || {});
+    const room = creep.room;
+    const pos = civilianPosOf(target);
+    const targetRoom = pos && pos.roomName && typeof Game !== 'undefined' && Game.rooms
+        ? Game.rooms[pos.roomName] : room;
+    const threatened = !!(room && armedHostilesInRoom(room).length)
+        || !!(targetRoom && targetRoom !== room && armedHostilesInRoom(targetRoom).length);
+    const civilianThreat = isCivilianCreep(creep) && threatened;
+    if (civilianThreat) {
+        if (typeof opts.range !== 'number') opts.range = 1;
+        const baseCostCallback = opts.costCallback;
+        opts.costCallback = function(roomName, costMatrix) {
+            if (baseCostCallback) costMatrix = baseCostCallback(roomName, costMatrix) || costMatrix;
+            if (!costMatrix) return costMatrix;
+            const currentRoom = room && roomName === room.name ? room :
+                (typeof Game !== 'undefined' && Game.rooms ? Game.rooms[roomName] : null);
+            if (!currentRoom) return costMatrix;
+            const armed = armedHostilesInRoom(currentRoom);
+            for (let i = 0; i < armed.length; i++) {
+                const hostile = armed[i];
+                const radius = hostile.ranged ? 3 : 2;
+                for (let x = Math.max(0, hostile.x - radius); x <= Math.min(49, hostile.x + radius); x++) {
+                    for (let y = Math.max(0, hostile.y - radius); y <= Math.min(49, hostile.y + radius); y++) {
+                        if (isDangerousTileForCivilian(currentRoom, x, y, armed)) costMatrix.set(x, y, 255);
+                    }
+                }
+            }
+            // The current tile must remain enterable so a creep already in
+            // danger can path out instead of being trapped by the callback.
+            if (armed.length && room && roomName === room.name && creep.pos) {
+                costMatrix.set(creep.pos.x, creep.pos.y, 1);
+            }
+            return costMatrix;
+        };
+    }
+    // The engine pathfinder honors costCallback; custom movement may not.
+    if (civilianThreat && typeof creep.moveTo === 'function') return creep.moveTo(target, opts);
+    if (typeof creep.shibMove === 'function') return creep.shibMove(target, opts);
+    if (typeof creep.moveTo === 'function') return creep.moveTo(target, opts);
+    if (typeof creep.idleFor === 'function') creep.idleFor(1);
+    return false;
+}
 function isCivilianCreep(creep) {
     if (!creep) return false;
     const role = creep.memory && creep.memory.role;
@@ -153,23 +197,42 @@ function fleeDangerousTile(creep) {
         }
     }
     if (!best) return false;
+    if (isDangerousTileForCivilian(room, best.x, best.y, armed)) {
+        if (typeof creep.idleFor === 'function') creep.idleFor(1);
+        return true;
+    }
     let dest = {x: best.x, y: best.y, roomName: room.name};
     if (typeof RoomPosition !== 'undefined') {
         try { dest = new RoomPosition(best.x, best.y, room.name); } catch (e) {}
     }
     try {
-        if (typeof creep.shibMove === 'function') creep.shibMove(dest, {range: 0});
-        else if (typeof creep.moveTo === 'function') creep.moveTo(dest);
-        else if (typeof creep.move === 'function' && creep.pos && typeof creep.pos.getDirectionTo === 'function') creep.move(creep.pos.getDirectionTo(dest));
-        else if (typeof creep.idleFor === 'function') creep.idleFor(1);
-    } catch (e) {}
+        const moved = civilianShibMove(creep, dest, {range: 0});
+        if (moved === false && typeof creep.idleFor === 'function') creep.idleFor(1);
+    } catch (e) {
+        if (typeof creep.idleFor === 'function') creep.idleFor(1);
+    }
     return true;
 }
 function holdRangedWorkSafely(creep, target, range) {
-    if (!creep || !target || !civilianPosOf(target)) return false;
+    if (!creep || !target) return false;
+    const targetPos = civilianPosOf(target);
+    if (!targetPos) return false;
     const r = typeof range === 'number' ? range : 3;
-    if (!civilianSafeTileInRange(creep.room, civilianPosOf(target), r)) return false;
+    if (!isCivilianCreep(creep)) {
+        if (typeof creep.holdRangedWork === 'function') creep.holdRangedWork(target, r);
+        return true;
+    }
+    if (!civilianSafeTileInRange(creep.room, targetPos, r)) return false;
     if (creep.pos && isDangerousTileForCivilian(creep.room, creep.pos.x, creep.pos.y)) return false;
+    const targetRoom = targetPos.roomName && typeof Game !== 'undefined' && Game.rooms
+        ? Game.rooms[targetPos.roomName] : creep.room;
+    const threatened = !!(creep.room && armedHostilesInRoom(creep.room).length)
+        || !!(targetRoom && targetRoom !== creep.room && armedHostilesInRoom(targetRoom).length);
+    if (threatened) {
+        if (creep.pos && (!targetPos.roomName || targetPos.roomName === creep.pos.roomName)
+            && Math.max(Math.abs(targetPos.x - creep.pos.x), Math.abs(targetPos.y - creep.pos.y)) <= r) return true;
+        return civilianShibMove(creep, target, {range: r}) !== false;
+    }
     if (typeof creep.holdRangedWork === 'function') creep.holdRangedWork(target, r);
     return true;
 }
@@ -327,9 +390,9 @@ class RoleHauler {
                     this.idleNoWork();
                     return;
                 }
-                this.creep.shibMove(colonyRoom.storage, {range: 1});
+                civilianShibMove(this.creep, colonyRoom.storage, {range: 1});
             } else {
-                this.creep.shibMove(new RoomPosition(25, 25, colony), {range: 22});
+                civilianShibMove(this.creep, new RoomPosition(25, 25, colony), {range: 22});
             }
             return;
         }
@@ -474,7 +537,7 @@ class RoleHauler {
         const range = hub && pos && pos.getRangeTo ? pos.getRangeTo(hub) : 0;
         if (hub && haulerShouldWalkToHub(range)) {
             if (!civilianSafeTileInRange(room, hub, 4)) return creep.idleFor(5);
-            creep.shibMove(hub, {range: 4, offRoad: true});
+            civilianShibMove(creep, hub, {range: 4, offRoad: true});
             return true;
         }
         return creep.idleFor(5);
@@ -536,7 +599,7 @@ class RoleHauler {
                 return false;
             }
             if (!creep.pos.isNearTo(src)) {
-                creep.shibMove(src);
+                civilianShibMove(creep, src);
                 return true;
             }
             const free = creep.store.getFreeCapacity(duty.resource);
@@ -564,7 +627,7 @@ class RoleHauler {
             return false;
         }
         if (!creep.pos.isNearTo(dest)) {
-            creep.shibMove(dest);
+            civilianShibMove(creep, dest);
             return true;
         }
         const carried = creep.store[duty.resource] || 0;
