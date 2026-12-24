@@ -818,78 +818,21 @@ function pickPadIdleWork(carry, container, nearbyRoad, dropped) {
 }
 
 function decayingRoadInRange(creep, range, ratio) {
-    if (!creep || !creep.pos) return null;
+    if (!creep || !creep.pos || typeof creep.pos.findInRange !== 'function') return null;
     const pos = creep.pos;
     const r = typeof range === 'number' && isFinite(range) && range >= 0 ? Math.floor(range) : 3;
     const threshold = typeof ratio === 'number' && isFinite(ratio) ? ratio : 0.75;
     const roadType = typeof STRUCTURE_ROAD !== 'undefined' ? STRUCTURE_ROAD : 'road';
-    const lookType = typeof LOOK_STRUCTURES !== 'undefined' ? LOOK_STRUCTURES : 'structures';
-    // Only roads within range of the harvester are inspected, not every room road.
-    // Tile lookup over the clamped (2r+1)x(2r+1) area around the harvester.
-    // lookForAtArea returns a flat array with asArray=true, otherwise an
-    // object keyed by "x,y" whose values are arrays of objects on that tile.
-    const top = Math.max(0, pos.y - r);
-    const bottom = Math.min(49, pos.y + r);
-    const left = Math.max(0, pos.x - r);
-    const right = Math.min(49, pos.x + r);
-    let candidates = null;
-    const collectArea = (found) => {
-        if (found == null) return null;
-        const out = [];
-        if (Array.isArray(found)) {
-            out.push.apply(out, found);
-        } else if (typeof found === 'object') {
-            for (const key in found) {
-                const v = found[key];
-                if (Array.isArray(v)) out.push.apply(out, v);
-                else if (v) out.push(v);
-            }
-        }
-        return out;
-    };
-    if (typeof pos.lookForAtArea === 'function') {
-        candidates = collectArea(pos.lookForAtArea(lookType, top, left, bottom, right, true));
-    }
-    if (candidates === null && creep.room && typeof creep.room.lookForAtArea === 'function') {
-        candidates = collectArea(creep.room.lookForAtArea(lookType, top, left, bottom, right, true));
-    }
-    if (candidates === null && typeof pos.findInRange === 'function') {
-        const findType = typeof FIND_STRUCTURES !== 'undefined' ? FIND_STRUCTURES : lookType;
-        const found = pos.findInRange(findType, r, {
-            filter: (s) => !!s && (s.structureType === roadType || s.structureType === 'road'
-                || s.type === roadType || s.type === 'road') && hitsBelowRatio(s, threshold),
-        });
-        candidates = Array.isArray(found) ? found : [];
-    }
-    if (candidates === null && typeof pos.lookForAt === 'function') {
-        candidates = [];
-        for (let x = left; x <= right; x++) {
-            for (let y = top; y <= bottom; y++) {
-                const found = pos.lookForAt(lookType, x, y);
-                if (Array.isArray(found)) candidates.push.apply(candidates, found);
-                else if (found) candidates.push(found);
-            }
-        }
-    }
-    // Last resort when no lookup API exists (stubbed rooms). Live Screeps rooms
-    // always take a range-bounded lookup above; the range guard below still
-    // drops anything outside the requested square.
-    if (candidates === null && creep.room && Array.isArray(creep.room.roads)) {
-        candidates = creep.room.roads;
-    }
-    if (!candidates) return null;
+    const findType = typeof FIND_STRUCTURES !== 'undefined' ? FIND_STRUCTURES : 1;
+    // One range-bounded find around the harvester. Cost follows the (2r+1)^2
+    // area, not room.roads, and it returns real structure objects (pos/hits/hitsMax).
+    const roads = pos.findInRange(findType, r, {
+        filter: (s) => s.structureType === roadType && hitsBelowRatio(s, threshold),
+    }) || [];
     let best = null;
     let bestRatio = threshold;
-    for (let i = 0; i < candidates.length; i++) {
-        const road = candidates[i];
-        if (!road) continue;
-        // Keep every lookup fallback bounded to the requested range, even if
-        // a lookup implementation returns structures outside the requested area.
-        const roadPos = road.pos || road;
-        if (!roadPos || Math.abs(roadPos.x - pos.x) > r || Math.abs(roadPos.y - pos.y) > r) continue;
-        const type = road.structureType || road.type;
-        if (type && type !== roadType && type !== 'road') continue;
-        if (!hitsBelowRatio(road, threshold)) continue;
+    for (let i = 0; i < roads.length; i++) {
+        const road = roads[i];
         const rr = road.hits / road.hitsMax;
         if (rr < bestRatio) {
             best = road;
