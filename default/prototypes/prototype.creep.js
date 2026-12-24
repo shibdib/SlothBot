@@ -4557,10 +4557,10 @@ function ownSpawnsInRoom(room) {
 Creep.prototype.canVoluntaryRecycle = function () {
     const mem = this.memory;
     if (!mem) return false;
-    // Unconditional: a preset memory.recycling must not exempt a spawning
-    // or young creep. Legitimate in-progress recycles started at
-    // <= RECYCLE_MIN_LIFE and only lose ticks, so they still pass. O(1).
-    if (this.spawning || (typeof this.ticksToLive === 'number' && this.ticksToLive > RECYCLE_MIN_LIFE)) {
+    const ttl = this.ticksToLive;
+    // Fail closed: a preset recycling flag, a spawning body, or an unknown
+    // TTL must never bypass the age gate. Legitimate recycles only lose TTL.
+    if (this.spawning || typeof ttl !== 'number' || !isFinite(ttl) || ttl > RECYCLE_MIN_LIFE) {
         delete mem.recycling;
         return false;
     }
@@ -4569,7 +4569,9 @@ Creep.prototype.canVoluntaryRecycle = function () {
 
 Creep.prototype.recycleCreep = function () {
     const role = (this.memory && this.memory.role) || inferRoleFromName(this.name);
-    if (role === 'drone') {
+    // Ordinary drone recycles are declined. An idle drone explicitly opts in
+    // with idleRecycle so it uses this same gate and cleanup path.
+    if (role === 'drone' && !(this.memory && this.memory.idleRecycle)) {
         if (this.memory) {
             this.memory.role = 'drone';
             this.memory.recycling = undefined;
