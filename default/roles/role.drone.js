@@ -247,12 +247,14 @@ class RoleDrone {
         if (creep.memory.idleStreak >= IDLE_RELEASE_STREAK) {
             if (this.canReleaseIdle()) {
                 creep.memory.idleRecycle = true;
-                return this.recycleSelf();
+                if (this.recycleSelf()) return true;
+                // Too young to release: keep working on the spot below.
+            } else {
+                // Not releasable here: stop parking in place and return to the hub.
+                delete creep.memory.destination;
+                creep.goToHub();
+                return true;
             }
-            // Not releasable here: stop parking in place and return to the hub.
-            delete creep.memory.destination;
-            creep.goToHub();
-            return true;
         }
 
         creep.idleFor(5);
@@ -300,6 +302,8 @@ class RoleDrone {
             delete creep.memory.idleStreak;
             return false;
         }
+        // Same age rule as every voluntary recycle: a healthy body is kept.
+        if (!creep.memory.recycling && creep.ticksToLive > RECYCLE_MIN_LIFE) return false;
         const spawn = this.room.spawns && this.room.spawns[0];
         if (!spawn) {
             delete creep.memory.idleRecycle;
@@ -1051,6 +1055,8 @@ function pickSpawnFillTarget(creep) {
 
 
 const IDLE_RELEASE_STREAK = 30;
+// Same age rule as the prototype recycleCreep gate.
+const RECYCLE_MIN_LIFE = 1350;
 const RCL1_PRAISE_DRONES = 3;
 
 function countRoomDrones(room) {
