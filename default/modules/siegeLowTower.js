@@ -69,7 +69,12 @@ function _resetCacheForTest() {
 function coverDetail(intel, towers) {
     let damage = null;
     try {
-        damage = require('bodySiegeBoosts').closeTowerDump(intel);
+        const model = require('bodySiegeBoosts');
+        if (model && typeof model.closeTowerDump === 'function') {
+            damage = model.closeTowerDump(intel);
+        } else {
+            damage = model.getSiegeTowerDamage(intel);
+        }
     } catch (e) {
         damage = null;
     }
@@ -220,8 +225,10 @@ function decide(op, intel, now) {
     const wavesFull = (op.waves || 0) >= LOWTOWER_WAVE_LIMIT;
     // The wave limit only ends an op that has nothing in flight. A wave that
     // is already out is allowed to resolve; aborting it here strands the
-    // squad mid-transit (oscillate / transit-stall).
-    if (wavesFull && !committed) {
+    // squad mid-transit (oscillate / transit-stall). The wave counter itself
+    // is not "in flight": it only records launches already finished.
+    const inFlight = !!(op.initialFormUp || op.committed || waveLive(name));
+    if (wavesFull && !inFlight) {
         return {action: 'abort', why: 'waves', tier: 'abort:waves', sustained: true, committed: false};
     }
     // No intel is no observation: it cannot confirm a failure, and for a
