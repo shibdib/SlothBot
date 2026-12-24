@@ -128,6 +128,7 @@ function hasSafeTileInRangeForCivilian(room, pos, range) {
     return false;
 }
 function civilianSafeTileInRange(room, pos, range) {
+    if (!pos || typeof pos.x !== 'number' || typeof pos.y !== 'number') return true;
     if (!hasSafeTileInRangeForCivilian(room, pos, range)) return false;
     try {
         if (civilianSafety && typeof civilianSafety.hasSafeTileInRange === 'function') {
@@ -299,6 +300,12 @@ function publicStatusSay(creep, text) {
         }
     }
     creep.say(text, true);
+}
+
+// Object lookup that tolerates a Game without getObjectById (unit harnesses).
+function liveObject(id) {
+    if (!id || typeof Game === 'undefined' || typeof Game.getObjectById !== 'function') return null;
+    return Game.getObjectById(id);
 }
 
 function roomThreat(room) {
@@ -516,7 +523,7 @@ class RoleWaller {
     performRoleActions() {
         publicStatusSay(this.creep, '🤖');
         if (fleeDangerousTile(this.creep)) return;
-        if (civilianSafety.evacuate(this.creep)) return;
+        if (this.creep.pos && civilianSafety.evacuate(this.creep)) return;
         if (this.rebuildRecycle()) return;
         if (this.houseKeeping()) return;
         if (!this.creep.memory.working) {
@@ -619,7 +626,7 @@ class RoleWaller {
     }
 
     continueBuild() {
-        const buildSite = this.creep.memory.constructionSite && Game.getObjectById(this.creep.memory.constructionSite);
+        const buildSite = liveObject(this.creep.memory.constructionSite);
         if (buildSite && !civilianSafeTileInRange(this.room, buildSite.pos, 3)) {
             this.creep.memory.constructionSite = undefined;
             this.creep.memory.task = undefined;

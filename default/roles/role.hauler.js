@@ -118,6 +118,7 @@ function hasSafeTileInRangeForCivilian(room, pos, range) {
     return false;
 }
 function civilianSafeTileInRange(room, pos, range) {
+    if (!pos || typeof pos.x !== 'number' || typeof pos.y !== 'number') return true;
     if (!hasSafeTileInRangeForCivilian(room, pos, range)) return false;
     try {
         if (civilianSafety && typeof civilianSafety.hasSafeTileInRange === 'function') {
@@ -291,6 +292,12 @@ function publicStatusSay(creep, text) {
     creep.say(text, true);
 }
 
+// Object lookup that tolerates a Game without getObjectById (unit harnesses).
+function liveObject(id) {
+    if (!id || typeof Game === 'undefined' || typeof Game.getObjectById !== 'function') return null;
+    return Game.getObjectById(id);
+}
+
 // Same-tick "no energy" share for owned-room locateEnergy misses.
 // Claims only grow within a tick, so a hauler with at least as much free
 // capacity as one that already found nothing would also find nothing.
@@ -385,11 +392,9 @@ class RoleHauler {
             // does not stay pinned while the hauler walks home.
             if (this.creep.memory.labDuty) this.creep.memory.labDuty = undefined;
             const colonyRoom = Game.rooms[colony];
-            if (colonyRoom && colonyRoom.storage) {
-                if (!civilianSafeTileInRange(colonyRoom, colonyRoom.storage.pos, 1)) {
-                    this.idleNoWork();
-                    return;
-                }
+            // An unsafe storage spot falls back to heading for the colony room.
+            if (colonyRoom && colonyRoom.storage
+                && civilianSafeTileInRange(colonyRoom, colonyRoom.storage.pos, 1)) {
                 civilianShibMove(this.creep, colonyRoom.storage, {range: 1});
             } else {
                 civilianShibMove(this.creep, new RoomPosition(25, 25, colony), {range: 22});
@@ -398,7 +403,7 @@ class RoleHauler {
         }
         // The newer body is the tender. Once the bank catches up it
         // recycles instead of idling beside the veteran for a full life.
-        if (civilianSafety.evacuate(this.creep)) return;
+        if (this.creep.pos && civilianSafety.evacuate(this.creep)) return;
         if (fleeDangerousTile(this.creep)) return;
         if (this.retireBurstTender()) return;
         // Towers and an empty spawn still get this creep. A full room does
@@ -442,7 +447,7 @@ class RoleHauler {
             return;
         }
         const destId = this.creep.memory.storageDestination;
-        const dest = destId && Game.getObjectById(destId);
+        const dest = liveObject(destId);
         if (dest && !civilianSafeTileInRange(this.creep.room, dest.pos, 1)) {
             delete this.creep.memory.storageDestination;
             if (typeof this.creep.clearShibMove === 'function') this.creep.clearShibMove();
@@ -458,7 +463,7 @@ class RoleHauler {
         for (let i = 0; i < keys.length; i++) {
             const id = mem[keys[i]];
             if (!id) continue;
-            const obj = Game.getObjectById(id);
+            const obj = liveObject(id);
             if (obj && !civilianSafeTileInRange(this.creep.room, obj.pos, 1)) delete mem[keys[i]];
         }
     }
@@ -499,17 +504,19 @@ class RoleHauler {
         // skips locateEnergy, never the outcome. Found -> withdraw; not
         // found (fresh or shared) -> the one idle exit below.
         const found = !(shareable && knownNoEnergy(room, free)) && creep.locateEnergy();
+        let unsafeDest = false;
         if (found) {
-            const energyDest = creep.memory.energyDestination && Game.getObjectById(creep.memory.energyDestination);
+            const energyDest = liveObject(creep.memory.energyDestination);
             if (energyDest && !civilianSafeTileInRange(room, energyDest.pos, 1)) {
                 delete creep.memory.energyDestination;
-                this.idleNoWork();
+                unsafeDest = true;
+            } else {
+                creep.withdrawResource();
                 return;
             }
-            creep.withdrawResource();
-            return;
         }
-        if (shareable) noteNoEnergy(room, free);
+        // An unsafe pickup is not a room-wide miss, so it is never shared.
+        if (shareable && !unsafeDest) noteNoEnergy(room, free);
         this.idleNoWork();
     }
 
@@ -537,7 +544,11 @@ class RoleHauler {
         const range = hub && pos && pos.getRangeTo ? pos.getRangeTo(hub) : 0;
         if (hub && haulerShouldWalkToHub(range)) {
             if (!civilianSafeTileInRange(room, hub, 4)) return creep.idleFor(5);
-            civilianShibMove(creep, hub, {range: 4, offRoad: true});
+            if (armedHostilesInRoom(room).length) {
+                civilianShibMove(creep, hub, {range: 4, offRoad: true});
+            } else {
+                creep.shibMove(hub, {range: 4, offRoad: true});
+            }
             return true;
         }
         return creep.idleFor(5);

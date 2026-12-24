@@ -122,6 +122,7 @@ function hasSafeTileInRangeForCivilian(room, pos, range) {
     return false;
 }
 function civilianSafeTileInRange(room, pos, range) {
+    if (!pos || typeof pos.x !== 'number' || typeof pos.y !== 'number') return true;
     if (!hasSafeTileInRangeForCivilian(room, pos, range)) return false;
     try {
         if (civilianSafety && typeof civilianSafety.hasSafeTileInRange === 'function') {
@@ -305,7 +306,7 @@ class RoleDrone {
     performRoleActions() {
         publicStatusSay(this.creep, '🤖');
         if (fleeDangerousTile(this.creep)) return;
-        if (civilianSafety.evacuate(this.creep)) return;
+        if (this.creep.pos && civilianSafety.evacuate(this.creep)) return;
         if (this.houseKeeping()) return;
         if (this.creep.memory.idleRecycle && this.recycleSelf()) return;
         const flags = droneRoomFlags(this.room);
