@@ -383,6 +383,8 @@ function logRebuildHold(operation, message) {
 
 function queueRebuildSquad(key, priority, plan) {
     if (plan.waitFor === 1) {
+        // Single escort replaces any queued squad so boosted members do not wait on labs.
+        clearOpQueueRole('longbowSquad', key, 'rebuild');
         queueCreepIfNeeded({
             role: 'longbow',
             priority,

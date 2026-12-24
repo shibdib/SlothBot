@@ -872,18 +872,43 @@ function rebuildArmedWithin(creep, range) {
     return near;
 }
 
-// A friendly armed creep next to the drone means the escort has arrived.
-function rebuildEscortAdjacent(creep) {
-    const creeps = creep.room.myCreeps || [];
+let rebuildEscortTick = -1;
+const rebuildEscortByRoom = {};
+
+// Friendly armed creeps in a room, read once per tick and shared by every
+// rebuild drone there (same pattern as rebuildArmedHostiles).
+function rebuildArmedFriendlies(room) {
+    if (rebuildEscortTick !== Game.time) {
+        rebuildEscortTick = Game.time;
+        for (const key in rebuildEscortByRoom) delete rebuildEscortByRoom[key];
+    }
+    const cached = rebuildEscortByRoom[room.name];
+    if (cached) return cached;
+    const armed = [];
+    const creeps = room.myCreeps || [];
     for (let i = 0; i < creeps.length; i++) {
         const c = creeps[i];
-        if (!c || c.id === creep.id) continue;
-        if (c.pos.getRangeTo(creep.pos) > 1) continue;
+        if (!c) continue;
         const body = c.body || [];
         for (let j = 0; j < body.length; j++) {
             const p = body[j];
-            if (p.hits > 0 && (p.type === ATTACK || p.type === RANGED_ATTACK)) return true;
+            if (p.hits > 0 && (p.type === ATTACK || p.type === RANGED_ATTACK)) {
+                armed.push(c);
+                break;
+            }
         }
+    }
+    rebuildEscortByRoom[room.name] = armed;
+    return armed;
+}
+
+// A friendly armed creep next to the drone means the escort has arrived.
+function rebuildEscortAdjacent(creep) {
+    const armed = rebuildArmedFriendlies(creep.room);
+    for (let i = 0; i < armed.length; i++) {
+        const c = armed[i];
+        if (c.id === creep.id) continue;
+        if (c.pos.getRangeTo(creep.pos) <= 1) return true;
     }
     return false;
 }
