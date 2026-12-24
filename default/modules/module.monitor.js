@@ -1578,5 +1578,24 @@ if (typeof Game === 'undefined' && typeof require !== 'undefined' && require.mai
         || parkedKeeper.why.indexOf('unreserved') !== -1) {
         throw new Error('parked SK remote left flagged: ' + JSON.stringify(parkedKeeper));
     }
+    // Regression: a parked shared remote raises no noHauler or sourceIdle even when its staff is split across colonies.
+    const sharedParkedScan = {
+        A: {
+            harvesters: [{id: 'm2', room: {name: 'R2'}, memory: {destination: 'R2', other: {source: 's1'}}}],
+            haulersBySource: {},
+        },
+        B: {
+            harvesters: [],
+            haulersBySource: {s1: [{id: 'h2', memory: {other: {remoteRoom: 'R2', source: 's1'}}}]},
+        },
+    };
+    const sharedParked = mergeStaff(sharedParkedScan, ['A', 'B'], 'R2', ['s1', 's2']);
+    const sharedParkedRow = remoteWhy({
+        h: 0, sk: false, parked: true, res: 1000, haulerKnown: true, total: 2, covered: sharedParked.covered,
+        haul: sharedParked.haul, active: sharedParked.active, minerKnown: sharedParked.known, samples: 0, net: 0,
+    });
+    if (sharedParkedRow.why.indexOf('noHauler') !== -1 || sharedParkedRow.why.indexOf('sourceIdle') !== -1) {
+        throw new Error('parked shared remote raised noHauler/sourceIdle: ' + JSON.stringify(sharedParkedRow));
+    }
     console.log(json);
 }
