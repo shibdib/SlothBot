@@ -4554,17 +4554,23 @@ function ownSpawnsInRoom(room) {
 
  // One gate for every voluntary recycle. A spawning creep has no ticksToLive
 // yet, so the age check alone let newborns be recycled on the spawn apron.
-Creep.prototype.canVoluntaryRecycle = function () {
-    const mem = this.memory;
+// Module-level so recycleCreep works on any creep-like object, including ones
+// that do not inherit Creep.prototype (test harnesses call it with .call()).
+function canVoluntaryRecycle(creep) {
+    const mem = creep.memory;
     if (!mem) return false;
-    const ttl = this.ticksToLive;
+    const ttl = creep.ticksToLive;
     // Fail closed: a preset recycling flag, a spawning body, or an unknown
     // TTL must never bypass the age gate. Legitimate recycles only lose TTL.
-    if (this.spawning || typeof ttl !== 'number' || !isFinite(ttl) || ttl > RECYCLE_MIN_LIFE) {
+    if (creep.spawning || typeof ttl !== 'number' || !isFinite(ttl) || ttl > RECYCLE_MIN_LIFE) {
         delete mem.recycling;
         return false;
     }
     return true;
+}
+
+Creep.prototype.canVoluntaryRecycle = function () {
+    return canVoluntaryRecycle(this);
 };
 
 Creep.prototype.recycleCreep = function () {
@@ -4587,7 +4593,7 @@ Creep.prototype.recycleCreep = function () {
     // ticksToLive yet, so it must be rejected explicitly. On rejection clear
     // any stale recycling flag so it cannot bypass the gate on a later tick
     // or be acted on by other systems.
-    if (!this.canVoluntaryRecycle()) {
+    if (!canVoluntaryRecycle(this)) {
         if (this.memory) delete this.memory.recycling;
         return false;
     }
