@@ -147,14 +147,30 @@ module.exports.towerController = function (room) {
         const roomDrain = drainState[cacheKey];
 
         let attacked = false;
+        let reserved = null;
+        let emergency = [];
         // Safemode blocks hostile actions, not tower shots. Healers still soak
         // and drain energy, so do not chase kills — a defender cleans up.
         if (cache.hasHostiles && !ownSafeModeActive(room)) {
             noteEdgeDancers(room, cache.hostiles);
             noteHealerFocus(room, cache.hostiles);
-            const pick = findBestTarget(room, towers, cache.hostiles, roomDrain, room.friendlyCreeps);
+            // A badly hurt combat friendly reserves one tower for healing unless
+            // the attack is a kill. The attack is re-picked without that tower.
+            emergency = selectHealCandidates(combatFriendlies(cache.injuredFriendlies), true);
+            let shooters = towers;
+            let pick = findBestTarget(room, towers, cache.hostiles, roomDrain, room.friendlyCreeps);
+            if (emergency.length && pick && pick.mode !== 'kill') {
+                reserved = reserveHealTower(towers, emergency);
+                if (reserved) {
+                    shooters = towers.filter(t => t !== reserved.tower);
+                    pick = shooters.length
+                        ? findBestTarget(room, shooters, cache.hostiles, roomDrain, room.friendlyCreeps)
+                        : null;
+                }
+            }
+            commitFocus(room, pick);
             if (pick && pick.target) {
-                const baited = pick.mode !== 'kill' && maybeBait(room, towers, pick);
+                const baited = pick.mode !== 'kill' && maybeBait(room, shooters, pick);
                 if (baited) {
                     attacked = true;
                     room._towersEngaged = true;
@@ -162,8 +178,8 @@ module.exports.towerController = function (room) {
                 } else {
                     updateDrainTracking(roomDrain, pick.target, currentTime, pick.expectProgress);
                     const fired = pick.mode === 'kill'
-                        ? fireKillShots(towers, pick.target, pick.heal, pick.ally)
-                        : fireAllShots(towers, pick.target);
+                        ? fireKillShots(shooters, pick.target, pick.heal, pick.ally)
+                        : fireAllShots(shooters, pick.target);
                     if (fired) {
                         attacked = true;
                         room._towersEngaged = true;
@@ -176,7 +192,9 @@ module.exports.towerController = function (room) {
         // Heal beats repair, but not attack. While hostiles are in the room, topping a
         // combat creep to full is how invader pairs live — the friendly cannot break
         // their heal and the towers are not shooting. Emergency-only in combat.
-        if (!attacked && cache.injuredFriendlies.length) {
+        if (reserved) {
+            fireHealShots([reserved.tower], emergency);
+        } else if (!attacked && cache.injuredFriendlies.length) {
             const healCandidates = selectHealCandidates(cache.injuredFriendlies, cache.hasHostiles);
             if (healCandidates.length) fireHealShots(towers, healCandidates);
         }
@@ -868,21 +886,44 @@ function findBestTarget(room, towers, hostiles, roomDrain, friendlies) {
         }
     }
 
-    let chosen = null;
+    // Read-only. The caller commits the final pick with commitFocus().
     if (bestKill) {
-        chosen = {target: bestKill, expectProgress: true, mode: 'kill', heal: bestKillHeal, ally: bestKillAlly, eligible};
-    } else if (bestDefend) {
-        chosen = {target: bestDefend, expectProgress: bestDefendNet > 0, mode: 'defend', heal: 0, ally: 0, eligible};
+        return {target: bestKill, expectProgress: true, mode: 'kill', heal: bestKillHeal, ally: bestKillAlly, eligible};
     }
-    book.previous = previous;
+    if (bestDefend) {
+        return {target: bestDefend, expectProgress: bestDefendNet > 0, mode: 'defend', heal: 0, ally: 0, eligible};
+    }
+    return null;
+}
+
+/** Records the final attack pick so the next tick can keep focus on it. */
+function commitFocus(room, chosen) {
+    const book = focusBook(room);
+    book.previous = book.focus || null;
     if (chosen) {
         book.focus = {
             id: chosen.target.id,
             hits: chosen.target.hits,
-            until: currentTime + (chosen.mode === 'kill' ? 0 : 10),
+            until: Game.time + (chosen.mode === 'kill' ? 0 : 10),
         };
     }
-    return chosen;
+}
+
+/** Nearest tower with enough energy to heal the most-damaged candidate. */
+function reserveHealTower(towers, candidates) {
+    const target = candidates[0];
+    let best = null;
+    let bestRange = Infinity;
+    for (let i = 0; i < towers.length; i++) {
+        const tower = towers[i];
+        if (!tower || (tower.store[RESOURCE_ENERGY] || 0) < TOWER_ENERGY_COST) continue;
+        const range = tower.pos.getRangeTo(target);
+        if (range < bestRange) {
+            bestRange = range;
+            best = tower;
+        }
+    }
+    return best ? {tower: best} : null;
 }
 
 /**
