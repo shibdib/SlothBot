@@ -52,12 +52,19 @@ class RoleDrone {
         // Boosting
         if (this.creep.tryToBoost()) return true;
 
-        // Rebuild drones step away from an armed hostile in range, staying in this room.
+        // Rebuild drones step away from an armed hostile, staying in this room.
+        // Start at REBUILD_HOSTILE_RANGE and keep going until the larger
+        // REBUILD_FLEE_RANGE is clear or an escort is adjacent.
         if (isRebuildBootstrap(this.creep, this.room)) {
-            const threats = rebuildNearbyArmed(this.creep);
-            if (threats.length) {
+            const near = rebuildArmedWithin(this.creep, REBUILD_HOSTILE_RANGE);
+            const threats = near.length ? near
+                : (this.creep.memory.retreating ? rebuildArmedWithin(this.creep, REBUILD_FLEE_RANGE) : []);
+            if (threats.length && !rebuildEscortAdjacent(this.creep)) {
+                this.creep.memory.retreating = true;
                 this.creep.say('Retreat!', true);
                 if (rebuildFlee(this.creep, threats)) return true;
+            } else if (this.creep.memory.retreating) {
+                delete this.creep.memory.retreating;
             }
         }
 
@@ -820,7 +827,7 @@ function isRebuildBootstrap(creep, room) {
 
 const REBUILD_HOSTILE_RANGE = 5;
 const REBUILD_FLEE_RANGE = 8;
-const REBUILD_FLEE_MAX_OPS = 400;
+const REBUILD_FLEE_MAX_OPS = 200;
 
 let rebuildHostileTick = -1;
 const rebuildHostileByRoom = {};
@@ -835,7 +842,8 @@ function rebuildArmedHostiles(room) {
     const cached = rebuildHostileByRoom[room.name];
     if (cached) return cached;
     const armed = [];
-    const hostiles = room.find(FIND_HOSTILE_CREEPS);
+    const cachedHostiles = room.hostileCreeps;
+    const hostiles = Array.isArray(cachedHostiles) ? cachedHostiles : room.find(FIND_HOSTILE_CREEPS);
     for (let i = 0; i < hostiles.length; i++) {
         const body = hostiles[i].body || [];
         for (let j = 0; j < body.length; j++) {
@@ -850,14 +858,30 @@ function rebuildArmedHostiles(room) {
     return armed;
 }
 
-// Armed hostiles close enough to kill a drone this tick.
-function rebuildNearbyArmed(creep) {
+// Armed hostiles within range of the drone.
+function rebuildArmedWithin(creep, range) {
     const armed = rebuildArmedHostiles(creep.room);
     const near = [];
     for (let i = 0; i < armed.length; i++) {
-        if (creep.pos.getRangeTo(armed[i]) <= REBUILD_HOSTILE_RANGE) near.push(armed[i]);
+        if (creep.pos.getRangeTo(armed[i]) <= range) near.push(armed[i]);
     }
     return near;
+}
+
+// A friendly armed creep next to the drone means the escort has arrived.
+function rebuildEscortAdjacent(creep) {
+    const creeps = creep.room.myCreeps || [];
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        if (!c || c.id === creep.id) continue;
+        if (c.pos.getRangeTo(creep.pos) > 1) continue;
+        const body = c.body || [];
+        for (let j = 0; j < body.length; j++) {
+            const p = body[j];
+            if (p.hits > 0 && (p.type === ATTACK || p.type === RANGED_ATTACK)) return true;
+        }
+    }
+    return false;
 }
 
 // Step away from the threats, limited to the current room.

@@ -15,7 +15,12 @@ const {
     tallyLiveHarassers,
 } = require('harassUtils');
 const {getCreepCount, getBodyAbilityPower} = require('spawnCounts');
-const {rebuildIsSafe} = require('hcAuxiliaryOps');
+const hcAuxiliaryOps = require('hcAuxiliaryOps');
+const {rebuildIsSafe} = hcAuxiliaryOps;
+// Mirrors the constant in hcAuxiliaryOps so one value decides both "safe for
+// drones" and "guard size".
+const REBUILD_TRIVIAL_HOSTILE = typeof hcAuxiliaryOps.REBUILD_TRIVIAL_HOSTILE === 'number'
+    ? hcAuxiliaryOps.REBUILD_TRIVIAL_HOSTILE : 600;
 const {haulersDue} = require('powerPlan');
 const {queueCreepIfNeeded, pruneQueueCache, clearOpQueueRole} = require('spawnQueue');
 const {buildOperationsSignature, pruneEmptyOperations, getPriority, resolvePendingAssignments} = require('spawnOperations');
@@ -307,7 +312,10 @@ function rebuildLacksDefense(roomName) {
 // it can win, otherwise an unboosted duo.
 function rebuildGuardPlan(roomName) {
     const intel = typeof INTEL !== 'undefined' ? INTEL[roomName] : null;
-    // Trivial harasser: one cheap longbow escorts the drones instead of a duo.
+    // Trivial harasser: one cheap longbow escorts the drones instead of a duo,
+    // whatever the threat level says.
+    const hostile = (intel && intel.hostilePower) || 0;
+    if (hostile > 0 && hostile <= REBUILD_TRIVIAL_HOSTILE) return {waitFor: 1, canWin: true, boosted: false};
     if ((intel && intel.threatLevel || 0) <= 1) return {waitFor: 1, canWin: true, boosted: false};
     if (intel && intel.threatLevel) {
         const plan = planRebuildForce(roomName);
@@ -669,7 +677,9 @@ function globalCreepQueue() {
                     clearOpQueueRole('longbow', key, 'rebuild');
                     queueRebuildDrones(key, rebuildPriority);
                     if (operation.waitFor) delete operation.waitFor;
-                    if (rebuildNeedsGuard(key) || rebuildLacksDefense(key)) {
+                    const rebuildIntel = INTEL[key];
+                    const hostilePower = (rebuildIntel && rebuildIntel.hostilePower) || 0;
+                    if (hostilePower > 0 || rebuildNeedsGuard(key) || rebuildLacksDefense(key)) {
                         // With or ahead of the drones: never a worse priority than theirs.
                         queueRebuildSquad(key, Math.min(priority + 1, rebuildPriority), rebuildGuardPlan(key));
                     }
