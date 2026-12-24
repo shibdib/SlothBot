@@ -117,7 +117,7 @@ function remoteWhy(row) {
     const soft = [];
     if (row.h > 0) pushWhy(hard, soft, 'hostile', 2);
     // A parked or skipped remote is not expected to haul or mine, so noHauler and sourceIdle do not apply.
-    const parked = !!row.skip;
+    const parked = !!(row.skip || row.parked);
     if (!row.sk) {
         if (row.res <= 0) pushWhy(hard, soft, 'unreserved', 2);
         else if (row.res < 300) pushWhy(hard, soft, 'unreserved', 1);
@@ -934,6 +934,16 @@ function remoteSkipReason(name) {
     }
 }
 
+/** A remote is parked when the budget reports a skip reason or an explicit parked flag. */
+function remoteParked(name) {
+    try {
+        const saved = typeof Memory !== 'undefined' && Memory._remoteBudget;
+        if (saved && saved.parked && saved.parked[name]) return true;
+    } catch (e) { /* optional */
+    }
+    return !!remoteSkipReason(name);
+}
+
 function gatherRemotes() {
     const owned = (typeof MY_ROOMS !== 'undefined' && MY_ROOMS) || [];
     const targets = typeof ROOM_REMOTE_TARGETS !== 'undefined' ? ROOM_REMOTE_TARGETS : null;
@@ -981,6 +991,7 @@ function gatherRemotes() {
             haulerKnown: staff.known,
             estEpc: remoteEstEpc(name),
             skip: remoteSkipReason(name),
+            parked: remoteParked(name),
         });
     }
     return out;
@@ -1431,6 +1442,52 @@ if (typeof Game === 'undefined' && typeof require !== 'undefined' && require.mai
     if (parsed.r.E36S13.est !== 0 || parsed.r.E36S13.need !== 180000) throw new Error('est/need');
     if (parsed.r.E36S13.why.indexOf('noUpgrader') !== -1) throw new Error('RCL8 energyState 0 should not be noUpgrader');
     if (parsed.m.E43S25.why.indexOf('noHauler') !== -1) throw new Error('noHauler under hostiles');
+    // Regression: a parked remote must not raise noHauler or sourceIdle.
+    const parkedRow = remoteWhy({
+        h: 0, sk: false, skip: 'budget', res: 1000, haulerKnown: true, total: 2, covered: 0, haul: 0,
+        active: 0, minerKnown: true, samples: 0, net: 0,
+    });
+    if (parkedRow.why.indexOf('noHauler') !== -1 || parkedRow.why.indexOf('sourceIdle') !== -1) {
+        throw new Error('parked remote raised noHauler/sourceIdle: ' + JSON.stringify(parkedRow));
+    }
+    const parkedFlagRow = remoteWhy({
+        h: 0, sk: false, parked: true, res: 1000, haulerKnown: true, total: 2, covered: 0, haul: 0,
+        active: 0, minerKnown: true, samples: 0, net: 0,
+    });
+    if (parkedFlagRow.why.indexOf('noHauler') !== -1 || parkedFlagRow.why.indexOf('sourceIdle') !== -1) {
+        throw new Error('parked flag ignored: ' + JSON.stringify(parkedFlagRow));
+    }
+    // Regression: hostiles and negative net still flag on a parked remote.
+    const parkedHostile = remoteWhy({
+        h: 2, sk: false, parked: true, res: 1000, haulerKnown: true, total: 2, covered: 0, haul: 0,
+        active: 0, minerKnown: true, samples: 5, net: -20,
+    });
+    if (parkedHostile.why.indexOf('hostile') < 0 || parkedHostile.why.indexOf('negativeNet') < 0) {
+        throw new Error('parked remote dropped hostile/negativeNet: ' + JSON.stringify(parkedHostile));
+    }
+    // Regression: an unparked idle remote must still report noHauler and sourceIdle.
+    const idleRow = remoteWhy({
+        h: 0, sk: false, res: 1000, haulerKnown: true, total: 2, covered: 0, haul: 0,
+        active: 0, minerKnown: true, samples: 0, net: 0,
+    });
+    if (idleRow.why.indexOf('noHauler') < 0 || idleRow.why.indexOf('sourceIdle') < 0) {
+        throw new Error('idle unparked remote not flagged: ' + JSON.stringify(idleRow));
+    }
+    // Regression: a shared remote counts each source and each staff creep once across colonies.
+    const sharedScan = {
+        A: {
+            harvesters: [{id: 'm1', room: {name: 'R'}, memory: {destination: 'R', other: {source: 's1'}}}],
+            haulersBySource: {},
+        },
+        B: {
+            harvesters: [],
+            haulersBySource: {s1: [{id: 'h1', memory: {other: {remoteRoom: 'R', source: 's1'}}}]},
+        },
+    };
+    const shared = mergeStaff(sharedScan, ['A', 'B'], 'R', ['s1']);
+    if (!shared.known || shared.active !== 1 || shared.covered !== 1 || shared.haul !== 1) {
+        throw new Error('shared remote merge ' + JSON.stringify(shared));
+    }
     const keeper = remoteWhy({
         h: 0, sk: true, res: 0, haulerKnown: true, total: 3, covered: 0, haul: 0,
         active: 0, minerKnown: true, samples: 1, net: 0,
