@@ -877,6 +877,10 @@ function decayingRoadInRange(creep, range, ratio) {
     for (let i = 0; i < candidates.length; i++) {
         const road = candidates[i];
         if (!road) continue;
+        // Keep every lookup fallback bounded to the requested range, even if
+        // a lookup implementation returns structures outside the requested area.
+        const roadPos = road.pos || road;
+        if (!roadPos || Math.abs(roadPos.x - pos.x) > r || Math.abs(roadPos.y - pos.y) > r) continue;
         const type = road.structureType || road.type;
         if (type && type !== roadType && type !== 'road') continue;
         if (!hitsBelowRatio(road, threshold)) continue;
