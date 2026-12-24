@@ -221,12 +221,17 @@ function getWallerTargetIds(roomName) {
     if (wallerTargetTick !== Game.time) {
         wallerTargetTick = Game.time;
         wallerTargetCache = {};
-        for (const name in Game.creeps) {
-            const c = Game.creeps[name];
-            if (!c.my || c.memory.role !== 'waller' || !c.memory.currentTarget) continue;
-            const colony = c.memory.colony;
-            if (!wallerTargetCache[colony]) wallerTargetCache[colony] = new Set();
-            wallerTargetCache[colony].add(c.memory.currentTarget);
+        const rooms = (typeof Game !== 'undefined' && Game.rooms) || {};
+        for (const name in rooms) {
+            const room = rooms[name];
+            const creeps = (room && room.myCreeps) || [];
+            for (let i = 0; i < creeps.length; i++) {
+                const c = creeps[i];
+                if (!c || !c.my || !c.memory || c.memory.role !== 'waller' || !c.memory.currentTarget) continue;
+                const colony = c.memory.colony;
+                if (!wallerTargetCache[colony]) wallerTargetCache[colony] = new Set();
+                wallerTargetCache[colony].add(c.memory.currentTarget);
+            }
         }
     }
     return wallerTargetCache[roomName] || null;
