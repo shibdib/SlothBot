@@ -1282,8 +1282,6 @@ function droneHarvestIndex(room) {
             stationary[assigned] = true;
             continue;
         }
-        // 0-MOVE inbound: leave the drone free to tow instead of sitting.
-        if (!c.hasActiveBodyparts(MOVE)) stationary[assigned] = true;
     }
     const idx = {counts, droneSource, stationary};
     room._droneHarvestTick = Game.time;

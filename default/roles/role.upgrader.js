@@ -223,7 +223,7 @@ class RoleUpgrader {
         if (fs) fs.mark('up.hk');
         if (!this.creep.memory.other) this.creep.memory.other = {};
         const canStation = !!(this.link || this.container);
-        const expectsPad = this.room._upgraderPadExpects;
+        const expectsPad = this.room._upgraderPadExpects && !!this.room.storage;
         const noMove = this.creep.memory.other.noMove || !this.creep.hasActiveBodyparts(MOVE);
         // Pad rooms park on a stand even with 1 MOVE (walk-in extras).
         const padDown = padDownFallback(this.room, expectsPad, canStation);
@@ -310,7 +310,7 @@ class RoleUpgrader {
             return;
         }
         if (!this.container && !this.link) {
-            const expectsPad = this.room._upgraderPadExpects;
+            const expectsPad = this.room._upgraderPadExpects && !!this.room.storage;
             if (!padDownFallback(this.room, expectsPad, false)) {
                 return this.retireForPadRebuild();
             }
