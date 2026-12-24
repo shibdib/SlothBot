@@ -132,13 +132,18 @@ function capOk(exceptKey) {
     return count(exceptKey) < cap();
 }
 
-// True when any roomDenial creep is still bound to this destination, whether
-// walking, spawning, or sitting in the room. Only read on a bad sample.
+// True when any creep is still bound to this destination, whether walking,
+// spawning, or sitting in the room. Only read on a bad sample.
+// A body with this destination is part of the effort even when its memory
+// does not carry the operation tag (older spawns, squad-tagged bodies), so
+// the op must not be torn down underneath it.
 function waveLive(name) {
     if (!name || typeof Game === 'undefined' || !Game || !Game.creeps) return false;
     for (const n in Game.creeps) {
         const mem = Game.creeps[n] && Game.creeps[n].memory;
-        if (mem && mem.destination === name && mem.operation === 'roomDenial') return true;
+        if (!mem || mem.destination !== name) continue;
+        if (mem.operation === 'roomDenial' || mem.lowTower || mem.squad) return true;
+        if (mem.operation == null) return true;
     }
     return false;
 }
@@ -187,23 +192,27 @@ function decide(op, intel, now) {
         return {action: 'keep', why: '', tier: '', sustained: false, committed: false};
     }
     const name = op.name || (intel && intel.name);
-    if ((op.waves || 0) >= LOWTOWER_WAVE_LIMIT) {
-        return {action: 'abort', why: 'waves', tier: 'abort:waves', sustained: true, committed: isCommitted(op, name)};
+    const committed = isCommitted(op, name);
+    const wavesFull = (op.waves || 0) >= LOWTOWER_WAVE_LIMIT;
+    // The wave limit only ends an op that has nothing in flight. A wave that
+    // is already out is allowed to resolve; aborting it here strands the
+    // squad mid-transit (oscillate / transit-stall).
+    if (wavesFull && !committed) {
+        return {action: 'abort', why: 'waves', tier: 'abort:waves', sustained: true, committed: false};
     }
     const reason = badReason(intel, name);
     if (!reason) {
         op.lowTowerBadSince = undefined;
-        return {action: 'keep', why: '', tier: '', sustained: false, committed: false};
+        return {action: 'keep', why: '', tier: '', sustained: false, committed: committed};
     }
-    // Checked only on a bad read, so the wave lookup stays off the good path.
-    const committed = isCommitted(op, name);
     if (op.lowTowerBadSince == null) op.lowTowerBadSince = t;
     op.lowTowerBadAt = t;
     traceLowTower(op, name, intel, reason, committed, t);
     // Committed ops abort only on a fresh bad sample taken at least one transit window after the first bad read.
     const sustained = t - op.lowTowerBadSince >= TRANSIT_WINDOW;
     if (!committed || sustained) {
-        return {action: 'abort', why: reason, tier: handoff(op, intel, reason), sustained: true, committed: committed};
+        const why = wavesFull ? 'waves' : reason;
+        return {action: 'abort', why: why, tier: handoff(op, intel, why), sustained: true, committed: committed};
     }
     return {action: 'keep', why: reason, tier: '', sustained: false, committed: committed};
 }
