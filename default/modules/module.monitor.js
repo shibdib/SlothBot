@@ -1561,5 +1561,22 @@ if (typeof Game === 'undefined' && typeof require !== 'undefined' && require.mai
     const emergency = JSON.parse(fit(wide));
     if (emergency.emp) throw new Error('emp survived emergency trim');
     if (emergency.err !== 'trim') throw new Error('emergency stub');
+    // Regression: a healthy staffed remote (each source mined, hauled, reserved) raises no flags.
+    const staffedRemote = remoteWhy({
+        h: 0, sk: false, res: 2000, haulerKnown: true, total: 2, covered: 2, haul: 2,
+        active: 2, minerKnown: true, samples: 50, net: 12,
+    });
+    if (staffedRemote.s !== 0 || staffedRemote.why.length) {
+        throw new Error('staffed remote flagged: ' + JSON.stringify(staffedRemote));
+    }
+    // Regression: a parked SK remote must not stay flagged for missing haulers, idle sources, or reservation.
+    const parkedKeeper = remoteWhy({
+        h: 0, sk: true, skip: 'budget', res: 0, haulerKnown: true, total: 3, covered: 0, haul: 0,
+        active: 0, minerKnown: true, samples: 1, net: 0,
+    });
+    if (parkedKeeper.why.indexOf('noHauler') !== -1 || parkedKeeper.why.indexOf('sourceIdle') !== -1
+        || parkedKeeper.why.indexOf('unreserved') !== -1) {
+        throw new Error('parked SK remote left flagged: ' + JSON.stringify(parkedKeeper));
+    }
     console.log(json);
 }
