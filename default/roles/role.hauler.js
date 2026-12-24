@@ -12,15 +12,53 @@ const RoleLabTech = require('role.labTech');
 // only after this many ticks.
 const PUBLIC_SAY_REFRESH_TICKS = 20;
 
+// Last public say tick per creep+text and per creep. Memory is the primary
+// store; these module-level mirrors keep the gate working for a creep
+// whose memory object was rebuilt, and are pruned when they grow large.
+const publicSayLastTickByText = {};
+const publicSayLastTickByCreep = {};
+
 function publicStatusSay(creep, text) {
-    if (Memory.sayDebug) {
+    if (typeof Memory !== 'undefined' && Memory.sayDebug) {
         creep.say(text, true);
         return;
     }
     const mem = creep.memory;
-    if (mem.sayText === text && Game.time - (mem.sayTick || 0) < PUBLIC_SAY_REFRESH_TICKS) return;
+    if (!mem) {
+        creep.say(text, true);
+        return;
+    }
+    const now = Game.time;
+    const creepKey = creep.id || creep.name;
+    // Per-creep, per-tick gate: at most one public say per creep per tick.
+    if (mem.sayTick === now) return;
+    if (creepKey && publicSayLastTickByCreep[creepKey] === now) return;
+    // Per-text refresh: a single last-text slot is defeated when a role
+    // says an idle glyph and then a job glyph in the same tick, alternating
+    // every tick. Remembering each text bounds every public say to once
+    // per refresh interval, while a genuinely new text still says at once.
+    const sayByText = mem.sayByText || (mem.sayByText = {});
+    const lastSaid = sayByText[text];
+    if (lastSaid !== undefined && lastSaid <= now && now - lastSaid < PUBLIC_SAY_REFRESH_TICKS) return;
+    const cacheKey = creepKey ? `${creepKey}|${text}` : null;
+    const moduleLastSaid = cacheKey ? publicSayLastTickByText[cacheKey] : undefined;
+    if (moduleLastSaid !== undefined && moduleLastSaid <= now && now - moduleLastSaid < PUBLIC_SAY_REFRESH_TICKS) return;
+    sayByText[text] = now;
     mem.sayText = text;
-    mem.sayTick = Game.time;
+    mem.sayTick = now;
+    if (cacheKey) {
+        publicSayLastTickByText[cacheKey] = now;
+        publicSayLastTickByCreep[creepKey] = now;
+        if (Object.keys(publicSayLastTickByText).length > 1000) {
+            for (const key in publicSayLastTickByText) {
+                const tick = publicSayLastTickByText[key];
+                if (tick > now || now - tick >= PUBLIC_SAY_REFRESH_TICKS) delete publicSayLastTickByText[key];
+            }
+            for (const key in publicSayLastTickByCreep) {
+                if (publicSayLastTickByCreep[key] !== now) delete publicSayLastTickByCreep[key];
+            }
+        }
+    }
     creep.say(text, true);
 }
 
