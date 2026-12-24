@@ -7,6 +7,7 @@
  * Placement: planRoads.placeOwnedRoads + siteBudget.
  * Owned desired tiles persist on plan.layers.roads.packed; recompute only when
  * the fingerprint changes (hub / targets / blockers) or a failed path is retried.
+ * The built-road snapshot is not a source of wanted roads; only the plan is.
  *
  * Implementation lives here (no longer a re-export shim of planRoads).
  */

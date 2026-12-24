@@ -69,6 +69,7 @@ function loadPlanRoads(opts) {
         console: {log() {}, error() {}},
         Game: {time: 1000, rooms: {}, cpu: {getUsed: () => 1, tickLimit: 500}},
         Memory: {},
+        module: {exports: {}},
         INTEL: {},
         OK: 0,
         STRUCTURE_ROAD: 'road',
