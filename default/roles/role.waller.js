@@ -17,6 +17,7 @@ const {
     HUNGRY_POOR_WALL_CHUNK,
 } = require('spawnFlow');
 const {readThreat} = require('module.threatDecay');
+const {eachGameCreep} = require('spawnCounts');
 
 // Public status speech is for changes, not every tick. A repeat is allowed
 // only after this many ticks.
@@ -221,13 +222,12 @@ function getWallerTargetIds(roomName) {
     if (wallerTargetTick !== Game.time) {
         wallerTargetTick = Game.time;
         wallerTargetCache = {};
-        for (const name in Game.creeps) {
-            const c = Game.creeps[name];
-            if (!c.my || c.memory.role !== 'waller' || !c.memory.currentTarget) continue;
+        eachGameCreep((name, c) => {
+            if (!c.my || c.memory.role !== 'waller' || !c.memory.currentTarget) return;
             const colony = c.memory.colony;
             if (!wallerTargetCache[colony]) wallerTargetCache[colony] = new Set();
             wallerTargetCache[colony].add(c.memory.currentTarget);
-        }
+        });
     }
     return wallerTargetCache[roomName] || null;
 }
