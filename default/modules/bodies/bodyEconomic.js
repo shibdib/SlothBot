@@ -55,11 +55,7 @@ const WALLER_LOW_INCOME_SPARE = 10;
 function wallerRampartsAtTarget(room) {
     const ram = room && room.ramparts;
     if (!ram || !ram.length) return false;
-    let min = Infinity;
-    for (let i = 0; i < ram.length; i++) {
-        const h = ram[i] && ram[i].hits;
-        if (h < min) min = h;
-    }
+    const min = minRampartHits(room);
     if (!(min < Infinity)) return false;
     let target = 200000;
     try {
@@ -75,22 +71,161 @@ function wallerRampartsAtTarget(room) {
  */
 function wallerLowIncomeDrip(room) {
     if (!room || !room.controller || (room.controller.level || 0) < 8) return false;
-    if (room.hostileCreeps && room.hostileCreeps.length) return false;
-    if (room.memory && typeof room.memory.nuke === 'number') return false;
+    if (roomHasThreat(room)) return false;
     if (typeof roomLowIncomeEconomy !== 'function') return false;
     return !!roomLowIncomeEconomy(room);
 }
 
+/**
+ * Lowest rampart hits at which a hold-only room may drip. This is also a
+ * cap on the shared SAFE_RAMPART_HITS constant: E49S21-class rooms sit well
+ * below the 10M RCL8 target, so a floor near that target would never
+ * qualify as hold-only and the room would keep pumping a full waller.
+ */
+const HOLD_RAMPART_FLOOR = 1000000;
+
+function threatValueIsPositive(v) {
+    if (v == null) return false;
+    if (typeof v === 'boolean') return v;
+    if (typeof v === 'number') return v > 0;
+    if (Array.isArray(v)) return v.length > 0;
+    if (typeof v === 'object') {
+        if (typeof v.level === 'number') return v.level > 0;
+        if (typeof v.threat === 'number') return v.threat > 0;
+        if (typeof v.threatLevel === 'number') return v.threatLevel > 0;
+        if (Array.isArray(v.hostiles)) return v.hostiles.length > 0;
+        if (Array.isArray(v.hostileCreeps)) return v.hostileCreeps.length > 0;
+        return true;
+    }
+    return !!v;
+}
+
+/**
+ * Room threat as the waller role reads it: live hostiles, a nuke, or the
+ * shared readThreat() signal. Missing modules fall back to the local checks.
+ * A readThreat() that throws or returns null/undefined is not definitive:
+ * try the next signal instead of crashing spawn planning or treating an
+ * object-shaped {level: 0} result as a threat.
+ */
+function roomHasThreat(room) {
+    if (!room) return false;
+    if (room.hostileCreeps && room.hostileCreeps.length) return true;
+    if (room.hostiles && room.hostiles.length) return true;
+    if (room.memory) {
+        if (typeof room.memory.nuke === 'number') return true;
+        if (typeof room.memory.nukeIncoming === 'number') return true;
+        if (typeof room.memory.incomingNuke === 'number') return true;
+        if (typeof room.memory.threatLevel === 'number' && room.memory.threatLevel > 0) return true;
+    }
+    if (typeof room.threatLevel === 'number' && room.threatLevel > 0) return true;
+    try {
+        if (room.readThreat && typeof room.readThreat === 'function') {
+            const v = room.readThreat(room);
+            if (v != null) return threatValueIsPositive(v);
+        }
+    } catch (e) { /* try next signal */ }
+    try {
+        if (typeof readThreat === 'function') {
+            const v = readThreat(room);
+            if (v != null) return threatValueIsPositive(v);
+        }
+    } catch (e) { /* try next signal */ }
+    const mods = ['module.threat', 'threat', 'roomThreat', 'module.roomThreat', 'threatIntel', 'module.threatIntel'];
+    for (let i = 0; i < mods.length; i++) {
+        try {
+            const mod = require(mods[i]);
+            const fn = mod && (mod.readThreat || mod.roomThreat || mod.threatLevel || mod.getThreat || mod.isThreatened);
+            if (typeof fn === 'function') {
+                const v = fn(room);
+                if (v != null) return threatValueIsPositive(v);
+            }
+        } catch (e) { /* try next */ }
+    }
+    return false;
+}
+
+/**
+ * Safety floor for hold-only drip; prefer the shared constant when present,
+ * but cap it at HOLD_RAMPART_FLOOR so a SAFE_RAMPART_HITS at/near the 10M
+ * RCL8 target cannot disable hold-only for rooms below that target.
+ */
+function holdRampartFloor(room) {
+    let floor = HOLD_RAMPART_FLOOR;
+    try {
+        const sf = require('spawnFlow');
+        if (sf && typeof sf.SAFE_RAMPART_HITS === 'number' && sf.SAFE_RAMPART_HITS > 0) {
+            floor = sf.SAFE_RAMPART_HITS;
+        }
+    } catch (e) { /* optional */ }
+    if (floor === HOLD_RAMPART_FLOOR && typeof SAFE_RAMPART_HITS === 'number' && SAFE_RAMPART_HITS > 0) {
+        floor = SAFE_RAMPART_HITS;
+    }
+    if (floor > HOLD_RAMPART_FLOOR) floor = HOLD_RAMPART_FLOOR;
+    // RCL8 rooms hold the full barrier floor: a hungry RCL8 room below it must
+    // keep building toward it unless the low-income drip applies.
+    const rcl = room && room.controller && room.controller.level;
+    if (rcl >= 8) {
+        return typeof RCL8_BARRIER_FLOOR === 'number' ? RCL8_BARRIER_FLOOR : 10000000;
+    }
+    return floor;
+}
+
+/**
+ * Hold-only predicate, checked before surplus logic: usable energy below
+ * state 2, no hostiles, nuke or room threat, and the lowest rampart at or
+ * above the floor. Applies to every owned room with ramparts, not just RCL8.
+ */
+function wallerHoldOnly(room) {
+    if (!room || !room.ramparts || !room.ramparts.length) return false;
+    if (room.controller && 'my' in room.controller && !room.controller.my) return false;
+    let state;
+    try {
+        state = bodyEnergyState(room);
+    } catch (e) {
+        return false;
+    }
+    if (state >= 2) return false;
+    if (roomHasThreat(room)) return false;
+    return minRampartHits(room) >= holdRampartFloor(room);
+}
+
 function wallerShouldDrip(room, spareIncome) {
+    // Surplus income means the room can afford a full waller; hold-only is for
+    // poor rooms only.
+    if (!(spareIncome >= WALLER_LOW_INCOME_SPARE) && wallerHoldOnly(room)) return true;
     if (wallerLowIncomeDrip(room)) return true;
     if (!(spareIncome < WALLER_LOW_INCOME_SPARE)) return false;
     return wallerRampartsAtTarget(room);
 }
 
-function applyLowIncomeWallerCap(wallerCount, spendState, spareIncome, nukePlan, atTarget, lowIncome) {
+function applyLowIncomeWallerCap(wallerCount, spendState, spareIncome, nukePlan, atTarget, lowIncome, holdOnly, room) {
+    // One hold-only predicate drives both the 2 WORK body and the count cap.
+    // Accept the predicate as a boolean, as a room (7th arg), or as an
+    // explicit room (8th arg) so pre-hold callers and new callers both cap.
+    let hold = false;
+    let rm = room || null;
+    let holdKnown = false;
+    if (holdOnly && typeof holdOnly === 'object') {
+        rm = holdOnly;
+        holdOnly = undefined;
+    }
+    if (typeof holdOnly === 'boolean') {
+        hold = holdOnly;
+        holdKnown = true;
+    }
+    if (rm && !holdKnown) {
+        try {
+            hold = wallerHoldOnly(rm);
+            holdKnown = true;
+        } catch (e) { /* predicate optional */ }
+    }
+    // Resolve hold-only before any surplus fallback. An explicit boolean,
+    // including false, is authoritative; otherwise the room predicate is used.
+    if (hold && !nukePlan) return Math.min(wallerCount, 1);
     // A low-income room keeps one waller even when the seal is not at target.
     if (lowIncome && !nukePlan) return Math.min(wallerCount, 1);
-    if (spendState < 2 && spareIncome < WALLER_LOW_INCOME_SPARE && !nukePlan && atTarget) {
+    // Legacy callers that provide no hold information retain the old cap.
+    if (!holdKnown && spendState < 2 && spareIncome < WALLER_LOW_INCOME_SPARE && !nukePlan && atTarget) {
         return Math.min(wallerCount, 1);
     }
     return wallerCount;
@@ -103,7 +238,7 @@ function minRampartHits(room) {
     let min = Infinity;
     if (!ram) return min;
     for (let i = 0; i < ram.length; i++) {
-        const h = ram[i] && ram[i].hits;
+        const h = (ram[i] && typeof ram[i].hits === 'number') ? ram[i].hits : 0;
         if (h < min) min = h;
     }
     return min;
@@ -129,12 +264,27 @@ function noteWallerBody(room, work, dripped) {
     }
 }
 
+/** True when at least one extension construction site is queued in the room. */
+function extensionSitesQueued(room) {
+    const sites = room.constructionSites || [];
+    for (let i = 0; i < sites.length; i++) {
+        if (sites[i] && sites[i].structureType === STRUCTURE_EXTENSION) return true;
+    }
+    return false;
+}
+
 function buildRoadDroneWaller(gen) {
     const leanColony = gen.room.level >= 7 && !gen.creepInfo.destination;
     const isDrone = gen.role === 'drone';
-    const earlyBootstrap = isDrone && isColonyEarlyRush(gen.room);
+    const earlyBootstrap = isDrone && (isColonyEarlyRush(gen.room)
+        || ((gen.room.level || 0) <= 2 && (gen.room.energyCapacityAvailable || 0) < 550));
     // Support drones are sized for the job, not the origin's spare income.
     const supportDrone = isDrone && !!gen.creepInfo.destination && gen.creepInfo.destination !== gen.room.name;
+    // Fixed pre-550 bootstrap drone: exactly 300 energy (2W 1C 1M). Percentage
+    // shares rounded to inconsistent bodies; the 250-energy trim covers W C M.
+    if (earlyBootstrap && !supportDrone && (gen.room.energyCapacityAvailable || 0) < 550) {
+        return {work: 2, carry: 1, move: 1};
+    }
     const halfMove = !gen.creepInfo.destination
         && !['remoteBuilder', 'roadBuilder', 'waller'].includes(gen.role)
         && colonyRoadsBuilt(gen.room.name);
@@ -192,6 +342,18 @@ function buildRoadDroneWaller(gen) {
             work *= scale;
             carry *= scale;
         }
+    }
+    // Capacity bootstrap: room is still at 300 with extension sites queued.
+    // Trade one CARRY for one WORK so builders finish the extensions sooner.
+    if ((isDrone || gen.role === 'remoteBuilder') && gen.room.energyCapacityAvailable < 550
+        && extensionSitesQueued(gen.room)) {
+        // Shift up to 2 CARRY to WORK, only as much as the WORK cap allows,
+        // so builders finish the bootstrap extensions sooner.
+        const shift = Math.max(1, Math.min(2, carry - 1));
+        const nextWork = Math.min(work + shift, workCap);
+        const gained = nextWork - work;
+        work = nextWork;
+        carry = Math.max(1, carry - gained);
     }
     ({work, carry} = clampWorkCarryPair(work, carry, maxNonMove));
     if (gen.role === 'waller') noteWallerBody(gen.room, work, work <= WALLER_DRIP_WORK);
@@ -498,6 +660,49 @@ function droppedEnergyNearSources(room) {
     return amount;
 }
 
+/** Energy/tick the live upgrader bodies draw from the pad, by their WORK count. */
+function liveUpgraderWork(room) {
+    const creeps = room.myCreeps || [];
+    let work = 0;
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        if (!c || c.spawning || !c.memory || c.memory.role !== 'upgrader') continue;
+        work += c.getActiveBodyparts ? c.getActiveBodyparts(WORK) : 0;
+    }
+    return work;
+}
+
+/** Fill ratio of the home source containers. 1 when there are none, so no scale-down. */
+function sourceContainerFillRatio(room) {
+    const sources = room.sources || [];
+    let energy = 0, cap = 0;
+    for (let i = 0; i < sources.length; i++) {
+        const source = sources[i];
+        const cid = source && source.memory && source.memory.container;
+        const container = cid ? Game.getObjectById(cid) : null;
+        if (!container || !container.store) continue;
+        energy += container.store[RESOURCE_ENERGY] || 0;
+        cap += (container.store.getCapacity && container.store.getCapacity(RESOURCE_ENERGY)) || CONTAINER_CAPACITY || 2000;
+    }
+    return cap > 0 ? energy / cap : 1;
+}
+
+/**
+ * Drones needed so spending WORK matches the energy that actually arrives,
+ * after spawn upkeep and live upgrader draw. Sized by WORK, not by a head count.
+ */
+function droneCountForWork(room, work, spendPerWork, upgradePower, supplyRate) {
+    if (!(supplyRate > 0) || !(spendPerWork > 0)) return 0;
+    const upkeep = Math.min(supplyRate * 0.25, 5);
+    const upgraderDraw = liveUpgraderWork(room) * upgradePower;
+    let spendable = supplyRate - upkeep - upgraderDraw;
+    if (spendable <= 0) return 0;
+    // Low source containers: fewer drones so the spawn and pads are not starved.
+    if (sourceContainerFillRatio(room) < 0.25) spendable *= 0.75;
+    const targetWork = Math.ceil(spendable / spendPerWork);
+    return Math.ceil(targetWork / Math.max(1, work));
+}
+
 /**
  * Early-rush drones mine until stationary harvesters land. Self-harvest needs
  * sitters on open source tiles plus pickups so regen is not missed while the
@@ -564,10 +769,14 @@ function planEarlyDroneNeed(room, ctx = {}) {
     if (hasCriticalBuilds) pickups = Math.max(pickups, 2);
     if (roomNeedsRcl3StructureDump(room)) pickups = Math.max(pickups, 3);
 
-    let count = sitters + pickups;
+    const supplyRate = selfHarvestRate + dropRate;
+    const spendPerWork = spendingUpgrade ? upgradePower : buildPower;
+    const workCount = droneCountForWork(room, work, spendPerWork, upgradePower, supplyRate);
+
+    let count = Math.max(sitters + pickups, workCount);
     if (rcl === 1 || selfSlots) count = Math.max(count, 3);
 
-    const cap = rcl <= 1 ? 6 : (rcl <= 2 ? 8 : 6);
+    const cap = rcl <= 1 ? 6 : (rcl <= 2 ? 16 : 6);
     return Math.max(1, Math.min(count, cap));
 }
 
@@ -1103,7 +1312,11 @@ module.exports = {
     wallerRampartsAtTarget,
     wallerShouldDrip,
     wallerLowIncomeDrip,
+    wallerHoldOnly,
+    roomHasThreat,
     applyLowIncomeWallerCap,
+    HOLD_RAMPART_FLOOR,
+    holdRampartFloor,
     LEAN_HAULER_CARRY,
     roomHomeLinked,
     leanHaulerMode,

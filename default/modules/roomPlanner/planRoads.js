@@ -76,6 +76,10 @@ const OBSTACLE_SWEEP_INTERVAL = 15;
 
 function tryPlaceNextRemoteRoad(room, colony, context = {}) {
     if (!canPlaceRoadInRoom(room)) return false;
+    try {
+        if (require('remoteBudget').floorParked(room.name)) return false;
+    } catch (e) { /* budget optional */
+    }
     if (Game.time % OBSTACLE_SWEEP_INTERVAL === (room.name.charCodeAt(0) % OBSTACLE_SWEEP_INTERVAL)) {
         removeRoadsUnderObstacles(room);
     }
@@ -635,9 +639,6 @@ function placeOwnedRoads(room, options) {
     }
     // The fill pass yielded this tick: defer road planning to a later tick.
     if (!opts.forceRebuild && room && room._fillYieldTick === Game.time) {
-        if (Game.time % 100 === 0) {
-            console.log('placeOwnedRoads', room.name, 'reason=fill-yield (extension pass deferred, roads wait)');
-        }
         return {ok: false, placed: 0, cleaned: 0, reason: 'fill-yield'};
     }
     // Tick CPU is spent: leave road planning for a later tick.
@@ -822,6 +823,11 @@ function placeOwnedRoadsProgress(room, verify) {
  * Room-phase placement is verify-only.
  */
 function ensureOwnedRoadsProgress() {
+    // Runs before the CPU and bucket early returns so stalled remote sites are reaped on any tick.
+    try {
+        require('planCleanup').reapParkedRemoteSites();
+    } catch (e) { /* cleanup optional */
+    }
     if (Memory.pauseOwnedRoads && Memory.pauseOwnedRoads > Game.time) return 0;
     if (isColdOrRecentlyResetTick()) return 0;
     if (Game.cpu && typeof Game.cpu.getUsed === 'function' && Game.cpu.limit) {

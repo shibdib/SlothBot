@@ -29,6 +29,12 @@ class RoleDefender {
     }
 
     defenseActions() {
+        // An active order is demand even when a duty below returns early.
+        // Clear both holds so finishing the order starts a full quiet window.
+        if (this.creep.memory.operation) {
+            delete this.creep.memory.surplusSince;
+            delete this.creep.memory.quietSince;
+        }
         if (this.picketDuty()) return;
         if (this.standDownHome()) return;
         if (this.travelToAssist()) return;
@@ -36,8 +42,12 @@ class RoleDefender {
         if (this.creep.memory.operation === 'picket' && !this.creep.memory.picket) {
             const intel = typeof INTEL !== 'undefined' ? INTEL[this.room.name] : null;
             if (!intel || !intel.threatLevel) {
-                this.creep.recycleCreep();
-                return;
+                // Drop the assist order and let recycleWhenQuiet decide after a quiet window.
+                // Demand was present while picketed, so the quiet hold must restart
+                // from now, not from any timestamp left over from before the picket.
+                this.creep.memory.operation = undefined;
+                if (typeof this.creep.clearSurplusHold === 'function') this.creep.clearSurplusHold();
+                else if (this.creep.memory.quietSince) delete this.creep.memory.quietSince;
             }
         }
         if (this.recycleWhenQuiet()) return;
@@ -50,7 +60,16 @@ class RoleDefender {
     // body for 1500 ticks, so an idle defender goes back after a quiet window.
     recycleWhenQuiet() {
         const creep = this.creep;
-        if (creep.memory.operation) return false;
+        if (creep.memory.operation) {
+            // Demand is back: reset the quiet hold so it must run continuously
+            // for DEFENDER_QUIET_RECYCLE ticks after the operation clears.
+            if (typeof creep.clearSurplusHold === 'function') creep.clearSurplusHold();
+            else {
+                delete creep.memory.surplusSince;
+                delete creep.memory.quietSince;
+            }
+            return false;
+        }
         const intel = typeof INTEL !== 'undefined' ? INTEL[this.room.name] : null;
         const hold = (this.room.memory && this.room.memory.defenseCooldown || 0) > Game.time;
         let neighbor = false;
@@ -62,10 +81,10 @@ class RoleDefender {
         }
         const busy = (intel && intel.threatLevel) || (this.room.hostileCreeps && this.room.hostileCreeps.length) || hold || neighbor;
         if (busy) {
-            if (creep.memory.quietSince) delete creep.memory.quietSince;
+            delete creep.memory.quietSince;
             return false;
         }
-        if (!creep.memory.quietSince) creep.memory.quietSince = Game.time;
+        if (creep.memory.quietSince === undefined) creep.memory.quietSince = Game.time;
         if (creep.ticksToLive > 100 && Game.time - creep.memory.quietSince < DEFENDER_QUIET_RECYCLE) return false;
         creep.recycleCreep();
         return true;
@@ -81,11 +100,11 @@ class RoleDefender {
         const intel = typeof INTEL !== 'undefined' ? INTEL[dest] : null;
         if (!destRoom && !intel) {
             // No visibility and no intel: nothing to assist, so do not walk blind.
+            // Drop the order and let recycleWhenQuiet decide after a quiet window.
             console.log('defender', this.creep.name, 'assist dest=' + dest + ' reason=no-visibility-or-intel');
             this.creep.memory.operation = undefined;
             this.creep.memory.destination = undefined;
-            this.creep.recycleCreep();
-            return true;
+            return false;
         }
         // A visible room with no hostiles ends the assist now. The decay tail only
         // holds a room we cannot see, where the line is the only evidence left.
@@ -146,8 +165,9 @@ class RoleDefender {
         if (this.room.name !== this.creep.memory.destination) return false;
         const intel = typeof INTEL !== 'undefined' ? INTEL[this.room.name] : null;
         if (assistStillNeeded(this.room, intel, Game.time, 3, ASSIST_UNSEEN_TICKS)) return false;
-        this.creep.recycleCreep();
-        return true;
+        // Drop the order and let recycleWhenQuiet decide after a quiet window.
+        this.creep.memory.operation = undefined;
+        return false;
     }
 
     picketDuty() {
@@ -296,22 +316,50 @@ class RoleDefender {
     }
 
     recycleUnderSafeMode() {
+        const creep = this.creep;
+        // Only the safe-mode surplus timer is cleared here; quietSince is
+        // recycleWhenQuiet's timer and must keep accumulating in parallel.
+        const clearHold = () => {
+            if (creep.memory && creep.memory.surplusSince) delete creep.memory.surplusSince;
+        };
         const sm = this.room.controller && this.room.controller.safeMode;
-        if (!(sm > 750)) return false;
+        if (!(sm > 750)) {
+            clearHold();
+            return false;
+        }
         const mine = this.room.myCreeps || [];
         const defenders = [];
         for (let i = 0; i < mine.length; i++) {
             const c = mine[i];
             if (c.memory && c.memory.role === 'defender') defenders.push(c);
         }
-        if (defenders.length <= 1) return false;
+        if (defenders.length <= 1) {
+            clearHold();
+            return false;
+        }
         let keep = defenders[0];
         for (let i = 1; i < defenders.length; i++) {
             const c = defenders[i];
             if (c.ticksToLive > keep.ticksToLive || (c.ticksToLive === keep.ticksToLive && c.name < keep.name)) keep = c;
         }
-        if (this.creep.id === keep.id) return false;
-        this.creep.recycleCreep();
+        if (creep.id === keep.id) {
+            clearHold();
+            return false;
+        }
+        // One rule for demand-driven recycles: a surplus defender is recycled
+        // only after the surplus holds continuously for DEFENDER_QUIET_RECYCLE
+        // ticks. Until then it stays on duty instead of dying at the spawn
+        // with most of its life left. Near death, recycle at once for the refund.
+        if (creep.ticksToLive > 100) {
+            if (typeof creep.surplusHoldElapsed === 'function') {
+                if (!creep.surplusHoldElapsed(DEFENDER_QUIET_RECYCLE)) return false;
+            } else if (creep.memory) {
+                if (!creep.memory.surplusSince) creep.memory.surplusSince = Game.time;
+                if (Game.time - creep.memory.surplusSince < DEFENDER_QUIET_RECYCLE) return false;
+                delete creep.memory.surplusSince;
+            }
+        }
+        creep.recycleCreep();
         return true;
     }
 }

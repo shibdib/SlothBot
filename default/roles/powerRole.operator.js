@@ -40,7 +40,9 @@ const {
 } = require('powerSpec');
 const {
     shouldDepositOps, opsDepositAmount, shouldGenerateOps,
-    threatDefense, operateTowerFires, operatorHoldsRampart, opsWithdrawAmount,
+    threatDefense, operateTowerFires, operateSpawnFires, operatePowerFires,
+    operatorHoldsRampart, opsWithdrawAmount,
+    operateStorageFires, operateTerminalFires, operateFactoryFires,
 } = require('powerPlan');
 
 const SOURCE_REFRESH = 40;
@@ -275,6 +277,7 @@ function pickMatchingFactory(powerCreep) {
         const room = Game.rooms[MY_ROOMS[i]];
         const factory = room && room.factory;
         if (!factory || factory.level !== level) continue;
+        if (!operateFactoryFires(factoryGateInputs(room, factory, level))) continue;
         if (powerEffectTicks(factory, PWR_OPERATE_FACTORY) >= FACTORY_REFRESH) continue;
         const dist = here ? Game.map.getRoomLinearDistance(here, room.name) : 0;
         if (dist < bestScore || (dist === bestScore && (!best || room.name < best.room.name))) {
@@ -515,6 +518,32 @@ function tryExtensions(powerCreep) {
     return abilitySwitch(powerCreep, PWR_OPERATE_EXTENSION, store);
 }
 
+function spawnQueueDepth(room) {
+    try {
+        if (typeof CREEP_QUEUES === 'undefined' || !CREEP_QUEUES || !room) return 0;
+        const queue = CREEP_QUEUES[room.name];
+        return queue ? _.size(queue) : 0;
+    } catch (e) {
+        return 0;
+    }
+}
+
+function spawnGateOpen(room, spawns) {
+    try {
+        let busy = 0;
+        for (let i = 0; i < spawns.length; i++) {
+            if (spawns[i] && spawns[i].spawning) busy++;
+        }
+        return operateSpawnFires({
+            threatLevel: liveThreat(room),
+            busySpawns: busy,
+            queueDepth: spawnQueueDepth(room),
+        });
+    } catch (e) {
+        return true;
+    }
+}
+
 function trySpawn(powerCreep) {
     if (!canUse(powerCreep, PWR_OPERATE_SPAWN)) return false;
     const spawns = powerCreep.room.spawns && powerCreep.room.spawns.length
@@ -522,17 +551,21 @@ function trySpawn(powerCreep) {
         : _.filter(powerCreep.room.impassibleStructures, s => isMine(s) && s.structureType === STRUCTURE_SPAWN);
     let best = null;
     let bestTicks = Infinity;
+    let bestBusy = false;
     for (let i = 0; i < spawns.length; i++) {
         const s = spawns[i];
         if (!isMine(s)) continue;
         const ticks = powerEffectTicks(s, PWR_OPERATE_SPAWN);
         if (ticks >= SPAWN_REFRESH) continue;
-        if (ticks < bestTicks) {
-            bestTicks = ticks;
+        const busy = !!s.spawning;
+        if (busy !== bestBusy ? busy : ticks < bestTicks) {
             best = s;
+            bestTicks = ticks;
+            bestBusy = busy;
         }
     }
     if (!best) return false;
+    if (!spawnGateOpen(powerCreep.room, spawns)) return false;
     powerCreep.say('SPAWN', true);
     return abilitySwitch(powerCreep, PWR_OPERATE_SPAWN, best);
 }
@@ -551,6 +584,7 @@ function tryFactory(powerCreep) {
     const level = powerCreep.powers[PWR_OPERATE_FACTORY].level;
     const factory = powerCreep.room.factory;
     if (!factory || factory.level !== level) return false;
+    if (!operateFactoryFires(factoryGateInputs(powerCreep.room, factory, level))) return false;
     if (powerEffectTicks(factory, PWR_OPERATE_FACTORY) >= FACTORY_REFRESH) return false;
     powerCreep.say('FACTORY', true);
     return abilitySwitch(powerCreep, PWR_OPERATE_FACTORY, factory);
@@ -564,10 +598,36 @@ function tryLab(powerCreep) {
     return abilitySwitch(powerCreep, PWR_OPERATE_LAB, lab);
 }
 
+function storeFillInputs(structure) {
+    const store = structure && structure.store;
+    const used = store && store.getUsedCapacity ? store.getUsedCapacity() : 0;
+    const base = store && store.getCapacity ? store.getCapacity() : 0;
+    return {usedCapacity: used || 0, baseCapacity: base || 0};
+}
+
+function terminalGateInputs(room, terminal) {
+    return Object.assign({
+        isMarketHub: !!(room.memory && room.memory.marketHub),
+        hasPendingTransfer: !!(room.memory && room.memory.pendingTransfer),
+        onCooldown: !!terminal.cooldown,
+    }, storeFillInputs(terminal));
+}
+
+function factoryGateInputs(room, factory, level) {
+    const needed = room.memory && room.memory.neededCommodity;
+    const info = needed && typeof COMMODITIES !== 'undefined' ? COMMODITIES[needed] : null;
+    return {
+        producing: !!factory.cooldown,
+        neededCommodity: (info && info.level) || 0,
+        factoryLevel: level,
+    };
+}
+
 function tryTerminal(powerCreep) {
     if (!canUse(powerCreep, PWR_OPERATE_TERMINAL)) return false;
     const terminal = powerCreep.room.terminal;
     if (!terminal || (terminal.safeIsMy && !terminal.safeIsMy())) return false;
+    if (!operateTerminalFires(terminalGateInputs(powerCreep.room, terminal))) return false;
     if (powerEffectTicks(terminal, PWR_OPERATE_TERMINAL) >= 50) return false;
     powerCreep.say('TERM', true);
     return abilitySwitch(powerCreep, PWR_OPERATE_TERMINAL, terminal);
@@ -577,9 +637,20 @@ function tryStorage(powerCreep) {
     if (!canUse(powerCreep, PWR_OPERATE_STORAGE)) return false;
     const storage = powerCreep.room.storage;
     if (!storage || (storage.safeIsMy && !storage.safeIsMy())) return false;
+    if (!operateStorageFires(storeFillInputs(storage))) return false;
     if (powerEffectTicks(storage, PWR_OPERATE_STORAGE) >= 50) return false;
     powerCreep.say('STORE', true);
     return abilitySwitch(powerCreep, PWR_OPERATE_STORAGE, storage);
+}
+
+function powerStockAvailable(room) {
+    const sources = [room.powerSpawn, room.storage, room.terminal];
+    let total = 0;
+    for (let i = 0; i < sources.length; i++) {
+        const src = sources[i];
+        if (src && src.store) total += src.store[RESOURCE_POWER] || 0;
+    }
+    return total;
 }
 
 function tryOperatePower(powerCreep) {
@@ -590,6 +661,10 @@ function tryOperatePower(powerCreep) {
         return false;
     }
     if (!isProcessCandidate(powerCreep.room)) return false;
+    try {
+        const stock = powerStockAvailable(powerCreep.room);
+        if (!operatePowerFires({canProcessPower: true, powerAvailable: stock})) return false;
+    } catch (e) { /* keep the old gating when the stock read fails */ }
     const processRooms = getPowerProcessRoomNames();
     if (!processRooms.length || processRooms.indexOf(powerCreep.room.name) === -1) return false;
     const spawn = _.find(powerCreep.room.impassibleStructures, s => isMine(s) && s.structureType === STRUCTURE_POWER_SPAWN

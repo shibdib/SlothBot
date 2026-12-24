@@ -1464,6 +1464,13 @@ function placeExtensions(room, options) {
             access: plan.access,
             bunkerPlaceable: plan.bunkerPlaceable,
         });
+        // Diagnostic: the capacity bootstrap (first 5 extensions) placed nothing.
+        if ((room.energyCapacityAvailable || 0) < 550 && Game.time % 10 === 0
+            && typeof log !== 'undefined' && log.w) {
+            log.w(`${room.name} capacity bootstrap: 0 extensions placed `
+                + `(limit=${limit} plan=${plan.extensions.length} mode=${plan.mode} `
+                + `deficit=${deficit} avail=${extAvailable})`, 'PLANNER');
+        }
     }
 
     publishExtensionShortfall(room);

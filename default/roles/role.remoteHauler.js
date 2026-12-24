@@ -52,6 +52,13 @@ class RoleRemoteHauler {
         if (this.memory.borderCountDown != null && !this.creep.pos.isExit()) {
             this.memory.borderCountDown = undefined;
         }
+        // The park clock only measures a continuous empty wait at home.
+        // Any trip out or any cargo restarts it, so a stale stamp cannot
+        // recycle a working hauler on its next short park.
+        if (this.memory.parkedSince !== undefined
+            && (this.room.name !== this.memory.colony || this.store.getUsedCapacity())) {
+            delete this.memory.parkedSince;
+        }
         // Measure before this tick's actions so the store delta is last tick's drop-offs.
         remoteCpu.measureHaulerDelivery(this.creep);
         const t0 = Game.cpu.getUsed();
@@ -162,8 +169,8 @@ class RoleRemoteHauler {
             delete memory.colonyIdle;
             return false;
         }
-        memory.colonyIdle = (memory.colonyIdle || 0) + 1;
-        return memory.colonyIdle >= COLONY_IDLE_LIMIT;
+        if (memory.colonyIdle === undefined) memory.colonyIdle = Game.time;
+        return Game.time - memory.colonyIdle >= COLONY_IDLE_LIMIT;
     }
 
     deliverResource() {
@@ -255,6 +262,7 @@ class RoleRemoteHauler {
                 return true;
             }
             delete this.memory.colonyIdle;
+            delete this.memory.parkedSince;
             if (this.pickupColonyDroppedEnergy()) return true;
             if (pathFlagOn('PATH_FIELDS_RH')) {
                 const {fieldTravel} = require('pathField');
@@ -1240,6 +1248,7 @@ function assignmentAnchor(other, room) {
 
 function aimWithdraw(creep, targetId, resource) {
     delete creep.memory.colonyIdle;
+    delete creep.memory.parkedSince;
     creep.memory.energyDestination = targetId;
     if (resource && resource !== RESOURCE_ENERGY) creep.memory.lootResource = resource;
     else delete creep.memory.lootResource;
@@ -1462,7 +1471,25 @@ function waitAtPickup(creep) {
     return creep.idleFor(5);
 }
 
+/** Ticks a hauler may park empty at home before it recycles. */
+const PARK_LIMIT = 150;
+
+/** Stamps the first park tick. Loaded creeps clear the stamp. True once the wait exceeds PARK_LIMIT. */
+function parkedTooLong(creep) {
+    const memory = creep.memory;
+    if (creep.store && creep.store.getUsedCapacity()) {
+        delete memory.parkedSince;
+        return false;
+    }
+    if (memory.parkedSince === undefined) memory.parkedSince = Game.time;
+    return Game.time - memory.parkedSince > PARK_LIMIT;
+}
+
 function waitOffOwnedExit(creep) {
+    if (parkedTooLong(creep)) {
+        console.log('rh.recycle', creep.memory.colony, creep.name, 'reason=parked-too-long');
+        return creep.recycleCreep();
+    }
     if (creep.parkOffBunkerTraffic && creep.parkOffBunkerTraffic(true)) return true;
     const {x, y} = creep.pos;
     if (x <= 2 || x >= 47 || y <= 2 || y >= 47) {

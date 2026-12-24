@@ -40,12 +40,19 @@ function rebuildStockStarved(room) {
 const PAD_DOWN_FALLBACK_TICKS = 100;
 
 function roomHasDrone(room) {
+    if (room._hasDroneTick === Game.time) return room._hasDrone;
     const creeps = room.myCreeps || [];
+    let found = false;
     for (let i = 0; i < creeps.length; i++) {
         const c = creeps[i];
-        if (c && c.memory && c.memory.role === 'drone' && !c.spawning) return true;
+        if (c && c.memory && c.memory.role === 'drone' && !c.spawning) {
+            found = true;
+            break;
+        }
     }
-    return false;
+    room._hasDroneTick = Game.time;
+    room._hasDrone = found;
+    return found;
 }
 
 /**
@@ -146,6 +153,7 @@ function getUpgraderRetireState(room) {
  * a tie. Empty or non-adjacent sources are excluded.
  */
 function feedSourcesHere(creep, link, container) {
+    if (creep._feedSrcTick === Game.time && creep._feedSrc) return creep._feedSrc;
     const free = (creep.store && creep.store.getFreeCapacity)
         ? (creep.store.getFreeCapacity(RESOURCE_ENERGY) || 0)
         : 0;
@@ -163,6 +171,8 @@ function feedSourcesHere(creep, link, container) {
         if (a.isLink !== b.isLink) return a.isLink ? -1 : 1;
         return b.energy - a.energy;
     });
+    creep._feedSrcTick = Game.time;
+    creep._feedSrc = options;
     return options;
 }
 
@@ -310,22 +320,25 @@ class RoleUpgrader {
         const canFeed = this.canWithdrawHere();
         const inUpgradeRange = this.creep.pos.getRangeTo(this.room.controller) <= 3;
         const hasEnergy = (this.creep.store[RESOURCE_ENERGY] || 0) > 0;
+        // On a stand next to the link or container: wait here when dry instead of reselecting.
+        const onSourceStand = inUpgradeRange && ((!!this.link && this.creep.pos.isNearTo(this.link))
+            || (!!this.container && this.creep.pos.isNearTo(this.container)));
         // Only the link-adjacent tiles can withdraw. A funnel pack of 20 still
         // upgrades from the other range-3 tiles. Clearing inPosition on !canFeed
         // made those bodies shibMove every tick (up@room:62).
         const blockingStand = this.link && cachedLinkUpgradeStandPenalty(this.room, this.creep.pos) <= -40;
-        if (this.creep.memory.inPosition && (!inUpgradeRange || (!hasEnergy && !canFeed) || blockingStand)) {
+        if (this.creep.memory.inPosition && (!inUpgradeRange || blockingStand || (!onSourceStand && !hasEnergy))) {
             this.creep.memory.inPosition = undefined;
         }
         const standOk = this.creep.memory.inPosition && inUpgradeRange && !blockingStand
-            && (hasEnergy || canFeed);
+            && (hasEnergy || canFeed || onSourceStand);
         if (standOk) {
             this.creep.memory.other.stationary = true;
         } else {
             this.creep.memory.other.stationary = undefined;
             // Already able to work: lock this tile so leftover dest cannot
             // keep a truck. Spawn waiters are out of range and still path.
-            if (inUpgradeRange && (hasEnergy || canFeed) && !blockingStand) {
+            if (inUpgradeRange && (hasEnergy || canFeed || onSourceStand) && !blockingStand) {
                 this.parkAtStand(this.creep.pos);
             } else if (!this.creep.memory.inPosition || standRecheckDue(this.creep) || blockingStand) {
                 const targetPos = this.findUpgradePosition();
@@ -506,9 +519,15 @@ class RoleUpgrader {
     }
 
     withdraw() {
+        // Every adjacent link/container holding energy, best first. If the top
+        // pick refuses (e.g. it emptied this tick), fall through to the next.
         const sources = feedSourcesHere(this.creep, this.link, this.container);
+        for (let i = 0; i < sources.length; i++) {
+            const result = this.creep.withdraw(sources[i].target, RESOURCE_ENERGY);
+            if (result === OK) return result;
+        }
         if (sources.length) {
-            return this.creep.withdraw(sources[0].target, RESOURCE_ENERGY);
+            return ERR_NOT_ENOUGH_RESOURCES;
         } else if (this.room.level < 4 && Game.time % 10 === 0) {
             const nearbyUpgrader = this.creep.pos.findInRange(this.room.myCreeps, 1, {filter: c => c.id !== this.creep.id && c.memory.role === 'upgrader' && c.store[RESOURCE_ENERGY] > 0})[0];
             if (nearbyUpgrader) {

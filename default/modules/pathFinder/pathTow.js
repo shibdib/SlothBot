@@ -216,7 +216,7 @@ function padOccupantTruck(trailer) {
 function pairStillGood(truck, trailer) {
     if (!isPairedTow(truck, trailer)) return false;
     if (truckOnHandoffTile(truck, trailer)) return true;
-    return towTruckEligible(truck, trailer);
+    return towTruckEligible(truck, trailer) || weakTowTruckOk(truck, trailer);
 }
 
 // Per-room, per-tick pool of creeps that are not already paired and pass the
@@ -249,6 +249,46 @@ function gatherTowTruckCandidates(room, trailer, busyTrucks) {
         candidates.push(creep);
     }
     return candidates;
+}
+
+// Weak tier: strength is a preference, not a requirement. Safety checks only.
+// A creep with no active MOVE is never chosen.
+function weakTowTruckOk(truck, trailer) {
+    if (!truck || !trailer || !truck.my || truck.spawning) return false;
+    if (truck.id === trailer.id) return false;
+    if (truck.pos.roomName !== trailer.pos.roomName) return false;
+    if (!truck.getActiveBodyparts || truck.getActiveBodyparts(MOVE) < 1) return false;
+    if (isCombatTowExempt(truck)) return false;
+    if (truck.memory.towDestination) return false;
+    if (truck.memory.trailer && truck.memory.trailer !== trailer.id) return false;
+    return true;
+}
+
+// Within the weak tier prefer more MOVE, then emptier carry, then nearer.
+function pickWeakTowTruck(room, trailer, busyTrucks) {
+    const creeps = room.myCreeps || [];
+    let best = null;
+    let bestMove = -1;
+    let bestUsed = Infinity;
+    let bestRange = Infinity;
+    for (let i = 0; i < creeps.length; i++) {
+        const creep = creeps[i];
+        if (busyTrucks.has(creep.id)) continue;
+        if (!weakTowTruckOk(creep, trailer)) continue;
+        const range = trailer.pos.getRangeTo(creep);
+        if (range > TOW_PICKUP_RANGE) continue;
+        const move = creep.getActiveBodyparts(MOVE);
+        const used = creep.store ? creep.store.getUsedCapacity() : 0;
+        if (move > bestMove
+            || (move === bestMove && used < bestUsed)
+            || (move === bestMove && used === bestUsed && range < bestRange)) {
+            best = creep;
+            bestMove = move;
+            bestUsed = used;
+            bestRange = range;
+        }
+    }
+    return best;
 }
 
 function scoreTowTruck(truck, trailerWeight, range) {
@@ -493,7 +533,8 @@ function assignTowForTrailer(trailer, busyTrucks) {
         freeBusySlot(existing, busyTrucks);
     }
 
-    const truck = pickTowTruck(trailer, gatherTowTruckCandidates(room, trailer, busyTrucks));
+    let truck = pickTowTruck(trailer, gatherTowTruckCandidates(room, trailer, busyTrucks));
+    if (!truck) truck = pickWeakTowTruck(room, trailer, busyTrucks);
     if (!truck) return false;
 
     trailer.memory.towCreep = truck.id;

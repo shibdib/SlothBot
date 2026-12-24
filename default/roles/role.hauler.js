@@ -74,6 +74,9 @@ function roomBurstHaulerSnapshot(room) {
 // the E43S9 spawn: a load picked up this late is a load lost.
 const HAULER_PICKUP_MIN_TTL = 30;
 
+// A burst tender is recycled only after its surplus holds this long.
+const HAULER_SURPLUS_HOLD = 300;
+
 function haulerTooOldToPickup(creep) {
     return !!(creep && typeof creep.ticksToLive === 'number'
         && creep.ticksToLive < HAULER_PICKUP_MIN_TTL
@@ -309,15 +312,37 @@ class RoleHauler {
         const creep = this.creep;
         const room = creep.room;
         if (!creep.memory || creep.spawning || !room) return false;
-        if (creep.memory.colony && room.name !== creep.memory.colony) return false;
+        // One rule: a demand-driven recycle needs the surplus to hold
+        // continuously for HAULER_SURPLUS_HOLD ticks. Reset on returned demand.
+        const clearHold = () => {
+            if (typeof creep.clearSurplusHold === 'function') creep.clearSurplusHold();
+            if (creep.memory) {
+                delete creep.memory.surplusSince;
+                delete creep.memory.quietSince;
+            }
+        };
+        if (creep.memory.colony && room.name !== creep.memory.colony) {
+            clearHold();
+            return false;
+        }
         const snap = roomBurstHaulerSnapshot(room);
         const duty = burstTenderRole(creep, snap.haulers, snap.burst);
         if (duty === 'keep') {
             if (creep.memory.tender) delete creep.memory.tender;
+            clearHold();
             return false;
         }
         creep.memory.tender = 1;
-        if (duty !== 'retire') return false;
+        if (duty !== 'retire') {
+            // Burst (or any non-retire duty): demand is back, reset the hold.
+            clearHold();
+            return false;
+        }
+        // Keep working while the surplus holds. Recycle only after the timer runs out.
+        // Real creeps always carry the shared hold helper (prototype.creep.js).
+        // A bare stand-in without it has no hold timer and recycles at once.
+        if (typeof creep.surplusHoldElapsed === 'function'
+            && !creep.surplusHoldElapsed(HAULER_SURPLUS_HOLD)) return false;
         if (typeof creep.recycleCreep === 'function') creep.recycleCreep();
         return true;
     }

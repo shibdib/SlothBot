@@ -13,6 +13,27 @@ const {roleNamePrefix} = require('prototype.creep');
 
 let queueCache = {};
 const QUEUE_BODY_TTL = 20;
+// While the home room is under breach, only these economy roles still spawn
+// there. Remote miners, haulers, builders, reservers and the rest wait.
+const BREACH_REFILL_ROLES = {hauler: true, shuttle: true, stationaryHarvester: true};
+// Waller is a wall-builder. It dies at once under fire, so it is not defence.
+const BREACH_EXCLUDED_ROLES = {waller: true};
+
+function homeBreachedNow(room) {
+    try {
+        return !!require('module.defense').homeUnderBreach(room);
+    } catch (e) {
+        return false;
+    }
+}
+
+function breachAllows(creep, room) {
+    const role = creep.role;
+    if (BREACH_REFILL_ROLES[role]) return true;
+    if (BREACH_EXCLUDED_ROLES[role]) return false;
+    if (creep.destination !== room.name) return false;
+    return COMBAT_ROLES.includes(role);
+}
 
 function miscCacheSegment(misc) {
     if (!misc || !Object.keys(misc).length) return '';
@@ -509,9 +530,13 @@ function prepareQueueItems(merged, room) {
     // Stocked storage with a filler creep refills the bank, so a low bank alone
     // does not hold back reservers and lab techs.
     const starved = roomSpawnStarved(room) && !roomStorageCanFillSpawns(room);
+    // Gated at consumption, before body generation, so queued entries and any
+    // future producer are covered. Skipped entries stay queued and expire by lease.
+    const breached = homeBreachedNow(room);
     let bodyCpu = 0;
     for (const key in merged) {
         const creep = merged[key];
+        if (breached && !breachAllows(creep, room)) continue;
         if (recovery) {
             // Haul mode already queued a remote hauler for a miner on a pad.
             // Dropping it here left that pad full while the spawn sat idle.
@@ -710,7 +735,7 @@ function displayQueue(room, queue) {
 }
 
 function queueSignature(operationQueue, roomQueue, room) {
-    let sig = (room.level || 0) + ':' + usableEnergyState(room) + ':';
+    let sig = (room.level || 0) + ':' + usableEnergyState(room) + ':' + (homeBreachedNow(room) ? 'B' : '') + ':';
     const keys = [];
     if (operationQueue) {
         for (const key in operationQueue) keys.push(key);

@@ -42,6 +42,10 @@ const PRESSURE_DEST_FREE_MIN = 5000;
 const PARK_TERMINAL_USED_MAX = 0.5;
 const PARK_STORAGE_FREE_MIN = 0.2;
 const DEST_TERMINAL_BUSY = 0.7;
+// Planner CPU gate. Skip planning when the tick already used this share of the
+// CPU limit, or when the bucket is under the steady floor (see the rollback of PR 610).
+const PLAN_CPU_FRACTION = 0.8;
+const PLAN_BUCKET_FLOOR = 7000;
 // Ally minerals still travel farther than energy. Energy and batteries use
 // module.energyGovernor fee caps (25% ordinary, 35% rescue, 50% battery cargo).
 const ALLY_FEE_MAX = 0.75;
@@ -87,6 +91,14 @@ function warehouseHasRoom(room) {
     const storage = room.storage;
     if (!storage) return true;
     return storage.store.getFreeCapacity() >= STORAGE_CAPACITY * PARK_STORAGE_FREE_MIN;
+}
+
+/**
+ * A core or hub whose storage is under the park floor is never a pressure or
+ * hub sink, even when it still has keep demand to fill.
+ */
+function warehouseFull(room) {
+    return (isCoreRoom(room) || isHubRoom(room)) && !warehouseHasRoom(room);
 }
 
 function shouldEvacuateToHub(room) {
@@ -796,11 +808,18 @@ function considerEnergyDonor(candidates, srcRoom, destRoom, desiredEnergy, minEn
     const destName = destRoom.name;
     const dist = Game.map.getRoomLinearDistance(srcName, destName) || 0;
     const canUnpack = !!destRoom.factory;
+    // A donor cannot ship below its own surplus floor. Cap the ask here so a
+    // blocked donor does not win the slot over a room that can actually send.
+    const spend = liquidSpend(srcRoom);
+    const target = spend.target || 0;
+    const floor = target + gov.balanceExit(target);
+    const spare = Math.max(0, (spend.raw || 0) - floor);
+    const donorCap = Math.min(desiredEnergy, spare);
     let energyAmount = 0;
     let energyCost = 0;
     let energyFee = null;
-    if (desiredEnergy > 0 && !balancePairBlocked(srcName, destName, RESOURCE_ENERGY, destRoom)) {
-        energyAmount = terminalExportableEnergy(srcRoom.terminal, destName, desiredEnergy);
+    if (donorCap > 0 && !balancePairBlocked(srcName, destName, RESOURCE_ENERGY, destRoom)) {
+        energyAmount = terminalExportableEnergy(srcRoom.terminal, destName, donorCap);
         if (energyAmount >= minEnergy) {
             energyCost = txCost(srcName, destName, energyAmount);
             energyFee = energyCost / energyAmount;
@@ -1435,6 +1454,7 @@ function planPressureTransfers(transfers, profiles) {
                 const destRoom = Game.rooms[profile.name];
                 if (!destRoom?.terminal || !canUseTerminal(profile.name)) continue;
                 if (isRoomCapacityPressured(destRoom)) continue;
+                if (warehouseFull(destRoom)) continue;
 
                 if (balancePairBlocked(srcName, profile.name, resource, destRoom)) continue;
 
@@ -1531,6 +1551,7 @@ function planPressureTransfers(transfers, profiles) {
             const destRoom = Game.rooms[profile.name];
             if (!destRoom?.terminal || !canUseTerminal(profile.name)) continue;
             if (isRoomCapacityPressured(destRoom)) continue;
+            if (warehouseFull(destRoom)) continue;
             // Only ship energy to rooms that actually need it — not free-space parking.
             if (liquidGrade(destRoom) >= 2) continue;
             if (balancePairBlocked(srcName, profile.name, RESOURCE_ENERGY, destRoom)) continue;
@@ -1717,7 +1738,16 @@ function planRecoveryRescue(transfers, profiles) {
     }
 }
 
+/** True when the planner should sit out this tick. */
+function planCpuOverBudget() {
+    const cpu = typeof Game !== 'undefined' ? Game.cpu : null;
+    if (!cpu || typeof cpu.getUsed !== 'function') return false;
+    if (cpu.bucket < PLAN_BUCKET_FLOOR) return true;
+    return cpu.getUsed() > cpu.limit * PLAN_CPU_FRACTION;
+}
+
 function planTransfers(ledger) {
+    if (planCpuOverBudget()) return [];
     pruneEnergyFlow();
     resetInboundIndex();
     const profiles = MY_ROOMS
@@ -1802,6 +1832,24 @@ function markTerminalsUsed(from, to, resource, kind) {
     }
 }
 
+/**
+ * Raw energy above the surplus floor (operating target + balance exit).
+ * Negative when the room is already below that floor. Defensive about a
+ * governor without balanceExit so the floor still applies at the bare
+ * operating target instead of throwing.
+ */
+function energySpareAboveFloor(room) {
+    const spend = liquidSpend(room) || {};
+    const target = spend.target || 0;
+    let exit = 0;
+    try {
+        const gov = energyGov();
+        if (gov && typeof gov.balanceExit === 'function') exit = gov.balanceExit(target) || 0;
+    } catch (e) { /* governor optional; bare target still floors */ }
+    const floor = target + exit;
+    return {spend, target, floor, spare: (spend.raw || 0) - floor};
+}
+
 function executeTransfer(terminal, transfer) {
     const {to, resource} = transfer;
     if (terminal.pos.roomName !== transfer.from) return false;
@@ -1818,8 +1866,22 @@ function executeTransfer(terminal, transfer) {
         : transfer.amount;
     let amount = Math.min(transfer.amount, destFree, terminal.store[resource] || 0);
     const energy = terminal.store[RESOURCE_ENERGY] || 0;
-    amount = clampSendToEnergy(terminal.room.name, to, resource, amount, energy);
+    // Raw energy never leaves below the operating target plus the balance exit.
+    // Amount and fee both come out of that spare, so stale, doubled, or latched
+    // plans cannot drain a donor under its floor.
+    let energyBudget = energy;
+    if (resource === RESOURCE_ENERGY) {
+        const spare = energySpareAboveFloor(terminal.room).spare;
+        // Hard floor: an energy send that would leave raw energy below the
+        // operating target plus the balance exit is refused outright, for
+        // every planner, stale plan, rescue, and ally path. Amount and fee
+        // both come out of spare via clampSendToEnergy below.
+        if (spare < ENERGY_SEND_MIN) return false;
+        energyBudget = Math.min(energy, spare);
+    }
+    amount = clampSendToEnergy(terminal.room.name, to, resource, amount, energyBudget);
     if (amount < minSendAmount(resource)) return false;
+    if (resource === RESOURCE_ENERGY && amount < ENERGY_SEND_MIN) return false;
 
     const fee = Game.market.calcTransactionCost(amount, terminal.room.name, to);
     const energyCost = (resource === RESOURCE_ENERGY ? amount : 0) + fee;
@@ -1878,6 +1940,8 @@ module.exports = {
     planTransfers,
     planResourceTransfers,
     executePlannedTransfers,
+    executeTransfer,
+    energySpareAboveFloor,
     getExportFloor,
     getTerminalExportable,
     getRoomLabNeeds,

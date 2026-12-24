@@ -117,6 +117,60 @@ function operateTowerFires(threatLevel, lowRisk) {
 }
 
 /**
+ * OPERATE_SPAWN. Threat 2+ always fires so defenders rebuild faster. Otherwise
+ * it fires only when a spawn is busy or a spawn queue is waiting.
+ */
+function operateSpawnFires(opts) {
+    const o = opts || {};
+    if ((o.threatLevel || 0) >= 2) return true;
+    if ((o.busySpawns || 0) > 0) return true;
+    if ((o.queueDepth || 0) > 0) return true;
+    return false;
+}
+
+/**
+ * OPERATE_POWER needs a room that can process power and power stock to spend.
+ */
+function operatePowerFires(opts) {
+    const o = opts || {};
+    return !!o.canProcessPower && (o.powerAvailable || 0) > 0;
+}
+
+/**
+ * OPERATE_STORAGE. Fires once the store is at least 85% full, so the boost
+ * is spent where capacity is actually under pressure.
+ */
+function operateStorageFires(opts) {
+    const o = opts || {};
+    const base = o.baseCapacity > 0 ? o.baseCapacity : 0;
+    if (!(base > 0)) return false;
+    return (o.usedCapacity || 0) / base >= 0.85;
+}
+
+/**
+ * OPERATE_TERMINAL. Fires for a market hub, a pending transfer, or the
+ * terminal flagged on cooldown, and otherwise once it is at least 80% full.
+ */
+function operateTerminalFires(opts) {
+    const o = opts || {};
+    if (o.isMarketHub || o.hasPendingTransfer || o.onCooldown) return true;
+    const base = o.baseCapacity > 0 ? o.baseCapacity : 0;
+    if (!(base > 0)) return false;
+    return (o.usedCapacity || 0) / base >= 0.80;
+}
+
+/**
+ * OPERATE_FACTORY. Fires only when the needed commodity is leveled
+ * (neededCommodity is its level, 0 if none) and matches the factory level.
+ * A factory that is merely producing does not qualify on its own.
+ */
+function operateFactoryFires(opts) {
+    const o = opts || {};
+    const level = o.factoryLevel || 0;
+    return level > 0 && (o.neededCommodity || 0) === level;
+}
+
+/**
  * Stop wandering. Invaders and worse, or a power creep under half hits.
  * Idle parking is separate and always prefers a rampart.
  */
@@ -351,6 +405,11 @@ module.exports = {
     shouldGenerateOps,
     threatDefense,
     operateTowerFires,
+    operateSpawnFires,
+    operatePowerFires,
+    operateStorageFires,
+    operateTerminalFires,
+    operateFactoryFires,
     operatorHoldsRampart,
     opsWithdrawAmount,
     pickOperatorRampart,

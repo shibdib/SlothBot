@@ -191,6 +191,9 @@ function testAbort() {
     assert(lt.abortReason(op, INTEL.W0N4, Game.time) === '', 'a healthy stamped op does not abort');
 
     const committed = {type: 'roomDenial', lowTower: 1, committed: 1};
+    const waved = {type: 'roomDenial', lowTower: 1, waves: 1};
+    assert(lt.abortReason(waved, mkIntel(2), Game.time) === '', 'waves>0 is committed: tower growth waits one sweep');
+    assert(lt.abortReason(waved, mkIntel(2), Game.time) === 'towers', 'waves>0 aborts on the second sweep');
     assert(lt.abortReason(committed, mkIntel(2), Game.time) === '', 'committed tower growth waits one sweep');
     assert(lt.abortReason(committed, mkIntel(2), Game.time) === 'towers', 'committed tower growth aborts on the second sweep');
     committed.lowTowerStrike = 0;

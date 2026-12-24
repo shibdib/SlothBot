@@ -52,11 +52,13 @@ class RoleDrone {
         // Boosting
         if (this.creep.tryToBoost()) return true;
 
-        // Rebuild drones retreat to hub cover when an armed hostile is close.
-        if (isRebuildBootstrap(this.creep, this.room) && rebuildHostileNear(this.creep)) {
-            this.creep.say('Retreat!', true);
-            this.creep.goToHub();
-            return true;
+        // Rebuild drones step away from an armed hostile in range, staying in this room.
+        if (isRebuildBootstrap(this.creep, this.room)) {
+            const threats = rebuildNearbyArmed(this.creep);
+            if (threats.length) {
+                this.creep.say('Retreat!', true);
+                if (rebuildFlee(this.creep, threats)) return true;
+            }
         }
 
         const flags = droneRoomFlags(this.room);
@@ -232,6 +234,8 @@ class RoleDrone {
                     creep.shibMove(dropOff);
                     return true;
                 }
+            } else if (this.praiseIdleFull()) {
+                return true;
             }
         }
 
@@ -243,16 +247,42 @@ class RoleDrone {
         if (creep.memory.idleStreak >= IDLE_RELEASE_STREAK) {
             if (this.canReleaseIdle()) {
                 creep.memory.idleRecycle = true;
-                return this.recycleSelf();
+                if (this.recycleSelf()) return true;
+                // Too young to release: keep working on the spot below.
+            } else {
+                // Not releasable here: stop parking in place and return to the hub.
+                delete creep.memory.destination;
+                creep.goToHub();
+                return true;
             }
-            // Not releasable here: stop parking in place and return to the hub.
-            delete creep.memory.destination;
-            creep.goToHub();
-            return true;
         }
 
         creep.idleFor(5);
         return true;
+    }
+
+    // No storage or terminal: a drone that is still full upgrades the controller
+    // instead of parking. Bypasses the praise cap on purpose.
+    praiseIdleFull() {
+        const creep = this.creep;
+        const controller = this.room.controller;
+        if (!controller || !controller.my || controller.upgradeBlocked) return false;
+        if (!droneMayUpgrade(controller)) return false;
+        if (!creep.store.getUsedCapacity(RESOURCE_ENERGY)) return false;
+        if (!creep.memory.other) creep.memory.other = {};
+        creep.memory.task = 'upgrade';
+        creep.say('Praise!', true);
+        const result = creep.upgradeController(controller);
+        if (result === OK) {
+            creep.memory.other.stationary = true;
+            return true;
+        }
+        if (result === ERR_NOT_IN_RANGE) {
+            creep.shibMove(controller, {range: 3});
+            return true;
+        }
+        delete creep.memory.task;
+        return false;
     }
 
     canReleaseIdle() {
@@ -272,6 +302,8 @@ class RoleDrone {
             delete creep.memory.idleStreak;
             return false;
         }
+        // Same age rule as every voluntary recycle: a healthy body is kept.
+        if (!creep.memory.recycling && creep.ticksToLive > RECYCLE_MIN_LIFE) return false;
         const spawn = this.room.spawns && this.room.spawns[0];
         if (!spawn) {
             delete creep.memory.idleRecycle;
@@ -787,18 +819,60 @@ function isRebuildBootstrap(creep, room) {
 }
 
 const REBUILD_HOSTILE_RANGE = 5;
+const REBUILD_FLEE_RANGE = 8;
+const REBUILD_FLEE_MAX_OPS = 400;
 
-// Armed hostile (ATTACK or RANGED_ATTACK) close enough to kill a drone this tick.
-function rebuildHostileNear(creep) {
-    const hostiles = creep.pos.findInRange(FIND_HOSTILE_CREEPS, REBUILD_HOSTILE_RANGE);
+let rebuildHostileTick = -1;
+const rebuildHostileByRoom = {};
+
+// Armed hostiles (ATTACK or RANGED_ATTACK) in a room. Read once per tick and
+// shared by every rebuild drone in that room, so the scan does not repeat per drone.
+function rebuildArmedHostiles(room) {
+    if (rebuildHostileTick !== Game.time) {
+        rebuildHostileTick = Game.time;
+        for (const key in rebuildHostileByRoom) delete rebuildHostileByRoom[key];
+    }
+    const cached = rebuildHostileByRoom[room.name];
+    if (cached) return cached;
+    const armed = [];
+    const hostiles = room.find(FIND_HOSTILE_CREEPS);
     for (let i = 0; i < hostiles.length; i++) {
         const body = hostiles[i].body || [];
         for (let j = 0; j < body.length; j++) {
             const p = body[j];
-            if (p.hits > 0 && (p.type === ATTACK || p.type === RANGED_ATTACK)) return true;
+            if (p.hits > 0 && (p.type === ATTACK || p.type === RANGED_ATTACK)) {
+                armed.push(hostiles[i]);
+                break;
+            }
         }
     }
-    return false;
+    rebuildHostileByRoom[room.name] = armed;
+    return armed;
+}
+
+// Armed hostiles close enough to kill a drone this tick.
+function rebuildNearbyArmed(creep) {
+    const armed = rebuildArmedHostiles(creep.room);
+    const near = [];
+    for (let i = 0; i < armed.length; i++) {
+        if (creep.pos.getRangeTo(armed[i]) <= REBUILD_HOSTILE_RANGE) near.push(armed[i]);
+    }
+    return near;
+}
+
+// Step away from the threats, limited to the current room.
+function rebuildFlee(creep, threats) {
+    const goals = [];
+    for (let i = 0; i < threats.length; i++) {
+        goals.push({pos: threats[i].pos, range: REBUILD_FLEE_RANGE});
+    }
+    const result = PathFinder.search(creep.pos, goals, {
+        flee: true,
+        maxRooms: 1,
+        maxOps: REBUILD_FLEE_MAX_OPS,
+    });
+    if (!result.path || !result.path.length) return false;
+    return creep.move(creep.pos.getDirectionTo(result.path[0])) === OK;
 }
 
 function rebuildAux(roomName) {
@@ -981,6 +1055,8 @@ function pickSpawnFillTarget(creep) {
 
 
 const IDLE_RELEASE_STREAK = 30;
+// Same age rule as the prototype recycleCreep gate.
+const RECYCLE_MIN_LIFE = 1350;
 const RCL1_PRAISE_DRONES = 3;
 
 function countRoomDrones(room) {

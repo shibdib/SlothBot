@@ -206,6 +206,36 @@ function reservedAccessKeys(room) {
 const DYNAMIC_SPECIAL_EXTENSION_DEFICIT_GATE = 5;
 
 /**
+ * Capacity bootstrap: at RCL2+ while energyCapacityAvailable is below this,
+ * the first extension sites are placed ahead of other layout work.
+ * 5 extensions take a 300-energy spawn room to 550.
+ * planOrchestrator.runRoomPhases enforces the ordering (extensions before
+ * core/economy) and logs report.capBootstrap for diagnosis.
+ */
+const CAPACITY_BOOTSTRAP_MIN_CAPACITY = 550;
+const CAPACITY_BOOTSTRAP_EXTENSIONS = 5;
+
+/**
+ * True while the room is still under the capacity bootstrap target and fewer
+ * than CAPACITY_BOOTSTRAP_EXTENSIONS extensions exist or are sited.
+ * Source and controller containers are placed after these extensions, not
+ * before, so they do not take the site slots the first 5 extensions need.
+ * @param {Room} room
+ * @returns {boolean}
+ */
+function capacityBootstrapPending(room) {
+    if (!room || !room.controller || !room.controller.my) return false;
+    if (room.controller.level < 2) return false;
+    if ((room.energyCapacityAvailable || 0) >= CAPACITY_BOOTSTRAP_MIN_CAPACITY) return false;
+    let n = (room.extensions || []).length;
+    const sites = room.constructionSites || [];
+    for (let i = 0; i < sites.length; i++) {
+        if (sites[i] && sites[i].structureType === STRUCTURE_EXTENSION) n++;
+    }
+    return n < CAPACITY_BOOTSTRAP_EXTENSIONS && getExtensionDeficit(room) > 0;
+}
+
+/**
  * Late-game singles for dynamic (non-bunker) rooms.
  * Assigned to a reserved Chebyshev ring around the hub (not the closest
  * extension tiles). Order is stable so rebuilds keep the same tiles.
@@ -4668,4 +4698,5 @@ module.exports = {
     auditExtensionPlacement,
     diagnoseExtensionBlockers,
     clearDynamicLayoutMemory,
+    capacityBootstrapPending,
 };

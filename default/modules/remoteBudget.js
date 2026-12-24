@@ -421,7 +421,7 @@ function applyNetDecision(held, row, now) {
             deferred.floor = 1;
             deferred.reason = 'floor';
         }
-        return {veto: true, hold: deferred, resetWindow: true, passes: dead ? 0 : passes};
+        return {veto: true, hold: deferred, resetWindow: true, passes: dead ? 0 : passes, park: dead};
     }
     // Measured bad performance overrides any estimate. A full staffed window
     // with net <= 0 or energy per CPU under the floor parks the remote now.
@@ -429,7 +429,7 @@ function applyNetDecision(held, row, now) {
         const v = floorVerdict(o.streak, o.drift);
         if (!v.park) return {veto: !!held, hold: held || null, resetWindow: true, streak: v.streak};
         const hard = {probe: now + MIN_SAMPLE, reset: 0, floor: 1, reason: 'floor'};
-        return {veto: true, hold: hard, resetWindow: true, streak: 0};
+        return {veto: true, hold: hard, resetWindow: true, streak: 0, park: true};
     }
     // A parked room's residual window is ignored entirely (o.net / o.epc /
     // o.measured are not read). Its decision comes from the corrected
@@ -442,7 +442,7 @@ function applyNetDecision(held, row, now) {
         if ((+o.corrected.epc || 0) >= ENERGY_PER_CPU_RESTORE) {
             return {veto: false, hold: {probe: probe, reset: 1}, resetWindow: true};
         }
-        return {veto: true, hold: {probe: now + MIN_SAMPLE, reset: 0, floor: 1}, resetWindow: false};
+        return {veto: true, hold: {probe: now + MIN_SAMPLE, reset: 0, floor: 1}, resetWindow: false, park: true};
     }
     const probing = !!(held && probe <= now);
     let resetWindow = false;
@@ -467,6 +467,7 @@ function applyNetDecision(held, row, now) {
                 hold: {probe: now + MIN_SAMPLE, reset: 0, reason: 'staff'},
                 resetWindow: true,
                 parkReason: 'staff',
+                park: true,
             };
         }
         const next = held ? {probe: probe, reset: reset} : null;
@@ -499,6 +500,7 @@ function applyNetDecision(held, row, now) {
         return {
             veto: true,
             hold: {probe: now + MIN_SAMPLE, reset: 0, floor: 1, reason: 'floor'},
+            park: true,
             resetWindow: false,
             streak: 0,
         };
@@ -512,7 +514,7 @@ function applyNetDecision(held, row, now) {
             next.floor = 1;
             next.reason = 'floor';
         }
-        return {veto: true, hold: next, resetWindow: false};
+        return {veto: true, hold: next, resetWindow: false, park: true};
     }
     if (held && measured && !netVeto(true, net, {measured: true, restore: o.restore})) {
         return {veto: false, hold: null, resetWindow: false};
@@ -765,6 +767,7 @@ function writeSkLife(roomName, life) {
     if (life.windowStart > 0) row.windowStart = life.windowStart;
     if (life.parkReason) row.parkReason = life.parkReason;
     if (life.guard) row.guard = life.guard;
+    if (life.parkSample) row.parkSample = life.parkSample;
     Memory._skLife[roomName] = row;
 }
 
@@ -807,7 +810,13 @@ function beginStaffing(roomName, now) {
 function startProbeTrial(roomName, now) {
     if (!roomName) return;
     const at = now || ((typeof Game !== 'undefined' && Game.time) || 0);
-    writeSkLife(roomName, {state: SK_STATES.staffing, staffingSince: at, guard: (skLifeOf(roomName) || {}).guard});
+    const prev = skLifeOf(roomName) || {};
+    writeSkLife(roomName, {
+        state: SK_STATES.staffing,
+        staffingSince: at,
+        guard: prev.guard,
+        parkSample: prev.parkSample,
+    });
 }
 
 /**
@@ -847,11 +856,37 @@ function setSkGuardName(roomName, guardName) {
     writeSkLife(roomName, life);
 }
 
-function markSkParked(roomName, reason, now) {
+function sampleNum(v) {
+    return v == null ? null : round3(v);
+}
+
+/**
+ * Decision inputs captured at park time, so a later reader can see why the
+ * remote was parked without re-running the estimator.
+ */
+function parkSampleOf(fields) {
+    const s = fields || {};
+    return {
+        tick: s.tick || 0,
+        reason: s.reason || null,
+        epc: sampleNum(s.epc),
+        estEpc: sampleNum(s.estEpc),
+        net: sampleNum(s.net),
+        cpu: sampleNum(s.cpu),
+        delivered: sampleNum(s.delivered),
+        haulRatio: sampleNum(s.haulRatio),
+        measured: !!s.measured,
+        mature: !!s.mature,
+        nextProbe: s.nextProbe || null,
+    };
+}
+
+function markSkParked(roomName, reason, now, sample) {
     if (!roomName) return;
     const life = skLifeOf(roomName) || {};
     life.state = SK_STATES.parked;
     if (reason) life.parkReason = reason;
+    if (sample) life.parkSample = sample;
     writeSkLife(roomName, life);
 }
 
@@ -861,6 +896,12 @@ function markSkKept(roomName) {
     life.state = SK_STATES.kept;
     delete life.parkReason;
     writeSkLife(roomName, life);
+}
+
+/** Park-time decision inputs for a keeper remote, or null when it has none. */
+function parkSampleFor(roomName) {
+    const life = skLifeOf(roomName);
+    return (life && life.parkSample) || null;
 }
 
 /** Compact SK lifecycle fields for seg30/seg33. */
@@ -875,6 +916,7 @@ function skLifePublish(roomName) {
     const reason = (hold && hold.reason) || life.parkReason;
     if (reason) out.parkReason = reason;
     if (life.guard) out.guard = life.guard;
+    if (life.parkSample) out.parkSample = life.parkSample;
     return out;
 }
 
@@ -1145,14 +1187,30 @@ function collectRows(prev) {
         if (!o.unheld) writeStreak(name, decision.streak || 0);
         if (decision.resetWindow && cpuMod && cpuMod.resetWindow) cpuMod.resetWindow(name);
         if (keeper && decision.resetWindow && !decision.parkReason) startProbeTrial(name, now);
-        if (keeper && decision.parkReason) {
-            markSkParked(name, decision.parkReason, now);
-            if (typeof log !== 'undefined' && log && log.a) {
+        // Park is an explicit decision flag. A veto alone (a drop, a pending
+        // probe, a probe not yet due) is not a park.
+        if (keeper && decision.park) {
+            const reason = decision.parkReason
+                || (decision.hold && (decision.hold.reason || (decision.hold.floor ? 'floor' : 'net')))
+                || 'net';
+            const sample = parkSampleOf({
+                tick: now,
+                reason: reason,
+                epc: mix ? mix.epc : null,
+                estEpc: mix ? mix.estEpc : null,
+                net: mix ? mix.net : (rawStat ? rawStat.net : null),
+                cpu: mix ? mix.cpu : (rawStat ? rawStat.cpu : null),
+                delivered: rawStat ? rawStat.delivered : null,
+                haulRatio: rawStat ? rawStat.haulRatio : null,
+                measured: measured && keeperMeasured,
+                mature: windowMature(stat),
+                nextProbe: decision.hold && decision.hold.probe > 0 ? decision.hold.probe : null,
+            });
+            markSkParked(name, reason, now, sample);
+            if (decision.parkReason && typeof log !== 'undefined' && log && log.a) {
                 const link = typeof roomLink === 'function' ? roomLink : function (n) { return n; };
                 log.a(link(name) + ' SK park ' + decision.parkReason, 'REMOTE');
             }
-        } else if (keeper && decision.veto && decision.hold) {
-            markSkParked(name, (decision.hold.reason || (decision.hold.floor ? 'floor' : 'net')), now);
         } else if (keeper && !decision.veto && !decision.hold && firstHarvest) {
             markSkKept(name);
         }
@@ -1322,6 +1380,32 @@ function poolAdmit(homes, byColony, colonies, chosen, skip, budget, used) {
     return total;
 }
 
+/**
+ * A room is stranded when it is not owned and either no colony lists it in
+ * ROOM_REMOTE_TARGETS, it is parked, or it is not in the chosen set and has
+ * no live harvester.
+ */
+function strandedRemoteRoom(roomName, saved) {
+    if (!roomName || isOwnedName(roomName)) return false;
+    const targets = typeof ROOM_REMOTE_TARGETS !== 'undefined' && ROOM_REMOTE_TARGETS
+        ? ROOM_REMOTE_TARGETS : Object.create(null);
+    let listed = false;
+    for (const colony in targets) {
+        const list = targets[colony] || [];
+        for (let i = 0; i < list.length; i++) {
+            if (list[i] && list[i].room === roomName) {
+                listed = true;
+                break;
+            }
+        }
+        if (listed) break;
+    }
+    if (!listed) return true;
+    if (netHeld(roomName)) return true;
+    const chosenNow = !!(saved && saved.rooms && saved.rooms.indexOf(roomName) !== -1);
+    return !chosenNow && !liveHarvesterFor(roomName);
+}
+
 function refresh() {
     if (typeof Game === 'undefined') return null;
     const prev = read();
@@ -1412,6 +1496,15 @@ function refresh() {
         estEpc: estEpc,
     };
     if (typeof Memory !== 'undefined') Memory._remoteBudget = saved;
+    const sweep = loadOptional('planCleanup');
+    if (sweep && sweep.sweepStrandedRemoteSites) {
+        try {
+            sweep.sweepStrandedRemoteSites(function (r) {
+                return strandedRemoteRoom(r, saved);
+            }, Game.time);
+        } catch (e) { /* optional */
+        }
+    }
     return saved;
 }
 
@@ -1435,6 +1528,16 @@ function writeHold(roomName, hold) {
     if (hold.reason) row.reason = hold.reason;
     else if (hold.floor) row.reason = 'floor';
     Memory._netPark[roomName] = row;
+}
+
+/**
+ * True while the remote is parked by a floor verdict (energy-per-CPU or dead window).
+ * @param {string} roomName
+ * @returns {boolean}
+ */
+function floorParked(roomName) {
+    const hold = holdOf(roomName);
+    return !!(hold && hold.floor);
 }
 
 function cpuDropUntil(entry) {
@@ -1682,6 +1785,7 @@ module.exports = {
     netStaff: netStaff,
     applyNetDecision: applyNetDecision,
     netHeld: netHeld,
+    floorParked: floorParked,
     cpuDropHeld: cpuDropHeld,
     netHeldBlocksRole: netHeldBlocksRole,
     sourceStaffed: sourceStaffed,
@@ -1709,4 +1813,6 @@ module.exports = {
     markSkParked: markSkParked,
     markSkKept: markSkKept,
     skLifePublish: skLifePublish,
+    parkSampleOf: parkSampleOf,
+    parkSampleFor: parkSampleFor,
 };

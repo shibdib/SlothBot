@@ -91,7 +91,7 @@ class RolePreHauler {
     performRoleActions() {
         const creep = this.creep;
         if (creep.tryToBoost && creep.tryToBoost()) return;
-        if (!preTerminal.preTermActive(creep.memory, 'haul')) {
+        if (creep.memory.recycling) {
             if (creep.recycleCreep) creep.recycleCreep();
             return;
         }
@@ -99,7 +99,8 @@ class RolePreHauler {
             ? creep.store.getUsedCapacity(energyKey())
             : 0;
         if (carried > 0) this.deliver();
-        else this.fill();
+        else if (preTerminal.preTermActive(creep.memory, 'haul')) this.fill();
+        else if (creep.idleFor) creep.idleFor(10);
     }
 
     fill() {

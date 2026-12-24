@@ -337,8 +337,10 @@ function countCs(ctx) {
     const prev = ctx.cs[rn];
     const parked = !!(ctx.deps.remoteFloorParked && ctx.deps.remoteFloorParked(rn));
     // Idle (no alert clock) when no builder is assigned or present, or the remote is floor-parked.
+    // Not building (no builder-class creep here, or remote floor-parked): keep the clock at now.
     const idle = !(assigned[rn] || present[rn]) || parked;
-    const sinceTick = prev && prev[0] === sums[rn] && !idle ? prev[1] : ctx.now;
+    let sinceTick = ctx.now;
+    if (!idle && prev && prev[0] === sums[rn]) sinceTick = prev[1];
     next[rn] = [sums[rn], sinceTick];
     if (ctx.now - sinceTick >= 2000) {
       hit(ctx, 'cs', rn);

@@ -65,6 +65,14 @@ function isHomeRoomYieldingSquad(creep) {
     return !!(creep.memory.grouped || creep.memory.leader);
 }
 
+/**
+ * Standing by on purpose (heap idle timer still running or parked this tick).
+ * Stall detectors should treat these creeps as waiting, not stuck.
+ */
+function isDeliberateWaiter(creep) {
+    return isIdleWaiting(creep);
+}
+
 function creepWinsTraffic(creep, other) {
     if (isIdleWaiting(other) && !isIdleWaiting(creep)) return true;
     if (isIdleWaiting(creep) && !isIdleWaiting(other)) return false;
@@ -830,6 +838,7 @@ module.exports = {
     isBumperCandidate,
     isHomeRoomYieldingSquad,
     isIdleWaiting,
+    isDeliberateWaiter,
     isTileWalkable,
     markMoveBlocked,
     tryTrafficSwap,

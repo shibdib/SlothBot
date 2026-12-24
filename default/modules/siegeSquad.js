@@ -126,6 +126,37 @@ function chebyshev(a, b) {
     return Math.max(Math.abs((a.x || 0) - (b.x || 0)), Math.abs((a.y || 0) - (b.y || 0)));
 }
 
+// Tile-note strings come from the role's debug trace (terrain, structures,
+// creep names joined by commas). Pure so the role file stays small.
+const TILE_NOTE_PLAIN = {
+    plain: 1, swamp: 1, wall: 1, road: 1, container: 1, rampart: 1,
+    spawn: 1, extension: 1, lab: 1, tower: 1, storage: 1, terminal: 1,
+    link: 1, constructedWall: 1, observer: 1, nuker: 1, factory: 1, powerSpawn: 1,
+};
+const TILE_NOTE_BLOCK = {
+    wall: 1, spawn: 1, extension: 1, lab: 1, tower: 1, storage: 1, terminal: 1,
+    link: 1, constructedWall: 1, observer: 1, nuker: 1, factory: 1, powerSpawn: 1,
+};
+
+// A token that is not terrain or a structure type is a creep name.
+function tileNoteHasCreep(tile) {
+    if (!tile) return false;
+    const parts = String(tile).split(',');
+    for (let i = 0; i < parts.length; i++) {
+        if (parts[i] && !TILE_NOTE_PLAIN[parts[i]]) return true;
+    }
+    return false;
+}
+
+function tileNoteBlocked(tile) {
+    if (!tile) return false;
+    const parts = String(tile).split(',');
+    for (let i = 0; i < parts.length; i++) {
+        if (TILE_NOTE_BLOCK[parts[i]]) return true;
+    }
+    return false;
+}
+
 const BOOST_TIER = {
     XZHO2: 3, ZHO2: 2, ZO: 1,
     XLHO2: 3, LHO2: 2, LO: 1,
@@ -1421,6 +1452,8 @@ function waveCandidates(creepsObj, time, cache, opts) {
 
 module.exports = {
     ATTACK_CHAIN: ATTACK_CHAIN,
+    tileNoteHasCreep: tileNoteHasCreep,
+    tileNoteBlocked: tileNoteBlocked,
     isWaveRole: isWaveRole,
     isWaveCandidate: isWaveCandidate,
     waveKey: waveKey,

@@ -18,11 +18,16 @@ const MAX_PATH = 10;
 const MAX_CHILDREN = 2;
 /** Keep a sticky parent unless another is at least this many rooms closer. */
 const STICKY_SLACK = 2;
+/** An inactive plan's preHauler keeps working this long before it is recycled. */
+const PRE_TERM_HOLD = 300;
 
 /** Pause haulers and workers above this share of the CPU limit. */
 const CPU_ECONOMY_RATIO = 0.9;
 /** Pause them when the bucket is under this. */
 const BUCKET_ECONOMY = 5000;
+/** Economy opens only below these. Once open it stays open until the lines above. */
+const CPU_ECONOMY_ON = 0.85;
+const BUCKET_ECONOMY_ON = 6000;
 /** A decaying threat waits out a tighter CPU line. Live hostiles do not. */
 const CPU_GUARD_RATIO = 0.95;
 const BUCKET_GUARD = 2000;
@@ -97,8 +102,19 @@ function towerCovered(view) {
     return true;
 }
 
+/** Hysteresis gate: closed opens below the ON lines, open closes above the OFF lines. */
+function economyGate(empire, wasOpen) {
+    if (!empire || !empire.govOn) return false;
+    const cpuLimit = wasOpen ? CPU_ECONOMY_RATIO : CPU_ECONOMY_ON;
+    const bucketLimit = wasOpen ? BUCKET_ECONOMY : BUCKET_ECONOMY_ON;
+    if ((empire.cpuRatio || 0) > cpuLimit) return false;
+    if (empire.bucket != null && empire.bucket < bucketLimit) return false;
+    return true;
+}
+
 function economyOpen(empire) {
     if (!empire || !empire.govOn) return false;
+    if (typeof empire.econOpen === 'boolean') return empire.econOpen;
     if ((empire.cpuRatio || 0) > CPU_ECONOMY_RATIO) return false;
     if (empire.bucket != null && empire.bucket < BUCKET_ECONOMY) return false;
     return true;
@@ -550,11 +566,15 @@ function empireView() {
     } catch (e) {
         avg = (Game.cpu && Game.cpu.getUsed) ? Game.cpu.getUsed() : 0;
     }
-    return {
+    const empire = {
         govOn: !!(Memory && Memory._energyGov === 1),
         cpuRatio: limit > 0 ? avg / limit : 0,
         bucket: (Game.cpu && Game.cpu.bucket != null) ? Game.cpu.bucket : 10000,
     };
+    const wasOpen = !!(Memory && Memory._preTermEcon);
+    empire.econOpen = economyGate(empire, wasOpen);
+    if (Memory) Memory._preTermEcon = empire.econOpen ? 1 : 0;
+    return empire;
 }
 
 function stickyMap() {
@@ -655,6 +675,46 @@ function enqueue(orders) {
     }
 }
 
+/** Demand is back: reset every demand-driven recycle timer on this body. */
+function clearPreHaulerHold(creep, mem) {
+    if (typeof creep.clearSurplusHold === 'function') creep.clearSurplusHold();
+    delete mem.surplusSince;
+    delete mem.quietSince;
+}
+
+/**
+ * Inactive-plan preHaulers keep working until their surplus holds PRE_TERM_HOLD
+ * ticks. Spawn gates still stop new bodies immediately: planEmpire/ordersFor
+ * and the CPU/energy gates in queueSponsorship are unchanged, only the live
+ * body's recycle is held. One rule: reset the timer whenever demand returns.
+ */
+function holdPreHaulerSurplus() {
+    if (typeof Game === 'undefined' || !Game || !Game.creeps) return 0;
+    let recycled = 0;
+    for (const name in Game.creeps) {
+        const creep = Game.creeps[name];
+        if (!creep || !creep.memory || creep.memory.role !== 'preHauler' || creep.spawning) continue;
+        const mem = creep.memory;
+        if (preTermActive(mem, 'haul')) {
+            clearPreHaulerHold(creep, mem);
+            continue;
+        }
+        if (typeof creep.surplusHoldElapsed === 'function') {
+            if (!creep.surplusHoldElapsed(PRE_TERM_HOLD)) continue;
+        } else {
+            if (mem.surplusSince === undefined) mem.surplusSince = Game.time;
+            if (Game.time - mem.surplusSince < PRE_TERM_HOLD) continue;
+            delete mem.surplusSince;
+            delete mem.quietSince;
+        }
+        if (typeof creep.recycleCreep === 'function') {
+            creep.recycleCreep();
+            recycled++;
+        }
+    }
+    return recycled;
+}
+
 let written = '';
 
 function queueSponsorship() {
@@ -668,6 +728,7 @@ function queueSponsorship() {
         applyMemory(plans, Memory);
         written = sig;
     }
+    holdPreHaulerSurplus();
     const orders = ordersFor(plans);
     if (typeof CREEP_QUEUES !== 'undefined') prunePreTermQueues(CREEP_QUEUES, orders);
     enqueue(orders);
@@ -695,6 +756,7 @@ module.exports = {
     PRIORITY_BUILDER: PRIORITY_BUILDER,
     PRIORITY_GUARD: PRIORITY_GUARD,
     WORKER_ROLES: WORKER_ROLES,
+    PRE_TERM_HOLD: PRE_TERM_HOLD,
     roomLinearDistance: roomLinearDistance,
     terminalReady: terminalReady,
     isSponsorChild: isSponsorChild,
@@ -710,5 +772,6 @@ module.exports = {
     applyMemory: applyMemory,
     preTermActive: preTermActive,
     queueSponsorship: queueSponsorship,
+    holdPreHaulerSurplus: holdPreHaulerSurplus,
     withdrawBudget: withdrawBudget,
 };

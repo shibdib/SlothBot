@@ -28,6 +28,15 @@ const {
 const {getMiningRouteRooms, skGuardBlocksWork, remoteCombatBlocksMining} = require('remoteMining');
 const planAccess = require('planAccess');
 
+/** True while the remote is floor-parked by the budget. Parked remotes get no road work. */
+function remoteFloorParked(roomName) {
+    try {
+        return !!require('remoteBudget').floorParked(roomName);
+    } catch (e) {
+        return false;
+    }
+}
+
 const COSTS = {
     // Swamp matches plain: a paved swamp tile is the same move cost as a paved
     // plain, so the owned net is the shortest tile path. 75 vs 45 used to add
@@ -2278,17 +2287,16 @@ function fastfillExtRoadFingerprint(room) {
 function ownedRoadFingerprint(room) {
     const fpMemo = room && roadFpMemo.get(room.name);
     if (fpMemo && fpMemo.tick === Game.time) return fpMemo.fp;
-    // Planner budget spent: reuse the last fingerprint rather than rehash the avoid set.
-    if (room && plannerCpuLow()) {
-        const lastFp = lastRoadFp(room);
-        if (lastFp) return lastFp;
-        const low = PLAN_CACHE[room.name];
-        if (low && low.fingerprint) return low.fingerprint;
-    }
     // Cold tick: reuse the persisted fingerprint instead of rebuilding geometry.
-    if (room && isColdOrRecentlyResetTick()) {
+    if (room && (isColdOrRecentlyResetTick() || plannerCpuLow())) {
         const cold = PLAN_CACHE[room.name];
         if (cold && cold.fingerprint) return cold.fingerprint;
+        const persistedFp = getPersistedRoadLayer(room);
+        if (persistedFp && persistedFp.extra && persistedFp.extra.fingerprint) {
+            return persistedFp.extra.fingerprint;
+        }
+        // Never build a partial fingerprint on a cold or low-CPU tick.
+        return '';
     }
     // The fill pass yielded this tick: reuse the last fingerprint instead of
     // recomputing the avoid-set hash (the expensive part) on a spent tick.
@@ -3334,6 +3342,7 @@ function getColonyRoadWorkRooms(colony) {
         return cached.rooms.slice();
     }
     const rooms = getColonyRoadRooms(colony).filter((entry) => {
+        if (remoteFloorParked(entry.room)) return false;
         if (skGuardBlocksWork(colony, entry.room) || remoteCombatBlocksMining(entry.room)) return false;
         const vis = Game.rooms[entry.room];
         if (vis && roomHasUnbuiltSourcePad(vis)) return true;

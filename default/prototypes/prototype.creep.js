@@ -71,6 +71,8 @@ function factoryUnpackingEnergy(room) {
 // Module-level constants below use the literal Screeps values (STRUCTURE_* are
 // fixed strings) so this file loads without the game's globals, e.g. in node harnesses.
 const REMOTE_REPAIRABLE = new Set(['road', 'container', 'constructedWall', 'rampart']);
+// Upgraders feed from their stand's adjacent link/container (role.upgrader feedSourcesHere)
+// and never take remote pickup. A stationary upgrader keeps inPosition and stationary set while dry.
 const NO_REMOTE_HAULER_PICKUP = new Set(['hauler', 'shuttle', 'remoteHauler', 'upgrader']);
 const CONTAINER_ENERGY_ROLES = new Set(['shuttle', 'remoteHauler', 'drone']);
 
@@ -4526,6 +4528,10 @@ function tryUnboost(creep) {
 
 // Own spawns per room, built once per room per tick (keyed on Game.time).
 let ownSpawnTick = -1;
+// One age rule for voluntary recycles. A healthy body (more than this many
+// ticks to live) is kept unless a recycle is already in progress.
+const RECYCLE_MIN_LIFE = 1350;
+
 let ownSpawnByRoom = {};
 function ownSpawnsInRoom(room) {
     if (ownSpawnTick !== Game.time) {
@@ -4553,14 +4559,24 @@ Creep.prototype.recycleCreep = function () {
             this.memory.role = 'drone';
             this.memory.recycling = undefined;
             if (!this.memory.colony && this.room) this.memory.colony = this.room.name;
+            // Not recycling: demand is back, so any surplus/quiet hold resets.
+            if (this.memory.surplusSince) delete this.memory.surplusSince;
+            if (this.memory.quietSince) delete this.memory.quietSince;
         }
         return false;
     }
+    // Age gate runs before any recycle state is written, so the creep stays
+    // in spawn counts and no replacement is ordered.
+    if (!this.memory.recycling && this.ticksToLive > RECYCLE_MIN_LIFE) return false;
     // Release labs on the first recycle tick, or when a claim record came
     // back. Repeating it every tick walked every lab (twice with a home
     // room) for every recycling creep; the death sweep still clears names.
     if (!this.memory.recycling || this.memory.boosts || !this.memory.boostAttempt) {
         this.clearBoostLabs('recycled');
+    }
+    if (!this.memory.recycling) {
+        const caller = ((new Error()).stack || '').split('\n')[2] || '';
+        log.d(`recycle start ${this.name} role=${role} room=${this.room.name} ttl=${this.ticksToLive} caller=${caller.trim()}`, 'RECYCLING:');
     }
     if (!this.hasActiveBodyparts(MOVE) && !MY_ROOMS.includes(this.room.name)) return this.suicide();
     this.memory.recycling = true;
@@ -4575,6 +4591,9 @@ Creep.prototype.recycleCreep = function () {
     if (this.memory.other) this.memory.other.stationary = undefined;
     // Clear claim-TTL abort so pathing home is not blocked by applyClaimRouting.
     delete this.memory._claimAbort;
+    // A surplus hold timer must not outlive the decision to recycle.
+    delete this.memory.surplusSince;
+    delete this.memory.quietSince;
     if (tryUnboost(this)) return true;
     const spawns = ownSpawnsInRoom(this.room);
     let spawn = spawns.length ? this.pos.findClosestByRange(spawns) : null;
@@ -4609,6 +4628,29 @@ Creep.prototype.recycleCreep = function () {
             this.shibMove(spawn);
     }
     return true;
+};
+
+// One rule for demand-driven recycles: the surplus must hold continuously for
+// N ticks before the body goes back. Reset the timer whenever demand returns.
+const SURPLUS_RECYCLE_HOLD = 300;
+
+Creep.prototype.surplusHoldElapsed = function (holdTicks) {
+    const hold = (typeof holdTicks === 'number' && holdTicks >= 0) ? holdTicks : SURPLUS_RECYCLE_HOLD;
+    const mem = this.memory;
+    if (!mem) return false;
+    if (mem.surplusSince === undefined) mem.surplusSince = Game.time;
+    if (Game.time - mem.surplusSince < hold) return false;
+    delete mem.surplusSince;
+    return true;
+};
+
+Creep.prototype.clearSurplusHold = function () {
+    if (!this.memory) return;
+    if (this.memory.surplusSince) delete this.memory.surplusSince;
+    // Defender quiet timer is the same demand-driven hold under another name;
+    // clearing the hold on returned demand must clear it too, so a stale
+    // timestamp cannot recycle the creep the tick demand clears again.
+    if (this.memory.quietSince) delete this.memory.quietSince;
 };
 
 Creep.prototype.handleRenewing = function (targetTicks) {

@@ -661,7 +661,10 @@ function rampartBuilder(room, layout = undefined, count = false, options = {}) {
         let counter = 0;
         if (buildBorderStructureRamparts(room, layout)) return true;
         const vulnerableStructures = room.structures.filter((s) =>
-            protectedStructureTypes.includes(s.structureType) &&
+            (protectedStructureTypes.includes(s.structureType) ||
+                s.structureType === STRUCTURE_LINK ||
+                s.structureType === STRUCTURE_CONTAINER ||
+                s.structureType === STRUCTURE_EXTRACTOR) &&
             !s.pos.checkForRampart() &&
             !s.pos.checkForConstructionSites());
         for (const structure of vulnerableStructures) {

@@ -848,6 +848,9 @@ function exitKeyPaths(terrain, hub, spec) {
         }
         return out;
     }
+    // The flood is the expensive step. Re-check the budget after the group
+    // setup and return uncached, so the next tick retries with a fresh budget.
+    if (budgetTripped()) return out;
     const walls = wallKeys(terrain, spec);
     const flood = floodMeta(walkSeeds(hub, walls, spec), walls, groups, true);
     const sideOf = (id) => {

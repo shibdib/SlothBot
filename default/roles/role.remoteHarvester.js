@@ -148,6 +148,12 @@ class RoleRemoteHarvester {
 
     performRoleActions() {
         const t0 = Game.cpu.getUsed();
+        // The park clock only measures a continuous wait at home. Leaving the
+        // colony restarts it, so a stale stamp cannot recycle a working harvester.
+        if (this.creep && this.creep.memory.parkedSince !== undefined
+            && this.creep.room.name !== this.creep.memory.colony) {
+            delete this.creep.memory.parkedSince;
+        }
         // Armed for a few ticks after a spike/timeout only. Null (no getUsed) otherwise.
         // mark() returns undefined, so `(fs && fs.mark(..)) || pred()` still runs pred().
         const fs = typeof fineSampler === 'function' ? fineSampler(this.room.name) : null;
@@ -220,6 +226,7 @@ class RoleRemoteHarvester {
             return false;
         }
         setHarvestLock(this.creep, true, true);
+        delete this.creep.memory.parkedSince;
         if (!this.source.energy) {
             if (this.handleContainer()) return true;
             this.onSourceEmpty();
@@ -340,6 +347,7 @@ class RoleRemoteHarvester {
 
             if (this.creep.room.name !== dest) {
                 setHarvestLock(this.creep, false, false);
+                delete this.creep.memory.parkedSince;
                 const guardBlocks = skGuardBlocksWork(this.creep.memory.colony, dest);
                 if (guardBlocks) skThreat.noteSkAvoid(dest, 1);
                 if (remoteCombatBlocksMining(dest) || guardBlocks) {
@@ -699,7 +707,22 @@ function bindRemoteSource(creep, pick) {
 }
 
 /** Idle remotes were parking on the spawn and blocking eggs. */
+/** Ticks a harvester may park empty before it recycles. */
+const PARK_LIMIT = 150;
+
+/** Stamps the first park tick. Loaded creeps clear the stamp. True once the wait exceeds PARK_LIMIT. */
+function parkedTooLong(creep) {
+    const memory = creep.memory;
+    // A harvester's store is pad energy, not a delivery run. Cargo must not reset the park clock.
+    if (memory.parkedSince === undefined) memory.parkedSince = Game.time;
+    return Game.time - memory.parkedSince > PARK_LIMIT;
+}
+
 function waitOffSpawn(creep) {
+    if (parkedTooLong(creep)) {
+        console.log('rm.recycle', creep.memory.colony, creep.name, 'reason=parked-too-long');
+        return creep.recycleCreep();
+    }
     if (creep.parkOffBunkerTraffic && creep.parkOffBunkerTraffic(true)) return true;
     const {x, y} = creep.pos;
     if (x <= 2 || x >= 47 || y <= 2 || y >= 47) {
