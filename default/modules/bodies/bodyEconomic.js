@@ -776,8 +776,10 @@ function planEarlyDroneNeed(room, ctx = {}) {
     const spendPerWork = spendingUpgrade ? upgradePower : buildPower;
     const workCount = droneCountForWork(room, work, spendPerWork, upgradePower, supplyRate);
 
+    // The WORK target sizes the crew. Haul needs (sitters + pickups) set the
+    // floor. A fixed 3 used to override the WORK sizing on every early room.
     let count = Math.max(sitters + pickups, workCount);
-    if (rcl === 1 || selfSlots) count = Math.max(count, 3);
+    if (rcl === 1 || selfSlots) count = Math.max(count, 2);
 
     // RCL3+ still needs enough drones to meet the spending WORK target; a flat 6
     // capped the crew below it and stalled the climb to RCL3.
