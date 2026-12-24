@@ -228,8 +228,12 @@ class RoleDrone {
     // the drone for recycling.
     idleOutcome() {
         const creep = this.creep;
-        if (creep.store.getUsedCapacity(RESOURCE_ENERGY) > 0) {
-            const dropOff = this.room.storage || this.room.terminal;
+        const carried = creep.store.getUsedCapacity(RESOURCE_ENERGY) > 0;
+        const dropOff = this.room.storage || this.room.terminal;
+        // No storage or terminal: a full drone upgrades before it can park.
+        // This bypasses the praise cap on purpose.
+        if (carried && !dropOff && this.praiseIdleFull()) return true;
+        if (carried) {
             if (dropOff) {
                 const result = creep.transfer(dropOff, RESOURCE_ENERGY);
                 if (result === OK) return true;
