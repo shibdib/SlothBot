@@ -143,13 +143,14 @@ function waveLive(name) {
 }
 
 // Dojo trace for a bad read or an abort. Never affects the verdict.
-function traceLowTower(op, name, intel, reason, committed, now) {
+function traceLowTower(op, name, intel, reason, committed, now, damage) {
     if (typeof Memory === 'undefined' || !Memory || Memory.dojoDebug !== true) return;
     try {
         require('dojoDebug').dbg('lowtower', {
             dest: name,
             reason: reason,
             towers: intel ? (intel.towers || 0) : null,
+            damage: damage == null ? null : damage,
             committed: committed,
             badSince: op.lowTowerBadSince == null ? null : op.lowTowerBadSince,
             now: now,
@@ -177,7 +178,13 @@ function abortReason(op, intel, now) {
     // Checked only on a bad read, so the wave lookup stays off the good path.
     const committed = !!(op.initialFormUp || op.committed || (op.waves || 0) > 0 || waveLive(name));
     if (op.lowTowerBadSince == null) op.lowTowerBadSince = now;
-    traceLowTower(op, name, intel, reason, committed, now);
+    let damage = null;
+    try {
+        damage = require('bodySiegeBoosts').closeTowerDump(intel);
+    } catch (e) {
+        damage = null;
+    }
+    traceLowTower(op, name, intel, reason, committed, now, damage);
     if (!committed || now - op.lowTowerBadSince > COVER_TTL) return reason;
     return '';
 }

@@ -1339,9 +1339,12 @@ class RoleLongbowSquad {
         return require('module.boostClaim').boostStillOpen(creep && creep.memory, counts, boostedParts);
     }
 
-    // Low-tower waves are unboosted by design.
+    // Low-tower waves are unboosted by design. A body still mustering stays
+    // low-tower even if the op stamp is transiently cleared, so boost logic
+    // cannot issue a second move while the wave walks to the pad.
     lowTowerWave(creep) {
         if (!creep || !creep.memory) return false;
+        if (creep.memory.lowTowerMuster) return true;
         try {
             const lt = require('siegeLowTower');
             if (typeof lt.isLowTowerCreep === 'function') return lt.isLowTowerCreep(creep);
@@ -1364,10 +1367,13 @@ class RoleLongbowSquad {
     }
 
     // Released latch: top-level memory, survives misc clearing and a dead
-    // mate. Once set, musterStep returns false forever for this body.
+    // mate. Once set, musterStep returns false forever for this body. A
+    // committed wave is released even if the latch write was lost, so the
+    // muster step cannot re-enter and issue a second move.
     lowTowerReleased(creep) {
         if (!creep || !creep.memory) return false;
-        return !!creep.memory.lowTowerReleased;
+        if (creep.memory.lowTowerReleased) return true;
+        return !!(creep.memory.initialFormUp || (creep.memory.misc && creep.memory.misc.sealed));
     }
 
     // An unreleased low-tower body is owned by this step. It walks to the
