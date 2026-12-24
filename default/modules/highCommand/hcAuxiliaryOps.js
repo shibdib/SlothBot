@@ -110,6 +110,19 @@ function rebuildIsSafe(roomName) {
     return true;
 }
 
+// Escort gate: true only when a friendly guard is actually in the room.
+// Drones wait for this when the room has a known hostile.
+function rebuildEscortLive(roomName) {
+    const room = Game.rooms[roomName];
+    if (!room || !room.myCreeps) return false;
+    for (let i = 0; i < room.myCreeps.length; i++) {
+        const c = room.myCreeps[i];
+        if (!c || c.spawning || !c.memory) continue;
+        if (c.memory.role === 'longbow' || c.memory.role === 'longbowSquad') return true;
+    }
+    return false;
+}
+
 function rebuildShouldAbandon(room, op) {
     if (!room || !op || op.manual) return false;
     if (typeof FORCE_CLAIM !== 'undefined' && FORCE_CLAIM && FORCE_CLAIM === room.name) return false;
@@ -647,6 +660,7 @@ module.exports = {
     auxiliaryOperations,
     powerDebug,
     rebuildIsSafe,
+    rebuildEscortLive,
     rebuildShouldAbandon,
     REBUILD_TRIVIAL_HOSTILE,
 

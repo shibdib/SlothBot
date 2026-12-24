@@ -16,7 +16,7 @@ const {
 } = require('harassUtils');
 const {getCreepCount, getBodyAbilityPower} = require('spawnCounts');
 const hcAuxiliaryOps = require('hcAuxiliaryOps');
-const {rebuildIsSafe} = hcAuxiliaryOps;
+const {rebuildIsSafe, rebuildEscortLive} = hcAuxiliaryOps;
 // Mirrors the constant in hcAuxiliaryOps so one value decides both "safe for
 // drones" and "guard size".
 const REBUILD_TRIVIAL_HOSTILE = typeof hcAuxiliaryOps.REBUILD_TRIVIAL_HOSTILE === 'number'
@@ -675,10 +675,11 @@ function globalCreepQueue() {
                     if (operation.cannotHold) delete operation.cannotHold;
                     clearOpQueueRole('longbowSquad', key, 'rebuild');
                     clearOpQueueRole('longbow', key, 'rebuild');
-                    queueRebuildDrones(key, rebuildPriority);
-                    if (operation.waitFor) delete operation.waitFor;
                     const rebuildIntel = INTEL[key];
                     const hostilePower = (rebuildIntel && rebuildIntel.hostilePower) || 0;
+                    // Escort-gated: with a hostile on the books, drones wait until a guard is in the room.
+                    if (hostilePower <= 0 || rebuildEscortLive(key)) queueRebuildDrones(key, rebuildPriority);
+                    if (operation.waitFor) delete operation.waitFor;
                     if (hostilePower > 0 || rebuildNeedsGuard(key) || rebuildLacksDefense(key)) {
                         // With or ahead of the drones: never a worse priority than theirs.
                         queueRebuildSquad(key, Math.min(priority + 1, rebuildPriority), rebuildGuardPlan(key));

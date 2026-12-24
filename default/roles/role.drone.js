@@ -60,9 +60,13 @@ class RoleDrone {
             const threats = near.length ? near
                 : (this.creep.memory.retreating ? rebuildArmedWithin(this.creep, REBUILD_FLEE_RANGE) : []);
             if (threats.length && !rebuildEscortAdjacent(this.creep)) {
+                if (!this.creep.memory.retreating) clearRebuildWorkForRetreat(this.creep);
                 this.creep.memory.retreating = true;
                 this.creep.say('Retreat!', true);
                 if (rebuildFlee(this.creep, threats)) return true;
+                // Flee blocked: hold still rather than walk back into the work.
+                this.creep.idleFor(1);
+                return true;
             } else if (this.creep.memory.retreating) {
                 delete this.creep.memory.retreating;
             }
@@ -882,6 +886,16 @@ function rebuildEscortAdjacent(creep) {
         }
     }
     return false;
+}
+
+// Drop the active build/repair/waller target so a retreating drone cannot resume
+// work against the hostile on its next tick.
+function clearRebuildWorkForRetreat(creep) {
+    delete creep.memory.task;
+    delete creep.memory.constructionSite;
+    delete creep.memory.sitePos;
+    delete creep.memory.currentTarget;
+    delete creep.memory.targetWallHits;
 }
 
 // Step away from the threats, limited to the current room.
