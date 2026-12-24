@@ -401,6 +401,9 @@ function nearAnchors(hostile, room, range) {
         }
     }
     if (!hit) {
+        hit = structuresNearPos(structurePosMap(room.extensions || [], room, '_extensionPosMap'), pos, range).length > 0;
+    }
+    if (!hit) {
         hostile._anchorMissTick = Game.time;
         hostile._anchorMiss = range;
     }
