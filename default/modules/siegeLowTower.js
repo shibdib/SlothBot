@@ -131,16 +131,9 @@ function capOk(exceptKey) {
     return count(exceptKey) < cap();
 }
 
-// True when any roomDenial creep is still bound to this destination, whether
-// walking, spawning, or sitting in the room. Only read on a bad sample.
-function waveLive(name) {
-    if (!name || typeof Game === 'undefined' || !Game || !Game.creeps) return false;
-    for (const n in Game.creeps) {
-        const mem = Game.creeps[n] && Game.creeps[n].memory;
-        if (mem && mem.destination === name && mem.operation === 'roomDenial') return true;
-    }
-    return false;
-}
+ // Committed is an explicit op flag (see abortReason), not the presence of
+// a live creep: a body bound to the destination does not by itself delay
+// an abort for genuine tower growth or cover failure.
 
 // Dojo trace for a bad read or an abort. Never affects the verdict.
 function traceLowTower(op, name, intel, reason, committed, now) {
@@ -158,10 +151,13 @@ function traceLowTower(op, name, intel, reason, committed, now) {
     }
 }
 
-// '' while the op may continue. A bad read always resets when it clears.
-// Uncommitted: tower growth or cover fail aborts at once. Committed (a wave
-// out, a squad flag, or a live body): the failure must last longer than
-// TRANSIT_WINDOW, so a fresh read at least one transit window later has confirmed it.
+ // '' while the op may continue. A bad read always resets when it clears.
+// Uncommitted (no op.committed, no op.initialFormUp, and no waves out):
+// tower growth or cover fail aborts at once with the real reason.
+// Committed: only a transient-read guard applies. The same reason must be
+// seen on two consecutive samples at least TRANSIT_WINDOW apart (not two
+// consecutive ticks) before it aborts, so a stale re-read cannot tear down
+// a squad mid-transit. A healthy read, or a change of reason, resets it.
 function abortReason(op, intel, now) {
     if (!enabled() || !op || op.type !== 'roomDenial') return '';
     if (!op.lowTower) return '';
@@ -172,18 +168,33 @@ function abortReason(op, intel, now) {
     else if (intel && !unboostedCovers(intel, name)) reason = 'cover';
     if (!reason) {
         op.lowTowerBadSince = undefined;
+        op.lowTowerBadReason = undefined;
         return '';
     }
-    // Checked only on a bad read, so the wave lookup stays off the good path.
-    const committed = !!(op.initialFormUp || op.committed || (op.waves || 0) > 0 || waveLive(name));
-    if (op.lowTowerBadSince == null) op.lowTowerBadSince = now;
+    const committed = !!(op.committed || op.initialFormUp || (op.waves || 0) > 0);
+    if (!committed) {
+        traceLowTower(op, name, intel, reason, committed, now);
+        // Do not record the sample: an uncommitted abort must not poison
+        // the guard if the op later commits.
+        op.lowTowerBadSince = undefined;
+        op.lowTowerBadReason = undefined;
+        return reason;
+    }
+    if (op.lowTowerBadReason !== reason || op.lowTowerBadSince == null) {
+        op.lowTowerBadReason = reason;
+        op.lowTowerBadSince = now;
+        traceLowTower(op, name, intel, reason, committed, now);
+        return '';
+    }
     traceLowTower(op, name, intel, reason, committed, now);
-    if (!committed || now - op.lowTowerBadSince >= TRANSIT_WINDOW) return reason;
+    if (now - op.lowTowerBadSince >= TRANSIT_WINDOW) return reason;
     return '';
 }
 
-// Escalation point. Returns the next tier for a stamped op whose abort
-// reason is set. Stage 3 plugs in here; until then the result is 'abort:' + reason.
+ // Single escalation point for a confirmed abort. abortReason returns the
+// raw reason ('towers' / 'cover' / 'waves'); sweep routes that reason
+// through here to get the tier. Stage 3 plugs in here; until then the
+// result is 'abort:' + reason.
 function handoff(op, intel, reason) {
     if (!op || !reason) return '';
     return 'abort:' + reason;
@@ -218,8 +229,9 @@ function holdsAsDenial(op, room) {
     return false;
 }
 
-// Stamps seeded ops that apply. Returns [{key, why}] for stamped ops that must
-// abort; the caller owns the abort actions (queue drop, backoff, delete).
+ // Stamps seeded ops that apply. Returns [{key, why, tier}] for stamped ops
+// that must abort, with tier routed through handoff(); the caller owns the
+// abort actions (queue drop, backoff, delete).
 function sweep(now) {
     const out = [];
     if (!enabled() || typeof Memory === 'undefined' || !Memory || !Memory.targetRooms) return out;

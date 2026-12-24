@@ -223,6 +223,72 @@ function testAbort() {
     assert(second.delay === 3000 && second.until === 23000, 'a repeat abort doubles the backoff to 3000');
 }
 
+function testAbortCommittedGuard() {
+    reset();
+    global.SIEGE_LOWTOWER_ENABLED = true;
+
+    // A live creep bound to the destination does not by itself make the op
+    // committed: only op.committed / op.initialFormUp / op.waves > 0 do.
+    // An op with none of those flags aborts immediately on genuine growth,
+    // even while a body is walking.
+    Game.creeps = {c1: {memory: {destination: 'W0N4', operation: 'roomDenial'}}};
+    const uncommitted = {type: 'roomDenial', lowTower: 1};
+    assert(lt.abortReason(uncommitted, mkIntel(2), Game.time) === 'towers',
+        'a live body alone does not delay a tower-growth abort');
+    delete Game.creeps;
+
+    // Committed via waves > 0: two consecutive bad samples spaced at least
+    // one transit window apart are required, not two consecutive ticks.
+    const byWaves = {type: 'roomDenial', lowTower: 1, waves: 1};
+    const t0 = Game.time;
+    assert(lt.abortReason(byWaves, mkIntel(2), t0) === '', 'waves-committed: first bad sample waits');
+    assert(lt.abortReason(byWaves, mkIntel(2), t0 + 1) === '', 'waves-committed: a second tick is not a second sample');
+    assert(lt.abortReason(byWaves, mkIntel(2), t0 + lt.TRANSIT_WINDOW - 1) === '', 'waves-committed: still waiting just before the window');
+    assert(lt.abortReason(byWaves, mkIntel(2), t0 + lt.TRANSIT_WINDOW) === 'towers',
+        'waves-committed: a sample one transit window later confirms the abort');
+
+    // A change of reason resets the guard: towers then cover are not the
+    // same sustained condition.
+    const changing = {type: 'roomDenial', lowTower: 1, committed: 1};
+    const t1 = Game.time + 1000;
+    assert(lt.abortReason(changing, mkIntel(2), t1) === '', 'reason-change: first towers sample waits');
+    body.damage = 900;
+    assert(lt.abortReason(changing, mkIntel(1), t1 + lt.TRANSIT_WINDOW) === '',
+        'reason-change: a cover sample does not confirm a towers sample');
+    assert(lt.abortReason(changing, mkIntel(1), t1 + lt.TRANSIT_WINDOW + 1) === '',
+        'reason-change: the cover sample starts its own window');
+    assert(lt.abortReason(changing, mkIntel(1), t1 + lt.TRANSIT_WINDOW * 2) === 'cover',
+        'reason-change: sustained cover aborts one window after it first appeared');
+    body.damage = 600;
+
+    // An uncommitted bad sample must not poison the committed guard: when
+    // the op later commits, it still needs two spaced samples.
+    const poisoning = {type: 'roomDenial', lowTower: 1};
+    const t2 = Game.time + 2000;
+    assert(lt.abortReason(poisoning, mkIntel(2), t2) === 'towers', 'uncommitted: genuine growth aborts at once');
+    poisoning.committed = 1;
+    assert(lt.abortReason(poisoning, mkIntel(2), t2 + 1) === '',
+        'committed after an uncommitted abort: the old sample does not count');
+    assert(lt.abortReason(poisoning, mkIntel(2), t2 + 1 + lt.TRANSIT_WINDOW) === 'towers',
+        'committed after an uncommitted abort: sustained growth aborts after the window');
+
+    // Sweep routes a confirmed abort through handoff as 'abort:<reason>'.
+    const swept = {type: 'roomDenial', lowTower: 1, committed: 1};
+    Memory.targetRooms.W0N4 = swept;
+    INTEL.W0N4 = mkIntel(2);
+    const t3 = Game.time + 3000;
+    assert(lt.abortReason(swept, INTEL.W0N4, t3) === '', 'sweep/handoff: first committed bad sample waits');
+    const out = lt.sweep(t3 + lt.TRANSIT_WINDOW);
+    assert(out.length === 1 && out[0].key === 'W0N4' && out[0].why === 'towers' && out[0].tier === 'abort:towers',
+        'sweep routes a confirmed abort through handoff, got ' + JSON.stringify(out));
+    assert(lt.handoff(swept, INTEL.W0N4, 'towers') === 'abort:towers', 'handoff is the single escalation point until stage 3');
+
+    // A healthy read clears the bad sample (and its reason).
+    assert(lt.abortReason(swept, mkIntel(1), t3 + lt.TRANSIT_WINDOW + 1) === '', 'a healthy read clears the bad sample');
+    assert(swept.lowTowerBadSince === undefined && swept.lowTowerBadReason === undefined,
+        'a healthy read clears the bad reason too');
+}
+
 function testCap() {
     reset();
     global.SIEGE_LOWTOWER_ENABLED = true;
@@ -419,6 +485,7 @@ testEligibility();
 testLaunchGate();
 testSeededAndSweep();
 testAbort();
+testAbortCommittedGuard();
 testCap();
 testPauseLoopAndConversion();
 testSiegeAffordable();
