@@ -17,6 +17,9 @@ const QUAD = 4;
 // Cover verdicts are cached per room (CPU): the planner and spawn loop ask
 // for the same room many times a tick. A tower-count change invalidates it.
 const COVER_TTL = 100;
+// A committed squad must see a bad condition on two samples at least this far
+// apart (one full transit window) before the op is torn down.
+const TRANSIT_WINDOW = 100;
 const COVER_CACHE = Object.create(null);
 
 function enabled() {
@@ -128,9 +131,6 @@ function capOk(exceptKey) {
     return count(exceptKey) < cap();
 }
 
-// '' while the op may continue. Uncommitted: tower growth or cover fail
-// aborts immediately. Committed (wave out): the condition must hold across
-// two consecutive sweeps (lowTowerStrike). 'waves' = wave limit spent.
 // True when any roomDenial creep is still bound to this destination, whether
 // walking, spawning, or sitting in the room. Only read on a bad sample.
 function waveLive(name) {
@@ -161,7 +161,7 @@ function traceLowTower(op, name, intel, reason, committed, now) {
 // '' while the op may continue. A bad read always resets when it clears.
 // Uncommitted: tower growth or cover fail aborts at once. Committed (a wave
 // out, a squad flag, or a live body): the failure must last longer than
-// COVER_TTL, so at least one fresh read has confirmed it.
+// TRANSIT_WINDOW, so a fresh read at least one transit window later has confirmed it.
 function abortReason(op, intel, now) {
     if (!enabled() || !op || op.type !== 'roomDenial') return '';
     if (!op.lowTower) return '';
@@ -178,16 +178,15 @@ function abortReason(op, intel, now) {
     const committed = !!(op.initialFormUp || op.committed || (op.waves || 0) > 0 || waveLive(name));
     if (op.lowTowerBadSince == null) op.lowTowerBadSince = now;
     traceLowTower(op, name, intel, reason, committed, now);
-    if (!committed || now - op.lowTowerBadSince > COVER_TTL) return reason;
+    if (!committed || now - op.lowTowerBadSince >= TRANSIT_WINDOW) return reason;
     return '';
 }
 
 // Escalation point. Returns the next tier for a stamped op whose abort
-// reason is set; stage 3 plugs in here before falling back to abort.
-// 'none' means no escalation tier is available yet, so the caller aborts.
+// reason is set. Stage 3 plugs in here; until then the result is 'abort:' + reason.
 function handoff(op, intel, reason) {
     if (!op || !reason) return '';
-    return 'none';
+    return 'abort:' + reason;
 }
 
 // A towerless room stays a roomDenial while it still has spawns or armed
@@ -232,7 +231,7 @@ function sweep(now) {
         if (op.lowTower) {
             const why = abortReason(op, intel, t);
             if (why) {
-                const tier = handoff(op, intel, why) || 'none';
+                const tier = handoff(op, intel, why);
                 out.push({key: key, why: why, tier: tier});
             }
             continue;
@@ -264,6 +263,7 @@ module.exports = {
     LOWTOWER_ENABLED: LOWTOWER_ENABLED,
     LOWTOWER_CAP: LOWTOWER_CAP,
     LOWTOWER_WAVE_LIMIT: LOWTOWER_WAVE_LIMIT,
+    TRANSIT_WINDOW: TRANSIT_WINDOW,
     MAX_TOWERS: MAX_TOWERS,
     QUAD: QUAD,
     enabled: enabled,

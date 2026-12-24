@@ -180,7 +180,7 @@ function testAbort() {
     Memory.targetRooms.W0N4 = op;
     INTEL.W0N4 = mkIntel(2);
     let out = lt.sweep(Game.time);
-    assert(out.length === 1 && out[0].key === 'W0N4' && out[0].why === 'towers' && out[0].tier === 'none',
+    assert(out.length === 1 && out[0].key === 'W0N4' && out[0].why === 'towers' && out[0].tier === 'abort:towers',
         'an uncommitted stamped op that grew to two towers aborts as towers, got ' + JSON.stringify(out));
     assert(lt.abortReason(op, mkIntel(2), Game.time) === 'towers', 'uncommitted abortReason is towers over one tower');
 
@@ -191,24 +191,27 @@ function testAbort() {
     assert(lt.abortReason(op, INTEL.W0N4, Game.time) === '', 'a healthy stamped op does not abort');
 
     const committed = {type: 'roomDenial', lowTower: 1, committed: 1};
-    assert(lt.abortReason(committed, mkIntel(2), Game.time) === '', 'committed tower growth waits one sweep');
-    assert(lt.abortReason(committed, mkIntel(2), Game.time) === 'towers', 'committed tower growth aborts on the second sweep');
-    committed.lowTowerStrike = 0;
+    const t1 = Game.time;
+    assert(lt.abortReason(committed, mkIntel(2), t1) === '', 'committed tower growth waits for a first sample');
+    assert(lt.abortReason(committed, mkIntel(2), t1 + 1) === '', 'a second tick is not a second sample');
+    assert(lt.abortReason(committed, mkIntel(2), t1 + lt.TRANSIT_WINDOW) === 'towers', 'committed tower growth aborts one transit window later');
+    committed.lowTowerBadSince = undefined;
     delete committed.committed;
     committed.initialFormUp = true;
     body.damage = 900;
-    assert(lt.abortReason(committed, INTEL.W0N4, Game.time) === '', 'committed cover fail waits one sweep');
-    assert(lt.abortReason(committed, INTEL.W0N4, Game.time) === 'cover', 'committed cover fail aborts on the second sweep');
+    const t2 = t1 + 500;
+    assert(lt.abortReason(committed, INTEL.W0N4, t2) === '', 'committed cover fail waits for a first sample');
+    assert(lt.abortReason(committed, INTEL.W0N4, t2 + lt.TRANSIT_WINDOW) === 'cover', 'committed cover fail aborts one transit window later');
     body.damage = 600;
-    assert(lt.abortReason(committed, INTEL.W0N4, Game.time) === '', 'a healthy read resets the strike');
-    assert(lt.handoff(committed, INTEL.W0N4, 'cover') === 'none', 'handoff returns the next tier, none until stage 3');
+    assert(lt.abortReason(committed, INTEL.W0N4, t2 + lt.TRANSIT_WINDOW + 1) === '', 'a healthy read clears the bad sample');
+    assert(lt.handoff(committed, INTEL.W0N4, 'cover') === 'abort:cover', 'handoff passes the abort through until stage 3');
     assert(lt.handoff(committed, INTEL.W0N4, '') === '', 'handoff with no reason is empty');
     op.waves = 3;
     assert(lt.abortReason(op, INTEL.W0N4, Game.time) === '', 'three waves is still allowed');
     op.waves = 4;
     assert(lt.abortReason(op, INTEL.W0N4, Game.time) === 'waves', 'four waves aborts');
     out = lt.sweep(Game.time);
-    assert(out.length === 1 && out[0].why === 'waves' && out[0].tier === 'none', 'sweep reports the wave abort');
+    assert(out.length === 1 && out[0].why === 'waves' && out[0].tier === 'abort:waves', 'sweep reports the wave abort');
     assert(lt.abortReason({type: 'guard'}, INTEL.W0N4, Game.time) === '', 'a non-roomDenial never aborts here');
     delete global.SIEGE_LOWTOWER_ENABLED;
     assert(lt.abortReason(op, INTEL.W0N4, Game.time) === '', 'flag off: no low-tower abort');
