@@ -55,8 +55,13 @@ const MATRIX_HEAP = {owned: Object.create(null), remote: Object.create(null)};
 const TERRAIN_MATRIX = Object.create(null);
 const EXIT_KEY_PATH_CACHE = Object.create(null);
 const FAILED_PATH_RETRY = 50;
-/** Bump when desired-set geometry changes (lab collar, walkway, extension spurs, …) so packed plans rebuild. */
-const OWNED_ROAD_PLAN_REV = 18;
+/**
+ * Bump when desired-set geometry changes (lab collar, walkway, extension spurs, …) so packed plans rebuild.
+ * 19: the plan is the only source of desired road tiles. Tiles that only exist
+ * because a live-road snapshot recorded them are no longer adopted into packed,
+ * so every owned room rebuilds its net from the planner's own output.
+ */
+const OWNED_ROAD_PLAN_REV = 19;
 const ROAD_CARDINALS = [[0, -1], [0, 1], [-1, 0], [1, 0]];
 const ROAD_OCT = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]];
 /** PathFinder surcharge on a tile whose removal disconnects the haul trunk. */
@@ -66,8 +71,15 @@ const TRUNK_SEAT_PENALTY = 70;
 /** Hub-to-harvest 2-wide keys, keyed room:origin:mode. Lives across ticks. */
 const TRUNK_TWO_WIDE_CACHE = Object.create(null);
 const emptyTrunkCuts = new Set();
-/** One-shot: recompute packed without adopting leftover live roads, then prune extras. */
-const OWNED_ROAD_CLEANUP_REV = 1;
+/**
+ * One-shot: recompute packed without adopting leftover live roads, then prune extras.
+ * 2: migration for ALL owned rooms, not just late claims. The claim-tick gate
+ * that used to scope this to fresh rooms left older rooms holding snapshot
+ * tiles in packed forever (E49S21 doubled/looping roads outside the plan).
+ * Bumping this makes persistedCleanupRev() mismatch for every owned room, so
+ * each one does one strict replan with no packed seed and no snapshot adoption.
+ */
+const OWNED_ROAD_CLEANUP_REV = 2;
 /**
  * Bump when the connector solve changes but the persisted net must stay the
  * seed (OWNED_ROAD_PLAN_REV would drop the seed and redraw every corridor).
