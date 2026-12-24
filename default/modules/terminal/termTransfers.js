@@ -808,11 +808,18 @@ function considerEnergyDonor(candidates, srcRoom, destRoom, desiredEnergy, minEn
     const destName = destRoom.name;
     const dist = Game.map.getRoomLinearDistance(srcName, destName) || 0;
     const canUnpack = !!destRoom.factory;
+    // A donor cannot ship below its own surplus floor. Cap the ask here so a
+    // blocked donor does not win the slot over a room that can actually send.
+    const spend = liquidSpend(srcRoom);
+    const target = spend.target || 0;
+    const floor = target + gov.balanceExit(target);
+    const spare = Math.max(0, (spend.raw || 0) - floor);
+    const donorCap = Math.min(desiredEnergy, spare);
     let energyAmount = 0;
     let energyCost = 0;
     let energyFee = null;
-    if (desiredEnergy > 0 && !balancePairBlocked(srcName, destName, RESOURCE_ENERGY, destRoom)) {
-        energyAmount = terminalExportableEnergy(srcRoom.terminal, destName, desiredEnergy);
+    if (donorCap > 0 && !balancePairBlocked(srcName, destName, RESOURCE_ENERGY, destRoom)) {
+        energyAmount = terminalExportableEnergy(srcRoom.terminal, destName, donorCap);
         if (energyAmount >= minEnergy) {
             energyCost = txCost(srcName, destName, energyAmount);
             energyFee = energyCost / energyAmount;
