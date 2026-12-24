@@ -133,10 +133,21 @@ function testWellAboveFloorStillSends() {
     assert.strictEqual(r.sent[0].amt, 10000, 'full 10k send when spare covers amount plus fee');
 }
 
+function testEnergySpareAboveFloorHelper() {
+    assert.strictEqual(typeof tt.executeTransfer, 'function', 'executeTransfer must be exported for regression tests');
+    assert.strictEqual(typeof tt.energySpareAboveFloor, 'function', 'energySpareAboveFloor must be exported');
+    const room = makeRoom('E37S16', 155000);
+    const info = tt.energySpareAboveFloor(room);
+    assert.strictEqual(info.target, TARGET, 'helper reports the operating target');
+    assert.strictEqual(info.floor, TARGET + BALANCE_EXIT, 'helper floor is target plus balance exit');
+    assert.strictEqual(info.spare, 5000, '155k raw leaves 5k spare above a 150k floor');
+}
+
 const tests = [
     testDonorAtFloorDoesNotSend,
     testSendBelowFloorIsClampedNotOverdrawn,
     testWellAboveFloorStillSends,
+    testEnergySpareAboveFloorHelper,
 ];
 
 let failed = 0;
