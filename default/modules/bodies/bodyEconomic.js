@@ -698,7 +698,10 @@ function droneCountForWork(room, work, spendPerWork, upgradePower, supplyRate) {
     let spendable = supplyRate - upkeep - upgraderDraw;
     if (spendable <= 0) return 0;
     // Low source containers: fewer drones so the spawn and pads are not starved.
-    if (sourceContainerFillRatio(room) < 0.25) spendable *= 0.75;
+    // Graded so a half-drained source does not swing the crew back to full size.
+    const fill = sourceContainerFillRatio(room);
+    if (fill < 0.25) spendable *= 0.6;
+    else if (fill < 0.5) spendable *= 0.85;
     const targetWork = Math.ceil(spendable / spendPerWork);
     return Math.ceil(targetWork / Math.max(1, work));
 }

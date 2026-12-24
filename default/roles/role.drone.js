@@ -237,9 +237,10 @@ class RoleDrone {
                     creep.shibMove(dropOff);
                     return true;
                 }
-            } else if (this.praiseIdleFull()) {
-                return true;
             }
+            // No storage/terminal, or the drop-off refused: a full drone upgrades
+            // instead of parking. Bypasses the praise cap on purpose.
+            if (this.praiseIdleFull()) return true;
         }
 
         const now = Game.time;
