@@ -50,7 +50,7 @@ const {
     canPlaceConstructionSite, tryCreateConstructionSite, canPlaceConstructedWall,
     filterPerimeterBarrierSpots, isPerimeterPlanTile, roomConstructionSiteBudget,
     isNaturalUnbuildableTile, isNaturalUnbuildableXY, isSiteDenylisted, isBarrierLegalXY,
-    isExtraClaimRoom, roomHasHostileNeighbor,
+    isExtraClaimRoom, roomHasHostileNeighbor, isPlannedConstructionSite,
 } = require('planUtils');
 
 const PERIMETER_ORPHAN_EXIT_CLEARANCE = 5;
@@ -1990,10 +1990,25 @@ function isOnPerimeterPlanTile(room, x, y) {
     }
 }
 
-/** True when this planned hole can take a barrier site this tick. */
+/**
+ * A non-barrier construction site blocking a perimeter hole can be cleared when
+ * it has no progress and is not part of the planned layout (stray idle road,
+ * stray unplanned site). Barrier sites and planned/progressing work are kept.
+ */
+function isClearableBlockingSite(room, site) {
+    if (!site) return false;
+    if (site.structureType === STRUCTURE_RAMPART || site.structureType === STRUCTURE_WALL) return false;
+    if (site.progress) return false;
+    return !isPlannedConstructionSite(room, site);
+}
+
+/** True when this planned hole can take a barrier site this tick (or after clearing stray blockers). */
 function isPerimeterHolePlaceable(room, pos) {
     if (shouldBuildPerimeterTile(pos, room) !== true) return false;
-    if (pos.lookFor(LOOK_CONSTRUCTION_SITES).length) return false;
+    const sites = pos.lookFor(LOOK_CONSTRUCTION_SITES);
+    for (let i = 0; i < sites.length; i++) {
+        if (!isClearableBlockingSite(room, sites[i])) return false;
+    }
     return true;
 }
 
