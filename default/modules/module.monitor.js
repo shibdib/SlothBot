@@ -934,6 +934,16 @@ function remoteSkipReason(name) {
     }
 }
 
+/** A remote is parked when the budget reports a skip reason or an explicit parked flag. */
+function remoteParked(name) {
+    try {
+        const saved = typeof Memory !== 'undefined' && Memory._remoteBudget;
+        if (saved && saved.parked && saved.parked[name]) return true;
+    } catch (e) { /* optional */
+    }
+    return !!remoteSkipReason(name);
+}
+
 function gatherRemotes() {
     const owned = (typeof MY_ROOMS !== 'undefined' && MY_ROOMS) || [];
     const targets = typeof ROOM_REMOTE_TARGETS !== 'undefined' ? ROOM_REMOTE_TARGETS : null;
@@ -981,6 +991,7 @@ function gatherRemotes() {
             haulerKnown: staff.known,
             estEpc: remoteEstEpc(name),
             skip: remoteSkipReason(name),
+            parked: remoteParked(name),
         });
     }
     return out;
@@ -1445,6 +1456,14 @@ if (typeof Game === 'undefined' && typeof require !== 'undefined' && require.mai
     });
     if (parkedFlagRow.why.indexOf('noHauler') !== -1 || parkedFlagRow.why.indexOf('sourceIdle') !== -1) {
         throw new Error('parked flag ignored: ' + JSON.stringify(parkedFlagRow));
+    }
+    // Regression: hostiles and negative net still flag on a parked remote.
+    const parkedHostile = remoteWhy({
+        h: 2, sk: false, parked: true, res: 1000, haulerKnown: true, total: 2, covered: 0, haul: 0,
+        active: 0, minerKnown: true, samples: 5, net: -20,
+    });
+    if (parkedHostile.why.indexOf('hostile') < 0 || parkedHostile.why.indexOf('negativeNet') < 0) {
+        throw new Error('parked remote dropped hostile/negativeNet: ' + JSON.stringify(parkedHostile));
     }
     // Regression: an unparked idle remote must still report noHauler and sourceIdle.
     const idleRow = remoteWhy({
