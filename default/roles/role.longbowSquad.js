@@ -1357,6 +1357,12 @@ class RoleLongbowSquad {
         creep.memory.neededBoosts = undefined;
     }
 
+    // One mover per tick: a low-tower muster step must not add a second move
+    // after another intent has already moved this creep.
+    lowTowerMoveTaken(creep) {
+        return !!(creep && creep._movedThisTick === Game.time);
+    }
+
     // Released latch: top-level memory, survives misc clearing and a dead
     // mate. Once set, musterStep returns false forever for this body.
     lowTowerReleased(creep) {

@@ -62,7 +62,7 @@ function _resetCacheForTest() {
 function coverVerdict(intel, name, towers) {
     let damage = null;
     try {
-        damage = require('bodySiegeBoosts').getSiegeTowerDamage(intel, name);
+        damage = require('bodySiegeBoosts').closeTowerDump(intel);
     } catch (e) {
         damage = null;
     }
@@ -131,24 +131,55 @@ function capOk(exceptKey) {
 // '' while the op may continue. Uncommitted: tower growth or cover fail
 // aborts immediately. Committed (wave out): the condition must hold across
 // two consecutive sweeps (lowTowerStrike). 'waves' = wave limit spent.
+// True when any roomDenial creep is still bound to this destination, whether
+// walking, spawning, or sitting in the room. Only read on a bad sample.
+function waveLive(name) {
+    if (!name || typeof Game === 'undefined' || !Game || !Game.creeps) return false;
+    for (const n in Game.creeps) {
+        const mem = Game.creeps[n] && Game.creeps[n].memory;
+        if (mem && mem.destination === name && mem.operation === 'roomDenial') return true;
+    }
+    return false;
+}
+
+// Dojo trace for a bad read or an abort. Never affects the verdict.
+function traceLowTower(op, name, intel, reason, committed, now) {
+    if (typeof Memory === 'undefined' || !Memory || Memory.dojoDebug !== true) return;
+    try {
+        require('dojoDebug').dbg('lowtower', {
+            dest: name,
+            reason: reason,
+            towers: intel ? (intel.towers || 0) : null,
+            committed: committed,
+            badSince: op.lowTowerBadSince == null ? null : op.lowTowerBadSince,
+            now: now,
+        });
+    } catch (e) { /* trace must not change the verdict */
+    }
+}
+
+// '' while the op may continue. A bad read always resets when it clears.
+// Uncommitted: tower growth or cover fail aborts at once. Committed (a wave
+// out, a squad flag, or a live body): the failure must last longer than
+// COVER_TTL, so at least one fresh read has confirmed it.
 function abortReason(op, intel, now) {
     if (!enabled() || !op || op.type !== 'roomDenial') return '';
     if (!op.lowTower) return '';
     if ((op.waves || 0) >= LOWTOWER_WAVE_LIMIT) return 'waves';
-    // A squad with a wave out is committed, whatever flag the dojo set late.
-    // A committed squad is not pulled back on a single re-read.
-    const committed = !!(op.initialFormUp || op.committed || (op.waves || 0) > 0);
+    const name = op.name || (intel && intel.name);
     let reason = '';
     if (intel && (intel.towers || 0) > MAX_TOWERS) reason = 'towers';
-    else if (intel && !unboostedCovers(intel, op.name || intel.name)) reason = 'cover';
+    else if (intel && !unboostedCovers(intel, name)) reason = 'cover';
     if (!reason) {
-        op.lowTowerStrike = 0;
+        op.lowTowerBadSince = undefined;
         return '';
     }
-    if (!committed) return reason;
-    // Committed: require the condition across two consecutive sweeps.
-    op.lowTowerStrike = (op.lowTowerStrike || 0) + 1;
-    return op.lowTowerStrike >= 2 ? reason : '';
+    // Checked only on a bad read, so the wave lookup stays off the good path.
+    const committed = !!(op.initialFormUp || op.committed || (op.waves || 0) > 0 || waveLive(name));
+    if (op.lowTowerBadSince == null) op.lowTowerBadSince = now;
+    traceLowTower(op, name, intel, reason, committed, now);
+    if (!committed || now - op.lowTowerBadSince > COVER_TTL) return reason;
+    return '';
 }
 
 // Escalation point. Returns the next tier for a stamped op whose abort
@@ -200,7 +231,10 @@ function sweep(now) {
         const intel = intelFor(key);
         if (op.lowTower) {
             const why = abortReason(op, intel, t);
-            if (why) out.push({key: key, why: why, tier: handoff(op, intel, why)});
+            if (why) {
+                const tier = handoff(op, intel, why) || 'none';
+                out.push({key: key, why: why, tier: tier});
+            }
             continue;
         }
         if (intel && applies(op, intel, key)) stamp(op, intel, key);
