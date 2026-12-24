@@ -225,17 +225,10 @@ class RoleRemoteHauler {
             }
         }
         if (fs) fs.mark('rh.dl.pre');
+        // Single destination attempt per tick: resolve once, dump once.
         if (!this.memory.storageDestination) dropOff(this.creep);
         if (fs) fs.mark('rh.dl.drop');
-        let dest = Game.getObjectById(this.memory.storageDestination);
-        if (dest && dumpTo(this.creep, dest)) {
-            if (fs) fs.mark('rh.dl.dump');
-            return;
-        }
-        if (fs) fs.mark('rh.dl.dump');
-        if (!this.memory.storageDestination) dropOff(this.creep);
-        if (fs) fs.mark('rh.dl.drop');
-        dest = Game.getObjectById(this.memory.storageDestination);
+        const dest = Game.getObjectById(this.memory.storageDestination);
         if (dest) dumpTo(this.creep, dest);
         if (fs) fs.mark('rh.dl.dump');
     }
@@ -1188,6 +1181,8 @@ let pileIndexTick = -1;
 const pileIndex = Object.create(null);
 
 function energyPilesFor(room) {
+    // Non-SK rooms: droppedEnergy already holds every energy pile for this tick.
+    if (!roomIsSk(room) && room.droppedEnergy) return room.droppedEnergy;
     if (pileIndexTick !== Game.time) {
         pileIndexTick = Game.time;
         for (const k in pileIndex) delete pileIndex[k];
