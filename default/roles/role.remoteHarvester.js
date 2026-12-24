@@ -818,18 +818,71 @@ function pickPadIdleWork(carry, container, nearbyRoad, dropped) {
 }
 
 function decayingRoadInRange(creep, range, ratio) {
+    if (!creep || !creep.pos) return null;
     const pos = creep.pos;
-    if (!pos) return null;
+    const r = typeof range === 'number' && isFinite(range) && range >= 0 ? Math.floor(range) : 3;
+    const threshold = typeof ratio === 'number' && isFinite(ratio) ? ratio : 0.75;
+    const roadType = typeof STRUCTURE_ROAD !== 'undefined' ? STRUCTURE_ROAD : 'road';
+    const lookType = typeof LOOK_STRUCTURES !== 'undefined' ? LOOK_STRUCTURES : 'structures';
     // Only roads within range of the harvester are inspected, not every room road.
-    const roads = pos.findInRange(FIND_STRUCTURES, range, {
-        filter: (s) => s.structureType === STRUCTURE_ROAD && hitsBelowRatio(s, ratio),
-    });
+    // Tile lookup over the clamped (2r+1)x(2r+1) area around the harvester.
+    // lookForAtArea returns a flat array with asArray=true, otherwise an
+    // object keyed by "x,y" whose values are arrays of objects on that tile.
+    const top = Math.max(0, pos.y - r);
+    const bottom = Math.min(49, pos.y + r);
+    const left = Math.max(0, pos.x - r);
+    const right = Math.min(49, pos.x + r);
+    let candidates = null;
+    const collectArea = (found) => {
+        if (found == null) return null;
+        const out = [];
+        if (Array.isArray(found)) {
+            out.push.apply(out, found);
+        } else if (typeof found === 'object') {
+            for (const key in found) {
+                const v = found[key];
+                if (Array.isArray(v)) out.push.apply(out, v);
+                else if (v) out.push(v);
+            }
+        }
+        return out;
+    };
+    if (typeof pos.lookForAtArea === 'function') {
+        candidates = collectArea(pos.lookForAtArea(lookType, top, left, bottom, right, true));
+    }
+    if (candidates === null && creep.room && typeof creep.room.lookForAtArea === 'function') {
+        candidates = collectArea(creep.room.lookForAtArea(lookType, top, left, bottom, right, true));
+    }
+    if (candidates === null && typeof pos.findInRange === 'function') {
+        const findType = typeof FIND_STRUCTURES !== 'undefined' ? FIND_STRUCTURES : lookType;
+        const found = pos.findInRange(findType, r, {
+            filter: (s) => !!s && (s.structureType === roadType || s.structureType === 'road'
+                || s.type === roadType || s.type === 'road') && hitsBelowRatio(s, threshold),
+        });
+        candidates = Array.isArray(found) ? found : [];
+    }
+    if (candidates === null && typeof pos.lookForAt === 'function') {
+        candidates = [];
+        for (let x = left; x <= right; x++) {
+            for (let y = top; y <= bottom; y++) {
+                const found = pos.lookForAt(lookType, x, y);
+                if (Array.isArray(found)) candidates.push.apply(candidates, found);
+                else if (found) candidates.push(found);
+            }
+        }
+    }
+    if (!candidates) return null;
     let best = null;
-    let bestRatio = ratio;
-    for (let i = 0; i < roads.length; i++) {
-        const rr = roads[i].hits / roads[i].hitsMax;
+    let bestRatio = threshold;
+    for (let i = 0; i < candidates.length; i++) {
+        const road = candidates[i];
+        if (!road) continue;
+        const type = road.structureType || road.type;
+        if (type && type !== roadType && type !== 'road') continue;
+        if (!hitsBelowRatio(road, threshold)) continue;
+        const rr = road.hits / road.hitsMax;
         if (rr < bestRatio) {
-            best = roads[i];
+            best = road;
             bestRatio = rr;
         }
     }
