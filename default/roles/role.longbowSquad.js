@@ -843,6 +843,8 @@ class RoleLongbowSquad {
                 rec.progressTick = Game.time;
             }
             if (!rec.progressTick) rec.progressTick = Game.time;
+            // transit-stall and squad-still are downstream of the low-tower
+            // abort path (siegeLowTower.abortReason); no behavior change here.
             if (committed && creep.pos.roomName !== dest) {
                 this.raiseDojo(creep, 'transit-stall', {
                     kind: 'transit', ticks: Game.time - rec.progressTick,

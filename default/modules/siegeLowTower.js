@@ -135,8 +135,9 @@ function abortReason(op, intel, now) {
     if (!enabled() || !op || op.type !== 'roomDenial') return '';
     if (!op.lowTower) return '';
     if ((op.waves || 0) >= LOWTOWER_WAVE_LIMIT) return 'waves';
-    // A committed squad (wave out) is not pulled back on a single re-read.
-    const committed = !!(op.committed || op.initialFormUp);
+    // A squad with a wave out is committed, whatever flag the dojo set late.
+    // A committed squad is not pulled back on a single re-read.
+    const committed = !!(op.initialFormUp || op.committed || (op.waves || 0) > 0);
     let reason = '';
     if (intel && (intel.towers || 0) > MAX_TOWERS) reason = 'towers';
     else if (intel && !unboostedCovers(intel, op.name || intel.name)) reason = 'cover';
