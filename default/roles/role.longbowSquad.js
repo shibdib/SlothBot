@@ -271,12 +271,11 @@ class RoleLongbowSquad {
         // intent this tick. After release the latch makes musterStep
         // return false forever and the engine owns the move.
         if (this.lowTowerMusterStep(this.creep)) return;
-        // Spawn-unjam (range 1 for low-tower waves) and the low-tower muster
-        // walk each issue this tick's move/request, then stop. Falling
-        // through let form-up/engine add a second move intent.
+        // Spawn-unjam issues this tick's request, then stops. Unreleased
+        // low-tower bodies already returned to their single muster owner above,
+        // so the muster step must not run a second time here.
         const unjammed = this.unjamSpawnApron();
         if (unjammed) return;
-        if (this.lowTowerMusterStep(this.creep)) return;
         if (this.creep.memory.idleMil) {
             idleMilitary.run(this.creep);
             return;
@@ -376,8 +375,11 @@ class RoleLongbowSquad {
                 const issuedDir = typeof target === 'number' ? target : 0;
                 const nextRank = shape.movePriority(!!this._engineIssue, this._moveIssuer || this._quadPath || '', issuedDir);
                 // A rank-0 move after an engine move this tick is a second intent. Drop it.
-                const dropped = this._quadMoveDoneTick === Game.time && nextRank === 0
-                    && (name === 'move' || name === 'shibMove');
+                // Low-tower waves allow one mover per body per tick, whatever
+                // entry point a later path used.
+                const repeatMove = this._quadMoveDoneTick === Game.time && nextRank === 0;
+                const dropped = repeatMove && (name === 'move' || name === 'shibMove'
+                    || ((direct || name === 'shibSquadMovement') && role.lowTowerWave(this)));
                 let decision = engine
                     ? shape.squadMoveDecision(this._moveRank || 0, nextRank)
                     : {apply: true, later: false, rank: this._moveRank || 0};
@@ -1458,6 +1460,7 @@ class RoleLongbowSquad {
         const range = 2;
         if (creep.pos.getRangeTo(pad) <= range) return true;
         if (typeof creep.shibMove !== 'function') return true;
+        if (this.lowTowerMoveTaken(creep)) return true;
         creep._lowTowerMusterTick = Game.time;
         creep._moveIssuer = 'lowtower-muster';
         creep.shibMove(pad, {range: range, forceSolo: true});
@@ -2950,6 +2953,7 @@ class RoleLongbowSquad {
             this.dropLowTowerBoosts(creep);
             const range = creep.memory.leader ? 0 : 1;
             if (creep.pos.getRangeTo(pad) > range) {
+                if (this.lowTowerMoveTaken(creep)) return true;
                 creep._lowTowerMusterTick = Game.time;
                 creep._moveIssuer = 'lowtower-muster';
                 creep.shibMove(pad, {range: range, forceSolo: true});
@@ -3804,6 +3808,9 @@ class RoleLongbowSquad {
         if (gap <= 1 && !onSide) return false;
         const tile = this.routeExitTile(creep);
         if (!tile) return false;
+        // The engine may already have issued this body's step this tick. Let
+        // combat continue, but do not add a competing transit move.
+        if (this.lowTowerWave(creep) && this.lowTowerMoveTaken(creep)) return false;
         creep.shibMove(tile, {range: 0, forceSolo: true});
         return true;
     }
@@ -3837,6 +3844,8 @@ class RoleLongbowSquad {
     stepFormationIntoDest(creep) {
         const dest = creep.memory.destination;
         if (!dest || !creep.shibSquadStep) return false;
+        // One mover per tick: a step already issued this tick is the move.
+        if (this.lowTowerWave(creep) && this.lowTowerMoveTaken(creep)) return true;
         const dir = creep.room.name === dest
             ? this.inwardMoveDir(creep.pos)
             : exitDirectionTo(creep.room.name, dest);

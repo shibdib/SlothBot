@@ -188,10 +188,13 @@ function abortReason(op, intel, now, dest) {
     const t = typeof now === 'number' ? now : ((typeof Game !== 'undefined' && Game && Game.time) || 0);
     const name = dest || op.name || (intel && intel.name);
     let reason = '';
+    // A pending strike must be confirmed by a fresh read, not a cached verdict.
+    if ((op.lowTowerStrike || 0) > 0 && name) delete COVER_CACHE[name];
     if (intel && (intel.towers || 0) > MAX_TOWERS) reason = 'towers';
     else if (intel && !unboostedCovers(intel, name)) reason = 'cover';
     if (!reason) {
         op.lowTowerBadSince = undefined;
+        op.lowTowerStrike = undefined;
         if ((op.waves || 0) >= LOWTOWER_WAVE_LIMIT) {
             const committed = !!(op.initialFormUp || op.committed || op.launchTick || (op.waves || 0) > 0 || waveLive(name));
             traceLowTower(op, name, intel, 'waves', committed, t, towerDump(intel));
@@ -206,12 +209,17 @@ function abortReason(op, intel, now, dest) {
     const committed = !!(op.initialFormUp || op.committed || op.launchTick || (op.waves || 0) > 0 || waveLive(name));
     if (op.lowTowerBadSince == null) op.lowTowerBadSince = t;
     traceLowTower(op, name, intel, reason, committed, t, towerDump(intel));
-    if (!committed || t - op.lowTowerBadSince > COVER_TTL) return reason;
+    if (!committed) return reason;
+    // Committed: two consecutive bad sweeps (the second on a fresh read), or a
+    // failure that has lasted longer than the cover cache window.
+    op.lowTowerStrike = (op.lowTowerStrike || 0) + 1;
+    if (op.lowTowerStrike >= 2 || t - op.lowTowerBadSince > COVER_TTL) return reason;
     return '';
 }
 
 // Escalation point. Returns the next tier for a stamped op whose abort
-// reason is set; stage 3 plugs in here before falling back to abort.
+// reason is set; stage 3 plugs in here before falling back to abort. A
+// stage-3 handler may return {tier, why} to replace the caller-facing reason.
 // 'none' means no escalation tier is available yet, so the caller aborts.
 function handoff(op, intel, reason) {
     if (!op || !reason) return '';
@@ -260,8 +268,11 @@ function sweep(now) {
         if (op.lowTower) {
             const why = abortReason(op, intel, t, key);
             if (why) {
-                const tier = handoff(op, intel, why) || 'none';
-                out.push({key: key, why: why, tier: tier});
+                const handed = handoff(op, intel, why);
+                const isObj = !!handed && typeof handed === 'object';
+                const tier = isObj ? (handed.tier || 'none') : (handed || 'none');
+                const reason = isObj && handed.why ? handed.why : why;
+                out.push({key: key, why: reason, tier: tier});
             }
             continue;
         }
