@@ -180,14 +180,12 @@ function builtKeep(room) {
  * left by the previous owner or a neutral room (E43S9: 82 inherited roads,
  * frozen as "built" at claim and never pruned).
  */
-const ROAD_SNAPSHOT_EPOCH = 8290000;
-const ROAD_SNAP_REV = 1;
-
-function claimTick(room) {
-    const stats = room && room.memory && room.memory.stats;
-    const t = stats && stats.levelInfo && stats.levelInfo['1'];
-    return typeof t === 'number' ? t : null;
-}
+/**
+ * The snapshot no longer makes a road "wanted": the plan is the only source of
+ * roads to keep. Rev 2 runs the one-time purge for every owned room, not only
+ * late claims, so older rooms drop snapshot tiles from packed and replan.
+ */
+const ROAD_SNAP_REV = 2;
 
 /** First ticks of a claim: anything already standing is not ours. */
 function isFreshClaim(room) {
@@ -207,11 +205,8 @@ function purgeInheritedRoadSnapshot(room) {
     if (!room || !room.memory || !snapReady(room)) return false;
     const mem = room.memory;
     if (mem.roadSnapRev === ROAD_SNAP_REV) return false;
-    const claimed = claimTick(room);
     const snap = mem.liveRoadSnapshot;
-    const inherited = claimed != null && claimed > ROAD_SNAPSHOT_EPOCH
-        && claimed <= Game.time && snap && snap.length;
-    if (!inherited) {
+    if (!snap || !snap.length) {
         mem.roadSnapRev = ROAD_SNAP_REV;
         return false;
     }
@@ -242,8 +237,7 @@ function purgeInheritedRoadSnapshot(room) {
     room._roadPlanFrozen = undefined;
     if (geom.clearRoomPlanCache) geom.clearRoomPlanCache(room.name);
     if (typeof log !== 'undefined' && log.a) {
-        log.a(room.name + ' dropped ' + count + ' inherited road(s) from the built-road snapshot (claimed '
-            + claimed + ')', 'PLANNER');
+        log.a(room.name + ' dropped ' + count + ' road(s) from the built-road snapshot', 'PLANNER');
     }
     return true;
 }
@@ -320,12 +314,8 @@ function mayRemoveBuilt(room, obj, reason) {
     }
     const key = obj.pos.x + ',' + obj.pos.y;
     const mem = room.memory;
+    // Roads are never kept because they were already built: the plan decides.
     let keep = false;
-    if (type === STRUCTURE_ROAD && sets.roads.has(key)
-        && reason !== 'lab-tile' && reason !== 'enclosed-road'
-        && !labOnTile(room, obj.pos.x, obj.pos.y)) {
-        keep = true;
-    }
     const barrier = type === STRUCTURE_RAMPART || type === STRUCTURE_WALL;
     // During a rebuild the gate owns extensions (off-plan only, paced, floored).
     const exempt = (rebuildOn && barrier) || (rebuildOn && (type === STRUCTURE_EXTENSION || type === STRUCTURE_LAB))
@@ -342,46 +332,18 @@ function mayRemoveBuilt(room, obj, reason) {
         }
         return false;
     }
-    if (type === STRUCTURE_ROAD && sets.roads.has(key)
-        && typeof log !== 'undefined' && log.a && !plannerAlreadyLogged(room, id)) {
-        log.a(room.name + ' removed built road ' + key + ' (' + reason + ')', 'PLANNER');
-    }
     if (rebuildOn && (type === STRUCTURE_EXTENSION || type === STRUCTURE_LAB) && reason !== 'hostile') return rebuildGate(room, obj, reason).ok;
     if (rebuildOn && type === STRUCTURE_TOWER) rebuildChargeTower(room);
     return true;
 }
 
 /**
- * A rebuilt road plan keeps every road that was already built, except a tile
- * a new lab is standing on. Returns the packed list (y*50+x).
+ * Kept for call-site compatibility. The built-road snapshot no longer adds
+ * tiles to the road plan: the plan is the only source of wanted roads.
+ * Returns a copy of the packed list (y*50+x).
  */
 function keepLiveRoadsInPacked(room, packed) {
-    if (!room || !room.memory) return packed || [];
-    if (!snapReady(room)) return packed || [];
-    const sets = room._builtKeep || builtKeep(room);
-    if (!sets.roads.size) return packed || [];
-    const out = packed ? packed.slice() : [];
-    const have = {};
-    for (let i = 0; i < out.length; i++) have[out[i]] = 1;
-    let kept = 0;
-    sets.roads.forEach(function (key) {
-        const comma = key.indexOf(',');
-        const x = +key.slice(0, comma);
-        const y = +key.slice(comma + 1);
-        if (labOnTile(room, x, y)) {
-            mayRemoveBuilt(room, {structureType: STRUCTURE_ROAD, pos: {x: x, y: y}}, 'lab-tile');
-            return;
-        }
-        const n = y * 50 + x;
-        if (have[n]) return;
-        have[n] = 1;
-        out.push(n);
-        kept++;
-    });
-    if (kept && typeof log !== 'undefined' && log.d && !plannerAlreadyLogged(room, 'roadplan:' + kept)) {
-        log.d(room.name + ' kept ' + kept + ' built road(s) in the road plan', 'PLANNER');
-    }
-    return out;
+    return packed ? packed.slice() : [];
 }
 
 function labOnTile(room, x, y) {
