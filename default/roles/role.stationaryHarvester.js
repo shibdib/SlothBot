@@ -64,6 +64,7 @@ class RoleStationaryHarvester {
 
     performRoleActions() {
         if (!this.creep.memory.other) this.creep.memory.other = {};
+        if (this.tryParkedFastPath()) return;
         if (this.recycleImmobileRecovery()) return;
         const bound = this.creep.memory.other.source && Game.getObjectById(this.creep.memory.other.source);
         if (!bound || bound.pos.roomName !== this.room.name) {
@@ -184,6 +185,26 @@ class RoleStationaryHarvester {
             }
         }
         return true;
+    }
+
+    /**
+     * Narrow fast path for a creep already locked on its finished pad.
+     * Only when the assigned source, live pad and exact stand still match;
+     * otherwise returns false and the normal logic runs unchanged.
+     */
+    tryParkedFastPath() {
+        const creep = this.creep;
+        if (creep.spawning || !creep.memory.onContainer) return false;
+        const sourceId = creep.memory.other && creep.memory.other.source;
+        if (!sourceId) return false;
+        if (creep.memory.assignment !== sourceId) return false;
+        const source = Game.getObjectById(sourceId);
+        if (!source || source.pos.roomName !== this.room.name) return false;
+        const container = Game.getObjectById(creep.memory.containerID);
+        if (!container || !container.hits) return false;
+        if (!creep.pos.isEqualTo(container.pos)) return false;
+        if (!creep.pos.isNearTo(source)) return false;
+        return this.parkedHarvest();
     }
 
     recycleImmobileRecovery() {
