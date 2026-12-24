@@ -64,8 +64,10 @@ const FAILED_PATH_RETRY = 50;
  * the filtered stamp layout plus paths painted in this solve (plus lab
  * collar/walkway), so a snapshot parallel lane cannot re-enter desired by
  * being traversed or by being unioned in from the previous packed set.
+ * 21: storage is an explicit target and connector paths are trimmed at their
+ * last contact with the linked net, preventing redundant parallel/looping spurs.
  */
-const OWNED_ROAD_PLAN_REV = 20;
+const OWNED_ROAD_PLAN_REV = 21;
 const ROAD_CARDINALS = [[0, -1], [0, 1], [-1, 0], [1, 0]];
 const ROAD_OCT = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]];
 /** PathFinder surcharge on a tile whose removal disconnects the haul trunk. */
@@ -85,8 +87,10 @@ const emptyTrunkCuts = new Set();
  * 3: same all-rooms migration again for rev 20. Persist/clear no longer call
  * keepLiveRoadsInPacked, and packed tiles are no longer seeded, so snapshot
  * tiles are removed from packed and cannot come back after the replan.
+ * 4: repeat the all-rooms strict replan for rev 21 so packed tiles from older
+ * snapshot-seeded solves cannot survive the target/path-painting fix.
  */
-const OWNED_ROAD_CLEANUP_REV = 3;
+const OWNED_ROAD_CLEANUP_REV = 4;
 /**
  * Bump when the connector solve changes but the persisted net must stay the
  * seed (OWNED_ROAD_PLAN_REV would drop the seed and redraw every corridor).
@@ -98,7 +102,7 @@ const OWNED_ROAD_CLEANUP_REV = 3;
  */
 const OWNED_ROAD_LINK_REV = 3;
 
-const TARGET_ORDER = {controller: 0, source: 1, tower: 2, thorium: 3, mineral: 4, exit: 5};
+const TARGET_ORDER = {controller: 0, source: 1, storage: 2, tower: 3, thorium: 4, mineral: 5, exit: 6};
 
 /** Fraction of the tick CPU limit after which planner solves yield to a later tick. */
 const PLANNER_CPU_YIELD = 0.8;
@@ -1318,6 +1322,7 @@ function classifyTarget(room, pos) {
     if (pos && pos._exitRoadGoal) return 'exit';
     if (pos && pos._towerRoadGoal) return 'tower';
     if (room.controller && pos.inRangeTo(room.controller, 1)) return 'controller';
+    if (room.storage && pos.inRangeTo(room.storage, 1)) return 'storage';
     for (const source of room.sources) {
         if (pos.inRangeTo(source, 1)) return 'source';
     }
@@ -1604,6 +1609,9 @@ function getRoadTargets(room, options) {
     // Targeting the container instead stopped one tile short of the source,
     // and a source-pad extension on that last road left the source unpaved.
     if (room.controller) add(room.controller.pos);
+    // Storage is a haul endpoint even in spine-only mode; do not rely on a
+    // stamp tile happening to pave its access.
+    if (room.storage) add(room.storage.pos);
 
     for (const source of room.sources) {
         add(source.pos);
@@ -1997,8 +2005,8 @@ function addFastfillUnfilledSpurs(room, network, connector, layout, matrix, avoi
         if (!anchor) continue;
         const path = searchOnMatrix(anchor, target, matrix, {goals: stands});
         if (!path) continue;
-        commitOwnedRoadPath(room, path, network, connector, layout, matrix, avoid);
-        if (linkedNet) linkedNet.absorbPath(path, room.name);
+        const painted = commitOwnedRoadPath(room, path, network, connector, layout, matrix, avoid, false, reach);
+        if (linkedNet) linkedNet.absorbPath(painted, room.name);
     }
 }
 
@@ -2064,10 +2072,46 @@ function widenRoadStep(room, x, y, px, py, network, connector, layout, matrix, a
     }
 }
 
-function commitOwnedRoadPath(room, path, network, connector, layout, matrix, avoid, widen) {
+function commitOwnedRoadPath(room, path, network, connector, layout, matrix, avoid, widen, connected) {
+    // A fresh path may leave the linked net and rejoin it later. Painting the
+    // whole path then adds a cycle (and often a parallel lane) even though the
+    // target only needs the suffix after the last contact. Keep that suffix;
+    // road connectivity is 8-way, so an adjacent contact is a valid anchor too.
+    const linked = connected || network;
+    let start = 0;
+    let contact = 0; // 0: no contact, 1: adjacent, 2: already in the net
+    for (let i = 0; i < path.length; i++) {
+        const step = path[i];
+        if ((step.roomName || room.name) !== room.name) continue;
+        const key = getPosKey(step);
+        let hit = linked.has(key) ? 2 : 0;
+        if (!hit) {
+            for (let dx = -1; dx <= 1 && !hit; dx++) {
+                for (let dy = -1; dy <= 1; dy++) {
+                    if (!dx && !dy) continue;
+                    if (linked.has((step.x + dx) + 'x' + (step.y + dy))) {
+                        hit = 1;
+                        break;
+                    }
+                }
+            }
+        }
+        if (hit) {
+            start = i;
+            contact = hit;
+        }
+    }
+
     let prevX = null;
     let prevY = null;
-    for (let i = 0; i < path.length; i++) {
+    let first = start;
+    if (contact === 2) {
+        // The anchor is already paved; only paint the suffix after it.
+        prevX = path[start].x;
+        prevY = path[start].y;
+        first++;
+    }
+    for (let i = first; i < path.length; i++) {
         const step = path[i];
         if ((step.roomName || room.name) !== room.name) continue;
         const key = getPosKey(step);
@@ -2092,6 +2136,7 @@ function commitOwnedRoadPath(room, path, network, connector, layout, matrix, avo
         prevX = step.x;
         prevY = step.y;
     }
+    return path.slice(start);
 }
 
 function addDynamicExtensionSpurs(room, network, connector, layout, matrix, avoid, origin, linkedNet, stats) {
@@ -2125,8 +2170,8 @@ function addDynamicExtensionSpurs(room, network, connector, layout, matrix, avoi
         if (!anchor) continue;
         const path = searchOnMatrix(anchor, target, matrix, {goals: stands});
         if (!path) continue;
-        commitOwnedRoadPath(room, path, network, connector, layout, matrix, avoid);
-        if (linkedNet) linkedNet.absorbPath(path, room.name);
+        const painted = commitOwnedRoadPath(room, path, network, connector, layout, matrix, avoid, false, reach);
+        if (linkedNet) linkedNet.absorbPath(painted, room.name);
     }
 }
 
@@ -2259,8 +2304,8 @@ function buildConnectorTilesInner(room, layout) {
         const kind = classifyTarget(room, target);
         const widen = kind === 'source' || kind === 'controller'
             || kind === 'mineral' || kind === 'thorium';
-        commitOwnedRoadPath(room, path, network, connector, layout, matrix, avoid, widen);
-        linkedNet.absorbPath(path, room.name);
+        const painted = commitOwnedRoadPath(room, path, network, connector, layout, matrix, avoid, widen, linkedNet.set);
+        linkedNet.absorbPath(painted, room.name);
     }
 
     const spurStats = {skipped: 0};
@@ -2560,8 +2605,11 @@ function persistOwnedRoadPlan(room, plan, extraMeta) {
                 kept.push({x: +parts[0], y: +parts[1]});
             });
             packed = packTiles(kept).sort((a, b) => a - b);
-            plan.desired = packedSet;
         }
+        // Keep the live plan identical to the packed source of truth, including
+        // tiles filtered while packing; otherwise callers can reuse off-plan
+        // desired tiles until the next solve.
+        plan.desired = packedSet;
         const packedChanged = !packedNumsSame(doc.layers.roads.packed, packed);
         doc.layers.roads.packed = packed.length ? packed : [];
         if (packedChanged) doc.layers.roads.rev = (doc.layers.roads.rev || 0) + 1;
