@@ -1419,6 +1419,9 @@ class RoleLongbowSquad {
         const range = 2;
         if (creep.pos.getRangeTo(pad) <= range) return true;
         if (typeof creep.shibMove !== 'function') return true;
+        // One move per tick: never overwrite a step already issued this
+        // tick (e.g. by the leader's engine run on an earlier creep turn).
+        if (this.tookSquadMove(creep)) return true;
         creep._lowTowerMusterTick = Game.time;
         creep._moveIssuer = 'lowtower-muster';
         creep.shibMove(pad, {range: range, forceSolo: true});
@@ -3760,6 +3763,13 @@ class RoleLongbowSquad {
         // exit while the pack pulled them back: 263 multi-moves and a crossing
         // that reopened every ~10 ticks at the narrow W0N2 north exit.
         if (gap === 1) return false;
+        // One move owner per tick: if the leader's squadEngine run already
+        // issued (or held) this body's step, a solo shibMove here is a
+        // second intent that cancels the pack step and oscillates the
+        // straggler between the route exit and the squad step. The engine
+        // owns split bodies it has already reached this tick.
+        if (this.tookSquadMove(creep)) return false;
+        if (leader.memory && leader.memory.squadMoveTick === Game.time) return false;
         const destRoom = creep.memory && creep.memory.destination;
         const onSide = this.edgeDepth(creep.pos) <= 1 && !(destRoom && this.oneOffForward(creep.pos, destRoom));
         if (gap <= 1 && !onSide) return false;

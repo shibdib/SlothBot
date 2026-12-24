@@ -105,7 +105,18 @@ function dropSiegeQueue(key) {
 
 function lowTowerApplies(op, key) {
     try {
-        return !!require('siegeLowTower').applies(op, typeof INTEL !== 'undefined' ? INTEL[key] : null, key);
+        const lt = require('siegeLowTower');
+        const intel = typeof INTEL !== 'undefined' ? INTEL[key] : null;
+        if (lt.applies(op, intel, key)) return true;
+        // Single policy: a stamped op with a transient bad read and a
+        // committed wave is preserved until the sustained window expires.
+        // sweepLowTower() above already aborted sustained cases, so a
+        // 'keep' here means transient, not a second decision.
+        if (op && op.lowTower && typeof lt.decide === 'function') {
+            const now = (typeof Game !== 'undefined' && Game.time) || 0;
+            return lt.decide(op, intel, now).action !== 'abort';
+        }
+        return false;
     } catch (e) {
         return false;
     }
@@ -166,9 +177,12 @@ function sweepLowTower() {
     for (let i = 0; i < aborts.length; i++) {
         const key = aborts[i].key;
         const why = aborts[i].why;
-        // A committed squad is not dropped by a re-read. Only the wave limit
-        // can end it while it is out.
-        if (why !== 'waves' && hasCommittedSquad(key)) continue;
+        // Single policy: lt.sweep/decide already preserved a committed
+        // squad through transient re-reads for TRANSIT_WINDOW ticks.
+        // A returned abort is sustained (or uncommitted / wave-limit),
+        // so abort even with a squad still out: abortLowTowerOp drops
+        // the queue and deletes the op, stopping further unboosted
+        // launches instead of oscillating at the door indefinitely.
         abortLowTowerOp(key, why);
     }
 }
@@ -214,6 +228,8 @@ function manageMilitary() {
         for (const k in Memory.targetRooms) {
             const t = Memory.targetRooms[k];
             if (!t || t.type !== 'roomDenial') continue;
+            // Spared only by the single low-tower policy (eligible, or a
+            // transient committed read decide() has not yet sustained).
             if (lowTowerApplies(t, k)) continue;
             siegePause.notePaused(k, 'active roomDenial');
             log.a(`Canceling roomDenial in ${roomLink(k)} — sieges paused until dojo-tested (t473u).`, 'HIGH COMMAND: ');

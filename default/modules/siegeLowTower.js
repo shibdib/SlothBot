@@ -162,28 +162,57 @@ function traceLowTower(op, name, intel, reason, committed, now) {
 // Uncommitted: tower growth or cover fail aborts at once. Committed (a wave
 // out, a squad flag, or a live body): the failure must last longer than
 // TRANSIT_WINDOW, so a fresh read at least one transit window later has confirmed it.
-function abortReason(op, intel, now) {
-    if (!enabled() || !op || op.type !== 'roomDenial') return '';
-    if (!op.lowTower) return '';
-    if ((op.waves || 0) >= LOWTOWER_WAVE_LIMIT) return 'waves';
-    const name = op.name || (intel && intel.name);
-    let reason = '';
-    if (intel && (intel.towers || 0) > MAX_TOWERS) reason = 'towers';
-    else if (intel && !unboostedCovers(intel, name)) reason = 'cover';
-    if (!reason) {
-        op.lowTowerBadSince = undefined;
-        return '';
-    }
-    // Checked only on a bad read, so the wave lookup stays off the good path.
-    const committed = !!(op.initialFormUp || op.committed || (op.waves || 0) > 0 || waveLive(name));
-    if (op.lowTowerBadSince == null) op.lowTowerBadSince = now;
-    traceLowTower(op, name, intel, reason, committed, now);
-    if (!committed || now - op.lowTowerBadSince >= TRANSIT_WINDOW) return reason;
+function badReason(intel, name) {
+    if (!intel) return '';
+    if ((intel.towers || 0) > MAX_TOWERS) return 'towers';
+    if (!unboostedCovers(intel, name)) return 'cover';
     return '';
 }
 
-// Escalation point. Returns the next tier for a stamped op whose abort
-// reason is set. Stage 3 plugs in here; until then the result is 'abort:' + reason.
+function isCommitted(op, name) {
+    return !!(op.initialFormUp || op.committed || (op.waves || 0) > 0 || waveLive(name));
+}
+
+// Single escalation/abort policy for stamped low-tower ops. A transient
+// bad read (tower growth or cover fail) preserves a committed squad or
+// outstanding wave; the same condition sustained for TRANSIT_WINDOW
+// ticks aborts. Uncommitted ops and the wave limit abort at once. With
+// stages 3/4 absent, handoff() is the abort tier: callers must stop
+// launching the unboosted attack and clear the op. Idempotent within a
+// tick, so sweep() and the pause loop can both ask it.
+function decide(op, intel, now) {
+    const t = typeof now === 'number' ? now : ((typeof Game !== 'undefined' && Game.time) || 0);
+    if (!enabled() || !op || op.type !== 'roomDenial' || !op.lowTower) {
+        return {action: 'keep', why: '', tier: '', sustained: false, committed: false};
+    }
+    const name = op.name || (intel && intel.name);
+    if ((op.waves || 0) >= LOWTOWER_WAVE_LIMIT) {
+        return {action: 'abort', why: 'waves', tier: 'abort:waves', sustained: true, committed: isCommitted(op, name)};
+    }
+    const reason = badReason(intel, name);
+    if (!reason) {
+        op.lowTowerBadSince = undefined;
+        return {action: 'keep', why: '', tier: '', sustained: false, committed: false};
+    }
+    // Checked only on a bad read, so the wave lookup stays off the good path.
+    const committed = isCommitted(op, name);
+    if (op.lowTowerBadSince == null) op.lowTowerBadSince = t;
+    traceLowTower(op, name, intel, reason, committed, t);
+    if (!committed || t - op.lowTowerBadSince >= TRANSIT_WINDOW) {
+        return {action: 'abort', why: reason, tier: handoff(op, intel, reason), sustained: true, committed: committed};
+    }
+    return {action: 'keep', why: reason, tier: '', sustained: false, committed: committed};
+}
+
+function abortReason(op, intel, now) {
+    const d = decide(op, intel, now);
+    return d.action === 'abort' ? d.why : '';
+}
+
+ // Escalation point for the single policy. Returns the next tier for a
+// stamped op whose abort reason is set. Stages 3/4 are absent, so a
+// sustained abort hands off to 'abort:' + reason and the caller clears
+// the op instead of launching more unboosted waves.
 function handoff(op, intel, reason) {
     if (!op || !reason) return '';
     return 'abort:' + reason;
@@ -229,10 +258,9 @@ function sweep(now) {
         if (!op || op.type !== 'roomDenial') continue;
         const intel = intelFor(key);
         if (op.lowTower) {
-            const why = abortReason(op, intel, t);
-            if (why) {
-                const tier = handoff(op, intel, why);
-                out.push({key: key, why: why, tier: tier});
+            const d = decide(op, intel, t);
+            if (d.action === 'abort') {
+                out.push({key: key, why: d.why, tier: d.tier, sustained: d.sustained, committed: d.committed});
             }
             continue;
         }
@@ -276,6 +304,8 @@ module.exports = {
     count: count,
     capOk: capOk,
     abortReason: abortReason,
+    decide: decide,
+    policy: decide,
     handoff: handoff,
     holdsAsDenial: holdsAsDenial,
     sweep: sweep,

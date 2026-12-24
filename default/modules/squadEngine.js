@@ -6471,8 +6471,15 @@ function pullbackEnd(state) {
 function choosePhase(state) {
     const s = state || {};
     const end = pullbackEnd(s);
+    // Pull back only when damage is actually winning: heal does not cover
+    // the dump, hits are sustained-falling under fire, or a kite target is
+    // hurting us. Recent damage alone while under tower fire is not enough:
+    // a quad that can tank the dump (the low-tower case, 600 vs the heal
+    // pool) would otherwise flip engage<->pullback every few ticks, walk
+    // to the park tile and back, and never stay in range to deal damage
+    // (dojo phase-flip / oscillate / transit-stall).
     const pulling = !!(s.inDest && (
-        s.damageOverHeal || s.sustained || (s.kite && s.hurt) || (s.underFire && s.hurt)
+        s.damageOverHeal || s.sustained || (s.kite && s.hurt)
     ));
     let want = s.inDest ? 'engage' : 'enter';
     if (s.intent === 'pullback') want = end === 'retreat' || end === 'engage' ? end : 'pullback';
