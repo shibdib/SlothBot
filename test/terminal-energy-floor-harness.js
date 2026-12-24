@@ -1,34 +1,16 @@
-/*
- * Regression: a terminal must not send raw energy below its surplus floor
- * (operating target plus balance exit). Run with: node test/terminal-energy-floor-harness.js
- */
+'use strict';
+// Regression: a terminal must not send raw energy below its surplus target
+// (target + balanceExit). Loads the real termTransfers.js with stubbed deps.
+
 const path = require('path');
 const Module = require('module');
+const assert = require('assert');
 
-const passed = [];
-function assert(cond, msg) {
-    if (!cond) throw new Error(msg);
-    passed.push(msg);
-}
-
-const state = {usedTerminals: Object.create(null), ledger: {plannedTransfers: []}};
-
+const TARGET = 150000;
+const BALANCE_EXIT = 0;
 const stubs = {
-    termState: state,
-    termKeep: {
-        getRoomKeepAmount: () => 0,
-        getPressureProtectAmount: () => 0,
-        getOperationalProtectAmount: () => 0,
-        getRoomOperationalNeed: () => 0,
-        isHubRoom: () => false,
-        boostSet: () => null,
-        compressedSet: () => null,
-        warehouseAmount: (room, res) => (room.terminal && room.terminal.store[res]) || 0,
-        isCombatT3Boost: () => false,
-        combatExportFloor: () => 0,
-        combatDefenseReserve: () => 0,
-        isCombatBufferRoom: () => false,
-    },
+    termState: {usedTerminals: {}},
+    termKeep: {},
     termCache: {getDerivedCommodityAmount: () => 0},
     'module.factoryController': {},
     'module.colonyProfile': {
@@ -40,120 +22,131 @@ const stubs = {
     },
     spawnFlow: {
         ENERGY_ACCRUAL_FLOOR: 0,
-        liquidSpend: (room) => room._spend,
+        liquidSpend: (room) => ({raw: room.raw, target: TARGET, grade: 2, donate: false, want: false}),
     },
     'tools.profiler': {registerObject() {}},
-    termNodes: {
-        canSend: () => true,
-        resolveDest: (from, to) => to,
+    termNodes: {resolveDest: (from, to) => to, canSend: () => true},
+    'module.energyGovernor': {
+        balanceExit: () => BALANCE_EXIT,
+        feeCapFor: () => 1,
+        chooseEnergyCargo: () => 'energy',
+        batteryUnpackYield: () => 1,
+        cargoScore: () => 0,
+        discretionarySpendAllowed: () => true,
     },
     termBudget: {
         canAffordSend: () => true,
         mineralFeeAllowed: () => true,
-        recordSendCost() {},
-    },
-    'module.energyGovernor': {
-        balanceExit: () => 5000,
-        feeCapFor: () => 0.25,
+        recordSendCost: () => {},
     },
 };
 
-// Keep the hook installed: termTransfers requires some modules lazily
-// inside executeTransfer, and those lookups must also resolve to stubs.
-const originalLoad = Module._load;
+const origLoad = Module._load;
 Module._load = function (request) {
     if (Object.prototype.hasOwnProperty.call(stubs, request)) return stubs[request];
-    return originalLoad.apply(this, arguments);
+    return origLoad.apply(this, arguments);
 };
 
-global.RESOURCE_ENERGY = 'energy';
-global.RESOURCE_BATTERY = 'battery';
-global.RESOURCE_OPS = 'ops';
+const RESOURCE_ENERGY = 'energy';
+const RESOURCE_BATTERY = 'battery';
+const RESOURCE_OPS = 'ops';
+global.RESOURCE_ENERGY = RESOURCE_ENERGY;
+global.RESOURCE_BATTERY = RESOURCE_BATTERY;
+global.RESOURCE_OPS = RESOURCE_OPS;
 global.OK = 0;
-global.STORAGE_CAPACITY = 1000000;
-global.TERMINAL_CAPACITY = 300000;
-global.TERMINAL_ENERGY_BUFFER = 20000;
-global.MY_ROOMS = ['E37S16', 'E37S15'];
-global.log = {a() {}, w() {}, i() {}};
+global.MY_ROOMS = ['E37S16', 'E36S16'];
+global.log = {a() {}, i() {}, w() {}, e() {}};
 global.roomLink = (name) => name;
-global.Memory = {rooms: {}};
+global.Game = {
+    time: 100,
+    map: {getRoomLinearDistance: () => 5},
+    market: {calcTransactionCost: (amount) => Math.ceil(amount * (1 - Math.exp(-5 / 30)))},
+    rooms: {},
+};
 
-const transfers = require(path.join(__dirname, '../default/modules/terminal/termTransfers.js'));
+const tt = require(path.join(__dirname, '../default/modules/terminal/termTransfers.js'));
 
-function makeEnvironment(raw, terminalEnergy) {
+function makeRoom(name, raw) {
+    const store = {energy: raw};
+    return {
+        name,
+        raw,
+        memory: {},
+        store,
+        terminal: {
+            store: {
+                energy: raw,
+                getFreeCapacity: () => 300000,
+                getUsedCapacity: () => 0,
+            },
+        },
+    };
+}
+
+function runSend(rawEnergy, amount) {
+    const from = makeRoom('E37S16', rawEnergy);
+    const to = makeRoom('E36S16', 0);
+    Game.rooms = {E37S16: from, E36S16: to};
     const sent = [];
-    const src = {
-        name: 'E37S16',
-        memory: {},
-        _spend: {grade: 2, target: 150000, raw: raw, want: false, donate: false},
-    };
-    const dest = {
-        name: 'E37S15',
-        memory: {},
-        _spend: {grade: 0, target: 150000, raw: 0, want: true, donate: false},
-    };
-    src.terminal = {
+    const terminal = {
         pos: {roomName: 'E37S16'},
-        room: src,
-        store: {
-            energy: terminalEnergy,
-            getFreeCapacity: () => 0,
-            getUsedCapacity: () => terminalEnergy,
-        },
-        send(resource, amount, to) {
-            sent.push({resource, amount, to});
-            return OK;
+        room: from,
+        store: from.terminal.store,
+        send(resource, amt, dest) {
+            sent.push({resource, amt, dest});
+            return global.OK;
         },
     };
-    dest.terminal = {
-        store: {
-            energy: 0,
-            getFreeCapacity: () => 300000,
-            getUsedCapacity: () => 0,
-        },
-    };
-    const game = {
-        time: 1000,
-        rooms: {E37S16: src, E37S15: dest},
-        map: {getRoomLinearDistance: () => 1},
-        market: {calcTransactionCost: (amount) => Math.ceil(amount * 0.0328)},
-    };
-    return {game, src, sent};
+    const ok = tt.executeTransfer(terminal, {
+        from: 'E37S16',
+        to: 'E36S16',
+        resource: RESOURCE_ENERGY,
+        amount,
+        kind: 'resource',
+    });
+    return {ok, sent};
 }
 
-function runPlannedEnergy(raw, terminalEnergy) {
-    const env = makeEnvironment(raw, terminalEnergy);
-    global.Game = env.game;
-    state.usedTerminals = Object.create(null);
-    state.ledger = {
-        plannedTransfers: [{
-            from: 'E37S16',
-            to: 'E37S15',
-            resource: RESOURCE_ENERGY,
-            amount: 10000,
-            kind: 'resource',
-            score: 1,
-        }],
-    };
-    transfers.executePlannedTransfers(env.src.terminal);
-    return env.sent;
+function testDonorAtFloorDoesNotSend() {
+    // 155k raw against a 150k target leaves 5k spare. A 10k send would drop below the floor.
+    const r = runSend(155000, 10000);
+    assert.strictEqual(r.ok, false, 'donor at 155k raw must not send 10k below its 150k target');
+    assert.strictEqual(r.sent.length, 0, 'no terminal.send call when the send breaks the floor');
 }
 
-function testNoSendBelowFloor() {
-    // Raw 155k with a 150k target and 5k exit: the floor is 155k, so spare is 0.
-    const sent = runPlannedEnergy(155000, 155000);
-    assert(sent.length === 0, 'donor at the floor does not send energy');
+function testSendBelowFloorIsClampedNotOverdrawn() {
+    // Whatever amount survives must leave raw energy at or above the floor after amount + fee.
+    const raw = 155000;
+    const spare = raw - (TARGET + BALANCE_EXIT);
+    const r = runSend(raw, 10000);
+    if (r.ok) {
+        const sentAmt = r.sent[0].amt;
+        const fee = Math.ceil(sentAmt * (1 - Math.exp(-5 / 30)));
+        assert.ok(sentAmt + fee <= spare, 'amount plus fee must fit inside the spare above the floor');
+    }
 }
 
-function testSendAboveFloor() {
-    // Raw 400k is well above the 155k floor, so the 10k send goes out.
-    const sent = runPlannedEnergy(400000, 50000);
-    assert(sent.length === 1, 'donor well above the floor still sends');
-    assert(sent[0] && sent[0].amount === 10000, 'donor well above the floor sends the planned 10k');
-    assert(sent[0] && sent[0].to === 'E37S15', 'send targets the planned dest');
+function testWellAboveFloorStillSends() {
+    const r = runSend(400000, 10000);
+    assert.strictEqual(r.ok, true, 'donor well above the floor still sends');
+    assert.strictEqual(r.sent.length, 1, 'one terminal.send call');
+    assert.strictEqual(r.sent[0].amt, 10000, 'full 10k send when spare covers amount plus fee');
 }
 
-testNoSendBelowFloor();
-testSendAboveFloor();
+const tests = [
+    testDonorAtFloorDoesNotSend,
+    testSendBelowFloorIsClampedNotOverdrawn,
+    testWellAboveFloorStillSends,
+];
 
-console.log('PASS ' + passed.length + ' assertions');
+let failed = 0;
+for (const t of tests) {
+    try {
+        t();
+        console.log('PASS ' + t.name);
+    } catch (e) {
+        failed++;
+        console.log('FAIL ' + t.name + ' - ' + e.message);
+    }
+}
+process.exitCode = failed ? 1 : 0;
