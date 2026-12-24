@@ -60,8 +60,12 @@ const FAILED_PATH_RETRY = 50;
  * 19: the plan is the only source of desired road tiles. Tiles that only exist
  * because a live-road snapshot recorded them are no longer adopted into packed,
  * so every owned room rebuilds its net from the planner's own output.
+ * 20: packed/live tiles are not seeded into a new solve at all. Desired is
+ * the filtered stamp layout plus paths painted in this solve (plus lab
+ * collar/walkway), so a snapshot parallel lane cannot re-enter desired by
+ * being traversed or by being unioned in from the previous packed set.
  */
-const OWNED_ROAD_PLAN_REV = 19;
+const OWNED_ROAD_PLAN_REV = 20;
 const ROAD_CARDINALS = [[0, -1], [0, 1], [-1, 0], [1, 0]];
 const ROAD_OCT = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]];
 /** PathFinder surcharge on a tile whose removal disconnects the haul trunk. */
@@ -78,15 +82,21 @@ const emptyTrunkCuts = new Set();
  * tiles in packed forever (E49S21 doubled/looping roads outside the plan).
  * Bumping this makes persistedCleanupRev() mismatch for every owned room, so
  * each one does one strict replan with no packed seed and no snapshot adoption.
+ * 3: same all-rooms migration again for rev 20. Persist/clear no longer call
+ * keepLiveRoadsInPacked, and packed tiles are no longer seeded, so snapshot
+ * tiles are removed from packed and cannot come back after the replan.
  */
-const OWNED_ROAD_CLEANUP_REV = 2;
+const OWNED_ROAD_CLEANUP_REV = 3;
 /**
  * Bump when the connector solve changes but the persisted net must stay the
  * seed (OWNED_ROAD_PLAN_REV would drop the seed and redraw every corridor).
  * 1: anchors and extension spurs only count roads that reach the origin.
  * 2: tower refill points are road targets (joined via the nearest trunk tile).
+ * 3: exit goals are deduped by side, and desired is layout plus painted
+ * paths only (no packed seed union), so same-side exit targets and seeded
+ * fragments no longer build parallel lanes/loops.
  */
-const OWNED_ROAD_LINK_REV = 2;
+const OWNED_ROAD_LINK_REV = 3;
 
 const TARGET_ORDER = {controller: 0, source: 1, tower: 2, thorium: 3, mineral: 4, exit: 5};
 
@@ -1421,6 +1431,21 @@ function isWalkableInteriorGoal(pos) {
     return true;
 }
 
+/** Side ('n'|'s'|'w'|'e') for a tile within one step of an edge, else null. */
+function exitSideKey(pos) {
+    if (!pos || pos.x == null || pos.y == null) return null;
+    const dNorth = pos.y;
+    const dSouth = 49 - pos.y;
+    const dWest = pos.x;
+    const dEast = 49 - pos.x;
+    const m = Math.min(dNorth, dSouth, dWest, dEast);
+    if (m > 1) return null;
+    if (m === dNorth) return 'n';
+    if (m === dSouth) return 's';
+    if (m === dWest) return 'w';
+    return 'e';
+}
+
 /** Drop cached exit key paths for a room (hub moved or road caches cleared). */
 function clearExitKeyPathCache(roomName) {
     if (!roomName) return;
@@ -1607,18 +1632,31 @@ function getRoadTargets(room, options) {
     }
 
     const usefulExits = getOwnedExitNeighborRooms(room);
+    const exitSides = new Set();
+    const addExitGoal = (goal) => {
+        if (!goal) return;
+        const side = exitSideKey(goal);
+        if (side) {
+            if (exitSides.has(side)) return;
+            exitSides.add(side);
+        }
+        add(goal);
+    };
     for (const neighbor of usefulExits) {
         const goal = getOwnedExitGoal(room, neighbor);
         if (!goal) continue;
         // Range 0 only on an interior tile — targeting the edge with range 0
         // is the PathFinder maxRooms:1 incomplete-path case.
         if (!(goal.isExit && goal.isExit())) goal._exitRoadGoal = true;
-        add(goal);
+        addExitGoal(goal);
     }
 
     // Every exit side with a key path gets a storage-net road, even when no
     // remote/owned neighbor exists (construction-direct and early claims).
     // Fingerprint callers skip the flood; the exit stand-in covers that input.
+    // One goal per side: a useful-exit goal and a key-path goal on the same
+    // side used to each get a path, building a parallel lane/loop along the
+    // exit band (E49S21 doubled roads).
     const allowExitFlood = !(options && options.skipExitFlood);
     const keyExits = allowExitFlood ? collectExitKeyPathGoals(room, allowExitFlood) : [];
     for (let i = 0; i < keyExits.length; i++) {
@@ -1626,7 +1664,7 @@ function getRoadTargets(room, options) {
         if (!g || g.x == null) continue;
         const pos = new RoomPosition(g.x, g.y, room.name);
         pos._exitRoadGoal = true;
-        add(pos);
+        addExitGoal(pos);
     }
 
     if (!spineOnly) {
@@ -2102,6 +2140,12 @@ function buildConnectorTiles(room, layout) {
 }
 
 function buildConnectorTilesInner(room, layout) {
+    // The network starts from the stamp layout only. Persisted packed tiles
+    // and live/snapshot roads are never seeded into it: seeding them made
+    // every old tile desired again and let a parallel snapshot lane survive
+    // alongside the newly painted trunk (doubled/looping roads). A tile
+    // enters the desired set only when it is a layout tile or when a path
+    // painted in this solve traverses it.
     const network = new Set(layout);
     const origin = getRoadOrigin(room);
     if (origin) network.add(getPosKey(origin));
@@ -2129,12 +2173,16 @@ function buildConnectorTilesInner(room, layout) {
         markTileOnMatrix(matrix, key, 'owned');
         markPlannedTile(room.name, 'owned', key);
     }
+    const layoutKept = new Set();
+    for (const key of layout) {
+        if (network.has(key)) layoutKept.add(key);
+    }
 
     if (room.memory && room.memory.dynamicLayout) applyCorridorBias(matrix, room);
     applyTrunkTrafficBias(matrix, room, origin);
 
     const anchorPos = origin || (room.spawns[0] && room.spawns[0].pos);
-    if (!anchorPos) return {connector, pathFailures: 1, pathsAttempted: 1};
+    if (!anchorPos) return {connector, layout: layoutKept, pathFailures: 1, pathsAttempted: 1};
 
     // Paths start from roads that reach the origin, never from a seeded
     // fragment. Fragments still lower path cost (they are painted on the
@@ -2228,9 +2276,10 @@ function buildConnectorTilesInner(room, layout) {
     collectStandRoadKeys(room).forEach(function (key) {
         network.delete(key);
         connector.delete(key);
+        layoutKept.delete(key);
     });
 
-    return {connector, pathFailures, pathsAttempted};
+    return {connector, layout: layoutKept, pathFailures, pathsAttempted};
 }
 
 function clearRoomPlanCache(roomName) {
@@ -2269,7 +2318,14 @@ function walkwayRoadFingerprint(room) {
     if (!room || !room.controller || room.controller.level < 8) return '0';
     try {
         const spots = require('planGeomRamparts').getWalkwaySpots(room);
-        return String(spots && spots.length ? spots.length : 0);
+        if (!spots || !spots.length) return '0';
+        const keys = [];
+        for (let i = 0; i < spots.length; i++) {
+            const p = spots[i];
+            if (p && p.x != null && p.y != null) keys.push(p.x + 'x' + p.y);
+        }
+        keys.sort();
+        return keys.length + ':' + hashString(keys.join('|'));
     } catch (e) {
         return '0';
     }
@@ -2277,7 +2333,10 @@ function walkwayRoadFingerprint(room) {
 
 function dynamicExtRoadFingerprint(room) {
     if (!room || !room.memory || !room.memory.dynamicLayout) return '0';
-    return String(collectDynamicExtensionRoadGoals(room).length);
+    const goals = collectDynamicExtensionRoadGoals(room);
+    if (!goals.length) return '0';
+    const keys = goals.map(g => g.x + 'x' + g.y).sort();
+    return keys.length + ':' + hashString(keys.join('|'));
 }
 
 function fastfillExtRoadFingerprint(room) {
@@ -2289,7 +2348,10 @@ function fastfillExtRoadFingerprint(room) {
         return '0';
     }
     if (mode !== 'fastfill') return '0';
-    return String(collectFastfillUnfilledRoadGoals(room).length);
+    const goals = collectFastfillUnfilledRoadGoals(room);
+    if (!goals.length) return '0';
+    const keys = goals.map(g => g.x + 'x' + g.y).sort();
+    return keys.length + ':' + hashString(keys.join('|'));
 }
 
 /**
@@ -2441,10 +2503,12 @@ function refreshRoadPlanMissing(room, plan) {
 
 function desiredTilesForPack(room, desired) {
     const tiles = [];
+    const terrain = Game.map.getRoomTerrain(room.name);
     for (const key of desired) {
         const parts = key.split('x');
         const x = Number(parts[0]);
         const y = Number(parts[1]);
+        if (terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
         const pos = new RoomPosition(x, y, room.name);
         if (pos.isExit() || tileHasRoadAvoid(pos)) continue;
         tiles.push({x, y});
@@ -2481,8 +2545,11 @@ function persistOwnedRoadPlan(room, plan, extraMeta) {
         const doc = ensurePlan(room, {resync: false}) || getPlan(room);
         if (!doc || !doc.layers || !doc.layers.roads) return null;
         const tiles = desiredTilesForPack(room, plan.desired);
-        let packed = require('planRoads').keepLiveRoadsInPacked(room, packTiles(tiles))
-            .sort((a, b) => a - b);
+        // The plan is the only source of packed road tiles. Live/snapshot
+        // roads are never adopted here: keepLiveRoadsInPacked used to add
+        // every already-built road to packed, so off-plan snapshot tiles
+        // (E49S21's doubled/looping lanes) came back on every persist.
+        let packed = packTiles(tiles).sort((a, b) => a - b);
         const packedSet = new Set();
         const unpacked = unpackTiles(packed);
         for (let i = 0; i < unpacked.length; i++) packedSet.add(getPosKey(unpacked[i]));
@@ -2533,6 +2600,9 @@ function hydrateRoadPlanFromDoc(room, fingerprint) {
     if (!layer || !layer.packed || !layer.packed.length || !layer.extra) return null;
     const extra = layer.extra;
     if (extra.fingerprint !== fingerprint) return null;
+    // A packed layer from before the snapshot migration must not be
+    // hydrated back into desired, even if its fingerprint was recomputed.
+    if (!shouldSeedPackedPlan(room)) return null;
     if (typeof extra.pathFailures !== 'number') return null;
 
     const tiles = unpackTiles(layer.packed);
@@ -2582,37 +2652,36 @@ function shouldRetryFailedPaths(plan) {
     return Game.time - computed >= FAILED_PATH_RETRY;
 }
 
-function seedPackedRoadTiles(room, network) {
-    const layer = getPersistedRoadLayer(room);
-    if (!layer || !layer.packed || !layer.packed.length) return;
-    const terrain = Game.map.getRoomTerrain(room.name);
-    const tiles = unpackTiles(layer.packed);
-    for (let i = 0; i < tiles.length; i++) {
-        const x = tiles[i].x;
-        const y = tiles[i].y;
-        if (x < 1 || x > 48 || y < 1 || y > 48) continue;
-        if (terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
-        const pos = new RoomPosition(x, y, room.name);
-        if (pos.isExit() || tileHasRoadAvoid(pos)) continue;
-        network.add(getPosKey(pos));
-    }
-}
+/*
+ * Packed tiles are deliberately not seeded into a new solve. Seeding them
+ * (even as a matrix hint) let a previous doubled/looping lane be traversed
+ * and painted again, so the planner's own output was never clean. The
+ * layout stamp plus painted target paths are the whole desired set;
+ * PathFinder tie-breaking is deterministic for a given matrix, so a clean
+ * net rebuilds identically on the next fingerprint bump.
+ */
 
 function computeOwnedRoadPlan(room, fingerprint) {
     const yieldsBefore = plannerYieldCount;
     const layout = getLayoutRoadTiles(room);
-    const networkSeed = new Set(layout);
-    // After the one-shot cleanup replan, follow the persisted net so equal-cost
-    // PathFinder ties do not rebuild a parallel corridor every fingerprint bump.
-    if (shouldSeedPackedPlan(room)) seedPackedRoadTiles(room, networkSeed);
-    const built = buildConnectorTiles(room, networkSeed);
+    // No packed/live seed: desired is the stamp layout plus the paths this
+    // solve paints (plus lab collar / walkway below). Seeding the previous
+    // packed set put every snapshot tile back into desired, including
+    // parallel lanes that no target path in this solve ever traversed.
+    const built = buildConnectorTiles(room, layout);
     if (!ownedRoadNetIsSpineOnly(room)) {
         const labRing = getLabRingRoadTiles(room);
-        for (const key of labRing) built.connector.add(key);
+        for (const key of labRing) {
+            built.connector.add(key);
+            markPlannedTile(room.name, 'owned', key);
+        }
         const walkway = getWalkwayRoadTiles(room);
-        for (const key of walkway) built.connector.add(key);
+        for (const key of walkway) {
+            built.connector.add(key);
+            markPlannedTile(room.name, 'owned', key);
+        }
     }
-    const desired = new Set([...networkSeed, ...built.connector]);
+    const desired = new Set([...built.layout, ...built.connector]);
     const targets = getRoadTargets(room);
     const origin = getRoadOrigin(room);
     const plan = {
@@ -2713,17 +2782,13 @@ function pruneEnclosedOwnedRoads(room, desired, connector) {
     const terrain = Game.map.getRoomTerrain(room.name);
     const wallBit = typeof TERRAIN_MASK_WALL === 'number' ? TERRAIN_MASK_WALL : 1;
     const blocked = new Set();
-    const liveRoad = new Set();
     const structs = room.structures || [];
     for (let i = 0; i < structs.length; i++) {
         const s = structs[i];
         if (!s || !s.pos) continue;
         const t = s.structureType;
         const k = getPosKey(s.pos);
-        if (t === STRUCTURE_ROAD) {
-            liveRoad.add(k);
-            continue;
-        }
+        if (t === STRUCTURE_ROAD) continue;
         if (t === STRUCTURE_RAMPART || t === STRUCTURE_CONTAINER) continue;
         blocked.add(k);
     }
@@ -2731,7 +2796,9 @@ function pruneEnclosedOwnedRoads(room, desired, connector) {
         if (x < 0 || y < 0 || x > 49 || y > 49) return false;
         const k = getPosKey({x, y});
         if (blocked.has(k)) return false;
-        if ((terrain.get(x, y) & wallBit) !== 0 && !desired.has(k) && !liveRoad.has(k)) {
+        // Only planned tiles may walk a wall tile. A live/snapshot road
+        // there does not make the tiles behind it reachable in the plan.
+        if ((terrain.get(x, y) & wallBit) !== 0 && !desired.has(k)) {
             return false;
         }
         return true;
@@ -3546,19 +3613,28 @@ function clearOwnedRoomRoadCaches(roomName) {
     const room = typeof Game !== 'undefined' ? Game.rooms[roomName] : null;
     const clearLayer = (layer) => {
         if (!layer) return;
-        // Drop the computed plan, then put the built roads straight back.
-        // A null packed list is what let a later replan delete them.
-        const kept = room ? require('planRoads').keepLiveRoadsInPacked(room, []) : [];
-        layer.packed = kept.length ? kept : null;
+        // Drop the computed plan and the packed set entirely. Putting the
+        // built (snapshot) roads straight back is what kept off-plan tiles
+        // alive across a clear; the next solve rebuilds desired from the
+        // layout stamp and painted target paths only, and live roads that
+        // are not in that desired set are then prunable as off-plan.
+        layer.packed = [];
         if (layer.extra) {
             delete layer.extra.complete;
             delete layer.extra.fingerprint;
             delete layer.extra.pathFailures;
             delete layer.extra.computedTick;
+            delete layer.extra.planRev;
+            delete layer.extra.cleanupRev;
         }
     };
     if (room) {
         setRoadsBuiltFlag(room, undefined);
+        room._roadKeepTick = undefined;
+        room._roadKeepSet = undefined;
+        room._roadPlanTick = undefined;
+        room._roadPlanFrozen = undefined;
+        room._roadDesiredPeek = undefined;
         try {
             const layer = room.memory && room.memory.plan && room.memory.plan.layers
                 && room.memory.plan.layers.roads;
@@ -3574,6 +3650,8 @@ function clearOwnedRoomRoadCaches(roomName) {
         delete INTEL[roomName].roadsBuilt;
         delete INTEL[roomName].roadCount;
     }
+    needsRoadWorkMemo.delete(roomName);
+    roadFpMemo.delete(roomName);
     clearRemoteRoadVerifyCache(roomName);
 }
 
@@ -3703,6 +3781,10 @@ function getOwnedRoadKeepSet(room) {
     const layer = getPersistedRoadLayer(room);
     if (!layer || !layer.packed || !layer.packed.length) return null;
     const extra = layer.extra || {};
+    // A pre-migration packed layer (snapshot tiles included) is never a
+    // keep set, even when it was stamped complete. Only a plan persisted
+    // at the current revs may be used to ignore/prune leftover live roads.
+    if (!shouldSeedPackedPlan(room)) return null;
     if (!extra.complete && extra.cleanupRev !== OWNED_ROAD_CLEANUP_REV) return null;
     const tiles = unpackTiles(layer.packed);
     if (!tiles.length) return null;
