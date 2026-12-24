@@ -4552,6 +4552,13 @@ function ownSpawnsInRoom(room) {
     return mine;
 }
 
+// One gate for every voluntary recycle. A spawning creep has no ticksToLive
+// yet, so the age check alone let newborns be recycled on the spawn apron.
+Creep.prototype.canVoluntaryRecycle = function () {
+    if (!this.memory.recycling && (this.spawning || this.ticksToLive > RECYCLE_MIN_LIFE)) return false;
+    return true;
+};
+
 Creep.prototype.recycleCreep = function () {
     const role = (this.memory && this.memory.role) || inferRoleFromName(this.name);
     if (role === 'drone') {
@@ -4566,8 +4573,9 @@ Creep.prototype.recycleCreep = function () {
         return false;
     }
     // Age gate runs before any recycle state is written, so the creep stays
-    // in spawn counts and no replacement is ordered.
-    if (!this.memory.recycling && this.ticksToLive > RECYCLE_MIN_LIFE) return false;
+    // in spawn counts and no replacement is ordered. A spawning creep has no
+    // ticksToLive yet, so it must be rejected explicitly.
+    if (!this.canVoluntaryRecycle()) return false;
     // Release labs on the first recycle tick, or when a claim record came
     // back. Repeating it every tick walked every lab (twice with a home
     // room) for every recycling creep; the death sweep still clears names.

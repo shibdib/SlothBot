@@ -306,8 +306,14 @@ class RoleDrone {
             delete creep.memory.idleStreak;
             return false;
         }
-        // Same age rule as every voluntary recycle: a healthy body is kept.
-        if (!creep.memory.recycling && creep.ticksToLive > RECYCLE_MIN_LIFE) return false;
+        // Same gate as every voluntary recycle: a spawning creep has no
+        // ticksToLive yet, so it must be rejected explicitly.
+        if (creep.spawning) return false;
+        if (typeof creep.canVoluntaryRecycle === 'function') {
+            if (!creep.canVoluntaryRecycle()) return false;
+        } else if (!creep.memory.recycling && creep.ticksToLive > RECYCLE_MIN_LIFE) {
+            return false;
+        }
         const spawn = this.room.spawns && this.room.spawns[0];
         if (!spawn) {
             delete creep.memory.idleRecycle;
