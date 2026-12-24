@@ -863,6 +863,11 @@ function decayingRoadInRange(creep, range, ratio) {
         found = typeof pos.lookForAtArea === 'function'
             ? pos.lookForAtArea(lookType, top, left, bottom, right, true)
             : creep.room.lookForAtArea(lookType, top, left, bottom, right, true);
+    } else if (creep.room && Array.isArray(creep.room.roads)) {
+        // Last resort for stubbed rooms with no lookup API. Live rooms always
+        // take findInRange above; the per-road range guard below still drops
+        // anything outside the requested square.
+        found = creep.room.roads;
     } else {
         return null;
     }
