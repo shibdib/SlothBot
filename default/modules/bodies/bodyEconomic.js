@@ -776,7 +776,9 @@ function planEarlyDroneNeed(room, ctx = {}) {
     let count = Math.max(sitters + pickups, workCount);
     if (rcl === 1 || selfSlots) count = Math.max(count, 3);
 
-    const cap = rcl <= 1 ? 6 : (rcl <= 2 ? 16 : 6);
+    // RCL3+ still needs enough drones to meet the spending WORK target; a flat 6
+    // capped the crew below it and stalled the climb to RCL3.
+    const cap = rcl <= 1 ? 6 : (rcl <= 2 ? 16 : 12);
     return Math.max(1, Math.min(count, cap));
 }
 
