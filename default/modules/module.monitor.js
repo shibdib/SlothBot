@@ -1561,5 +1561,41 @@ if (typeof Game === 'undefined' && typeof require !== 'undefined' && require.mai
     const emergency = JSON.parse(fit(wide));
     if (emergency.emp) throw new Error('emp survived emergency trim');
     if (emergency.err !== 'trim') throw new Error('emergency stub');
+    // Regression: a healthy staffed remote (each source mined, hauled, reserved) raises no flags.
+    const staffedRemote = remoteWhy({
+        h: 0, sk: false, res: 2000, haulerKnown: true, total: 2, covered: 2, haul: 2,
+        active: 2, minerKnown: true, samples: 50, net: 12,
+    });
+    if (staffedRemote.s !== 0 || staffedRemote.why.length) {
+        throw new Error('staffed remote flagged: ' + JSON.stringify(staffedRemote));
+    }
+    // Regression: a parked SK remote must not stay flagged for missing haulers, idle sources, or reservation.
+    const parkedKeeper = remoteWhy({
+        h: 0, sk: true, skip: 'budget', res: 0, haulerKnown: true, total: 3, covered: 0, haul: 0,
+        active: 0, minerKnown: true, samples: 1, net: 0,
+    });
+    if (parkedKeeper.why.indexOf('noHauler') !== -1 || parkedKeeper.why.indexOf('sourceIdle') !== -1
+        || parkedKeeper.why.indexOf('unreserved') !== -1) {
+        throw new Error('parked SK remote left flagged: ' + JSON.stringify(parkedKeeper));
+    }
+    // Regression: a parked shared remote raises no noHauler or sourceIdle even when its staff is split across colonies.
+    const sharedParkedScan = {
+        A: {
+            harvesters: [{id: 'm2', room: {name: 'R2'}, memory: {destination: 'R2', other: {source: 's1'}}}],
+            haulersBySource: {},
+        },
+        B: {
+            harvesters: [],
+            haulersBySource: {s1: [{id: 'h2', memory: {other: {remoteRoom: 'R2', source: 's1'}}}]},
+        },
+    };
+    const sharedParked = mergeStaff(sharedParkedScan, ['A', 'B'], 'R2', ['s1', 's2']);
+    const sharedParkedRow = remoteWhy({
+        h: 0, sk: false, parked: true, res: 1000, haulerKnown: true, total: 2, covered: sharedParked.covered,
+        haul: sharedParked.haul, active: sharedParked.active, minerKnown: sharedParked.known, samples: 0, net: 0,
+    });
+    if (sharedParkedRow.why.indexOf('noHauler') !== -1 || sharedParkedRow.why.indexOf('sourceIdle') !== -1) {
+        throw new Error('parked shared remote raised noHauler/sourceIdle: ' + JSON.stringify(sharedParkedRow));
+    }
     console.log(json);
 }
