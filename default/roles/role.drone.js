@@ -307,13 +307,26 @@ class RoleDrone {
             return false;
         }
         // Same gate as every voluntary recycle: a spawning creep has no
-        // ticksToLive yet, so it must be rejected explicitly.
-        if (creep.spawning) return false;
-        if (typeof creep.canVoluntaryRecycle === 'function') {
-            if (!creep.canVoluntaryRecycle()) return false;
-        } else if (!creep.memory.recycling && creep.ticksToLive > RECYCLE_MIN_LIFE) {
+        // ticksToLive yet, so it must be rejected explicitly. Unconditional
+        // (no memory.recycling exemption): a flag preset on a newborn used
+        // to bypass the age check and recycle fresh spawns on the apron.
+        // canVoluntaryRecycle is the shared helper; the fallback mirrors it
+        // for creeps loaded without the prototype. O(1), no scans.
+        if (creep.spawning) {
+            delete creep.memory.recycling;
             return false;
         }
+        if (typeof creep.canVoluntaryRecycle === 'function') {
+            if (!creep.canVoluntaryRecycle()) {
+                delete creep.memory.recycling;
+                return false;
+            }
+        } else if (typeof creep.ticksToLive === 'number' && creep.ticksToLive > RECYCLE_MIN_LIFE) {
+            delete creep.memory.recycling;
+            return false;
+        }
+        // Only a gate-passing creep gets the flag, mirroring recycleCreep.
+        creep.memory.recycling = true;
         const spawn = this.room.spawns && this.room.spawns[0];
         if (!spawn) {
             delete creep.memory.idleRecycle;
