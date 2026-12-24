@@ -185,7 +185,6 @@ function traceLowTower(op, name, intel, reason, committed, now, damage) {
 function abortReason(op, intel, now, dest) {
     if (!enabled() || !op || op.type !== 'roomDenial') return '';
     if (!op.lowTower) return '';
-    if ((op.waves || 0) >= LOWTOWER_WAVE_LIMIT) return 'waves';
     const t = typeof now === 'number' ? now : ((typeof Game !== 'undefined' && Game && Game.time) || 0);
     const name = dest || op.name || (intel && intel.name);
     let reason = '';
@@ -193,6 +192,11 @@ function abortReason(op, intel, now, dest) {
     else if (intel && !unboostedCovers(intel, name)) reason = 'cover';
     if (!reason) {
         op.lowTowerBadSince = undefined;
+        if ((op.waves || 0) >= LOWTOWER_WAVE_LIMIT) {
+            const committed = !!(op.initialFormUp || op.committed || op.launchTick || (op.waves || 0) > 0 || waveLive(name));
+            traceLowTower(op, name, intel, 'waves', committed, t, towerDump(intel));
+            return 'waves';
+        }
         return '';
     }
     // Checked only on a bad read, so the wave lookup stays off the good path.
