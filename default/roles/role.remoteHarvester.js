@@ -833,6 +833,7 @@ function decayingRoadInRange(creep, range, ratio) {
     const normalize = (found) => {
         if (Array.isArray(found)) return found;
         if (!found || typeof found !== 'object') return null;
+        if (found.hits !== undefined || found.structureType || found.type) return [found];
         const out = [];
         for (const key in found) {
             const v = found[key];
@@ -841,48 +842,32 @@ function decayingRoadInRange(creep, range, ratio) {
         }
         return out;
     };
-    let candidates = null;
-    // One reliable bounded lookup on the live path: findInRange. PR #698 tried
-    // lookForAtArea first (and per-tile fallbacks), whose large allocations /
-    // repeated tile scans drained the CPU bucket. Those APIs are now only used
-    // when findInRange does not exist (e.g. test stubs), so live never pays
-    // for them. The full-room road collection is never scanned.
+    let found = null;
+    // findInRange is the single live lookup: one range-bounded native call
+    // avoids the lookForAtArea/per-tile allocations that caused PR #698's CPU
+    // rollback. The area lookup is only a bounded compatibility path for
+    // stubs without findInRange; neither path scans the full room.roads list.
     if (typeof pos.findInRange === 'function') {
         const findType = typeof FIND_STRUCTURES !== 'undefined' ? FIND_STRUCTURES : 1;
-        const found = pos.findInRange(findType, r, {
+        found = pos.findInRange(findType, r, {
             filter: (s) => isRoad(s) && hitsBelowRatio(s, threshold),
         });
-        candidates = normalize(found);
-        if (candidates === null) return null;
-    } else if (typeof pos.lookForAtArea === 'function' || (creep.room && typeof creep.room.lookForAtArea === 'function')) {
+    } else if (typeof pos.lookForAtArea === 'function'
+        || (creep.room && typeof creep.room.lookForAtArea === 'function')) {
         if (typeof pos.x !== 'number' || typeof pos.y !== 'number') return null;
         const lookType = typeof LOOK_STRUCTURES !== 'undefined' ? LOOK_STRUCTURES : 'structures';
         const top = Math.max(0, pos.y - r);
         const bottom = Math.min(49, pos.y + r);
         const left = Math.max(0, pos.x - r);
         const right = Math.min(49, pos.x + r);
-        const found = typeof pos.lookForAtArea === 'function'
+        found = typeof pos.lookForAtArea === 'function'
             ? pos.lookForAtArea(lookType, top, left, bottom, right, true)
             : creep.room.lookForAtArea(lookType, top, left, bottom, right, true);
-        candidates = normalize(found);
-        if (candidates === null) return null;
-    } else if (typeof pos.lookForAt === 'function') {
-        if (typeof pos.x !== 'number' || typeof pos.y !== 'number') return null;
-        const lookType = typeof LOOK_STRUCTURES !== 'undefined' ? LOOK_STRUCTURES : 'structures';
-        const top = Math.max(0, pos.y - r);
-        const bottom = Math.min(49, pos.y + r);
-        const left = Math.max(0, pos.x - r);
-        const right = Math.min(49, pos.x + r);
-        candidates = [];
-        for (let x = left; x <= right; x++) {
-            for (let y = top; y <= bottom; y++) {
-                const found = normalize(pos.lookForAt(lookType, x, y));
-                if (found) candidates.push.apply(candidates, found);
-            }
-        }
     } else {
         return null;
     }
+    // Normalize array and coordinate-keyed object results before filtering.
+    const candidates = normalize(found);
     if (!candidates || !candidates.length) return null;
     let best = null;
     let bestRatio = threshold;
@@ -890,8 +875,9 @@ function decayingRoadInRange(creep, range, ratio) {
         const road = candidates[i];
         if (!road || !isRoad(road) || !hitsBelowRatio(road, threshold)) continue;
         const roadPos = road.pos || road;
-        if (roadPos && typeof roadPos.x === 'number' && typeof roadPos.y === 'number'
-            && (Math.abs(roadPos.x - pos.x) > r || Math.abs(roadPos.y - pos.y) > r)) continue;
+        if (!roadPos || typeof roadPos.x !== 'number' || typeof roadPos.y !== 'number'
+            || typeof pos.x !== 'number' || typeof pos.y !== 'number') continue;
+        if (Math.abs(roadPos.x - pos.x) > r || Math.abs(roadPos.y - pos.y) > r) continue;
         const rr = road.hits / road.hitsMax;
         if (rr < bestRatio) {
             best = road;
