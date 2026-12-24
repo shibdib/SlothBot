@@ -158,6 +158,12 @@ function traceLowTower(op, name, intel, reason, committed, now) {
 // seen on two consecutive samples at least TRANSIT_WINDOW apart (not two
 // consecutive ticks) before it aborts, so a stale re-read cannot tear down
 // a squad mid-transit. A healthy read, or a change of reason, resets it.
+// Only an explicitly committed squad gets the transient-read guard. A live
+// creep bound to the destination does not by itself make the op committed.
+function squadCommitted(op) {
+    return !!(op && (op.committed || op.initialFormUp || (op.waves || 0) > 0));
+}
+
 function abortReason(op, intel, now) {
     if (!enabled() || !op || op.type !== 'roomDenial') return '';
     if (!op.lowTower) return '';
@@ -171,7 +177,7 @@ function abortReason(op, intel, now) {
         op.lowTowerBadReason = undefined;
         return '';
     }
-    const committed = !!(op.committed || op.initialFormUp || (op.waves || 0) > 0);
+    const committed = squadCommitted(op);
     if (!committed) {
         traceLowTower(op, name, intel, reason, committed, now);
         // Do not record the sample: an uncommitted abort must not poison

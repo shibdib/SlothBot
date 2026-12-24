@@ -36,6 +36,7 @@ for (const k of ['damage', 'parts']) {
 const picker = {winnable: true};
 const STUBS = {
     bodySiegeBoosts: {
+        closeTowerDump: () => body.damage,
         getSiegeTowerDamage: () => body.damage,
         getMaxSiegeHealParts: () => body.parts,
     },
@@ -221,6 +222,24 @@ function testAbort() {
     assert(first.delay === 1500 && first.until === 11500, 'the first abort backs off 1500');
     const second = gate.applyDenialBackoff(intel, 20000, 0, 4);
     assert(second.delay === 3000 && second.until === 23000, 'a repeat abort doubles the backoff to 3000');
+}
+
+function testUncommittedCoverHandoff() {
+    reset();
+    global.SIEGE_LOWTOWER_ENABLED = true;
+    const op = {type: 'roomDenial', lowTower: 1};
+    Memory.targetRooms.W0N4 = op;
+    INTEL.W0N4 = mkIntel(1);
+    body.damage = 900;
+    assert(lt.abortReason(op, INTEL.W0N4, Game.time) === 'cover',
+        'an uncommitted cover failure returns the real reason immediately');
+    const out = lt.sweep(Game.time);
+    assert(out.length === 1 && out[0].key === 'W0N4' && out[0].why === 'cover' &&
+        out[0].tier === 'abort:cover',
+        'an uncommitted cover failure is routed through handoff, got ' + JSON.stringify(out));
+    assert(op.lowTowerBadSince === undefined && op.lowTowerBadReason === undefined,
+        'an uncommitted abort leaves no transient-read sample');
+    body.damage = 600;
 }
 
 function testAbortCommittedGuard() {
@@ -457,8 +476,8 @@ function testCoverCache() {
     global.SIEGE_LOWTOWER_ENABLED = true;
     lt._resetCacheForTest();
     let calls = 0;
-    const orig = STUBS.bodySiegeBoosts.getSiegeTowerDamage;
-    STUBS.bodySiegeBoosts.getSiegeTowerDamage = () => { calls++; return bodyRaw.damage; };
+    const orig = STUBS.bodySiegeBoosts.closeTowerDump;
+    STUBS.bodySiegeBoosts.closeTowerDump = () => { calls++; return bodyRaw.damage; };
     bodyRaw.damage = 600;
     const intel = mkIntel(1);
     for (let i = 0; i < 5; i++) lt.unboostedCovers(intel, intel.name);
@@ -475,7 +494,7 @@ function testCoverCache() {
     const before = calls;
     lt.unboostedCovers(mkIntel(0), intel.name);
     assert(calls === before + 1, 'cover cache: a new tower count re-runs the model');
-    STUBS.bodySiegeBoosts.getSiegeTowerDamage = orig;
+    STUBS.bodySiegeBoosts.closeTowerDump = orig;
     lt._resetCacheForTest();
     delete global.SIEGE_LOWTOWER_ENABLED;
 }
@@ -485,6 +504,7 @@ testEligibility();
 testLaunchGate();
 testSeededAndSweep();
 testAbort();
+testUncommittedCoverHandoff();
 testAbortCommittedGuard();
 testCap();
 testPauseLoopAndConversion();
