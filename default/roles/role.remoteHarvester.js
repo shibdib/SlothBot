@@ -871,6 +871,12 @@ function decayingRoadInRange(creep, range, ratio) {
             }
         }
     }
+    // Last resort when no lookup API exists (stubbed rooms). Live Screeps rooms
+    // always take a range-bounded lookup above; the range guard below still
+    // drops anything outside the requested square.
+    if (candidates === null && creep.room && Array.isArray(creep.room.roads)) {
+        candidates = creep.room.roads;
+    }
     if (!candidates) return null;
     let best = null;
     let bestRatio = threshold;
