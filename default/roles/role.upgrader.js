@@ -236,7 +236,12 @@ class RoleUpgrader {
             // the container/link and cover downgrade. Recycle this slot.
             this.retireForPadRebuild();
             step = 'up.ret';
-        } else if (!canStation && noMove && !this.isYoung() && !padDown) {
+        } else if (!canStation && expectsPad && noMove && !this.isYoung() && !padDown) {
+            // Only recycle a 0-MOVE body for a missing pad when a pad is
+            // actually expected (storage room). Without storage a missing
+            // structure must never recycle a creep: fall through to
+            // mobileUpgrading so it can praise/tow instead of looping
+            // spawn -> recycle while no pad is ever built.
             this.creep.recycleCreep();
             step = 'up.rec';
         } else {
@@ -311,7 +316,7 @@ class RoleUpgrader {
         }
         if (!this.container && !this.link) {
             const expectsPad = this.room._upgraderPadExpects && !!this.room.storage;
-            if (!padDownFallback(this.room, expectsPad, false)) {
+            if (expectsPad && !padDownFallback(this.room, expectsPad, false)) {
                 return this.retireForPadRebuild();
             }
             return this.mobileUpgrading();
