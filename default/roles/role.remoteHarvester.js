@@ -818,19 +818,18 @@ function pickPadIdleWork(carry, container, nearbyRoad, dropped) {
 }
 
 function decayingRoadInRange(creep, range, ratio) {
-    const roads = (creep.room && creep.room.roads) || [];
     const pos = creep.pos;
     if (!pos) return null;
+    // Only roads within range of the harvester are inspected, not every room road.
+    const roads = pos.findInRange(FIND_STRUCTURES, range, {
+        filter: (s) => s.structureType === STRUCTURE_ROAD && hitsBelowRatio(s, ratio),
+    });
     let best = null;
     let bestRatio = ratio;
     for (let i = 0; i < roads.length; i++) {
-        const r = roads[i];
-        if (!hitsBelowRatio(r, ratio)) continue;
-        const target = r.pos || r;
-        if (pos.getRangeTo(target) > range) continue;
-        const rr = r.hits / r.hitsMax;
+        const rr = roads[i].hits / roads[i].hitsMax;
         if (rr < bestRatio) {
-            best = r;
+            best = roads[i];
             bestRatio = rr;
         }
     }
