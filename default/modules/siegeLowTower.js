@@ -103,6 +103,11 @@ function stamp(op, intel, dest) {
     if (op.lowTower) return true;
     if (applies(op, intel, dest)) {
         op.lowTower = 1;
+        op.lowTowerLatched = undefined;
+        op.lowTowerStrike = 0;
+        op.lowTowerClean = 0;
+        op.lowTowerStrikeSince = undefined;
+        op.lowTowerCleanSince = undefined;
         op.boostTier = 'none';
         op.boosts = undefined;
         op.optionalBoosts = undefined;
@@ -132,12 +137,30 @@ function isCommitted(op) {
     return !!(op.initialFormUp || op.committed || (op.waves || 0) > 0 || op.launchTick);
 }
 
+// True when the cover verdict is based on a modeled damage number (or a
+// towerless room). A false verdict taken while damage is unknown is
+// fail-closed and transient; latching it would poison the op for good.
+function damageKnown(intel, name) {
+    if (!intel) return false;
+    if ((intel.towers || 0) === 0) return true;
+    try {
+        const damage = require('bodySiegeBoosts').getSiegeTowerDamage(intel, name);
+        return typeof damage === 'number' && isFinite(damage) && damage > 0;
+    } catch (e) {
+        return false;
+    }
+}
+
 // Cover verdict latched on the op at commit time. Per-tick re-reads of intel
-// do not move a committed wave between phases.
+// do not move a committed wave between phases. Do not latch a false verdict
+// from an unknown damage model: return it live for this read, but let a
+// later known read latch instead of poisoning the op with a transient false.
 function latchCover(op, intel, dest) {
     if (!op || !intel || op.lowTowerLatched !== undefined) return;
     if (!isCommitted(op)) return;
-    op.lowTowerLatched = unboostedCovers(intel, dest) ? 1 : 0;
+    const ok = unboostedCovers(intel, dest);
+    if (!ok && !damageKnown(intel, dest)) return;
+    op.lowTowerLatched = ok ? 1 : 0;
 }
 
 // Latched verdict for a committed op, otherwise the live verdict.
@@ -148,8 +171,9 @@ function latchedCover(op, dest) {
     if (op && op.lowTowerLatched !== undefined) return op.lowTowerLatched === 1;
     const intel = intelFor(dest);
     if (op && intel && isCommitted(op)) {
-        op.lowTowerLatched = unboostedCovers(intel, dest) ? 1 : 0;
-        return op.lowTowerLatched === 1;
+        const ok = unboostedCovers(intel, dest);
+        if (ok || damageKnown(intel, dest)) op.lowTowerLatched = ok ? 1 : 0;
+        return ok;
     }
     return unboostedCovers(intel, dest);
 }
@@ -166,25 +190,39 @@ function abortReason(op, intel, now) {
     // A wave in transit (launchTick set by the role) is committed too.
     const committed = isCommitted(op);
     const name = op.name || (intel && intel.name);
+    const t = typeof now === 'number' ? now : ((typeof Game !== 'undefined' && Game.time) || 0);
     if (committed) latchCover(op, intel, name);
     let reason = '';
     if (intel && (intel.towers || 0) > MAX_TOWERS) reason = 'towers';
-    else if (intel && !(committed ? latchedCover(op, name) : unboostedCovers(intel, name))) reason = 'cover';
+    // Stamped ops route cover through the latched verdict. Uncommitted
+    // latchedCover still returns the live verdict until the role latches
+    // the commit-time verdict; committed ops return the stored latch, so
+    // per-tick intel re-reads cannot flip the phase.
+    else if (intel && !latchedCover(op, name)) reason = 'cover';
     if (!reason) {
         if (!committed || !(op.lowTowerStrike > 0)) {
             op.lowTowerStrike = 0;
             op.lowTowerClean = 0;
+            op.lowTowerStrikeSince = undefined;
+            op.lowTowerCleanSince = undefined;
             return '';
         }
+        // A single clean read does not clear a strike: the clean state
+        // must persist across consecutive sweeps before clearing.
+        if (op.lowTowerCleanSince == null) op.lowTowerCleanSince = t;
         op.lowTowerClean = (op.lowTowerClean || 0) + 1;
         if (op.lowTowerClean >= 2) {
             op.lowTowerStrike = 0;
             op.lowTowerClean = 0;
+            op.lowTowerStrikeSince = undefined;
+            op.lowTowerCleanSince = undefined;
         }
         return '';
     }
     if (!committed) return reason;
+    if (op.lowTowerStrikeSince == null) op.lowTowerStrikeSince = t;
     op.lowTowerClean = 0;
+    op.lowTowerCleanSince = undefined;
     op.lowTowerStrike = (op.lowTowerStrike || 0) + 1;
     return op.lowTowerStrike >= 2 ? reason : '';
 }

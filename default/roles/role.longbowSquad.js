@@ -3119,11 +3119,17 @@ class RoleLongbowSquad {
             // Not formed yet. Do not leave the colony into a dump the wave
             // cannot heal. Stay put (or walk home) until the room cools.
             // Low-tower waves take this decision from the latched cover verdict,
-            // so a per-tick intel re-read cannot flip the commit.
+            // so a per-tick intel re-read cannot flip the commit. The verdict
+            // that allows the commit is latched on the op here, at commit
+            // time; later per-tick re-reads must not flip the phase or
+            // poison the latch with a transient false.
             const ltOp = typeof Memory !== 'undefined' && Memory.targetRooms
                 ? Memory.targetRooms[creep.memory.destination] : null;
+            const ltCover = this.lowTowerWave(creep)
+                ? require('siegeLowTower').latchedCover(ltOp, creep.memory.destination)
+                : null;
             const dumpHold = this.lowTowerWave(creep)
-                ? require('siegeLowTower').latchedCover(ltOp, creep.memory.destination) === false
+                ? ltCover === false
                 : this.incomingExceedsSurvival(creep, this.squadForWave(creep));
             if (dumpHold) {
                 if (ttlFailed || this.waveBoostStalled(creep)) {
@@ -3134,12 +3140,23 @@ class RoleLongbowSquad {
                 if (colony && creep.room.name !== colony) this.retreatSquad(creep);
                 return true;
             }
+            if (ltOp && ltCover) ltOp.lowTowerLatched = 1;
             this.commitSquad(creep);
             return false;
         }
         if (report.complete) {
             if (!creep.memory.misc) creep.memory.misc = {};
             if (this.formationReady(creep)) {
+                // Same latched commit decision as the primary path above:
+                // a low-tower wave must not commit on a live cover flip,
+                // and the verdict that allows commit is latched on the op.
+                if (this.lowTowerWave(creep)) {
+                    const ltOp2 = typeof Memory !== 'undefined' && Memory.targetRooms
+                        ? Memory.targetRooms[creep.memory.destination] : null;
+                    const ltCover2 = require('siegeLowTower').latchedCover(ltOp2, creep.memory.destination);
+                    if (ltCover2 === false) return true;
+                    if (ltOp2 && ltCover2) ltOp2.lowTowerLatched = 1;
+                }
                 this.commitSquad(creep);
                 return false;
             }
@@ -5682,6 +5699,14 @@ class RoleLongbowSquad {
             const dest = creep.memory && creep.memory.destination;
             const op = dest && typeof Memory !== 'undefined' && Memory.targetRooms
                 ? Memory.targetRooms[dest] : null;
+            // A committed low-tower wave committed on a latched-cover pass
+            // (see finishFormingWave). If that latch was not written at
+            // commit time, restore it from the commit invariant instead
+            // of letting the first committed re-read latch a transient
+            // live false and flip engage/pullback every tick.
+            if (op && op.lowTowerLatched === undefined && this.isSquadCommitted(creep)) {
+                op.lowTowerLatched = 1;
+            }
             let covered = true;
             try {
                 covered = require('siegeLowTower').latchedCover(op, dest);
