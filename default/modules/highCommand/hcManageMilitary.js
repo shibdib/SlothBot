@@ -166,9 +166,15 @@ function sweepLowTower() {
     for (let i = 0; i < aborts.length; i++) {
         const key = aborts[i].key;
         const why = aborts[i].why;
+        const action = aborts[i].action || ('abort:' + why);
         // A committed squad is not dropped by a re-read. Only the wave limit
         // can end it while it is out.
         if (why !== 'waves' && hasCommittedSquad(key)) continue;
+        if (action.indexOf('tier:') === 0) {
+            // Stage 3+ escalation: transfer the op to the next tier.
+            // Not built yet, so this branch is unreachable today.
+            continue;
+        }
         abortLowTowerOp(key, why);
     }
 }

@@ -156,8 +156,16 @@ function abortReason(op, intel, now) {
 // Escalation point. Returns the next tier for a stamped op whose abort
 // reason is set; stage 3 plugs in here before falling back to abort.
 // Stages 3 and 4 are not built, so this currently always falls back to abort.
+function nextTier(op, intel, reason) {
+    // Stage 3 (a stronger siege tier) is not built. When it lands, it
+    // returns a tier name here and the op is transferred instead of aborted.
+    return '';
+}
+
 function handoff(op, intel, reason) {
     if (!op || !reason) return '';
+    const tier = nextTier(op, intel, reason);
+    if (tier) return 'tier:' + tier;
     return 'abort:' + reason;
 }
 
@@ -190,8 +198,9 @@ function holdsAsDenial(op, room) {
     return false;
 }
 
-// Stamps seeded ops that apply. Returns [{key, why}] for stamped ops that must
-// abort; the caller owns the abort actions (queue drop, backoff, delete).
+// Stamps seeded ops that apply. Returns [{key, why, action}] for stamped ops
+// that must abort or escalate; the caller owns the abort actions (queue drop,
+// backoff, delete) and the escalation transfer.
 function sweep(now) {
     const out = [];
     if (!enabled() || typeof Memory === 'undefined' || !Memory || !Memory.targetRooms) return out;
@@ -202,7 +211,10 @@ function sweep(now) {
         const intel = intelFor(key);
         if (op.lowTower) {
             const why = abortReason(op, intel, t);
-            if (why) out.push({key: key, why: why});
+            if (why) {
+                const action = handoff(op, intel, why);
+                out.push({key: key, why: why, action: action});
+            }
             continue;
         }
         if (intel && applies(op, intel, key)) stamp(op, intel, key);
@@ -244,6 +256,7 @@ module.exports = {
     count: count,
     capOk: capOk,
     abortReason: abortReason,
+    nextTier: nextTier,
     handoff: handoff,
     holdsAsDenial: holdsAsDenial,
     sweep: sweep,

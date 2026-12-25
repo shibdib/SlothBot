@@ -182,11 +182,16 @@ function testAbort() {
     let out = lt.sweep(Game.time);
     assert(out.length === 1 && out[0].key === 'W0N4' && out[0].why === 'towers',
         'an uncommitted stamped op that grew to two towers aborts as towers, got ' + JSON.stringify(out));
+    assert(out[0].action === 'abort:towers',
+        'the sweep routes a genuine tower failure through handoff to abort, got ' + JSON.stringify(out));
     assert(lt.abortReason(op, mkIntel(2), Game.time) === 'towers', 'uncommitted abortReason is towers over one tower');
 
     INTEL.W0N4 = mkIntel(1);
     body.damage = 900;
     assert(lt.abortReason(op, INTEL.W0N4, Game.time) === 'cover', 'uncommitted cover fail after stamp aborts');
+    out = lt.sweep(Game.time);
+    assert(out.length === 1 && out[0].why === 'cover' && out[0].action === 'abort:cover',
+        'a genuine cover failure routes through handoff to abort, got ' + JSON.stringify(out));
     body.damage = 600;
     assert(lt.abortReason(op, INTEL.W0N4, Game.time) === '', 'a healthy stamped op does not abort');
 
@@ -207,6 +212,7 @@ function testAbort() {
     assert(lt.abortReason(committed, INTEL.W0N4, Game.time) === 'cover', 'committed cover fail aborts on the second sweep');
     body.damage = 600;
     assert(lt.abortReason(committed, INTEL.W0N4, Game.time) === '', 'a healthy read resets the strike');
+    assert(lt.nextTier(committed, INTEL.W0N4, 'cover') === '', 'no stronger siege tier exists yet');
     assert(lt.handoff(committed, INTEL.W0N4, 'cover') === 'abort:cover', 'handoff falls back to abort until stage 3');
     assert(lt.handoff(committed, INTEL.W0N4, '') === '', 'handoff with no reason is empty');
     const stageUp = {type: 'roomDenial', lowTower: 1, committed: 1};
@@ -223,6 +229,7 @@ function testAbort() {
     assert(lt.abortReason(op, INTEL.W0N4, Game.time) === 'waves', 'four waves aborts');
     out = lt.sweep(Game.time);
     assert(out.length === 1 && out[0].why === 'waves', 'sweep reports the wave abort');
+    assert(out[0].action === 'abort:waves', 'the wave abort also routes through handoff');
     assert(lt.abortReason({type: 'guard'}, INTEL.W0N4, Game.time) === '', 'a non-roomDenial never aborts here');
     delete global.SIEGE_LOWTOWER_ENABLED;
     assert(lt.abortReason(op, INTEL.W0N4, Game.time) === '', 'flag off: no low-tower abort');
@@ -364,6 +371,7 @@ function testWiring() {
     assert(manage.indexOf('lowTowerApplies(t, k)') !== -1, 'the pause loop spares an applying op');
     assert(manage.indexOf('sweepLowTower();') !== -1 && manage.indexOf('sweepLowTower();') < manage.indexOf("'active roomDenial'"), 'the sweep runs before the pause loop');
     assert(manage.indexOf('lt.sweep(Game.time)') !== -1, 'manageMilitary runs the sweep');
+    assert(manage.indexOf("action.indexOf('tier:')") !== -1, 'the manage path handles an escalation action');
     assert(manage.indexOf('offensiveGate.applyDenialBackoff') !== -1 && manage.indexOf('stampOperationCooldown(key, target, true)') !== -1, 'a low-tower abort backs off and stamps the cooldown');
     assert(manage.indexOf("require('siegeReserve').clearHold(key)") !== -1, 'a low-tower abort clears the boost hold');
 
