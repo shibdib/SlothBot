@@ -357,8 +357,35 @@ class Colony {
 
         if (shouldRecycleUnguardedSkCreep(minion)) return minion.recycleCreep();
 
-        // Return if idle
-        if (minion.idle) return;
+        // Idle-reuse preemption: a reused remote builder already in its
+        // assigned work room with usable energy stays and spends that
+        // energy there instead of walking to the queued room. Partial
+        // energy counts - the role builds/repairs on any carry in the
+        // work room. Clear the reuse walk (and a stale recycling flag
+        // from donor registration) so the role runs below.
+        const reuseHere = minion.room && minion.room.name;
+        const reuseSiteRoom = (minion.memory.sitePos && minion.memory.sitePos.roomName) || '';
+        const reuseAtWorkEarly = !!minion.memory._reuseTo && reuseHere
+            && minion.store && minion.store.energy > 0
+            && (minion.memory.destination === reuseHere
+                || (minion.memory.other && minion.memory.other.roadRoom === reuseHere)
+                || (minion.memory.constructionSite && reuseSiteRoom === reuseHere)
+                || minion.memory._reuseWorkRoom === reuseHere);
+        if (reuseAtWorkEarly) {
+            delete minion.memory._reuseTo;
+            delete minion.memory._reuseWorkRoom;
+            if (minion.memory.recycling) minion.memory.recycling = undefined;
+            if ((minion.memory.role === 'remoteBuilder' || minion.memory.role === 'roadBuilder')
+                && minion.memory.destination !== reuseHere
+                && ((minion.memory.other && minion.memory.other.roadRoom === reuseHere)
+                    || (minion.memory.constructionSite && reuseSiteRoom === reuseHere)
+                    || minion.memory._reuseWorkRoom === reuseHere)) {
+                minion.memory.destination = reuseHere;
+            }
+        }
+
+        // Return if idle (unless reuse preemption kept this creep on its work-room job)
+        if (minion.idle && !reuseAtWorkEarly) return;
 
         // Track Threat — parked remotes skip; haulers still scan the room.
         if (!parked) DiplomacyControl.trackThreat(minion);
@@ -400,13 +427,24 @@ class Colony {
         // the role hauls whatever room it is standing in.
         // A reused remote builder already working its room with energy stays
         // there. Walking it to the queued room dropped its carried energy.
+        // Partial energy counts, and a live site in this room is the job
+        // even if destination was overwritten by the reuse handoff.
         const reuseRoom = minion.memory._reuseTo;
-        const reuseAtWork = !!reuseRoom
+        const reuseSiteRoomLater = (minion.memory.sitePos && minion.memory.sitePos.roomName) || '';
+        const reuseAtWork = !!reuseRoom && minion.room
             && (minion.memory.destination === minion.room.name
-                || (minion.memory.other && minion.memory.other.roadRoom === minion.room.name))
+                || (minion.memory.other && minion.memory.other.roadRoom === minion.room.name)
+                || (minion.memory.constructionSite && reuseSiteRoomLater === minion.room.name)
+                || minion.memory._reuseWorkRoom === minion.room.name)
             && minion.store && minion.store.energy > 0;
         if (reuseAtWork) {
             delete minion.memory._reuseTo;
+            delete minion.memory._reuseWorkRoom;
+            if (minion.memory.recycling) minion.memory.recycling = undefined;
+            if ((minion.memory.role === 'remoteBuilder' || minion.memory.role === 'roadBuilder')
+                && minion.memory.destination !== minion.room.name) {
+                minion.memory.destination = minion.room.name;
+            }
         } else if (reuseRoom) {
             if (minion.room.name !== reuseRoom) {
                 minion.shibMove(new RoomPosition(25, 25, reuseRoom), {range: 23});

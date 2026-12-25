@@ -401,15 +401,41 @@ function sustained(creep, now) {
     return now - creep.idleSince >= IDLE_SUSTAIN;
 }
 
+function activeWorkRoomOf(creep) {
+    if (!creep || !creep.roomName) return '';
+    if (creep.workActive || creep.roadJobActive) return creep.roomName;
+    let energy = null;
+    if (typeof creep.energy === 'number') energy = creep.energy;
+    else if (typeof creep.storeEnergy === 'number') energy = creep.storeEnergy;
+    else if (creep.store && typeof creep.store.energy === 'number') energy = creep.store.energy;
+    if (energy !== null && !(energy > 0)) return '';
+    const hasEnergy = energy !== null && energy > 0;
+    const builderRole = creep.role === 'remoteBuilder' || creep.role === 'roadBuilder';
+    if (creep.constructionSite && hasEnergy) return creep.roomName;
+    if (creep.siteRoom && creep.siteRoom === creep.roomName && hasEnergy) return creep.roomName;
+    if (creep.roadRoom && creep.roadRoom === creep.roomName && hasEnergy) return creep.roomName;
+    if (creep.destination && creep.destination === creep.roomName) {
+        if (hasEnergy) return creep.roomName;
+        if (builderRole && creep.working) return creep.roomName;
+    }
+    return '';
+}
+
 function yieldSourceLocked(creep, request) {
     if (!creep || !request) return false;
     // A full room parked this creep. Low power is the job. Recycling already
     // gave the body up, so that one can still take a spawn elsewhere.
     if (creep.lowPower && !creep.recycling) return true;
     // A remote builder already working its assigned room with energy is busy.
-    if (creep.workActive && !creep.recycling) return true;
-    // A remote builder with an active road job and energy is busy.
-    if (creep.roadJobActive && !creep.recycling) return true;
+    // Partial energy counts, and a live road job in the current room
+    // blocks reuse even for a recycling donor: walking it to the queued
+    // room drops carried energy and abandons work that remains here.
+    // Other roles keep the recycling bypass.
+    const activeRoom = activeWorkRoomOf(creep);
+    if (activeRoom) {
+        const builderRole = creep.role === 'remoteBuilder' || creep.role === 'roadBuilder';
+        if (!creep.recycling || builderRole) return true;
+    }
     if (YIELD_SIZED[request.role] && creep.role !== request.role) return true;
     if (!YIELD_SIZED[creep.role]) return false;
     if (creep.recycling) return false;
@@ -512,12 +538,20 @@ function toCandidate(creep, now) {
         squad: !!((misc && (misc.waitFor > 1 || misc.sealed)) || mem.leader || mem.groupLeader
             || mem.squadMembers || mem.initialFormUp),
         lowPower: colonyLowPower(creep),
-        workActive: !!(mem.working && mem.destination
-            && pos && pos.roomName === mem.destination
-            && creep.store && creep.store.energy > 0),
-        roadJobActive: !!(other.roadRoom
-            && pos && pos.roomName === other.roadRoom
-            && creep.store && creep.store.energy > 0),
+        energy: (creep.store && typeof creep.store.energy === 'number') ? creep.store.energy : 0,
+        working: !!mem.working,
+        constructionSite: mem.constructionSite || '',
+        roadRoom: other.roadRoom || '',
+        siteRoom: (mem.sitePos && mem.sitePos.roomName) || '',
+        workActive: !!(pos && mem.destination && pos.roomName === mem.destination
+            && creep.store && creep.store.energy > 0
+            && (mem.working || mem.constructionSite
+                || mem.role === 'remoteBuilder' || mem.role === 'roadBuilder')),
+        roadJobActive: !!(creep.store && creep.store.energy > 0 && pos
+            && ((other.roadRoom && pos.roomName === other.roadRoom)
+                || (mem.constructionSite && mem.sitePos && pos.roomName === mem.sitePos.roomName)
+                || ((mem.role === 'remoteBuilder' || mem.role === 'roadBuilder')
+                    && mem.destination && pos.roomName === mem.destination))),
         now,
     };
 }
@@ -569,6 +603,21 @@ function assignReuse(creep, spawnRoom, queued, body) {
     const colony = spawnRoom.name;
     const destination = queued.destination || '';
     const jobRoom = destination || colony;
+    // Defense in depth: never hand off a remote builder standing in
+    // its assigned work room with usable energy and a live road job.
+    // The pick already blocks this; aborting here keeps a stale
+    // _reuseTo from walking it away if a caller bypasses the pick.
+    // A queued job in the same room is not walking away.
+    const hereNow = (creep.pos && creep.pos.roomName) || (creep.room && creep.room.name) || '';
+    const siteRoomNow = (mem.sitePos && mem.sitePos.roomName) || '';
+    const activeHereNow = (mem.role === 'remoteBuilder' || mem.role === 'roadBuilder')
+        && hereNow && creep.store && creep.store.energy > 0
+        && (mem.destination === hereNow
+            || (mem.other && mem.other.roadRoom === hereNow)
+            || (mem.constructionSite && siteRoomNow === hereNow)
+            || mem._reuseWorkRoom === hereNow);
+    if (activeHereNow && jobRoom !== hereNow) return false;
+    const preservedWorkRoom = activeHereNow ? hereNow : '';
     mem.role = queued.role;
     mem.colony = colony;
     if (destination) mem.destination = destination;
@@ -613,6 +662,8 @@ function assignReuse(creep, spawnRoom, queued, body) {
     delete mem.oldRole;
     delete mem.storageDestination;
     const here = (creep.pos && creep.pos.roomName) || (creep.room && creep.room.name);
+    if (preservedWorkRoom) mem._reuseWorkRoom = preservedWorkRoom;
+    else delete mem._reuseWorkRoom;
     if (here && here !== jobRoom) mem._reuseTo = jobRoom;
     else delete mem._reuseTo;
     clearIdle(creep);
@@ -658,8 +709,7 @@ function tryReassignIdle(spawnRoom, queued, body) {
     };
     const pick = pickIdleCreep(views, request);
     if (!pick || !pick.ref) return false;
-    assignReuse(pick.ref, spawnRoom, queued, body);
-    return true;
+    return assignReuse(pick.ref, spawnRoom, queued, body) !== false;
 }
 
 module.exports = {
