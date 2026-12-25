@@ -128,27 +128,55 @@ function capOk(exceptKey) {
     return count(exceptKey) < cap();
 }
 
+function isCommitted(op) {
+    return !!(op.initialFormUp || op.committed || (op.waves || 0) > 0 || op.launchTick);
+}
+
+// Cover verdict latched on the op at commit time. Per-tick re-reads of intel
+// do not move a committed wave between phases.
+function latchCover(op, intel, dest) {
+    if (!op || !intel || op.lowTowerLatched !== undefined) return;
+    if (!isCommitted(op)) return;
+    op.lowTowerLatched = unboostedCovers(intel, dest) ? 1 : 0;
+}
+
+// Latched verdict for a committed op, otherwise the live verdict.
+function latchedCover(op, dest) {
+    if (op && op.lowTowerLatched !== undefined) return op.lowTowerLatched === 1;
+    return unboostedCovers(intelFor(dest), dest);
+}
+
 // '' while the op may continue. Uncommitted: tower growth or cover fail
 // aborts immediately. Committed (wave out): the condition must hold across
-// two consecutive sweeps (lowTowerStrike). 'waves' = wave limit spent.
+// two consecutive sweeps (lowTowerStrike), and a clean read must persist
+// across two sweeps before the strike clears. 'waves' = wave limit spent.
 function abortReason(op, intel, now) {
     if (!enabled() || !op || op.type !== 'roomDenial') return '';
     if (!op.lowTower) return '';
     if ((op.waves || 0) >= LOWTOWER_WAVE_LIMIT) return 'waves';
     // A squad with a wave out is committed, whatever flag the dojo set late.
-    // A committed squad is not pulled back on a single re-read. A wave in
-    // transit (launchTick set by the role) is committed too: a transient
-    // re-read must not tear down a crossing that is already under way.
-    const committed = !!(op.initialFormUp || op.committed || (op.waves || 0) > 0 || op.launchTick);
+    // A wave in transit (launchTick set by the role) is committed too.
+    const committed = isCommitted(op);
+    const name = op.name || (intel && intel.name);
+    if (committed) latchCover(op, intel, name);
     let reason = '';
     if (intel && (intel.towers || 0) > MAX_TOWERS) reason = 'towers';
-    else if (intel && !unboostedCovers(intel, op.name || intel.name)) reason = 'cover';
+    else if (intel && !(committed ? latchedCover(op, name) : unboostedCovers(intel, name))) reason = 'cover';
     if (!reason) {
-        op.lowTowerStrike = 0;
+        if (!committed || !(op.lowTowerStrike > 0)) {
+            op.lowTowerStrike = 0;
+            op.lowTowerClean = 0;
+            return '';
+        }
+        op.lowTowerClean = (op.lowTowerClean || 0) + 1;
+        if (op.lowTowerClean >= 2) {
+            op.lowTowerStrike = 0;
+            op.lowTowerClean = 0;
+        }
         return '';
     }
     if (!committed) return reason;
-    // Committed: require the condition across two consecutive sweeps.
+    op.lowTowerClean = 0;
     op.lowTowerStrike = (op.lowTowerStrike || 0) + 1;
     return op.lowTowerStrike >= 2 ? reason : '';
 }
@@ -244,6 +272,7 @@ module.exports = {
     count: count,
     capOk: capOk,
     abortReason: abortReason,
+    latchedCover: latchedCover,
     handoff: handoff,
     holdsAsDenial: holdsAsDenial,
     sweep: sweep,

@@ -3118,7 +3118,14 @@ class RoleLongbowSquad {
             }
             // Not formed yet. Do not leave the colony into a dump the wave
             // cannot heal. Stay put (or walk home) until the room cools.
-            if (this.incomingExceedsSurvival(creep, this.squadForWave(creep))) {
+            // Low-tower waves take this decision from the latched cover verdict,
+            // so a per-tick intel re-read cannot flip the commit.
+            const ltOp = typeof Memory !== 'undefined' && Memory.targetRooms
+                ? Memory.targetRooms[creep.memory.destination] : null;
+            const dumpHold = this.lowTowerWave(creep)
+                ? require('siegeLowTower').latchedCover(ltOp, creep.memory.destination) === false
+                : this.incomingExceedsSurvival(creep, this.squadForWave(creep));
+            if (dumpHold) {
                 if (ttlFailed || this.waveBoostStalled(creep)) {
                     this.recycleWave(creep);
                     return true;
