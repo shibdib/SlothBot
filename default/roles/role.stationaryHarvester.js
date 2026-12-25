@@ -36,8 +36,7 @@ function tryBuildExtensionSite(creep, room) {
     if ((creep.store[RESOURCE_ENERGY] || 0) <= 0) return false;
     const site = extensionSiteInBuildRange(creep, room);
     if (!site) return false;
-    creep.build(site);
-    return true;
+    return creep.build(site) === OK;
 }
 
 function homeHarvestersBySource(room) {
@@ -118,6 +117,7 @@ class RoleStationaryHarvester {
             this.creep.memory.onContainer = undefined;
             this.creep.memory.containerID = undefined;
         }
+        if (this.buildBootstrapExtension()) return;
         if (this.tryParkedFastPath()) return;
         if (!this.creep.memory.other.source) this.findSource();
         // findSource can inherit nothing from an unassigned peer. Claim here so
@@ -377,6 +377,18 @@ class RoleStationaryHarvester {
         creep.memory.other.stationary = undefined;
         noteHomeClaim(this.room, creep, best.id);
         return true;
+    }
+
+    /** Spend a full or regeneration-waiting carry on extensions before dropping it. */
+    buildBootstrapExtension() {
+        const creep = this.creep;
+        if (!bootstrapExtensionSitesQueued(this.room)) return false;
+        if ((creep.store[RESOURCE_ENERGY] || 0) <= 0) return false;
+        const sourceId = (creep.memory.other && creep.memory.other.source) || creep.memory.assignment;
+        const source = sourceId && Game.getObjectById(sourceId);
+        const full = !creep.store.getFreeCapacity();
+        if (!full && (!source || source.energy)) return false;
+        return tryBuildExtensionSite(creep, this.room);
     }
 
     harvestSource() {

@@ -37,8 +37,7 @@ function tryBuildExtensionSite(creep, room) {
     const site = nearestExtensionSite(room, creep.pos);
     if (!site) return false;
     if (creep.pos.getRangeTo(site) <= 3) {
-        creep.build(site);
-        return true;
+        return creep.build(site) === OK;
     }
     if (!creep.hasActiveBodyparts(MOVE)) return false;
     creep.shibMove(site, {range: 3});
@@ -444,6 +443,33 @@ class RoleUpgrader {
         }
     }
 
+    /** RCL2 bootstrap fallback: never idle while a source can supply energy. */
+    harvestBootstrapEnergy() {
+        const room = this.room;
+        const rcl = (room.controller && room.controller.level) || room.level || 0;
+        if (rcl < 2 || !bootstrapEconomy(room)) return false;
+        const sources = room.sources || [];
+        let best = null;
+        let bestRange = Infinity;
+        for (let i = 0; i < sources.length; i++) {
+            const source = sources[i];
+            if (!source || !source.energy) continue;
+            const range = this.creep.pos.getRangeTo(source);
+            if (range < bestRange) {
+                best = source;
+                bestRange = range;
+            }
+        }
+        if (!best) return false;
+        const result = this.creep.harvest(best);
+        if (result === OK) return true;
+        if (result === ERR_NOT_IN_RANGE) {
+            this.creep.shibMove(best, {range: 1});
+            return true;
+        }
+        return false;
+    }
+
     mobileUpgrading() {
         if (funnelSpendHeld(this.room) || this.rebuildSpendHeld()) {
             this.creep.idleFor(5);
@@ -480,6 +506,8 @@ class RoleUpgrader {
         } else if (this.container && this.container.store && this.container.store[RESOURCE_ENERGY] > 0) {
             this.creep.memory.other.stationary = undefined;
             this.creep.withdrawResource(this.container);
+        } else if (this.harvestBootstrapEnergy()) {
+            this.creep.memory.other.stationary = undefined;
         } else {
             this.creep.memory.other.stationary = undefined;
             this.creep.idleFor(5);

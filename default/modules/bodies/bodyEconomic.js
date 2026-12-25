@@ -36,6 +36,8 @@ function bodyEnergyState(room) {
     return usableEnergyState(room);
 }
 
+const BOOTSTRAP_EXTENSION_COUNT = 5;
+
 /**
  * RCL1-2 bootstrap economy: until a feed (pad container or controller link)
  * and at least 5 extensions are live, keep every creep working from whatever
@@ -47,7 +49,7 @@ function bootstrapEconomy(room) {
     if (rcl >= 3) return false;
     const feed = !!liveControllerLink(room) || !!liveControllerContainer(room);
     const exts = room.extensions || [];
-    return !(feed && exts.length >= 5);
+    return !(feed && exts.length >= BOOTSTRAP_EXTENSION_COUNT);
 }
 
 /**
@@ -60,12 +62,58 @@ function bootstrapExtensionPending(room) {
     if (!room || !bootstrapEconomy(room)) return false;
     const rcl = (room.controller && room.controller.level) || 0;
     if (rcl < 2) return false;
-    return ((room.extensions || []).length < 5);
+    return ((room.extensions || []).length < BOOTSTRAP_EXTENSION_COUNT);
 }
 
 /** True when extension sites are actually queued under bootstrap. */
 function bootstrapExtensionSitesQueued(room) {
     return bootstrapExtensionPending(room) && extensionSitesQueued(room);
+}
+
+/**
+ * Queue bootstrap build work when the normal layout pass has not done so.
+ * The role build-first branches are keyed off real sites; waiting for sites
+ * that never appear leaves RCL2 with only a small upgrading crew.
+ * Create at most one site per tick near the spawn, avoiding terrain and all
+ * existing objects so an established layout remains authoritative.
+ */
+function ensureBootstrapExtensionSites(room) {
+    if (!bootstrapExtensionPending(room) || typeof Game === 'undefined' || !Game.rooms) return false;
+    if (room._bootstrapExtensionQueueTick === Game.time) return false;
+    room._bootstrapExtensionQueueTick = Game.time;
+
+    const rawRoom = Game.rooms[room.name];
+    const spawn = (room.spawns || [])[0];
+    if (!rawRoom || !spawn || !spawn.pos || typeof rawRoom.createConstructionSite !== 'function') return false;
+
+    const sites = typeof rawRoom.find === 'function'
+        ? rawRoom.find(FIND_CONSTRUCTION_SITES)
+        : (room.constructionSites || []);
+    let queued = 0;
+    for (let i = 0; i < sites.length; i++) {
+        if (sites[i] && sites[i].structureType === STRUCTURE_EXTENSION) queued++;
+    }
+    if ((room.extensions || []).length + queued >= BOOTSTRAP_EXTENSION_COUNT) return false;
+
+    const terrain = typeof rawRoom.getTerrain === 'function' ? rawRoom.getTerrain() : null;
+    const center = spawn.pos;
+    for (let radius = 1; radius <= 3; radius++) {
+        for (let dx = -radius; dx <= radius; dx++) {
+            for (let dy = -radius; dy <= radius; dy++) {
+                if (Math.max(Math.abs(dx), Math.abs(dy)) !== radius) continue;
+                const x = center.x + dx;
+                const y = center.y + dy;
+                if (x <= 0 || x >= 49 || y <= 0 || y >= 49) continue;
+                if (terrain && terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
+                if (typeof rawRoom.lookForAt === 'function' && (
+                    rawRoom.lookForAt(LOOK_STRUCTURES, x, y).length ||
+                    rawRoom.lookForAt(LOOK_CONSTRUCTION_SITES, x, y).length ||
+                    rawRoom.lookForAt(LOOK_SOURCES, x, y).length)) continue;
+                if (rawRoom.createConstructionSite(x, y, STRUCTURE_EXTENSION) === OK) return true;
+            }
+        }
+    }
+    return false;
 }
 
 /**
@@ -570,14 +618,16 @@ function upgradeDumpBacklog(room) {
  * container while remotes stockpiled. Pre-storage extras need cargo on the pad.
  */
 function planUpgraderNeed(room, flow = {}) {
+    ensureBootstrapExtensionSites(room);
     const rcl = (room.controller && room.controller.level) || room.level || 0;
     const maxWork = maxStationaryUpgraderWork(room);
     if (rcl >= 8) return {count: 1, maxWork, backlog: 0};
     if (rcl >= 2 && bootstrapEconomy(room)) {
-        // One mobile bootstrap upgrader (see buildUpgrader). Extra parked
-        // bodies would drain the pad feed needed to spend on the pending
-        // RCL2 extensions. RCL1 falls through so the RCL2 tick cannot move.
-        return {count: 1, maxWork: mobileUpgraderWork(room), backlog: upgradeDumpBacklog(room)};
+        // Two mobile, self-fetching bodies keep build/upgrade WORK moving even
+        // when no pad feed exists. These are not parked pad consumers; normal
+        // one-body planning resumes as soon as bootstrapEconomy clears.
+        // RCL1 falls through so the baseline RCL2 tick cannot move.
+        return {count: 2, maxWork: mobileUpgraderWork(room), backlog: upgradeDumpBacklog(room)};
     }
 
     const container = liveControllerContainer(room);
@@ -793,6 +843,7 @@ function droneCountForWork(room, work, spendPerWork, upgradePower, supplyRate) {
  * is just the build/upgrade crew.
  */
 function planEarlyDroneNeed(room, ctx = {}) {
+    ensureBootstrapExtensionSites(room);
     const hasWork = !!ctx.hasWork;
     const hasCriticalBuilds = !!ctx.hasCriticalBuilds;
     const rcl = (room.controller && room.controller.level) || 1;
