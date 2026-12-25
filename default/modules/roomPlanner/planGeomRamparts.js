@@ -1997,19 +1997,32 @@ function isOnPerimeterPlanTile(room, x, y) {
  */
 function isClearableBlockingSite(room, site) {
     if (!room || !site) return false;
-    if (site.structureType !== STRUCTURE_ROAD && site.structureType !== STRUCTURE_LINK) return false;
+    // Barrier sites are the target itself, never a blocker.
+    if (site.structureType === STRUCTURE_RAMPART || site.structureType === STRUCTURE_WALL) return false;
+    // Work already in progress is kept.
     if (site.progress) return false;
-    return !isPlannedConstructionSite(room, site);
+    // Deliberate planned work is kept; it re-queues and is not ours to reclaim.
+    if (isPlannedConstructionSite(room, site)) return false;
+    return true;
 }
 
-/** True when this planned hole can take a barrier site this tick (or after clearing stray blockers). */
-function isPerimeterHolePlaceable(room, pos) {
-    if (shouldBuildPerimeterTile(pos, room) !== true) return false;
+/**
+ * Blockers on a planned perimeter tile that could not be cleared this tick.
+ * Reported (not silently treated as pending) so the caller can track them.
+ */
+function perimeterHoleBlockers(room, pos) {
+    const blockers = [];
     const sites = pos.lookFor(LOOK_CONSTRUCTION_SITES);
     for (let i = 0; i < sites.length; i++) {
-        if (!isClearableBlockingSite(room, sites[i])) return false;
+        if (!isClearableBlockingSite(room, sites[i])) blockers.push(sites[i]);
     }
-    return true;
+    return blockers;
+}
+
+/** True when this planned hole can take a barrier site this tick (or after clearing reclaimable blockers). */
+function isPerimeterHolePlaceable(room, pos) {
+    if (shouldBuildPerimeterTile(pos, room) !== true) return false;
+    return perimeterHoleBlockers(room, pos).length === 0;
 }
 
 function perimeterBarrierSiteKeySet(room) {

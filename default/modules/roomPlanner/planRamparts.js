@@ -62,6 +62,7 @@ const {
     alreadyFreedSiteSlots,
     markFreedSiteSlots,
 } = require('planUtils');
+const {isClearableBlockingSite} = geom;
 
 /** Ticks to skip automatic off-plan destroy after a no-destroy replan. */
 const OFF_PLAN_CLEANUP_HOLD = 200;
@@ -1313,20 +1314,22 @@ function ensurePerimeterSites(room, options = {}) {
         const otherSite = pos.lookFor(LOOK_CONSTRUCTION_SITES).find(s =>
             s.structureType !== STRUCTURE_RAMPART && s.structureType !== STRUCTURE_WALL);
         if (otherSite) {
-            // Clear only a stray idle road or abandoned link site (no progress, not in the
-            // plan) so the perimeter hole can take its barrier. Planned work, barrier sites
-            // and other types are kept. The barrier is retried on the next tick.
-            // Same predicate as geom.isClearableBlockingSite: idle, unplanned road/link only.
-            if ((otherSite.structureType === STRUCTURE_ROAD || otherSite.structureType === STRUCTURE_LINK)
-                && !otherSite.progress
-                && room && !isPlannedConstructionSite(room, otherSite)) {
+            // Reclaim any blocker the same predicate as isPerimeterHolePlaceable accepts
+            // (non-barrier, no progress, not planned). Anything else is kept and reported
+            // as a blocked perimeter tile. The barrier is retried on the next tick.
+            if (isClearableBlockingSite(room, otherSite)) {
                 try {
-                    otherSite.remove();
-                    invalidateRoomConstructionSiteCache(room);
+                    if (otherSite.remove() === OK) invalidateRoomConstructionSiteCache(room);
                 } catch (e) { /* ignore */
                 }
             }
-            if (fails.length < 8) fails.push({x: pos.x, y: pos.y, result: 'otherSite:' + otherSite.structureType});
+            if (fails.length < 8) {
+                fails.push({
+                    x: pos.x, y: pos.y,
+                    result: 'blockedBy:' + otherSite.structureType,
+                    progress: otherSite.progress || 0,
+                });
+            }
             continue;
         }
 
