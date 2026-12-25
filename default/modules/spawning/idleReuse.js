@@ -411,8 +411,8 @@ function activeWorkRoomOf(creep) {
     if (typeof creep.energy === 'number') energy = creep.energy;
     else if (typeof creep.storeEnergy === 'number') energy = creep.storeEnergy;
     else if (creep.store && typeof creep.store.energy === 'number') energy = creep.store.energy;
-    if (energy !== null && !(energy > 0)) return '';
     const hasEnergy = energy !== null && energy > 0;
+    if (energy !== null && !hasEnergy) return '';
     const builderRole = creep.role === 'remoteBuilder' || creep.role === 'roadBuilder';
     if (creep.constructionSite && hasEnergy) return creep.roomName;
     if (creep.siteRoom && creep.siteRoom === creep.roomName && hasEnergy) return creep.roomName;
