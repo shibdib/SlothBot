@@ -14,6 +14,10 @@ const LOWTOWER_CAP = 1;
 const LOWTOWER_WAVE_LIMIT = 4;
 const MAX_TOWERS = 1;
 const QUAD = 4;
+// Sustained-failure threshold for a committed wave: at least this many
+// consecutive bad sweeps, spanning at least this many ticks.
+const LOWTOWER_STRIKE_SWEEPS = 5;
+const LOWTOWER_STRIKE_TICKS = 20;
 // Cover verdicts are cached per room (CPU): the planner and spawn loop ask
 // for the same room many times a tick. A tower-count change invalidates it.
 const COVER_TTL = 100;
@@ -171,18 +175,18 @@ function abortReason(op, intel, now) {
     let reason = '';
     if (intel && (intel.towers || 0) > MAX_TOWERS) reason = 'towers';
     // Live verdict for committed and uncommitted alike. The strike
-    // counter below (two consecutive bad sweeps, cleared by two clean
-    // live reads) is the transient guard; there is no permanent latch.
+    // counter below is the transient guard; there is no permanent latch.
     else if (intel && !unboostedCovers(intel, name)) reason = 'cover';
     if (!reason) {
         if (!committed || !(op.lowTowerStrike > 0)) {
             op.lowTowerStrike = 0;
             op.lowTowerClean = 0;
+            op.lowTowerFirst = undefined;
             return '';
         }
         // Committed strike resets only on a clean cover re-read. Missing
         // intel or a hot live dump neither increments clean nor clears
-        // the strike; the two-sweep strike remains the only teardown.
+        // the strike; the sustained strike remains the only teardown.
         const liveClean = !!(intel && (intel.towers || 0) <= MAX_TOWERS && unboostedCovers(intel, name));
         if (!liveClean) {
             op.lowTowerClean = 0;
@@ -192,13 +196,19 @@ function abortReason(op, intel, now) {
         if (op.lowTowerClean >= 2) {
             op.lowTowerStrike = 0;
             op.lowTowerClean = 0;
+            op.lowTowerFirst = undefined;
         }
         return '';
     }
     if (!committed) return reason;
+    // A committed wave in transit is not torn down by a transient re-read.
+    // The failure must persist across LOWTOWER_STRIKE_SWEEPS sweeps and
+    // span at least LOWTOWER_STRIKE_TICKS ticks before it counts.
     op.lowTowerClean = 0;
     op.lowTowerStrike = (op.lowTowerStrike || 0) + 1;
-    return op.lowTowerStrike >= 2 ? reason : '';
+    if (op.lowTowerFirst == null) op.lowTowerFirst = now;
+    const spanned = now - op.lowTowerFirst >= LOWTOWER_STRIKE_TICKS;
+    return (op.lowTowerStrike >= LOWTOWER_STRIKE_SWEEPS && spanned) ? reason : '';
 }
 
 // Escalation point. Returns the next tier for a stamped op whose abort

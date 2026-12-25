@@ -5870,6 +5870,9 @@ function lowTowerTransitState(creep, members, dest, now) {
     // the signature for callers but is no longer the gate.
     const committed = !!(mem.initialFormUp || misc.sealed || sq.transit || sq.cross);
     if (!committed) return null;
+    // A partially grouped committed squad (two or more bodies present) stays
+    // protected; a lone straggler does not start a transit by itself.
+    if (members && members.length < 2 && !sq.transit && !sq.cross) return null;
     const colony = misc.formColony || mem.colony;
     const here = creep.pos && creep.pos.roomName;
     if (!here || here === dest) return null;
