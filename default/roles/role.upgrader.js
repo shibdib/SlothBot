@@ -80,6 +80,9 @@ const PAD_DOWN_FALLBACK_TICKS = 100;
 // Consecutive ticks a parked upgrader may sit on a dry stand before it sources
 // energy itself. Stops a stalled feed from starving the controller.
 const PAD_DRY_FALLBACK_TICKS = 3;
+// Consecutive ticks a spend hold may idle a creep that already carries energy.
+// After this, the hold releases so the controller keeps progressing.
+const SPEND_HOLD_MAX_TICKS = 10;
 
 function roomHasDrone(room) {
     if (room._hasDroneTick === Game.time) return room._hasDrone;
@@ -347,6 +350,29 @@ class RoleUpgrader {
         return !!(state.cullReboot && work <= 4 && state.bestLiveWork > work);
     }
 
+    /**
+     * Bounded spend hold. Holds idle the creep only for SPEND_HOLD_MAX_TICKS
+     * consecutive ticks while it carries energy; then the hold releases once
+     * so the controller advances. The counter lives in creep memory, so the
+     * stationary and mobile paths share one bound across mode changes.
+     */
+    spendHeldNow() {
+        if (!this.creep.memory.other) this.creep.memory.other = {};
+        const other = this.creep.memory.other;
+        const held = !!funnelSpendHeld(this.room) || this.rebuildSpendHeld();
+        if (!held) {
+            other.holdTicks = 0;
+            return false;
+        }
+        const energy = this.creep.store[RESOURCE_ENERGY] || 0;
+        if (energy > 0 && (other.holdTicks || 0) >= SPEND_HOLD_MAX_TICKS) {
+            other.holdTicks = 0;
+            return false;
+        }
+        other.holdTicks = (other.holdTicks || 0) + 1;
+        return true;
+    }
+
     /** Keeper under a short rebuild duty-cycles so average spend is near 1 e/t. */
     rebuildSpendHeld() {
         const state = getUpgraderRetireState(this.room);
@@ -378,7 +404,7 @@ class RoleUpgrader {
     }
 
     stationaryUpgrading() {
-        if (funnelSpendHeld(this.room) || this.rebuildSpendHeld()) {
+        if (this.spendHeldNow()) {
             this.creep.idleFor(5);
             return;
         }
@@ -494,7 +520,7 @@ class RoleUpgrader {
     }
 
     mobileUpgrading() {
-        if (funnelSpendHeld(this.room) || this.rebuildSpendHeld()) {
+        if (this.spendHeldNow()) {
             this.creep.idleFor(5);
             return;
         }
