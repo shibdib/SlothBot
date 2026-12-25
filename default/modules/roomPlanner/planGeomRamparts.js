@@ -2007,6 +2007,17 @@ function isClearableBlockingSite(room, site) {
 }
 
 /**
+ * A perimeter hole is critical when it is an unbuilt seal tile. A non-clearable
+ * blocker on a critical hole is an escalation case: the seal stays open until
+ * the blocker finishes or is cancelled by its owner. Work is never removed here.
+ */
+function isCriticalSealHole(room, pos) {
+    if (!room || !pos) return false;
+    if (!hasPerimeterSpots(room.name)) return false;
+    return isOnPerimeterPlanTile(room, pos.x, pos.y);
+}
+
+/**
  * Blockers on a planned perimeter tile that could not be cleared this tick.
  * Reported (not silently treated as pending) so the caller can track them.
  */

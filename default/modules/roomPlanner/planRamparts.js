@@ -912,6 +912,31 @@ function freeSiteSlotsForPerimeter(room, want, options) {
     return freed;
 }
 
+/**
+ * Record a seal breach that is blocked by work we must not remove. Stored on
+ * room memory so debugBarriers and the next placement pass can see it.
+ */
+function escalateSealConflict(room, pos, blockerSite) {
+    if (!room || !room.memory || !pos || !blockerSite) return;
+    const conflicts = room.memory._sealConflicts || [];
+    const key = pos.x + ',' + pos.y;
+    let entry = null;
+    for (let i = 0; i < conflicts.length; i++) {
+        if (conflicts[i].key === key) {
+            entry = conflicts[i];
+            break;
+        }
+    }
+    if (!entry) {
+        entry = {key, x: pos.x, y: pos.y, first: Game.time};
+        conflicts.push(entry);
+    }
+    entry.tick = Game.time;
+    entry.blocker = blockerSite.structureType;
+    entry.progress = blockerSite.progress || 0;
+    room.memory._sealConflicts = conflicts.slice(-20);
+}
+
 function recordPerimeterPlaceStatus(room, status) {
     room.memory._perimeterPlaceFails = {
         tick: Game.time,
@@ -1322,6 +1347,10 @@ function ensurePerimeterSites(room, options = {}) {
                     if (otherSite.remove() === OK) invalidateRoomConstructionSiteCache(room);
                 } catch (e) { /* ignore */
                 }
+            } else if (isCriticalSealHole(room, pos)) {
+                // Critical seal hole held by work we must not remove. Escalate so the
+                // breach is visible and retried; the owning work is left untouched.
+                escalateSealConflict(room, pos, otherSite);
             }
             if (fails.length < 8) {
                 fails.push({
