@@ -370,6 +370,13 @@ function testWiring() {
     assert(manage.indexOf('lt.sweep(Game.time)') !== -1, 'manageMilitary runs the sweep');
     assert(manage.indexOf('offensiveGate.applyDenialBackoff') !== -1 && manage.indexOf('stampOperationCooldown(key, target, true)') !== -1, 'a low-tower abort backs off and stamps the cooldown');
     assert(manage.indexOf("require('siegeReserve').clearHold(key)") !== -1, 'a low-tower abort clears the boost hold');
+    assert(manage.indexOf('lt.handoff(target, intel, why)') !== -1, 'manageMilitary escalates a confirmed low-tower abort through handoff');
+    assert(manage.indexOf("verdict !== 'abort:' + why") !== -1, 'manageMilitary only aborts when handoff returns abort:<why>');
+    assert(manage.indexOf("why !== 'waves' && hasCommittedSquad(key)") === -1, 'manageMilitary does not skip a confirmed committed abort');
+
+    const ltSrc = read('default/modules/siegeLowTower.js');
+    assert(ltSrc.indexOf('handoff(op, intel, why)') !== -1, 'siegeLowTower sweep escalates through handoff');
+    assert(ltSrc.indexOf("verdict === 'abort:' + why") !== -1, 'siegeLowTower sweep only reports handoff aborts');
 
     const boostSrc = read('default/modules/highCommand/hcSiegeBoost.js');
     assert(boostSrc.indexOf("require('siegeLowTower').eligible(intel, intel.name)") !== -1, 'siegeAffordable skips the stock test for an eligible room');
@@ -398,6 +405,35 @@ function testWiring() {
     assert(branch.indexOf('siegeLaunchPlan(operation, key)') !== -1 && branch.indexOf("siegeWaveReady(key, 'roomDenial', 'ranged', 4)") !== -1, 'the branch keeps the launch plan and the wave check');
     assert(branch.indexOf("mode: 'lowtower'") !== -1 && branch.indexOf('queueSiegeRemotePressure(key, priority)') !== -1, 'the branch notes the wave and keeps remote pressure');
     assert(branch.indexOf("'lowtower '") !== -1, 'the branch stamps a queue reason');
+}
+
+function testConfirmedEscalation() {
+    reset();
+    global.SIEGE_LOWTOWER_ENABLED = true;
+    const op = {type: 'roomDenial', lowTower: 1, committed: 1};
+    Memory.targetRooms.W0N4 = op;
+    INTEL.W0N4 = mkIntel(1);
+    body.damage = 900;
+    let out = lt.sweep(Game.time);
+    assert(out.length === 0, 'confirmed escalation: first committed cover fail is transient, sweep reports nothing, got ' + JSON.stringify(out));
+    out = lt.sweep(Game.time);
+    assert(out.length === 1 && out[0].key === 'W0N4' && out[0].why === 'cover' && out[0].verdict === 'abort:cover',
+        'confirmed escalation: second consecutive cover fail escalates via handoff to abort, got ' + JSON.stringify(out));
+    body.damage = 600;
+    out = lt.sweep(Game.time);
+    assert(out.length === 1 && out[0].why === 'cover', 'confirmed escalation: latched cover fail stays abort after a healthy re-read, got ' + JSON.stringify(out));
+
+    const latchOp = {type: 'roomDenial', lowTower: 1, committed: 1};
+    body.damage = 600;
+    INTEL.W0N4 = mkIntel(1);
+    assert(lt.latchedCover(latchOp, 'W0N4') === true, 'latchedCover latches a covered committed op');
+    assert(latchOp.lowTowerLatched === 1, 'latchedCover writes lowTowerLatched on first committed read');
+    body.damage = 900;
+    assert(lt.latchedCover(latchOp, 'W0N4') === true, 'latchedCover does not flip on a later transient bad read');
+    const openOp = {type: 'roomDenial', lowTower: 1};
+    body.damage = 600;
+    assert(lt.latchedCover(openOp, 'W0N4') === true, 'latchedCover returns the live verdict before commit');
+    assert(openOp.lowTowerLatched === undefined, 'latchedCover does not latch an uncommitted op');
 }
 
 // CPU: the cover verdict is cached per room for COVER_TTL ticks; a tower-count
@@ -439,6 +475,7 @@ testPauseLoopAndConversion();
 testSiegeAffordable();
 testTargets();
 testWiring();
+testConfirmedEscalation();
 testCoverCache();
 
 Module.prototype.require = origRequire;

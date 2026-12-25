@@ -155,8 +155,9 @@ function abortLowTowerOp(key, why) {
 
 function sweepLowTower() {
     let aborts = null;
+    let lt = null;
     try {
-        const lt = require('siegeLowTower');
+        lt = require('siegeLowTower');
         if (!lt.enabled()) return;
         aborts = lt.sweep(Game.time);
     } catch (e) {
@@ -166,9 +167,20 @@ function sweepLowTower() {
     for (let i = 0; i < aborts.length; i++) {
         const key = aborts[i].key;
         const why = aborts[i].why;
-        // A committed squad is not dropped by a re-read. Only the wave limit
-        // can end it while it is out.
-        if (why !== 'waves' && hasCommittedSquad(key)) continue;
+        const target = Memory.targetRooms && Memory.targetRooms[key];
+        if (!target) continue;
+        const intel = typeof INTEL !== 'undefined' ? INTEL[key] : null;
+        // Single escalation point. abortReason already requires sustained
+        // evidence for a committed wave (two strikes, latched cover), so a
+        // confirmed reason must abort here instead of being skipped while
+        // a committed squad is out. Stages 3-4 plug into handoff later.
+        let verdict = '';
+        try {
+            verdict = lt.handoff(target, intel, why);
+        } catch (e) {
+            verdict = 'abort:' + why;
+        }
+        if (verdict !== 'abort:' + why) continue;
         abortLowTowerOp(key, why);
     }
 }

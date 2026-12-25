@@ -2706,6 +2706,18 @@ class RoleLongbowSquad {
         const dest = creep.memory && creep.memory.destination;
         const live = dest && typeof Memory !== 'undefined' && Memory.targetRooms && Memory.targetRooms[dest];
         if (live && !live.launchTick) live.launchTick = Game.time;
+        // Latch low-tower cover at commit, the verdict that let this wave
+        // out. Later per-tick re-reads must not flip a committed wave
+        // between phases; only the two-strike sweep in siegeLowTower can
+        // confirm a cover failure and escalate to abort.
+        if (live && dest && this.lowTowerWave(creep)) {
+            try {
+                const lt = require('siegeLowTower');
+                if (typeof lt.latchCover === 'function') {
+                    lt.latchCover(live, typeof INTEL !== 'undefined' ? INTEL[dest] : null, dest);
+                }
+            } catch (e) { /* first committed sweep latches instead */ }
+        }
         this.noteSiegeFormed(creep, members);
         this.noteSquad(creep, 'committed', 'seal');
     }
@@ -5216,8 +5228,25 @@ class RoleLongbowSquad {
         if (!creep.memory.misc) creep.memory.misc = {};
         const misc = creep.memory.misc;
         const homeRecovered = squadHealth >= RETREAT_RECOVERY_THRESHOLD && !criticalMember;
-        const incoming = this.incomingExceedsSurvival(creep, fullSquad);
-        const damageOverHeal = this.incomingExceedsSurvival(creep, fullSquad, 0);
+        let incoming = this.incomingExceedsSurvival(creep, fullSquad);
+        let damageOverHeal = this.incomingExceedsSurvival(creep, fullSquad, 0);
+        // Low-tower transit: a committed unboosted wave must not flip
+        // engage/pullback on one transient live re-read. Cover latched at
+        // commit is the authority while the op is live; a sustained
+        // failure is confirmed by siegeLowTower's two-strike sweep and
+        // escalated via handoff to abort, after which retireOrphan stops
+        // the wave. Suppressing the transient forecast here keeps
+        // squadEngine in one phase instead of oscillating across the exit.
+        if (this.lowTowerWave(creep) && this.isSquadCommitted(creep)) {
+            try {
+                const ltOp = creep.memory.destination && typeof Memory !== 'undefined'
+                    && Memory.targetRooms && Memory.targetRooms[creep.memory.destination];
+                if (ltOp && require('siegeLowTower').latchedCover(ltOp, creep.memory.destination)) {
+                    incoming = false;
+                    damageOverHeal = false;
+                }
+            } catch (e) { /* live forecast stands */ }
+        }
         const inFire = inDestNow && this.squadInTowerFire(creep, fullSquad);
         let lowest = 1;
         for (let i = 0; i < fullSquad.length; i++) {

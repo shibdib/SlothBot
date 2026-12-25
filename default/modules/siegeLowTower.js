@@ -140,10 +140,13 @@ function latchCover(op, intel, dest) {
     op.lowTowerLatched = unboostedCovers(intel, dest) ? 1 : 0;
 }
 
-// Latched verdict for a committed op, otherwise the live verdict.
+ // Latched verdict for a committed op, otherwise the live verdict.
 function latchedCover(op, dest) {
     if (op && op.lowTowerLatched !== undefined) return op.lowTowerLatched === 1;
-    return unboostedCovers(intelFor(dest), dest);
+    const intel = intelFor(dest);
+    if (op && intel) latchCover(op, intel, dest);
+    if (op && op.lowTowerLatched !== undefined) return op.lowTowerLatched === 1;
+    return unboostedCovers(intel, dest);
 }
 
 // '' while the op may continue. Uncommitted: tower growth or cover fail
@@ -230,7 +233,10 @@ function sweep(now) {
         const intel = intelFor(key);
         if (op.lowTower) {
             const why = abortReason(op, intel, t);
-            if (why) out.push({key: key, why: why});
+            if (why) {
+                const verdict = handoff(op, intel, why);
+                if (verdict === 'abort:' + why) out.push({key: key, why: why, verdict: verdict});
+            }
             continue;
         }
         if (intel && applies(op, intel, key)) stamp(op, intel, key);
@@ -272,6 +278,7 @@ module.exports = {
     count: count,
     capOk: capOk,
     abortReason: abortReason,
+    latchCover: latchCover,
     latchedCover: latchedCover,
     handoff: handoff,
     holdsAsDenial: holdsAsDenial,
