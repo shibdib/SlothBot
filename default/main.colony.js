@@ -348,6 +348,7 @@ class Colony {
         const reuseHere = minion.room && minion.room.name;
         const reuseSiteRoom = (minion.memory.sitePos && minion.memory.sitePos.roomName) || '';
         const reuseBuilder = minion.memory.role === 'remoteBuilder' || minion.memory.role === 'roadBuilder';
+        // Marker left by an idle-reuse handoff: this room was the builder's job.
         const reuseWorkRoom = minion.memory._reuseWorkRoom === reuseHere;
         const reuseAtWorkEarly = !!minion.memory._reuseTo && reuseHere
             && minion.store && minion.store.energy > 0

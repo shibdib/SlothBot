@@ -401,6 +401,9 @@ function sustained(creep, now) {
     return now - creep.idleSince >= IDLE_SUSTAIN;
 }
 
+// Room where this creep is actively spending carried energy on a job.
+// reuseWorkRoom is the marker a previous reuse handoff left behind, so a
+// builder already standing in its work room is never walked away again.
 function activeWorkRoomOf(creep) {
     if (!creep || !creep.roomName) return '';
     if (creep.workActive || creep.roadJobActive) return creep.roomName;

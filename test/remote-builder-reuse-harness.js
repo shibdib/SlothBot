@@ -63,9 +63,6 @@ function testIdleBuilderStillReused() {
 testWorkingBuilderNotReused();
 testIdleBuilderStillReused();
 console.log('remote-builder-reuse-harness: ok');
-'use strict';
-
-const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');

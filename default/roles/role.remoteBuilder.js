@@ -55,7 +55,8 @@ class RoleRemoteBuilder {
 
     performRoleActions() {
         if (this.creep.memory.other) this.creep.memory.other.stationary = undefined;
-        // Idle-reuse preemption (role level): if this builder was handed
+        // Idle-reuse preemption (role level), mirrored from main.colony so a
+        // direct role tick behaves the same: if this builder was handed
         // a job in another room but is already in its assigned work
         // room with usable energy, stay and spend the energy here.
         // Partial energy counts. Colony normally clears _reuseTo first;
