@@ -316,6 +316,11 @@ class RoleWaller {
                 this.creep.memory.working = true;
                 return this.jobManager();
             }
+            // Under attack with some energy in hand: defend now instead of topping up first.
+            if (this.creep.store.getUsedCapacity(RESOURCE_ENERGY) > 0 && attackedRamparts(this.room).length) {
+                this.creep.memory.working = true;
+                return this.jobManager();
+            }
             this.energyCollection();
         } else {
             this.jobManager();
@@ -387,7 +392,7 @@ class RoleWaller {
             return false;
         }
         // Wallers without energy refill first (performRoleActions routes them).
-        if (!mem.working) return false;
+        if (!mem.working && !this.creep.store.getUsedCapacity(RESOURCE_ENERGY)) return false;
         const nuke = nukeDefenseStatus(this.room);
         if (nuke.short > 0 && nuke.eta > 0 && nuke.eta <= 30000) return false;
 
