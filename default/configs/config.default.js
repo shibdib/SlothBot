@@ -2,7 +2,7 @@
  * Copyright for Bob "Shibdib" Sardinia - See license file for more information,(c) 2023.
  */
 
-// BACKUP THIS FILE BETWEEN UPDATES!!!!!!!
+// BACKUP THIS FILE BETWEEN UPDATES!!!!!!! Updates can overwrite your edits, so keep a copy of your settings.
 
 
 // General Settings

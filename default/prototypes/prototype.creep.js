@@ -71,6 +71,8 @@ function factoryUnpackingEnergy(room) {
 // Module-level constants below use the literal Screeps values (STRUCTURE_* are
 // fixed strings) so this file loads without the game's globals, e.g. in node harnesses.
 const REMOTE_REPAIRABLE = new Set(['road', 'container', 'constructedWall', 'rampart']);
+// Upgraders feed from their stand's adjacent link/container (role.upgrader feedSourcesHere)
+// and never take remote pickup. A stationary upgrader keeps inPosition and stationary set while dry.
 const NO_REMOTE_HAULER_PICKUP = new Set(['hauler', 'shuttle', 'remoteHauler', 'upgrader']);
 const CONTAINER_ENERGY_ROLES = new Set(['shuttle', 'remoteHauler', 'drone']);
 
@@ -2318,6 +2320,16 @@ function liveBorderHold(creep) {
     return 1;
 }
 
+// Next cached path step lands in the destination room (exit crossing).
+function creepRouteEntersDest(creep, dest) {
+    const state = getShibMove(creep);
+    if (!state || !state.path || !state.path.length) return false;
+    const dir = parseInt(state.path[0], 10);
+    if (!dir) return false;
+    const next = creep.pos.getAdjacentPosition ? creep.pos.getAdjacentPosition(dir) : null;
+    return !!(next && next.roomName === dest);
+}
+
 function clearBorderHold(creep) {
     if (creep && creep.name) delete BORDER_HOLD[creep.name];
 }
@@ -2385,6 +2397,14 @@ Creep.prototype.borderCheck = function () {
     }
 
     if (pathIsSameRoomDetour(this)) {
+        this.memory.borderCountDown = undefined;
+        return false;
+    }
+
+    // Route is stepping out through this exit toward the destination: let the
+    // path cross instead of forcing the creep back inland.
+    if (dest && dest !== this.room.name && this.memory.role === 'reserver'
+        && this.pos && this.pos.getRangeTo && creepRouteEntersDest(this, dest)) {
         this.memory.borderCountDown = undefined;
         return false;
     }
@@ -4526,6 +4546,10 @@ function tryUnboost(creep) {
 
 // Own spawns per room, built once per room per tick (keyed on Game.time).
 let ownSpawnTick = -1;
+// One age rule for voluntary recycles. A healthy body (more than this many
+// ticks to live) is kept unless a recycle is already in progress.
+const RECYCLE_MIN_LIFE = 1350;
+
 let ownSpawnByRoom = {};
 function ownSpawnsInRoom(room) {
     if (ownSpawnTick !== Game.time) {
@@ -4546,9 +4570,32 @@ function ownSpawnsInRoom(room) {
     return mine;
 }
 
+ // One gate for every voluntary recycle. A spawning creep has no ticksToLive
+// yet, so the age check alone let newborns be recycled on the spawn apron.
+// Module-level so recycleCreep works on any creep-like object, including ones
+// that do not inherit Creep.prototype (test harnesses call it with .call()).
+function canVoluntaryRecycle(creep) {
+    const mem = creep.memory;
+    if (!mem) return false;
+    const ttl = creep.ticksToLive;
+    // Fail closed: a preset recycling flag, a spawning body, or an unknown
+    // TTL must never bypass the age gate. Legitimate recycles only lose TTL.
+    if (creep.spawning || typeof ttl !== 'number' || !isFinite(ttl) || ttl > RECYCLE_MIN_LIFE) {
+        delete mem.recycling;
+        return false;
+    }
+    return true;
+}
+
+Creep.prototype.canVoluntaryRecycle = function () {
+    return canVoluntaryRecycle(this);
+};
+
 Creep.prototype.recycleCreep = function () {
     const role = (this.memory && this.memory.role) || inferRoleFromName(this.name);
-    if (role === 'drone') {
+    // Ordinary drone recycles are declined. An idle drone explicitly opts in
+    // with idleRecycle so it uses this same gate and cleanup path.
+    if (role === 'drone' && !(this.memory && this.memory.idleRecycle)) {
         if (this.memory) {
             this.memory.role = 'drone';
             this.memory.recycling = undefined;
@@ -4559,11 +4606,24 @@ Creep.prototype.recycleCreep = function () {
         }
         return false;
     }
+    // Age gate runs before any recycle state is written, so the creep stays
+    // in spawn counts and no replacement is ordered. A spawning creep has no
+    // ticksToLive yet, so it must be rejected explicitly. On rejection clear
+    // any stale recycling flag so it cannot bypass the gate on a later tick
+    // or be acted on by other systems.
+    if (!canVoluntaryRecycle(this)) {
+        if (this.memory) delete this.memory.recycling;
+        return false;
+    }
     // Release labs on the first recycle tick, or when a claim record came
     // back. Repeating it every tick walked every lab (twice with a home
     // room) for every recycling creep; the death sweep still clears names.
     if (!this.memory.recycling || this.memory.boosts || !this.memory.boostAttempt) {
         this.clearBoostLabs('recycled');
+    }
+    if (!this.memory.recycling) {
+        const caller = ((new Error()).stack || '').split('\n')[2] || '';
+        log.d(`recycle start ${this.name} role=${role} room=${this.room.name} ttl=${this.ticksToLive} caller=${caller.trim()}`, 'RECYCLING:');
     }
     if (!this.hasActiveBodyparts(MOVE) && !MY_ROOMS.includes(this.room.name)) return this.suicide();
     this.memory.recycling = true;

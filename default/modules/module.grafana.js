@@ -441,7 +441,7 @@ function sample() {
 
 function foldEvents(room, win) {
     if (!room || typeof room.getEventLog !== 'function') return;
-    const events = room.getEventLog();
+    const events = energyTracker.roomEventLog(room);
     if (!events || !events.length) return;
     const myHits = Object.create(null);
     for (let i = 0; i < events.length; i++) {

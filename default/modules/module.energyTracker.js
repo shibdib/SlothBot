@@ -406,8 +406,18 @@ function repairTargetSets(room, targetId) {
     return sets;
 }
 
-function tickRoom(room, assignedIds) {
+// Per-tick memo of room.getEventLog(). The log is fixed for a tick, so the tracker and the
+// grafana fold share one read. Cached on the room object, like containerById and flowIds.
+function roomEventLog(room) {
+    if (room._eventLogTick === Game.time && room._eventLog) return room._eventLog;
     const events = room.getEventLog();
+    room._eventLogTick = Game.time;
+    room._eventLog = events;
+    return events;
+}
+
+function tickRoom(room, assignedIds) {
+    const events = roomEventLog(room);
     let inc = 0;
     let upg = 0;
     let bld = 0;
@@ -1742,7 +1752,7 @@ profiler.registerObject({
 }, 'EnergyTracker');
 
 module.exports = {
-    tickRoom, snapshot, colonySnapshot, colonyTrend, runAll, roomSlot, finishTick,
+    tickRoom, roomEventLog, snapshot, colonySnapshot, colonyTrend, runAll, roomSlot, finishTick,
     noteSpawn, status, testNotify, remoteLeakReason,
     sourceAudit, upgraderWorkIn, liveRemoteHarvesterRooms, liveStaffedSourceIds,
     liveRemoteHaulerCounts,

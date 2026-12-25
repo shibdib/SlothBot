@@ -30,6 +30,8 @@ const stubs = {
     'bodyEconomic': {
         planUpgraderNeed: (room) => room.__plan || {count: 0, maxWork: 0},
         funnelSpendHeld: () => false,
+        bootstrapEconomy: () => false,
+        bootstrapExtensionSitesQueued: () => false,
     },
     'bodyHelpers': {
         liveControllerLink: () => null,

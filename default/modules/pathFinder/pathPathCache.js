@@ -240,7 +240,9 @@ function indexSuffixes(entry, from, to, weight) {
     if (!bucket) bucket = CACHE.PATH_SUFFIX[sk] = Object.create(null);
     let pos = {x: from.x, y: from.y, roomName: from.roomName};
     for (let i = 0; i < entry.path.length; i++) {
-        if (pos.x >= 1 && pos.x <= 48 && pos.y >= 1 && pos.y <= 48) {
+        // Border tiles are indexed too. The bucket key includes the room name,
+        // so a creep on an edge still finds the rest of the path after a room transition.
+        if (pos.x >= 0 && pos.x <= 49 && pos.y >= 0 && pos.y <= 49) {
             bucket[pos.roomName + ':' + (pos.x * 50 + pos.y)] = {k: entry.key, i: i, t: entry.tick};
         }
         pos = posAfterMove(pos, parseInt(entry.path[i], 10));
@@ -268,7 +270,8 @@ function cachePath(creep, from, to, pathInfo) {
     let reverseEntry = null;
     if (from.roomName === to.roomName && !pathInfo.sameRoomDetour && !entry.incomplete) {
         const reverseKey = getPathKey(to, from, weight);
-        if (!CACHE.PATH_CACHE[reverseKey]) {
+        const existingReverse = CACHE.PATH_CACHE[reverseKey];
+        if (!existingReverse || !entryLive(existingReverse) || existingReverse.incomplete) {
             reverseEntry = {
                 ...entry,
                 rv: Object.assign({}, entry.rv),

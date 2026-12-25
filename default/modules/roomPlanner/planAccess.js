@@ -23,11 +23,14 @@ function cpuUsed() {
     return typeof Game !== 'undefined' && Game.cpu && Game.cpu.getUsed ? Game.cpu.getUsed() : 0;
 }
 
-/** True while the tick CPU budget is spent. Fails open (no gate) if planState is absent. */
+/**
+ * True while the tick CPU budget is spent. Re-read on every call so a planner
+ * step never acts on a stale decision. Fails open (no gate) if planState is absent.
+ */
 function budgetTripped() {
     try {
         const ps = require('planState');
-        return ps.cpuBudgetExhausted(ps.CPU_RESERVE_BFS);
+        return !!ps.cpuBudgetExhausted(ps.CPU_RESERVE_BFS);
     } catch (e) {
         return false;
     }
@@ -693,7 +696,11 @@ function cachedAccess(terrain, hub, template, spec) {
 }
 
 function stampKeepsAccess(terrain, hub, template, spec) {
-    return cachedAccess(terrain, hub, template, spec).ok;
+    const access = cachedAccess(terrain, hub, template, spec);
+    // Deferred means the budget ran out before the walk started. Fail open so
+    // the caller keeps its tiles instead of relocating on a partial verdict.
+    if (access && access.deferred) return true;
+    return !!(access && access.ok);
 }
 
 const KEY_PATH_SLACK = 12;
@@ -848,6 +855,9 @@ function exitKeyPaths(terrain, hub, spec) {
         }
         return out;
     }
+    // The flood is the expensive step. Re-check the budget after the group
+    // setup and return uncached, so the next tick retries with a fresh budget.
+    if (budgetTripped()) return out;
     const walls = wallKeys(terrain, spec);
     const flood = floodMeta(walkSeeds(hub, walls, spec), walls, groups, true);
     const sideOf = (id) => {

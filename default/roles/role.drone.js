@@ -12,6 +12,60 @@ const {
 const {towerFillFloor, closestTowerUnder, lowestTowerUnder, TOWER_FILL_URGENT} = require('spawnFlow');
 const {rebuildIsSafe} = require('hcAuxiliaryOps');
 
+// Public status speech is for changes, not every tick. A repeat is allowed
+// only after this many ticks.
+const PUBLIC_SAY_REFRESH_TICKS = 20;
+
+// Last public say tick per creep+text and per creep. Memory is the primary
+// store; these module-level mirrors keep the gate working for a creep
+// whose memory object was rebuilt, and are pruned when they grow large.
+const publicSayLastTickByText = {};
+const publicSayLastTickByCreep = {};
+
+function publicStatusSay(creep, text) {
+    if (typeof Memory !== 'undefined' && Memory.sayDebug) {
+        creep.say(text, true);
+        return;
+    }
+    const mem = creep.memory;
+    if (!mem) {
+        creep.say(text, true);
+        return;
+    }
+    const now = Game.time;
+    const creepKey = creep.id || creep.name;
+    // Per-creep, per-tick gate: at most one public say per creep per tick.
+    if (mem.sayTick === now) return;
+    if (creepKey && publicSayLastTickByCreep[creepKey] === now) return;
+    // Per-text refresh: a single last-text slot is defeated when a role
+    // says an idle glyph and then a job glyph in the same tick, alternating
+    // every tick. Remembering each text bounds every public say to once
+    // per refresh interval, while a genuinely new text still says at once.
+    const sayByText = mem.sayByText || (mem.sayByText = {});
+    const lastSaid = sayByText[text];
+    if (lastSaid !== undefined && lastSaid <= now && now - lastSaid < PUBLIC_SAY_REFRESH_TICKS) return;
+    const cacheKey = creepKey ? `${creepKey}|${text}` : null;
+    const moduleLastSaid = cacheKey ? publicSayLastTickByText[cacheKey] : undefined;
+    if (moduleLastSaid !== undefined && moduleLastSaid <= now && now - moduleLastSaid < PUBLIC_SAY_REFRESH_TICKS) return;
+    sayByText[text] = now;
+    mem.sayText = text;
+    mem.sayTick = now;
+    if (cacheKey) {
+        publicSayLastTickByText[cacheKey] = now;
+        publicSayLastTickByCreep[creepKey] = now;
+        if (Object.keys(publicSayLastTickByText).length > 1000) {
+            for (const key in publicSayLastTickByText) {
+                const tick = publicSayLastTickByText[key];
+                if (tick > now || now - tick >= PUBLIC_SAY_REFRESH_TICKS) delete publicSayLastTickByText[key];
+            }
+            for (const key in publicSayLastTickByCreep) {
+                if (publicSayLastTickByCreep[key] !== now) delete publicSayLastTickByCreep[key];
+            }
+        }
+    }
+    creep.say(text, true);
+}
+
 class RoleDrone {
     constructor(creep) {
         this.creep = creep;
@@ -20,7 +74,7 @@ class RoleDrone {
     }
 
     performRoleActions() {
-        this.creep.say('🤖', true);
+        publicStatusSay(this.creep, '🤖');
         if (this.houseKeeping()) return;
         if (this.creep.memory.idleRecycle && this.recycleSelf()) return;
         const flags = droneRoomFlags(this.room);
@@ -52,11 +106,13 @@ class RoleDrone {
         // Boosting
         if (this.creep.tryToBoost()) return true;
 
-        // Rebuild drones retreat to hub cover when an armed hostile is close.
-        if (isRebuildBootstrap(this.creep, this.room) && rebuildHostileNear(this.creep)) {
-            this.creep.say('Retreat!', true);
-            this.creep.goToHub();
-            return true;
+        // Rebuild drones step away from an armed hostile in range, staying in this room.
+        if (isRebuildBootstrap(this.creep, this.room)) {
+            const threats = rebuildNearbyArmed(this.creep);
+            if (threats.length) {
+                publicStatusSay(this.creep, 'Retreat!');
+                if (rebuildFlee(this.creep, threats)) return true;
+            }
         }
 
         const flags = droneRoomFlags(this.room);
@@ -203,7 +259,16 @@ class RoleDrone {
             delete this.creep.memory.task;
         }
 
-        if (this.creep.memory.task && this.taskedOut()) return;
+        if (this.creep.memory.task) {
+            if (this.taskedOut()) return;
+            // Relinquished upgrade: drop the task and end this tick. Falling through
+            // ran the full hauling/build/wall/upgrade chain (room scans and pathing)
+            // every tick for drones that were not eligible to praise.
+            if (this.creep.memory.task === 'upgrade') {
+                delete this.creep.memory.task;
+                return;
+            }
+        }
 
         // Fill spawn/extensions before sites until a live shuttle or hauler exists.
         if (this.hauling()) return;
@@ -214,7 +279,10 @@ class RoleDrone {
         if (this.building()) return;
         if (this.upgrading()) return;
         if ((flags.leftoverUpgrade || this.creep.memory.destination) && this.upgrading(true)) return;
+        // A full drone with no storage or terminal upgrades before it parks.
+        // This runs after the spawn-fill and build branches and skips the praise cap.
         this.creep.memory.task = undefined;
+        if (energy > 0 && !this.room.storage && !this.room.terminal && this.praiseIdleFull()) return;
         this.idleOutcome();
     }
 
@@ -223,8 +291,12 @@ class RoleDrone {
     // the drone for recycling.
     idleOutcome() {
         const creep = this.creep;
-        if (creep.store.getUsedCapacity(RESOURCE_ENERGY) > 0) {
-            const dropOff = this.room.storage || this.room.terminal;
+        const carried = creep.store.getUsedCapacity(RESOURCE_ENERGY) > 0;
+        const dropOff = this.room.storage || this.room.terminal;
+        // No storage or terminal: a full drone upgrades before it can park.
+        // This bypasses the praise cap on purpose.
+        if (carried && !dropOff && this.praiseIdleFull()) return true;
+        if (carried) {
             if (dropOff) {
                 const result = creep.transfer(dropOff, RESOURCE_ENERGY);
                 if (result === OK) return true;
@@ -233,6 +305,9 @@ class RoleDrone {
                     return true;
                 }
             }
+            // No storage/terminal, or the drop-off refused: a full drone upgrades
+            // instead of parking. Bypasses the praise cap on purpose.
+            if (this.praiseIdleFull()) return true;
         }
 
         const now = Game.time;
@@ -243,16 +318,42 @@ class RoleDrone {
         if (creep.memory.idleStreak >= IDLE_RELEASE_STREAK) {
             if (this.canReleaseIdle()) {
                 creep.memory.idleRecycle = true;
-                return this.recycleSelf();
+                if (this.recycleSelf()) return true;
+                // Too young to release: keep working on the spot below.
+            } else {
+                // Not releasable here: stop parking in place and return to the hub.
+                delete creep.memory.destination;
+                creep.goToHub();
+                return true;
             }
-            // Not releasable here: stop parking in place and return to the hub.
-            delete creep.memory.destination;
-            creep.goToHub();
-            return true;
         }
 
         creep.idleFor(5);
         return true;
+    }
+
+    // No storage or terminal: a drone that is still full upgrades the controller
+    // instead of parking. Bypasses the praise cap on purpose.
+    praiseIdleFull() {
+        const creep = this.creep;
+        const controller = this.room.controller;
+        if (!controller || !controller.my || controller.upgradeBlocked) return false;
+        if (!droneMayUpgrade(controller)) return false;
+        if (!creep.store.getUsedCapacity(RESOURCE_ENERGY)) return false;
+        if (!creep.memory.other) creep.memory.other = {};
+        creep.memory.task = 'upgrade';
+        publicStatusSay(creep, 'Praise!');
+        const result = creep.upgradeController(controller);
+        if (result === OK) {
+            creep.memory.other.stationary = true;
+            return true;
+        }
+        if (result === ERR_NOT_IN_RANGE) {
+            creep.shibMove(controller, {range: 3});
+            return true;
+        }
+        delete creep.memory.task;
+        return false;
     }
 
     canReleaseIdle() {
@@ -272,14 +373,18 @@ class RoleDrone {
             delete creep.memory.idleStreak;
             return false;
         }
-        const spawn = this.room.spawns && this.room.spawns[0];
-        if (!spawn) {
+        // The previous direct path duplicated the gate and could bypass the
+        // prototype entirely. Fail closed when the shared method is absent.
+        if (typeof creep.recycleCreep !== 'function' || !this.room.spawns || !this.room.spawns.length) {
             delete creep.memory.idleRecycle;
             return false;
         }
-        const result = spawn.recycleCreep(creep);
-        if (result === ERR_NOT_IN_RANGE) creep.shibMove(spawn);
-        return true;
+        // Explicitly opt this idle drone into the common recycleCreep path.
+        // That method alone sets the recycling flag and performs spawn recycling.
+        creep.memory.idleRecycle = true;
+        const result = creep.recycleCreep();
+        if (!result) delete creep.memory.idleRecycle;
+        return result;
     }
 
     taskedOut() {
@@ -330,7 +435,7 @@ class RoleDrone {
             return false;
         }
         if (!this.creep.memory.other) this.creep.memory.other = {};
-        this.creep.say('Praise!', true);
+        publicStatusSay(this.creep, 'Praise!');
         const result = this.creep.upgradeController(controller);
         if (result === OK) {
             this.creep.memory.other.stationary = true;
@@ -357,7 +462,7 @@ class RoleDrone {
             this.creep.memory.targetWallHits = Math.min(target.hits + 50000, RAMPART_HITS_MAX[this.room.controller.level] || 300000000);
         }
 
-        this.creep.say(ICONS.castle, true);
+        publicStatusSay(this.creep, ICONS.castle);
         const result = this.creep.repair(target);
         if (result === OK) {
             if (target.hits >= this.creep.memory.targetWallHits) {
@@ -391,7 +496,7 @@ class RoleDrone {
         // Always re-validate via locateEnergy — a cached id can point at an emptied store.
         // Sitters keep mining (overflow drops) so extras can pick up.
         if (!sitterSourceId && this.creep.locateEnergy()) {
-            this.creep.say('Energy!', true);
+            publicStatusSay(this.creep, 'Energy!');
             return this.creep.withdrawResource();
         }
 
@@ -423,7 +528,7 @@ class RoleDrone {
             const intel = INTEL[this.room.name];
             if (source && (!intel?.owner || intel.owner === MY_USERNAME)) {
                 this.creep.memory.harvest = true;
-                this.creep.say('Harvest!', true);
+                publicStatusSay(this.creep, 'Harvest!');
                 const result = this.creep.harvest(source);
                 if (result === OK) {
                     this.creep.memory.other.stationary = true;
@@ -449,7 +554,7 @@ class RoleDrone {
         // Remote mining ONLY if the room literally has 0 sources (e.g. corridors)
         if (this.room.sources.length === 0) {
             if (this.creep.memory.remoteMining || (Game.time % 20 === 0 && findRemoteSource(this.creep))) {
-                this.creep.say('Remote!', true);
+                publicStatusSay(this.creep, 'Remote!');
                 if (this.creep.memory.remoteMining !== this.room.name) {
                     return this.creep.shibMove(new RoomPosition(25, 25, this.creep.memory.remoteMining), {range: 15});
                 }
@@ -488,7 +593,7 @@ class RoleDrone {
         }
 
         this.creep.memory.task = 'haul';
-        this.creep.say('Haul!', true);
+        publicStatusSay(this.creep, 'Haul!');
         const result = this.creep.transfer(target, RESOURCE_ENERGY);
         if (result === OK) {
             delete this.creep.memory.storageDestination;
@@ -529,7 +634,7 @@ class RoleDrone {
             return false;
         }
         this.creep.memory.task = 'upgrade';
-        this.creep.say('Praise!', true);
+        publicStatusSay(this.creep, 'Praise!');
         if (!this.creep.memory.other) this.creep.memory.other = {};
         const result = this.creep.upgradeController(this.room.controller);
         if (result === OK) {
@@ -752,8 +857,9 @@ function droneRoomFlags(room) {
         const t = sites[i].structureType;
         if (t === STRUCTURE_SPAWN || t === STRUCTURE_TOWER) spawnTowerSites = true;
         if (t === STRUCTURE_WALL || t === STRUCTURE_RAMPART) continue;
-        // Bootstrap: a container/road site is not builder work yet.
-        if (bootstrap && bootstrapDefersStructure(room, t)) continue;
+        // Bootstrap: a container/road site is not builder work yet, but an
+        // extension site is the whole point of bootstrap — never defer it.
+        if (bootstrap && t !== STRUCTURE_EXTENSION && bootstrapDefersStructure(room, t)) continue;
         if (deferSourcePads && isSourcePadConstructionSite(room, sites[i])) continue;
         hasBuilderWork = true;
     }
@@ -787,18 +893,60 @@ function isRebuildBootstrap(creep, room) {
 }
 
 const REBUILD_HOSTILE_RANGE = 5;
+const REBUILD_FLEE_RANGE = 8;
+const REBUILD_FLEE_MAX_OPS = 400;
 
-// Armed hostile (ATTACK or RANGED_ATTACK) close enough to kill a drone this tick.
-function rebuildHostileNear(creep) {
-    const hostiles = creep.pos.findInRange(FIND_HOSTILE_CREEPS, REBUILD_HOSTILE_RANGE);
+let rebuildHostileTick = -1;
+const rebuildHostileByRoom = {};
+
+// Armed hostiles (ATTACK or RANGED_ATTACK) in a room. Read once per tick and
+// shared by every rebuild drone in that room, so the scan does not repeat per drone.
+function rebuildArmedHostiles(room) {
+    if (rebuildHostileTick !== Game.time) {
+        rebuildHostileTick = Game.time;
+        for (const key in rebuildHostileByRoom) delete rebuildHostileByRoom[key];
+    }
+    const cached = rebuildHostileByRoom[room.name];
+    if (cached) return cached;
+    const armed = [];
+    const hostiles = room.find(FIND_HOSTILE_CREEPS);
     for (let i = 0; i < hostiles.length; i++) {
         const body = hostiles[i].body || [];
         for (let j = 0; j < body.length; j++) {
             const p = body[j];
-            if (p.hits > 0 && (p.type === ATTACK || p.type === RANGED_ATTACK)) return true;
+            if (p.hits > 0 && (p.type === ATTACK || p.type === RANGED_ATTACK)) {
+                armed.push(hostiles[i]);
+                break;
+            }
         }
     }
-    return false;
+    rebuildHostileByRoom[room.name] = armed;
+    return armed;
+}
+
+// Armed hostiles close enough to kill a drone this tick.
+function rebuildNearbyArmed(creep) {
+    const armed = rebuildArmedHostiles(creep.room);
+    const near = [];
+    for (let i = 0; i < armed.length; i++) {
+        if (creep.pos.getRangeTo(armed[i]) <= REBUILD_HOSTILE_RANGE) near.push(armed[i]);
+    }
+    return near;
+}
+
+// Step away from the threats, limited to the current room.
+function rebuildFlee(creep, threats) {
+    const goals = [];
+    for (let i = 0; i < threats.length; i++) {
+        goals.push({pos: threats[i].pos, range: REBUILD_FLEE_RANGE});
+    }
+    const result = PathFinder.search(creep.pos, goals, {
+        flee: true,
+        maxRooms: 1,
+        maxOps: REBUILD_FLEE_MAX_OPS,
+    });
+    if (!result.path || !result.path.length) return false;
+    return creep.move(creep.pos.getDirectionTo(result.path[0])) === OK;
 }
 
 function rebuildAux(roomName) {
@@ -1187,19 +1335,18 @@ function droneHarvestIndex(room) {
             droneSource[c.id] = sid;
         }
         if (c.memory.role !== 'stationaryHarvester') continue;
+        if (c.spawning) continue;
         const assigned = (c.memory.other && c.memory.other.source) || c.memory.source;
         if (!assigned) continue;
-        if (c.memory.onContainer) {
-            stationary[assigned] = true;
-            continue;
-        }
+        // Only a harvester actually seated next to the source (on its
+        // container tile, which is adjacent) or standing adjacent marks
+        // the source taken. An assigned/en-route harvester must not make
+        // the source sourceless for drones: that starved spawn in startup
+        // rooms with no storage, so extensions/pad were never built.
         const src = sourceById[assigned];
         if (src && c.pos && c.pos.isNearTo(src)) {
             stationary[assigned] = true;
-            continue;
         }
-        // 0-MOVE inbound: leave the drone free to tow instead of sitting.
-        if (!c.hasActiveBodyparts(MOVE)) stationary[assigned] = true;
     }
     const idx = {counts, droneSource, stationary};
     room._droneHarvestTick = Game.time;

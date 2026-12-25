@@ -3,7 +3,7 @@
  */
 
 const profiler = require("tools.profiler");
-const {planUpgraderNeed, funnelSpendHeld} = require('bodyEconomic');
+const {planUpgraderNeed, funnelSpendHeld, bootstrapEconomy, bootstrapExtensionSitesQueued} = require('bodyEconomic');
 const {liveControllerLink, roomExpectsUpgradePad} = require('bodyHelpers');
 const {
     pickLinkUpgradeStand,
@@ -11,6 +11,45 @@ const {
     linkUpgradeStandPenalty,
 } = require('planUtils');
 const {clearTrailerTowState} = require('pathUtils');
+
+/**
+ * Nearest queued RCL2 extension site under bootstrap, or null. Build-first
+ * bootstrap: extensions raise capacity 300->550 and unlock a 5-WORK
+ * upgrader, so they outrank upgrading at the 300-capacity ceiling.
+ */
+function nearestExtensionSite(room, pos) {
+    if (!room || !pos || !bootstrapExtensionSitesQueued(room)) return null;
+    const sites = room.constructionSites || [];
+    let best = null;
+    let bestRange = Infinity;
+    for (let i = 0; i < sites.length; i++) {
+        const s = sites[i];
+        if (!s || s.structureType !== STRUCTURE_EXTENSION) continue;
+        const r = pos.getRangeTo(s);
+        if (r < bestRange) {
+            best = s;
+            bestRange = r;
+        }
+    }
+    return best;
+}
+
+/**
+ * Spend carried energy on the nearest queued extension site. Returns true
+ * when a build/move intent was issued. A parked 0-MOVE body that cannot
+ * reach a site returns false so the caller falls back to upgrading.
+ */
+function tryBuildExtensionSite(creep, room) {
+    if ((creep.store[RESOURCE_ENERGY] || 0) <= 0) return false;
+    const site = nearestExtensionSite(room, creep.pos);
+    if (!site) return false;
+    if (creep.pos.getRangeTo(site) <= 3) {
+        return creep.build(site) === OK;
+    }
+    if (!creep.hasActiveBodyparts(MOVE)) return false;
+    creep.shibMove(site, {range: 3});
+    return true;
+}
 
 const RETIRE_INTERVAL = 10;
 const SURPLUS_GRACE = 50;
@@ -38,14 +77,32 @@ function rebuildStockStarved(room) {
 // Ticks the pad may stay down before upgraders fall back to mobile upgrading
 // instead of recycling, when no drone is alive to rebuild it.
 const PAD_DOWN_FALLBACK_TICKS = 100;
+// Consecutive ticks a parked upgrader may sit on a dry stand before it sources
+// energy itself. Stops a stalled feed from starving the controller.
+const PAD_DRY_FALLBACK_TICKS = 3;
+// Consecutive failed controller actions (not dry, not OK) on a stand before the
+// stand is treated as stale and dropped for a fresh pick.
+const PAD_STALL_TICKS = 5;
+// Ticks a stalled upgrader works mobile before it is allowed to re-pick a stand.
+const PAD_STALL_FALLBACK_TICKS = 20;
+// Consecutive ticks a spend hold may idle a creep that already carries energy.
+// After this, the hold releases so the controller keeps progressing.
+const SPEND_HOLD_MAX_TICKS = 10;
 
 function roomHasDrone(room) {
+    if (room._hasDroneTick === Game.time) return room._hasDrone;
     const creeps = room.myCreeps || [];
+    let found = false;
     for (let i = 0; i < creeps.length; i++) {
         const c = creeps[i];
-        if (c && c.memory && c.memory.role === 'drone' && !c.spawning) return true;
+        if (c && c.memory && c.memory.role === 'drone' && !c.spawning) {
+            found = true;
+            break;
+        }
     }
-    return false;
+    room._hasDroneTick = Game.time;
+    room._hasDrone = found;
+    return found;
 }
 
 /**
@@ -146,6 +203,7 @@ function getUpgraderRetireState(room) {
  * a tie. Empty or non-adjacent sources are excluded.
  */
 function feedSourcesHere(creep, link, container) {
+    if (creep._feedSrcTick === Game.time && creep._feedSrc) return creep._feedSrc;
     const free = (creep.store && creep.store.getFreeCapacity)
         ? (creep.store.getFreeCapacity(RESOURCE_ENERGY) || 0)
         : 0;
@@ -163,6 +221,8 @@ function feedSourcesHere(creep, link, container) {
         if (a.isLink !== b.isLink) return a.isLink ? -1 : 1;
         return b.energy - a.energy;
     });
+    creep._feedSrcTick = Game.time;
+    creep._feedSrc = options;
     return options;
 }
 
@@ -213,20 +273,36 @@ class RoleUpgrader {
         if (fs) fs.mark('up.hk');
         if (!this.creep.memory.other) this.creep.memory.other = {};
         const canStation = !!(this.link || this.container);
-        const expectsPad = this.room._upgraderPadExpects;
-        const noMove = this.creep.memory.other.noMove || !this.creep.hasActiveBodyparts(MOVE);
-        // Pad rooms park on a stand even with 1 MOVE (walk-in extras).
+        // Early room (owned, no storage yet): a missing structure must never
+        // retire or recycle an upgrader. It upgrades as a mobile creep instead
+        // of looping spawn -> recycle while no pad is ever built.
+        const bootstrap = bootstrapEconomy(this.room);
+        const early = !!(this.room.controller && !this.room.storage) || bootstrap;
+        const expectsPad = !!this.room._upgraderPadExpects && !early;
+        const noMove = !!this.creep.memory.other.noMove || !this.creep.hasActiveBodyparts(MOVE);
         const padDown = padDownFallback(this.room, expectsPad, canStation);
         let step;
-        if (canStation) {
+        if (this.bootSitesQueued()) {
+            // RCL2 bootstrap, extensions pending: mobile self-fetch and
+            // build extensions first (see mobileUpgrading). Never park on
+            // the pad here: draining the pad feed into the controller at
+            // the 300-capacity ceiling leaves extensions unbuilt forever.
+            this.mobileUpgrading();
+            step = 'up.boot';
+        } else if (bootstrap && !this.canWithdrawHere()) {
+            // RCL1-2 bootstrap: no usable feed yet. Never park on an empty pad
+            // or wait for a rebuild — upgrade from whatever energy is reachable.
+            this.mobileUpgrading();
+            step = 'up.boot';
+        } else if (canStation) {
             this.stationaryUpgrading();
             step = 'up.stat';
-        } else if (!canStation && expectsPad && !this.isYoung() && !padDown) {
-            // Pad is down. Do not haul as a moving upgrader — drones rebuild
-            // the container/link and cover downgrade. Recycle this slot.
+        } else if (expectsPad && !this.isYoung() && !padDown) {
+            // Storage room with the pad down: drones rebuild the container/link
+            // and cover downgrade, so this slot is recycled.
             this.retireForPadRebuild();
             step = 'up.ret';
-        } else if (!canStation && noMove && !this.isYoung() && !padDown) {
+        } else if (!early && noMove && !this.isYoung() && !padDown) {
             this.creep.recycleCreep();
             step = 'up.rec';
         } else {
@@ -240,6 +316,14 @@ class RoleUpgrader {
     isYoung() {
         if (this.creep.spawning) return true;
         return (this.creep.ticksToLive || 0) > 1450;
+    }
+
+    /** Cached per tick: queued bootstrap extension sites in this room. */
+    bootSitesQueued() {
+        if (this._bootSitesTick === Game.time) return this._bootSites;
+        this._bootSitesTick = Game.time;
+        this._bootSites = bootstrapExtensionSitesQueued(this.room);
+        return this._bootSites;
     }
 
     housekeeping() {
@@ -258,6 +342,8 @@ class RoleUpgrader {
         if ((this.creep.ticksToLive || 1500) < 200) return false;
         // A fresh body is never surplus-culled; the spawn energy is already spent.
         if (this.isYoung()) return false;
+        // Bootstrap: no retire or cull while the feed and extensions are still coming up.
+        if (bootstrapEconomy(this.room)) return false;
         const state = getUpgraderRetireState(this.room);
         if (state.cull[this.creep.id]) return true;
         // Rebuild is short on funding: only the keeper stays on the controller.
@@ -267,6 +353,29 @@ class RoleUpgrader {
         // is the RCL7 "upgrade a few ticks then die" loop.
         const work = this.creep.getActiveBodyparts(WORK);
         return !!(state.cullReboot && work <= 4 && state.bestLiveWork > work);
+    }
+
+    /**
+     * Bounded spend hold. Holds idle the creep only for SPEND_HOLD_MAX_TICKS
+     * consecutive ticks while it carries energy; then the hold releases once
+     * so the controller advances. The counter lives in creep memory, so the
+     * stationary and mobile paths share one bound across mode changes.
+     */
+    spendHeldNow() {
+        if (!this.creep.memory.other) this.creep.memory.other = {};
+        const other = this.creep.memory.other;
+        const held = !!funnelSpendHeld(this.room) || this.rebuildSpendHeld();
+        if (!held) {
+            other.holdTicks = 0;
+            return false;
+        }
+        const energy = this.creep.store[RESOURCE_ENERGY] || 0;
+        if (energy > 0 && (other.holdTicks || 0) >= SPEND_HOLD_MAX_TICKS) {
+            other.holdTicks = 0;
+            return false;
+        }
+        other.holdTicks = (other.holdTicks || 0) + 1;
+        return true;
     }
 
     /** Keeper under a short rebuild duty-cycles so average spend is near 1 e/t. */
@@ -279,6 +388,11 @@ class RoleUpgrader {
     }
 
     retireForPadRebuild() {
+        // Bootstrap: never recycle/wait for a pad that does not exist yet.
+        if (bootstrapEconomy(this.room)) {
+            this.mobileUpgrading();
+            return;
+        }
         const controller = this.room.controller;
         const inRange = controller && this.creep.pos.getRangeTo(controller) <= 3;
         if (this.creep.store[RESOURCE_ENERGY] > 0 && inRange && !funnelSpendHeld(this.room)) {
@@ -295,13 +409,35 @@ class RoleUpgrader {
     }
 
     stationaryUpgrading() {
-        if (funnelSpendHeld(this.room) || this.rebuildSpendHeld()) {
+        if (this.spendHeldNow()) {
             this.creep.idleFor(5);
             return;
         }
+        // Stall window after a stand was dropped: work mobile until it expires.
+        const stallOther = this.creep.memory.other;
+        if (stallOther.stallUntil) {
+            if (Game.time < stallOther.stallUntil) return this.mobileUpgrading();
+            stallOther.stallUntil = undefined;
+        }
+        // Bootstrap extension queue: a parked body that can reach a site
+        // builds it instead of draining the pad into the controller at
+        // the 300-capacity ceiling. Out-of-range sites fall through.
+        if (this.bootSitesQueued()
+            && (this.creep.store[RESOURCE_ENERGY] || 0) > 0) {
+            const site = nearestExtensionSite(this.room, this.creep.pos);
+            if (site && this.creep.pos.getRangeTo(site) <= 3) {
+                this.creep.build(site);
+                return;
+            }
+        }
+        if (bootstrapEconomy(this.room) && !this.canWithdrawHere()
+            && !(this.creep.store[RESOURCE_ENERGY] > 0)) {
+            // Bootstrap pad ran dry: go find energy instead of parking.
+            return this.mobileUpgrading();
+        }
         if (!this.container && !this.link) {
-            const expectsPad = this.room._upgraderPadExpects;
-            if (!padDownFallback(this.room, expectsPad, false)) {
+            const expectsPad = this.room._upgraderPadExpects && !!this.room.storage;
+            if (expectsPad && !padDownFallback(this.room, expectsPad, false)) {
                 return this.retireForPadRebuild();
             }
             return this.mobileUpgrading();
@@ -310,22 +446,37 @@ class RoleUpgrader {
         const canFeed = this.canWithdrawHere();
         const inUpgradeRange = this.creep.pos.getRangeTo(this.room.controller) <= 3;
         const hasEnergy = (this.creep.store[RESOURCE_ENERGY] || 0) > 0;
+        // Dry on a stand with nothing to withdraw: count the ticks. After a short
+        // run, fall back to mobile energy sourcing instead of sitting idle.
+        if (!hasEnergy && !canFeed) {
+            this.creep.memory.other.dryTicks = (this.creep.memory.other.dryTicks || 0) + 1;
+        } else {
+            this.creep.memory.other.dryTicks = 0;
+        }
+        if (this.creep.memory.other.dryTicks >= PAD_DRY_FALLBACK_TICKS) {
+            this.creep.memory.inPosition = undefined;
+            this.creep.memory.other.dryTicks = 0;
+            return this.mobileUpgrading();
+        }
+        // On a stand next to the link or container: wait here when dry instead of reselecting.
+        const onSourceStand = inUpgradeRange && ((!!this.link && this.creep.pos.isNearTo(this.link))
+            || (!!this.container && this.creep.pos.isNearTo(this.container)));
         // Only the link-adjacent tiles can withdraw. A funnel pack of 20 still
         // upgrades from the other range-3 tiles. Clearing inPosition on !canFeed
         // made those bodies shibMove every tick (up@room:62).
         const blockingStand = this.link && cachedLinkUpgradeStandPenalty(this.room, this.creep.pos) <= -40;
-        if (this.creep.memory.inPosition && (!inUpgradeRange || (!hasEnergy && !canFeed) || blockingStand)) {
+        if (this.creep.memory.inPosition && (!inUpgradeRange || blockingStand || (!onSourceStand && !hasEnergy))) {
             this.creep.memory.inPosition = undefined;
         }
         const standOk = this.creep.memory.inPosition && inUpgradeRange && !blockingStand
-            && (hasEnergy || canFeed);
+            && (hasEnergy || canFeed || onSourceStand);
         if (standOk) {
             this.creep.memory.other.stationary = true;
         } else {
             this.creep.memory.other.stationary = undefined;
             // Already able to work: lock this tile so leftover dest cannot
             // keep a truck. Spawn waiters are out of range and still path.
-            if (inUpgradeRange && (hasEnergy || canFeed) && !blockingStand) {
+            if (inUpgradeRange && (hasEnergy || canFeed || onSourceStand) && !blockingStand) {
                 this.parkAtStand(this.creep.pos);
             } else if (!this.creep.memory.inPosition || standRecheckDue(this.creep) || blockingStand) {
                 const targetPos = this.findUpgradePosition();
@@ -340,7 +491,11 @@ class RoleUpgrader {
 
         const result = this.creep.upgradeController(this.room.controller);
         if (result === OK) {
+            this.creep.memory.other.stallTicks = 0;
             this.withdraw();
+        } else if (result !== ERR_NOT_ENOUGH_RESOURCES && this.noteStandStall()) {
+            // Stand keeps failing: it was dropped above; work mobile for a window.
+            return this.mobileUpgrading();
         } else if (result === ERR_NOT_IN_RANGE) {
             const stand = this.creep.memory.upgradeStandPos || this.creep.memory.linkUpgradePos;
             if (stand) {
@@ -352,9 +507,64 @@ class RoleUpgrader {
         }
     }
 
+    /**
+     * Counts consecutive failed controller actions on a stand. Once the count
+     * reaches PAD_STALL_TICKS, the remembered stand and in-position state are
+     * cleared and a mobile window is opened so the next stand pick is fresh.
+     * Returns true when the stand was dropped.
+     */
+    noteStandStall() {
+        const other = this.creep.memory.other;
+        other.stallTicks = (other.stallTicks || 0) + 1;
+        if (other.stallTicks < PAD_STALL_TICKS) return false;
+        other.stallTicks = 0;
+        other.dryTicks = 0;
+        other.stallUntil = Game.time + PAD_STALL_FALLBACK_TICKS;
+        this.creep.memory.inPosition = undefined;
+        other.stationary = undefined;
+        this.rememberStand(undefined);
+        return true;
+    }
+
+    /** RCL2 bootstrap fallback: never idle while a source can supply energy. */
+    harvestBootstrapEnergy() {
+        const room = this.room;
+        const rcl = (room.controller && room.controller.level) || room.level || 0;
+        if (rcl < 2 || !bootstrapEconomy(room)) return false;
+        const sources = room.sources || [];
+        let best = null;
+        let bestRange = Infinity;
+        for (let i = 0; i < sources.length; i++) {
+            const source = sources[i];
+            if (!source || !source.energy) continue;
+            const range = this.creep.pos.getRangeTo(source);
+            if (range < bestRange) {
+                best = source;
+                bestRange = range;
+            }
+        }
+        if (!best) return false;
+        const result = this.creep.harvest(best);
+        if (result === OK) return true;
+        if (result === ERR_NOT_IN_RANGE) {
+            this.creep.shibMove(best, {range: 1});
+            return true;
+        }
+        return false;
+    }
+
     mobileUpgrading() {
-        if (funnelSpendHeld(this.room) || this.rebuildSpendHeld()) {
+        if (this.spendHeldNow()) {
             this.creep.idleFor(5);
+            return;
+        }
+        // Bootstrap extension queue first: carried energy builds the RCL2
+        // extensions that raise capacity (and thus upgrader WORK), instead
+        // of being spent upgrading at the 300-capacity ceiling.
+        if (this.bootSitesQueued()
+            && (this.creep.store[RESOURCE_ENERGY] || 0) > 0
+            && tryBuildExtensionSite(this.creep, this.room)) {
+            this.creep.memory.other.stationary = undefined;
             return;
         }
         if (this.creep.store[RESOURCE_ENERGY] > 0) {
@@ -367,12 +577,20 @@ class RoleUpgrader {
                 this.creep.memory.other.stationary = undefined;
                 this.withdraw();
             }
+        } else if (this.canWithdrawHere()) {
+            // Adjacent pad feed: withdraw in place instead of pathing to a
+            // distant source/container. This lets a mobile bootstrap
+            // upgrader work the controller container/link without parking.
+            this.creep.memory.other.stationary = undefined;
+            this.withdraw();
         } else if (this.creep.memory.energyDestination || this.creep.locateEnergy()) {
             this.creep.memory.other.stationary = undefined;
             this.creep.withdrawResource();
         } else if (this.container && this.container.store && this.container.store[RESOURCE_ENERGY] > 0) {
             this.creep.memory.other.stationary = undefined;
             this.creep.withdrawResource(this.container);
+        } else if (this.harvestBootstrapEnergy()) {
+            this.creep.memory.other.stationary = undefined;
         } else {
             this.creep.memory.other.stationary = undefined;
             this.creep.idleFor(5);

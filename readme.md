@@ -12,6 +12,10 @@ really ugly stuff._
 
 Releases represent the "Stable" branch and are deemed working "good enough". Dev may contain some really bad bugs. 
 
+## AI Management
+
+This project is now largely AI managed, with some guidance from Shibdib. An AI analyst monitors the live bot, records findings and drafts fixes for review.
+
 ## Current Features
 - Automated Room Building
 - Automated Room Claiming
@@ -20,21 +24,19 @@ Releases represent the "Stable" branch and are deemed working "good enough". Dev
 - Automated Market Interaction
 - Automated Factory Code
 - Automated Power Creep Code
-- Automated Alliance Integration (This bot will recognize LOAN alliance members and not engage them)
-    - LOAN is current not working so this is non functional.
-- Manual Attack Target Designation (Description forthcoming)
+- Alliance-aware targeting (see AVOID_ATTACKING_ALLIANCES and NAP_ALLIANCE in config.default.js)
+- Manual Attack Target Designation (see MANUAL_OPERATIONS in config.default.js)
 - Automated Attack Target Code 
 
 ## Setup
 
-1. You either need to setup your IDE to use the grunt file to upload (HIGHLY RECOMMENDED) or... manually seperate the
+1. You either need to set up your IDE to use the grunt file to upload (HIGHLY RECOMMENDED) or manually separate the
    folders.
-2. Modify the config.default.js file for your needs.
+2. Modify the config.default.js file for your needs. Back up your edited settings before updating, because updates
+   can overwrite config.default.js.
 
-## In The Works
+## Issues and Planned Work
 
-- Quad code
-- Smarter boosting
-- Better portal pathing
+Planned work and bugs are tracked in the issue tracker.
 
-Please makes Issues and feel free to PR. 
+Please open issues and feel free to PR.

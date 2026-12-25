@@ -4,9 +4,40 @@
 
 const profiler = require("tools.profiler");
 const {harvestStandPos, sourceDumpLink: liveSourceDumpLink} = require('planUtils');
+const {bootstrapEconomy, bootstrapExtensionSitesQueued} = require('bodyEconomic');
 
 // Bucket for harvesters with no source yet. Source ids never collide with it.
 const UNCLAIMED_KEY = '_unclaimed';
+
+/** Nearest queued extension site within build range, bootstrap only. */
+function extensionSiteInBuildRange(creep, room) {
+    if (!room || !bootstrapExtensionSitesQueued(room)) return null;
+    const sites = room.constructionSites || [];
+    let best = null;
+    let bestRange = Infinity;
+    for (let i = 0; i < sites.length; i++) {
+        const s = sites[i];
+        if (!s || s.structureType !== STRUCTURE_EXTENSION) continue;
+        const r = creep.pos.getRangeTo(s);
+        if (r <= 3 && r < bestRange) {
+            best = s;
+            bestRange = r;
+        }
+    }
+    return best;
+}
+
+/**
+ * Bootstrap only: spend carried energy on a queued extension site instead
+ * of dropping it when the pad is full, or idling through regeneration.
+ * Returns true when a build intent was issued.
+ */
+function tryBuildExtensionSite(creep, room) {
+    if ((creep.store[RESOURCE_ENERGY] || 0) <= 0) return false;
+    const site = extensionSiteInBuildRange(creep, room);
+    if (!site) return false;
+    return creep.build(site) === OK;
+}
 
 function homeHarvestersBySource(room) {
     if (room._shBySourceTick === Game.time) return room._shBySource;
@@ -53,6 +84,20 @@ function replacementInPosition(otherPos, sourcePos, padPos) {
     return otherPos.getRangeTo(sourcePos) <= 1;
 }
 
+/**
+ * True when a different, non-spawning peer on the source outlives this creep.
+ * Checked before any pad/link/stand lookup so the common no-peer case is cheap.
+ * Does not use a length shortcut: the per-tick map may lack this creep.
+ */
+function hasLongerLivedPeer(peers, creep, myTtl) {
+    for (let i = 0; i < peers.length; i++) {
+        const other = peers[i];
+        if (!other || other.id === creep.id || other.spawning) continue;
+        if ((other.ticksToLive || 0) > myTtl) return true;
+    }
+    return false;
+}
+
 let padYields = 0;
 
 class RoleStationaryHarvester {
@@ -72,6 +117,8 @@ class RoleStationaryHarvester {
             this.creep.memory.onContainer = undefined;
             this.creep.memory.containerID = undefined;
         }
+        if (this.buildBootstrapExtension()) return;
+        if (this.tryParkedFastPath()) return;
         if (!this.creep.memory.other.source) this.findSource();
         // findSource can inherit nothing from an unassigned peer. Claim here so
         // no harvester reaches the yield/retarget/pad steps still unassigned.
@@ -92,18 +139,21 @@ class RoleStationaryHarvester {
     yieldPadToReplacement() {
         const creep = this.creep;
         if (creep.spawning) return false;
+        // Bootstrap: never suicide a working harvester; the replacement waits.
+        if (bootstrapEconomy(this.room)) return false;
         const sourceId = (creep.memory.other && creep.memory.other.source) || creep.memory.assignment;
         if (!sourceId) return false;
         const source = Game.getObjectById(sourceId);
         if (!source) return false;
 
         const myTtl = creep.ticksToLive || 0;
+        const peers = homeHarvestersOnSource(this.room, sourceId);
+        if (!hasLongerLivedPeer(peers, creep, myTtl)) return false;
         const myWork = creep.getActiveBodyparts(WORK);
         const pad = Game.getObjectById(creep.memory.containerID)
             || (source.memory && source.memory.container && Game.getObjectById(source.memory.container));
         const link = cachedParkedLink(creep, source) || liveSourceDumpLink(source, this.room);
         const stand = (pad && pad.pos) || harvestStandPos(source, link);
-        const peers = homeHarvestersOnSource(this.room, sourceId);
         for (let i = 0; i < peers.length; i++) {
             const other = peers[i];
             if (!other || other.id === creep.id || other.spawning) continue;
@@ -167,7 +217,12 @@ class RoleStationaryHarvester {
         const full = !this.creep.store.getFreeCapacity();
         if (energy) {
             const deposited = parkedDeposit(this.creep, source, liveContainer, full);
-            if (full && !deposited && !link) this.creep.drop(RESOURCE_ENERGY);
+            if (full && !deposited && !link) {
+                // Full carry + full pad: build a queued bootstrap extension
+                // in range instead of dropping energy to decay on the pad.
+                if (!tryBuildExtensionSite(this.creep, this.room)) this.creep.drop(RESOURCE_ENERGY);
+                else return true;
+            }
         }
 
         const harvestResult = this.creep.harvest(source);
@@ -186,10 +241,25 @@ class RoleStationaryHarvester {
         return true;
     }
 
+    /**
+     * Fast path for a harvester locked on its pad with a valid source.
+     * Yield check first, then parked harvest. Returns false to fall through
+     * to the normal flow (parkedHarvest clears onContainer when off-stand).
+     */
+    tryParkedFastPath() {
+        const creep = this.creep;
+        if (!creep.memory.onContainer) return false;
+        if (!creep.memory.other || !creep.memory.other.source) return false;
+        if (this.yieldPadToReplacement()) return true;
+        return this.parkedHarvest();
+    }
+
     recycleImmobileRecovery() {
         if (this.creep.spawning || this.creep.memory.onContainer) return false;
         if (this.creep.hasActiveBodyparts(MOVE)) return false;
         if (this.creep.memory.towCreep) return false;
+        // Bootstrap: never suicide a harvester while the room is still coming up.
+        if (bootstrapEconomy(this.room)) return false;
         const sourceId = (this.creep.memory.other && this.creep.memory.other.source)
             || this.creep.memory.assignment;
         const source = sourceId && Game.getObjectById(sourceId);
@@ -309,6 +379,18 @@ class RoleStationaryHarvester {
         return true;
     }
 
+    /** Spend a full or regeneration-waiting carry on extensions before dropping it. */
+    buildBootstrapExtension() {
+        const creep = this.creep;
+        if ((creep.store[RESOURCE_ENERGY] || 0) <= 0) return false;
+        if (!bootstrapExtensionSitesQueued(this.room)) return false;
+        const sourceId = (creep.memory.other && creep.memory.other.source) || creep.memory.assignment;
+        const source = sourceId && Game.getObjectById(sourceId);
+        const full = !creep.store.getFreeCapacity();
+        if (!full && (!source || source.energy)) return false;
+        return tryBuildExtensionSite(creep, this.room);
+    }
+
     harvestSource() {
         const source = Game.getObjectById(this.creep.memory.other.source);
         if (!source) return;
@@ -393,6 +475,7 @@ class RoleStationaryHarvester {
         if (!this.creep.store.getFreeCapacity() && (container || dump || !site)) {
             deposited = depositEnergy(this.creep, source, container);
             if (!deposited && this.creep.store[RESOURCE_ENERGY] && !dump) {
+                if (tryBuildExtensionSite(this.creep, this.room)) return;
                 this.creep.drop(RESOURCE_ENERGY);
             }
         }
@@ -529,6 +612,13 @@ function onSourceEmpty(creep, source, container) {
             return;
         }
     }
+    // Bootstrap: a queued extension in build range outranks depositing or
+    // idling through regeneration. Full carry + empty source otherwise
+    // idles here while extensions stay unbuilt.
+    if (creep.store[RESOURCE_ENERGY] && bootstrapExtensionSitesQueued(creep.room)
+        && tryBuildExtensionSite(creep, creep.room)) {
+        return;
+    }
     if (creep.store[RESOURCE_ENERGY]) {
         depositEnergy(creep, source, container);
         return;
@@ -542,7 +632,10 @@ function onSourceEmpty(creep, source, container) {
     if (!damaged) {
         if (!creep.memory.onContainer && (!source || creep.pos.getRangeTo(source) > 1)) return;
         const regen = source.ticksToRegeneration || 1;
-        creep.idleFor(Math.max(1, regen));
+        // Bootstrap: recheck soon instead of sleeping through the whole
+        // regen window; the next ticks can deposit/build/pick up drops.
+        const wait = bootstrapEconomy(creep.room) ? Math.min(regen, 10) : regen;
+        creep.idleFor(Math.max(1, wait));
     }
 }
 
@@ -553,7 +646,7 @@ function harvestIfInRange(creep, source, container) {
         const deposited = depositEnergy(creep, source, container);
         if (!deposited && creep.store[RESOURCE_ENERGY]) {
             const dump = cachedParkedLink(creep, source) || liveSourceDumpLink(source, creep.room);
-            if (!dump) creep.drop(RESOURCE_ENERGY);
+            if (!dump && !tryBuildExtensionSite(creep, creep.room)) creep.drop(RESOURCE_ENERGY);
         }
         return true;
     }

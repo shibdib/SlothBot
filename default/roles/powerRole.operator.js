@@ -43,6 +43,7 @@ const {
     threatDefense, operateTowerFires, operateSpawnFires, operatePowerFires,
     operatorHoldsRampart, opsWithdrawAmount,
     operateStorageFires, operateTerminalFires, operateFactoryFires,
+    operateLabFires,
 } = require('powerPlan');
 
 const SOURCE_REFRESH = 40;
@@ -277,6 +278,7 @@ function pickMatchingFactory(powerCreep) {
         const room = Game.rooms[MY_ROOMS[i]];
         const factory = room && room.factory;
         if (!factory || factory.level !== level) continue;
+        if (!operateFactoryFires(factoryGateInputs(room, factory, level))) continue;
         if (powerEffectTicks(factory, PWR_OPERATE_FACTORY) >= FACTORY_REFRESH) continue;
         const dist = here ? Game.map.getRoomLinearDistance(here, room.name) : 0;
         if (dist < bestScore || (dist === bestScore && (!best || room.name < best.room.name))) {
@@ -323,34 +325,95 @@ function pickRoomSource(room) {
     return best;
 }
 
+/**
+ * True when the hub pair holds the reagents for `producing`. Computed once
+ * per room per tick and shared by every lab in that room.
+ */
+function hubReagentsReady(room, producing) {
+    if (!room || !producing) return false;
+    if (room._opHubTick === Game.time && room._opHubKey === producing) return room._opHub;
+    const components = (typeof BOOST_COMPONENTS !== 'undefined' && BOOST_COMPONENTS[producing]) || [];
+    const min = typeof LAB_REACTION_MINERAL === 'number' ? LAB_REACTION_MINERAL : 5;
+    let ready = false;
+    if (components.length >= 2) {
+        const labs = room.labs || [];
+        let haveA = false;
+        let haveB = false;
+        for (let i = 0; i < labs.length; i++) {
+            const lab = labs[i];
+            if (!lab || !lab.store) continue;
+            if ((lab.store[components[0]] || 0) >= min) haveA = true;
+            if ((lab.store[components[1]] || 0) >= min) haveB = true;
+            if (haveA && haveB) break;
+        }
+        ready = haveA && haveB;
+    }
+    room._opHubTick = Game.time;
+    room._opHubKey = producing;
+    room._opHub = ready;
+    return ready;
+}
+
 function unboostedLabCount(room) {
     if (!room || !room.memory.producingBoost) return 0;
+    const producing = room.memory.producingBoost;
+    if (room._opCountTick === Game.time && room._opCountKey === producing) return room._opCount;
+    const hubReady = hubReagentsReady(room, producing);
     const labs = room.labs || [];
     let n = 0;
     for (let i = 0; i < labs.length; i++) {
-        if (isOperableLab(labs[i], room.memory.producingBoost)) n++;
+        if (isOperableLab(labs[i], producing, hubReady)) n++;
     }
+    room._opCountTick = Game.time;
+    room._opCountKey = producing;
+    room._opCount = n;
     return n;
 }
 
-function isOperableLab(lab, producing) {
+function isOperableLab(lab, producing, hubReady) {
     if (!lab || (lab.safeIsMy && !lab.safeIsMy())) return false;
-    const mem = lab.memory;
-    if (mem && (mem.itemNeeded || mem.neededBoost || mem.paused)) return false;
+    // Cheapest and most common reject (dry hub) goes first, before any store read.
+    if (!hubReady) return false;
+    const mem = lab.memory || {};
+    // Cheap flag/mineral rejects before the store read. operateLabFires
+    // would reject these too, but its opts object is evaluated eagerly:
+    // computing getFreeCapacity() there for every hub/reagent/claimed lab
+    // on every tick was the PR714 CPU spike (+8% empire CPU, bucket drop).
+    if (mem.unboost || mem.itemNeeded || mem.neededBoost || mem.paused) return false;
     if (lab.mineralType && producing && lab.mineralType !== producing) return false;
+    const min = typeof LAB_REACTION_MINERAL === 'number' ? LAB_REACTION_MINERAL : 5;
+    const ok = operateLabFires({
+        isUnboost: !!mem.unboost,
+        isReagent: !!mem.itemNeeded,
+        isBoostClaimed: !!mem.neededBoost,
+        isPaused: !!mem.paused,
+        wrongMineral: !!(lab.mineralType && producing && lab.mineralType !== producing),
+        hasFreeCapacity: () => !!lab.store && ((lab.store.getFreeCapacity(producing) || 0) >= min),
+        hubReagentsReady: !!hubReady,
+    });
+    if (!ok) return false;
     return powerEffectTicks(lab, PWR_OPERATE_LAB) < LAB_REFRESH;
 }
 
 function pickOperateLab(room) {
     if (!room || !room.memory.producingBoost) return null;
+    if (room._opLabTick === Game.time) return room._opLab;
+    const picked = pickOperateLabUncached(room);
+    room._opLabTick = Game.time;
+    room._opLab = picked;
+    return picked;
+}
+
+function pickOperateLabUncached(room) {
     const labs = room.labs || [];
     const producing = room.memory.producingBoost;
+    const hubReady = hubReagentsReady(room, producing);
     let best = null;
     let bestTicks = Infinity;
     let bestCd = -1;
     for (let i = 0; i < labs.length; i++) {
         const lab = labs[i];
-        if (!isOperableLab(lab, producing)) continue;
+        if (!isOperableLab(lab, producing, hubReady)) continue;
         const ticks = powerEffectTicks(lab, PWR_OPERATE_LAB);
         const cd = lab.cooldown || 0;
         if (ticks < bestTicks || (ticks === bestTicks && cd > bestCd)) {

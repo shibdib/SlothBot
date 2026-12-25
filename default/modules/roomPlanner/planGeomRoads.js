@@ -2287,17 +2287,16 @@ function fastfillExtRoadFingerprint(room) {
 function ownedRoadFingerprint(room) {
     const fpMemo = room && roadFpMemo.get(room.name);
     if (fpMemo && fpMemo.tick === Game.time) return fpMemo.fp;
-    // Planner budget spent: reuse the last fingerprint rather than rehash the avoid set.
-    if (room && plannerCpuLow()) {
-        const lastFp = lastRoadFp(room);
-        if (lastFp) return lastFp;
-        const low = PLAN_CACHE[room.name];
-        if (low && low.fingerprint) return low.fingerprint;
-    }
     // Cold tick: reuse the persisted fingerprint instead of rebuilding geometry.
-    if (room && isColdOrRecentlyResetTick()) {
+    if (room && (isColdOrRecentlyResetTick() || plannerCpuLow())) {
         const cold = PLAN_CACHE[room.name];
         if (cold && cold.fingerprint) return cold.fingerprint;
+        const persistedFp = getPersistedRoadLayer(room);
+        if (persistedFp && persistedFp.extra && persistedFp.extra.fingerprint) {
+            return persistedFp.extra.fingerprint;
+        }
+        // Never build a partial fingerprint on a cold or low-CPU tick.
+        return '';
     }
     // The fill pass yielded this tick: reuse the last fingerprint instead of
     // recomputing the avoid-set hash (the expensive part) on a spent tick.
@@ -2380,12 +2379,19 @@ function sortOwnedRoadMissing(room, missing) {
     const terrain = Game.map.getRoomTerrain(room.name);
     const labRing = getLabRingRoadTiles(room);
     const walkway = getWalkwayRoadTiles(room);
+    // Memoize per tile: the comparator calls klass repeatedly, and each call
+    // rebuilt the key and re-tested three sets.
+    const classCache = new Map();
     const klass = (pos) => {
         const key = pos.x + 'x' + pos.y;
-        if (walkway.has(key)) return 3;
-        if (isOwnedExitBand(pos)) return 2;
-        if (labRing.has(key)) return 1;
-        return 0;
+        const hit = classCache.get(key);
+        if (hit !== undefined) return hit;
+        let k = 0;
+        if (walkway.has(key)) k = 3;
+        else if (isOwnedExitBand(pos)) k = 2;
+        else if (labRing.has(key)) k = 1;
+        classCache.set(key, k);
+        return k;
     };
     missing.sort((a, b) => {
         const ca = klass(a);

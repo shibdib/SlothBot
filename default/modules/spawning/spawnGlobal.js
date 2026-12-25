@@ -666,6 +666,7 @@ function globalCreepQueue() {
                 if (safe) {
                     if (operation.cannotHold) delete operation.cannotHold;
                     clearOpQueueRole('longbowSquad', key, 'rebuild');
+                    clearOpQueueRole('longbow', key, 'rebuild');
                     queueRebuildDrones(key, rebuildPriority);
                     if (operation.waitFor) delete operation.waitFor;
                     if (rebuildNeedsGuard(key) || rebuildLacksDefense(key)) {
@@ -679,11 +680,13 @@ function globalCreepQueue() {
                         if (operation.cannotHold) delete operation.cannotHold;
                         operation.waitFor = plan.waitFor;
                         clearOpQueueRole('longbowSquad', key, 'rebuild');
+                        clearOpQueueRole('longbow', key, 'rebuild');
                         queueRebuildSquad(key, priority, plan);
                         logRebuildHold(operation,
                             `Rebuild in ${roomLink(key)} held — sending ${plan.waitFor === 4 ? 'quad' : 'duo'} to secure.`);
                     } else {
                         clearOpQueueRole('longbowSquad', key, 'rebuild');
+                        clearOpQueueRole('longbow', key, 'rebuild');
                         if (operation.waitFor) delete operation.waitFor;
                         if (!operation.cannotHold) operation.cannotHold = Game.time;
                         logRebuildHold(operation,
