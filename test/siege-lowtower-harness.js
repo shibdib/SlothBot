@@ -199,14 +199,26 @@ function testAbort() {
     assert(lt.abortReason(committed, mkIntel(2), Game.time) === 'towers', 'committed tower growth aborts on the second sweep');
     assert(lt.abortReason(inTransit, mkIntel(2), Game.time) === '', 'a wave in transit (launchTick) waits one sweep');
     assert(lt.abortReason(inTransit, mkIntel(2), Game.time) === 'towers', 'a wave in transit aborts on the second sweep');
-    committed.lowTowerStrike = 0;
-    delete committed.committed;
-    committed.initialFormUp = true;
+    const coverOp = {type: 'roomDenial', lowTower: 1, committed: 1};
     body.damage = 900;
-    assert(lt.abortReason(committed, INTEL.W0N4, Game.time) === '', 'committed cover fail waits one sweep');
-    assert(lt.abortReason(committed, INTEL.W0N4, Game.time) === 'cover', 'committed cover fail aborts on the second sweep');
+    assert(lt.abortReason(coverOp, mkIntel(1), Game.time) === '', 'committed cover fail waits one sweep');
+    assert(lt.abortReason(coverOp, mkIntel(1), Game.time) === 'cover', 'committed cover fail aborts on the second sweep');
     body.damage = 600;
-    assert(lt.abortReason(committed, INTEL.W0N4, Game.time) === '', 'a healthy read resets the strike');
+    assert(lt.abortReason(coverOp, mkIntel(1), Game.time) === 'cover', 'latched cover fail is not cleared by a later healthy dump');
+
+    const okOp = {type: 'roomDenial', lowTower: 1, committed: 1};
+    body.damage = 600;
+    assert(lt.abortReason(okOp, mkIntel(1), Game.time) === '', 'committed covered dump does not abort');
+    body.damage = 900;
+    assert(lt.abortReason(okOp, mkIntel(1), Game.time) === '', 'latched cover is not flipped by a later hot dump');
+
+    const strikeOp = {type: 'roomDenial', lowTower: 1, committed: 1};
+    body.damage = 600;
+    assert(lt.abortReason(strikeOp, mkIntel(2), Game.time) === '', 'first tower strike waits');
+    assert(lt.abortReason(strikeOp, mkIntel(1), Game.time) === '', 'one clean read does not clear the strike');
+    assert(lt.abortReason(strikeOp, mkIntel(1), Game.time) === '', 'two clean reads clear the strike');
+    assert(lt.abortReason(strikeOp, mkIntel(2), Game.time) === '', 'after clear, tower growth waits one sweep again');
+
     assert(lt.handoff(committed, INTEL.W0N4, 'cover') === 'abort:cover', 'handoff falls back to abort until stage 3');
     assert(lt.handoff(committed, INTEL.W0N4, '') === '', 'handoff with no reason is empty');
     op.waves = 3;

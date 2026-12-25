@@ -858,7 +858,7 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
 
 ## Changelog
 
-- **2026-12-25** — Low-tower transit: a released quad that has started crossing keeps one engine transit state until it arrives; unjam and per-creep moves must not reverse it. `launchTick` counts as committed for the two-strike abort. `test/siege-lowtower-harness.js`.
+- **2026-12-25** — Low-tower transit: a released quad that has started crossing keeps one engine transit state until it arrives; unjam and per-creep moves must not reverse it. `launchTick` counts as committed for the two-strike abort. Cover is latched at commit (`lowTowerLatched`); a clean read must persist two sweeps before a strike clears. `test/siege-lowtower-harness.js`.
 
 - **2026-12-23** — Low-tower abort: uncommitted stamped ops still drop on tower growth or cover fail. A committed wave (`initialFormUp`, `committed`, or `waves > 0`) needs the condition on two consecutive sweeps (`lowTowerStrike`) before abort; `handoff()` is the stage-3 plug. Stamp stays sticky. `test/siege-lowtower-harness.js`.
 
