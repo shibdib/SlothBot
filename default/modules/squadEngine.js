@@ -5857,6 +5857,18 @@ function lowTowerTransitState(creep, members, dest, now) {
     const mem = creep.memory;
     const misc = mem.misc || {};
     const sq = mem.sq || {};
+    const colony = misc.formColony || mem.colony;
+    const here = creep.pos && creep.pos.roomName;
+    if (!here || here === dest) return null;
+    // Stall-release latch: once a stalled transit releases the guard it
+    // stays released until arrival, home, or op removal. plan() resets
+    // sq.stall on phase change, so without this latch the guard would
+    // re-enter next tick, clear the retreat it just allowed, and the
+    // squad would oscillate / phase-flip at the door. run() restores
+    // sq.transitReleased after plan(), which does not preserve it.
+    if (sq.transitReleased && sq.transitReleased.dest === dest) {
+        return {dest: dest, colony: colony || '', since: sq.transitReleased.since || now, released: true};
+    }
     // Transit is recorded on the leader (sq.transit, rewritten every
     // guarded tick in run()) and on the sealed wave flag. It must not
     // depend on snapshot().length: snapshot drops spawning, dead, and
@@ -5865,17 +5877,15 @@ function lowTowerTransitState(creep, members, dest, now) {
     // reverse it (oscillate / phase-flip / squad-still in the dojo
     // lowtower suites). Once recorded, transit persists until the
     // leader reaches dest or the op is gone (lowTowerDest above);
-    // siegeLowTower's sustained two-sweep strike is the only abort
+    // siegeLowTower's sustained consecutive strike is the only abort
     // path, not a transient tower/cover read. `members` is kept in
     // the signature for callers but is no longer the gate.
     const committed = !!(mem.initialFormUp || misc.sealed || sq.transit || sq.cross);
     if (!committed) return null;
-    // A partially grouped committed squad (two or more bodies present) stays
-    // protected; a lone straggler does not start a transit by itself.
+    // A partially grouped committed squad (two or more bodies present,
+    // members.length >= 2) stays protected; a lone straggler does not
+    // start a transit by itself.
     if (members && members.length < 2 && !sq.transit && !sq.cross) return null;
-    const colony = misc.formColony || mem.colony;
-    const here = creep.pos && creep.pos.roomName;
-    if (!here || here === dest) return null;
     const sealed = !!misc.sealed;
     const started = !!(sq.transit || sq.cross || (here && colony && here !== colony));
     if (!started && !sealed) return null;
@@ -5883,15 +5893,13 @@ function lowTowerTransitState(creep, members, dest, now) {
     // the square has not moved and has not closed on its slots, and it
     // resets stall on fatigue waits and phase changes, so a dozen
     // stalled ticks is a blocked door / contended landing, not a
-    // transient re-read. Forcing travel through that door every tick
-    // while run() clears the role's retreat/pullback intent is the
-    // oscillate / phase-flip / squad-still loop in the lowtower dojo
-    // suites. Release the guard for now (sq.transit is not cleared
-    // here) so normal phase logic can retreat, regroup, or re-form;
-    // progress on a later tick re-enters transit via the sealed /
-    // sq.transit / sq.cross check above. An active cross is exempt:
-    // the roll is progressing by room even while a body waits tired.
-    if (!sq.cross && (sq.stall || 0) >= 12) return null;
+    // transient re-read. Release the guard via the latch above so
+    // normal phase logic can retreat, regroup, or re-form without the
+    // guard re-entering next tick and reversing it. An active cross is
+    // exempt: the roll is progressing by room even while a body waits.
+    if (!sq.cross && (sq.stall || 0) >= 12) {
+        return {dest: dest, colony: colony || '', since: (sq.transit && sq.transit.since) || now, released: true};
+    }
     return {dest: dest, colony: colony || '', since: (sq.transit && sq.transit.since) || now};
 }
 
@@ -5913,7 +5921,9 @@ function run(role) {
     // arrives or the op is gone. Stale phase decisions, per-creep role moves,
     // and conflicting issuers must not restart or reverse the crossing.
     const ltTransit = lowTowerTransitState(creep, members, mem.destination, now);
-    if (ltTransit) {
+    const ltReleased = !!(ltTransit && ltTransit.released);
+    const ltActive = ltTransit && !ltReleased ? ltTransit : null;
+    if (ltActive) {
         if (!mem.misc) mem.misc = misc;
         if (misc.intent === 'retreat' || misc.intent === 'pullback') {
             misc.intent = undefined;
@@ -6078,7 +6088,7 @@ function run(role) {
     // SB-64 low-tower transit invariant: keep the crossing phase. A stale
     // retreat/pullback/engage must not restart or reverse a transit that is
     // already under way.
-    if (ltTransit && decided.phase !== 'exit-cross' && decided.phase !== 'travel' && decided.phase !== 'reform') {
+    if (ltActive && decided.phase !== 'exit-cross' && decided.phase !== 'travel' && decided.phase !== 'reform') {
         decided.phase = 'travel';
         decided.why = 'lowtower-transit';
         decided.changed = true;
@@ -6137,8 +6147,11 @@ function run(role) {
     if (decided.sq) decided.sq.pullHold = (explicitPull || legacyPull) ? 1 : undefined;
     const prevHub = mem.sq && mem.sq.hubBlock || 0;
     mem.sq = decided.sq;
-    if (ltTransit && mem.sq) {
-        mem.sq.transit = {since: ltTransit.since, dest: ltTransit.dest, colony: ltTransit.colony};
+    if (ltActive && mem.sq) {
+        mem.sq.transit = {since: ltActive.since, dest: ltActive.dest, colony: ltActive.colony};
+    }
+    if (ltReleased && mem.sq && ltTransit) {
+        mem.sq.transitReleased = {dest: ltTransit.dest, since: ltTransit.since};
     }
     if (decided.phase === 'regroup' && decided.sq && decided.sq.squared && mem.retreating) {
         mem.retreating = undefined;

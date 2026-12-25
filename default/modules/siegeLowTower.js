@@ -159,18 +159,50 @@ function latchedCover(op, dest) {
     return unboostedCovers(intel, dest);
 }
 
+function opDest(op, intel) {
+    if (!op) return (intel && intel.name) || '';
+    return op.name || op.dest || op.targetRoom || (intel && intel.name) || '';
+}
+
+// Positive-evidence transit: a wave was launched (launchTick set by the
+// role) and a live creep bound for dest is still outside dest. Memory
+// alone has no position, so this reads Game.creeps by name only (never
+// scans it) and falls back to false without live evidence, preserving
+// the generic committed path in harnesses with no creep stubs.
+function isInTransit(op, intel) {
+    if (!op || op.launchTick == null) return false;
+    const dest = opDest(op, intel);
+    if (!dest) return false;
+    if (typeof Memory === 'undefined' || !Memory || !Memory.creeps) return false;
+    if (typeof Game === 'undefined' || !Game || !Game.creeps) return false;
+    for (const name in Memory.creeps) {
+        const mem = Memory.creeps[name];
+        if (!mem || mem.destination !== dest) continue;
+        const creep = Game.creeps[name];
+        if (creep && creep.pos && creep.pos.roomName && creep.pos.roomName !== dest) return true;
+    }
+    return false;
+}
+
 // '' while the op may continue. Uncommitted: tower growth or cover fail
-// aborts immediately. Committed (wave out): the condition must hold across
-// two consecutive sweeps (lowTowerStrike), and a clean read must persist
-// across two sweeps before the strike clears. 'waves' = wave limit spent.
+// aborts immediately. Committed: the failure must persist across
+// LOWTOWER_STRIKE_SWEEPS consecutive sweeps spanning at least
+// LOWTOWER_STRIKE_TICKS ticks. In transit (launchTick set, creep not
+// yet in dest) a single clean sweep breaks the chain and repeated
+// sweeps in one tick count once, so transient/intermittent re-reads
+// cannot tear down a crossing; a genuine sustained failure still
+// aborts/escalates via sweep()/handoff(). 'waves' = wave limit spent.
 function abortReason(op, intel, now) {
     if (!enabled() || !op || op.type !== 'roomDenial') return '';
     if (!op.lowTower) return '';
     if ((op.waves || 0) >= LOWTOWER_WAVE_LIMIT) return 'waves';
+    const t = typeof now === 'number' ? now
+        : (typeof Game !== 'undefined' && Game && typeof Game.time === 'number' ? Game.time : 0);
     // A squad with a wave out is committed, whatever flag the dojo set late.
     // A wave in transit (launchTick set by the role) is committed too.
     const committed = isCommitted(op);
-    const name = op.name || (intel && intel.name);
+    const inTransit = committed && isInTransit(op, intel);
+    const name = opDest(op, intel);
     if (committed) latchCover(op, intel, name);
     let reason = '';
     if (intel && (intel.towers || 0) > MAX_TOWERS) reason = 'towers';
@@ -178,37 +210,61 @@ function abortReason(op, intel, now) {
     // counter below is the transient guard; there is no permanent latch.
     else if (intel && !unboostedCovers(intel, name)) reason = 'cover';
     if (!reason) {
-        if (!committed || !(op.lowTowerStrike > 0)) {
+        if (!committed) {
             op.lowTowerStrike = 0;
             op.lowTowerClean = 0;
             op.lowTowerFirst = undefined;
+            op.lowTowerStrikeTick = undefined;
             return '';
         }
-        // Committed strike resets only on a clean cover re-read. Missing
-        // intel or a hot live dump neither increments clean nor clears
-        // the strike; the sustained strike remains the only teardown.
+        // Missing intel neither increments nor clears the strike.
         const liveClean = !!(intel && (intel.towers || 0) <= MAX_TOWERS && unboostedCovers(intel, name));
         if (!liveClean) {
             op.lowTowerClean = 0;
             return '';
         }
+        // In transit the strike is consecutive: one clean sweep breaks
+        // the chain, so intermittent bad reads cannot accumulate into
+        // a teardown of a crossing squad.
+        if (inTransit) {
+            op.lowTowerStrike = 0;
+            op.lowTowerClean = 0;
+            op.lowTowerFirst = undefined;
+            op.lowTowerStrikeTick = undefined;
+            return '';
+        }
+        if (!(op.lowTowerStrike > 0)) {
+            op.lowTowerStrike = 0;
+            op.lowTowerClean = 0;
+            op.lowTowerFirst = undefined;
+            op.lowTowerStrikeTick = undefined;
+            return '';
+        }
+        // Non-transit committed strike resets only after two clean
+        // re-reads; the sustained strike remains the only teardown.
         op.lowTowerClean = (op.lowTowerClean || 0) + 1;
         if (op.lowTowerClean >= 2) {
             op.lowTowerStrike = 0;
             op.lowTowerClean = 0;
             op.lowTowerFirst = undefined;
+            op.lowTowerStrikeTick = undefined;
         }
         return '';
     }
     if (!committed) return reason;
-    // A committed wave in transit is not torn down by a transient re-read.
-    // The failure must persist across LOWTOWER_STRIKE_SWEEPS sweeps and
+    // A committed wave in transit is not torn down by a transient
+    // re-read. The failure must persist across LOWTOWER_STRIKE_SWEEPS
+    // consecutive sweeps (clean sweeps reset above in transit) and
     // span at least LOWTOWER_STRIKE_TICKS ticks before it counts.
+    // One strike per tick: sweep() may be asked several times a tick.
     op.lowTowerClean = 0;
-    op.lowTowerStrike = (op.lowTowerStrike || 0) + 1;
-    if (op.lowTowerFirst == null) op.lowTowerFirst = now;
-    const spanned = now - op.lowTowerFirst >= LOWTOWER_STRIKE_TICKS;
-    return (op.lowTowerStrike >= LOWTOWER_STRIKE_SWEEPS && spanned) ? reason : '';
+    if (op.lowTowerStrikeTick !== t) {
+        op.lowTowerStrike = (op.lowTowerStrike || 0) + 1;
+        op.lowTowerStrikeTick = t;
+    }
+    if (op.lowTowerFirst == null) op.lowTowerFirst = t;
+    const spanned = t - op.lowTowerFirst >= LOWTOWER_STRIKE_TICKS;
+    return ((op.lowTowerStrike || 0) >= LOWTOWER_STRIKE_SWEEPS && spanned) ? reason : '';
 }
 
 // Escalation point. Returns the next tier for a stamped op whose abort
@@ -236,6 +292,8 @@ function clearLowTowerStamp(op) {
     op.lowTowerLatched = undefined;
     op.lowTowerStrike = 0;
     op.lowTowerClean = 0;
+    op.lowTowerFirst = undefined;
+    op.lowTowerStrikeTick = undefined;
 }
 
 // A towerless room stays a roomDenial while it still has spawns or armed
@@ -335,6 +393,7 @@ module.exports = {
     count: count,
     capOk: capOk,
     abortReason: abortReason,
+    isInTransit: isInTransit,
     latchCover: latchCover,
     latchedCover: latchedCover,
     handoff: handoff,
