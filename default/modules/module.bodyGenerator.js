@@ -30,6 +30,7 @@ const INCOME_BODY_ROLES = {
     shuttle: true,
     hauler: true,
     remoteHarvester: true,
+    upgrader: true,
 };
 const AVAILABLE_ENERGY_IDLE_TICKS = 30;
 

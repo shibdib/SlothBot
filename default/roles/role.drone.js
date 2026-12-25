@@ -857,8 +857,9 @@ function droneRoomFlags(room) {
         const t = sites[i].structureType;
         if (t === STRUCTURE_SPAWN || t === STRUCTURE_TOWER) spawnTowerSites = true;
         if (t === STRUCTURE_WALL || t === STRUCTURE_RAMPART) continue;
-        // Bootstrap: a container/road site is not builder work yet.
-        if (bootstrap && bootstrapDefersStructure(room, t)) continue;
+        // Bootstrap: a container/road site is not builder work yet, but an
+        // extension site is the whole point of bootstrap — never defer it.
+        if (bootstrap && t !== STRUCTURE_EXTENSION && bootstrapDefersStructure(room, t)) continue;
         if (deferSourcePads && isSourcePadConstructionSite(room, sites[i])) continue;
         hasBuilderWork = true;
     }

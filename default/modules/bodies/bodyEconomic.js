@@ -400,7 +400,16 @@ function buildRoadDroneWaller(gen) {
             if (work + carry + move > 50) work = Math.max(1, 50 - carry - move);
             return {work, carry, move};
         }
-        return {work: 2, carry: 1, move: 1};
+        // Size the bootstrap body to the energy budget it was built from.
+        // A fixed 2W1C1M costs 300; when the spawn budget is trimmed below
+        // that (starved room, liquid budget), the body would exceed it and
+        // the spawn would wait forever. One WORK is the floor.
+        const energy = gen.energyAmount || capAvail || 300;
+        const carry = 1;
+        const move = 1;
+        let work = Math.max(1, Math.floor((energy - BODYPART_COST[CARRY] * carry - BODYPART_COST[MOVE] * move) / BODYPART_COST[WORK]) || 1);
+        if (work + carry + move > 50) work = Math.max(1, 50 - carry - move);
+        return {work, carry, move};
     }
     const halfMove = !gen.creepInfo.destination
         && !['remoteBuilder', 'roadBuilder', 'waller'].includes(gen.role)

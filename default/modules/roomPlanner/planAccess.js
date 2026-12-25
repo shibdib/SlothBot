@@ -23,14 +23,23 @@ function cpuUsed() {
     return typeof Game !== 'undefined' && Game.cpu && Game.cpu.getUsed ? Game.cpu.getUsed() : 0;
 }
 
+let budgetTrippedTick = -1;
+let budgetTrippedValue = false;
+
 /** True while the tick CPU budget is spent. Fails open (no gate) if planState is absent. */
 function budgetTripped() {
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (budgetTrippedTick === now) return budgetTrippedValue;
+    let value = false;
     try {
         const ps = require('planState');
-        return ps.cpuBudgetExhausted(ps.CPU_RESERVE_BFS);
+        value = ps.cpuBudgetExhausted(ps.CPU_RESERVE_BFS);
     } catch (e) {
-        return false;
+        value = false;
     }
+    budgetTrippedTick = now;
+    budgetTrippedValue = value;
+    return value;
 }
 
 function keyOf(x, y) {
@@ -693,7 +702,11 @@ function cachedAccess(terrain, hub, template, spec) {
 }
 
 function stampKeepsAccess(terrain, hub, template, spec) {
-    return cachedAccess(terrain, hub, template, spec).ok;
+    const access = cachedAccess(terrain, hub, template, spec);
+    // Deferred means the budget ran out before the walk started. Fail open so
+    // the caller keeps its tiles instead of relocating on a partial verdict.
+    if (access && access.deferred) return true;
+    return !!(access && access.ok);
 }
 
 const KEY_PATH_SLACK = 12;
