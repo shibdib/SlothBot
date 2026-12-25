@@ -403,6 +403,32 @@ function sustained(creep, now) {
     return now - creep.idleSince >= IDLE_SUSTAIN;
 }
 
+// Live local build or repair task in the room. Cached once per room per tick
+// so a large donor pool does not repeat the find.
+function localWorkIn(room) {
+    if (!room || typeof room.find !== 'function') return false;
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (room._reuseLocalWorkTick === now) return room._reuseLocalWork;
+    let found = room.find(FIND_MY_CONSTRUCTION_SITES).length > 0;
+    if (!found) {
+        found = room.find(FIND_STRUCTURES, {
+            filter: s => s.hitsMax > 0 && s.hits < s.hitsMax
+                && s.structureType !== 'constructedWall' && s.structureType !== 'rampart'
+        }).length > 0;
+    }
+    room._reuseLocalWorkTick = now;
+    room._reuseLocalWork = found;
+    return found;
+}
+
+// A builder carrying energy with live local work in its room is busy,
+// whatever its destination marker says.
+function builderLocalWork(role, room, energy) {
+    if (!(energy > 0)) return false;
+    if (role !== 'remoteBuilder' && role !== 'roadBuilder') return false;
+    return localWorkIn(room);
+}
+
 // Room where this creep is actively spending carried energy on a job.
 // reuseWorkRoom is the marker a previous reuse handoff left behind, so a
 // builder already standing in its work room is never walked away again.
@@ -432,6 +458,9 @@ function yieldSourceLocked(creep, request) {
     // A full room parked this creep. Low power is the job. Recycling already
     // gave the body up, so that one can still take a spawn elsewhere.
     if (creep.lowPower && !creep.recycling) return true;
+    // Local build or repair work with carried energy is the job, even when
+    // destination or road-room markers no longer point here.
+    if (creep.localWork) return true;
     // A remote builder already working its assigned room with energy is busy.
     // Partial energy counts, and a live road job in the current room
     // blocks reuse even for a recycling donor: walking it to the queued
@@ -521,6 +550,7 @@ function toCandidate(creep, now) {
     const other = mem.other || {};
     const misc = mem.misc;
     const pos = creep.pos;
+    const energy = (creep.store && typeof creep.store.energy === 'number') ? creep.store.energy : 0;
     return {
         ref: creep,
         name: creep.name,
@@ -544,7 +574,8 @@ function toCandidate(creep, now) {
         squad: !!((misc && (misc.waitFor > 1 || misc.sealed)) || mem.leader || mem.groupLeader
             || mem.squadMembers || mem.initialFormUp),
         lowPower: colonyLowPower(creep),
-        energy: (creep.store && typeof creep.store.energy === 'number') ? creep.store.energy : 0,
+        energy,
+        localWork: builderLocalWork(mem.role, creep.room, energy),
         working: !!mem.working,
         constructionSite: mem.constructionSite || '',
         roadRoom: other.roadRoom || '',
