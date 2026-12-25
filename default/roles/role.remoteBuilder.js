@@ -23,6 +23,32 @@ const {
 } = require('remoteMining');
 const {travelRouteHops} = require('pathRoute');
 
+let _remoteBudget = null;
+let _remoteBudgetLoaded = false;
+
+/**
+ * True while the remote is parked by a floor verdict (energy-per-CPU or dead window).
+ * Shared predicate from remoteBudget, loaded lazily and cached to avoid a require
+ * cycle and per-tick require cost.
+ */
+function floorParked(roomName) {
+    if (!roomName) return false;
+    if (!_remoteBudgetLoaded) {
+        _remoteBudgetLoaded = true;
+        try {
+            _remoteBudget = require('remoteBudget');
+        } catch (e) {
+            _remoteBudget = null;
+        }
+    }
+    if (!_remoteBudget || typeof _remoteBudget.floorParked !== 'function') return false;
+    try {
+        return !!_remoteBudget.floorParked(roomName);
+    } catch (e) {
+        return false;
+    }
+}
+
 const ROAD_SKIP_TICKS = 300;
 
 // Placeholder: idle ticks at the colony with no work before a builder recycles.
@@ -93,6 +119,39 @@ class RoleRemoteBuilder {
             delete this.creep.memory.energyDestination;
             this.creep.fleeHome(true);
             return;
+        }
+        // Floor parking is authoritative: a parked remote gets no builder work.
+        // Clear any stored destination/site/placement before acting on it, then
+        // return home or pick another eligible room.
+        const colonyName = this.creep.memory.colony;
+        const hereName = this.creep.room.name;
+        if (hereName !== colonyName && floorParked(hereName)) {
+            this.skipWorkRoom(hereName);
+            this.releaseRoom(this.creep.room);
+            this.creep.memory.task = undefined;
+            this.creep.memory.harvest = undefined;
+            delete this.creep.memory.energyDestination;
+            this.creep.say('Home', true);
+            this.travelTo(colonyName);
+            return;
+        }
+        const parkedDest = this.creep.memory.destination;
+        if (parkedDest && parkedDest !== colonyName && floorParked(parkedDest)) {
+            this.skipWorkRoom(parkedDest);
+            this.releaseRoom({name: parkedDest});
+        }
+        const parkedSiteRoom = this.creep.memory.sitePos && this.creep.memory.sitePos.roomName;
+        if (parkedSiteRoom && parkedSiteRoom !== colonyName && floorParked(parkedSiteRoom)) {
+            this.skipWorkRoom(parkedSiteRoom);
+            this.creep.memory.constructionSite = undefined;
+            this.creep.memory.task = undefined;
+            this.creep.memory.sitePos = undefined;
+            this.creep.memory.targetHits = undefined;
+        }
+        const parkedRoadRoom = this.creep.memory.other && this.creep.memory.other.roadRoom;
+        if (parkedRoadRoom && parkedRoadRoom !== colonyName && floorParked(parkedRoadRoom)) {
+            this.skipWorkRoom(parkedRoadRoom);
+            this.creep.memory.other.roadRoom = undefined;
         }
         if (this.creep.room.controller && this.creep.room.controller.my) {
             const skip = this.creep.memory.skRoadSkip;
@@ -326,7 +385,8 @@ class RoleRemoteBuilder {
         // Partial energy in a room that still needs road work is spent
         // here (build or repair) instead of picking another work room.
         if ((!destination || destination === colony) && this.creep.pos.roomName !== colony
-            && this.creep.store[RESOURCE_ENERGY] > 0) {
+            && this.creep.store[RESOURCE_ENERGY] > 0
+            && !floorParked(this.creep.pos.roomName)) {
             const hereRoom = this.creep.room;
             if (hereRoom && (roomHasUnbuiltSourcePad(hereRoom)
                 || countRoadConstructionSites(hereRoom) > 0
@@ -450,6 +510,7 @@ class RoleRemoteBuilder {
      * Returns true when the creep is busy (moving or repairing).
      */
     repairDecayingStructure(room) {
+        if (floorParked(room.name)) return false;
         const target = nearestDecayingStructure(room, this.creep.pos);
         if (!target) return false;
         if (this.creep.pos.getRangeTo(target) > 3) {
@@ -478,6 +539,7 @@ class RoleRemoteBuilder {
 
     workRoomBlocked(roomName) {
         if (!roomName) return false;
+        if (floorParked(roomName)) return true;
         if (remoteEconomySuspended(roomName)) return true;
         const colony = this.creep.memory.colony;
         if (skGuardBlocksWork(colony, roomName)) return true;
@@ -493,6 +555,10 @@ class RoleRemoteBuilder {
             this.creep.memory.skRoadSkipUntil = undefined;
         }
         const destination = pickRoadWorkRoom(colony, this.creep.name, skip);
+        if (destination && floorParked(destination)) {
+            this.skipWorkRoom(destination);
+            return undefined;
+        }
         if (destination) {
             this.creep.memory.destination = destination;
             delete this.creep.memory.noWorkSince;
@@ -504,6 +570,7 @@ class RoleRemoteBuilder {
     }
 
     ensureSourcePads(room) {
+        if (floorParked(room.name)) return;
         const sources = room.sources || [];
         for (let i = 0; i < sources.length; i++) {
             ensureSourceContainerSite(sources[i], room);
@@ -511,6 +578,7 @@ class RoleRemoteBuilder {
     }
 
     tryPlaceRoadSites(room, colony, context) {
+        if (floorParked(room.name)) return false;
         if (!this.creep.store[RESOURCE_ENERGY] || !canPlaceRemoteRoadSite(room)) return false;
         return tryPlaceNextRemoteRoad(room, colony, context);
     }
