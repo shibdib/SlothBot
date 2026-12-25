@@ -383,10 +383,42 @@ function logRebuildHold(operation, message) {
     log.a(message, 'HIGH COMMAND: ');
 }
 
+// A boosted rebuild squad member alive in the room keeps the boosted wave in place.
+function rebuildBoostedSquadLive(key) {
+    const room = Game.rooms[key];
+    const creeps = room && room.myCreeps || [];
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        if (!c.memory || c.memory.role !== 'longbowSquad') continue;
+        const body = c.body || [];
+        for (let j = 0; j < body.length; j++) {
+            if (body[j].boost) return true;
+        }
+    }
+    return false;
+}
+
+// Drops only unboosted rebuild squad entries. Boosted entries stay queued.
+function clearUnboostedRebuildSquad(key) {
+    if (typeof CREEP_QUEUES === 'undefined' || !CREEP_QUEUES) return;
+    for (const bucketName in CREEP_QUEUES) {
+        const cache = CREEP_QUEUES[bucketName];
+        if (!cache) continue;
+        for (const id in cache) {
+            const entry = cache[id];
+            if (!entry || entry.role !== 'longbowSquad' || entry.operation !== 'rebuild') continue;
+            if (entry.destination !== key) continue;
+            if (entry.misc && entry.misc.boosts && entry.misc.boosts.length) continue;
+            delete cache[id];
+        }
+    }
+}
+
 function queueRebuildSquad(key, priority, plan) {
     if (plan.waitFor === 1) {
-        // Single escort replaces any queued squad so boosted members do not wait on labs.
-        clearOpQueueRole('longbowSquad', key, 'rebuild');
+        // Single escort only replaces unboosted squad entries. A boosted wave
+        // that is already alive or queued is left alone (sticky decision).
+        if (!rebuildBoostedSquadLive(key)) clearUnboostedRebuildSquad(key);
         queueCreepIfNeeded({
             role: 'longbow',
             priority,
