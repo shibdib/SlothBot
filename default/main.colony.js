@@ -23,6 +23,31 @@ const safeModeStock = require('module.safeModeStock');
 const creepFault = require('module.creepFault');
 const lowPower = require('module.lowPower');
 
+// Idle-reuse preemption. A reused remote builder already in its assigned work
+// room with any carried energy stays and spends it there instead of walking to
+// the queued room. Restores destination before dropping the preserved
+// work-room marker, which may be the only record of the original job.
+function reuseWorkPreempt(minion) {
+    const mem = minion.memory;
+    if (!mem._reuseTo) return false;
+    const here = minion.room && minion.room.name;
+    if (!here || !minion.store || !(minion.store.energy > 0)) return false;
+    const siteRoom = (mem.sitePos && mem.sitePos.roomName) || '';
+    const atWork = mem.destination === here
+        || (mem.other && mem.other.roadRoom === here)
+        || (mem.constructionSite && siteRoom === here)
+        || mem._reuseWorkRoom === here;
+    if (!atWork) return false;
+    delete mem._reuseTo;
+    if (mem.recycling) mem.recycling = undefined;
+    if (mem.role === 'remoteBuilder' || mem.role === 'roadBuilder') {
+        mem.working = true;
+        mem.destination = here;
+    }
+    delete mem._reuseWorkRoom;
+    return true;
+}
+
 class Colony {
     constructor(room, creeps = []) {
         const worldStart = Game.cpu.getUsed();
@@ -340,10 +365,13 @@ class Colony {
         // outside and sit. Breach, safe-mode, and nuke flee already returned.
         if (lowPower.parkCreep(minion)) return;
 
+        // Idle-reuse preemption must run before the idle fast path.
+        const reuseAtWorkEarly = reuseWorkPreempt(minion);
+
         // Parked economy creeps already skip their role via the idle getter.
         // Once they have stepped off the road, skip that getter on most ticks.
         // Combat, claim, and injured creeps are not eligible.
-        if (scheduler.economyIdleSkip(minion)) return;
+        if (!reuseAtWorkEarly && scheduler.economyIdleSkip(minion)) return;
 
         // Disable notifications if not already disabled
         if (minion.ticksToLive < 1499 && !minion.memory.notifyDisabled) {
@@ -357,8 +385,9 @@ class Colony {
 
         if (shouldRecycleUnguardedSkCreep(minion)) return minion.recycleCreep();
 
-        // Return if idle
-        if (minion.idle) return;
+
+        // Return if idle (unless reuse preemption kept this creep on its work-room job)
+        if (minion.idle && !reuseAtWorkEarly) return;
 
         // Track Threat — parked remotes skip; haulers still scan the room.
         if (!parked) DiplomacyControl.trackThreat(minion);
@@ -398,6 +427,10 @@ class Colony {
 
         // Idle reuse hands this creep a job in another room. Walk there before
         // the role hauls whatever room it is standing in.
+        // A reused remote builder already working its room with energy stays
+        // there. Walking it to the queued room dropped its carried energy.
+        // Partial energy counts, and a live site in this room is the job
+        // even if destination was overwritten by the reuse handoff.
         const reuseRoom = minion.memory._reuseTo;
         if (reuseRoom) {
             if (minion.room.name !== reuseRoom) {

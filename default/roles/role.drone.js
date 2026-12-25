@@ -259,7 +259,16 @@ class RoleDrone {
             delete this.creep.memory.task;
         }
 
-        if (this.creep.memory.task && this.taskedOut()) return;
+        if (this.creep.memory.task) {
+            if (this.taskedOut()) return;
+            // Relinquished upgrade: drop the task and end this tick. Falling through
+            // ran the full hauling/build/wall/upgrade chain (room scans and pathing)
+            // every tick for drones that were not eligible to praise.
+            if (this.creep.memory.task === 'upgrade') {
+                delete this.creep.memory.task;
+                return;
+            }
+        }
 
         // Fill spawn/extensions before sites until a live shuttle or hauler exists.
         if (this.hauling()) return;
@@ -848,8 +857,9 @@ function droneRoomFlags(room) {
         const t = sites[i].structureType;
         if (t === STRUCTURE_SPAWN || t === STRUCTURE_TOWER) spawnTowerSites = true;
         if (t === STRUCTURE_WALL || t === STRUCTURE_RAMPART) continue;
-        // Bootstrap: a container/road site is not builder work yet.
-        if (bootstrap && bootstrapDefersStructure(room, t)) continue;
+        // Bootstrap: a container/road site is not builder work yet, but an
+        // extension site is the whole point of bootstrap — never defer it.
+        if (bootstrap && t !== STRUCTURE_EXTENSION && bootstrapDefersStructure(room, t)) continue;
         if (deferSourcePads && isSourcePadConstructionSite(room, sites[i])) continue;
         hasBuilderWork = true;
     }

@@ -16,6 +16,8 @@ const MIN_JOB_TICKS = 100;
 const TILES_PER_ROOM = 50;
 /** Farthest room an idle creep may walk to take a job. Beyond this it spawns fresh. */
 const IDLE_REUSE_MAX_ROOMS = 5;
+/** Cap on candidates built per spawn request. Bounds CPU on large donor pools. */
+const MAX_VIEWS = 24;
 const REASSIGNED = 'reassigned';
 
 // Best tier first, same order as global.BOOST_USE. Used when that global
@@ -401,11 +403,45 @@ function sustained(creep, now) {
     return now - creep.idleSince >= IDLE_SUSTAIN;
 }
 
+// Room where this creep is actively spending carried energy on a job.
+// reuseWorkRoom is the marker a previous reuse handoff left behind, so a
+// builder already standing in its work room is never walked away again.
+function activeWorkRoomOf(creep) {
+    if (!creep || !creep.roomName) return '';
+    if (creep.workActive || creep.roadJobActive) return creep.roomName;
+    let energy = null;
+    if (typeof creep.energy === 'number') energy = creep.energy;
+    else if (typeof creep.storeEnergy === 'number') energy = creep.storeEnergy;
+    else if (creep.store && typeof creep.store.energy === 'number') energy = creep.store.energy;
+    const hasEnergy = energy !== null && energy > 0;
+    if (energy !== null && !hasEnergy) return '';
+    const builderRole = creep.role === 'remoteBuilder' || creep.role === 'roadBuilder';
+    if (creep.constructionSite && hasEnergy) return creep.roomName;
+    if (creep.siteRoom && creep.siteRoom === creep.roomName && hasEnergy) return creep.roomName;
+    if (creep.roadRoom && creep.roadRoom === creep.roomName && hasEnergy) return creep.roomName;
+    if (creep.reuseWorkRoom && creep.reuseWorkRoom === creep.roomName && hasEnergy) return creep.roomName;
+    if (creep.destination && creep.destination === creep.roomName) {
+        if (hasEnergy) return creep.roomName;
+        if (builderRole && creep.working) return creep.roomName;
+    }
+    return '';
+}
+
 function yieldSourceLocked(creep, request) {
     if (!creep || !request) return false;
     // A full room parked this creep. Low power is the job. Recycling already
     // gave the body up, so that one can still take a spawn elsewhere.
     if (creep.lowPower && !creep.recycling) return true;
+    // A remote builder already working its assigned room with energy is busy.
+    // Partial energy counts, and a live road job in the current room
+    // blocks reuse even for a recycling donor: walking it to the queued
+    // room drops carried energy and abandons work that remains here.
+    // Other roles keep the recycling bypass.
+    const activeRoom = activeWorkRoomOf(creep);
+    if (activeRoom) {
+        const builderRole = creep.role === 'remoteBuilder' || creep.role === 'roadBuilder';
+        if (!creep.recycling || builderRole) return true;
+    }
     if (YIELD_SIZED[request.role] && creep.role !== request.role) return true;
     if (!YIELD_SIZED[creep.role]) return false;
     if (creep.recycling) return false;
@@ -508,6 +544,21 @@ function toCandidate(creep, now) {
         squad: !!((misc && (misc.waitFor > 1 || misc.sealed)) || mem.leader || mem.groupLeader
             || mem.squadMembers || mem.initialFormUp),
         lowPower: colonyLowPower(creep),
+        energy: (creep.store && typeof creep.store.energy === 'number') ? creep.store.energy : 0,
+        working: !!mem.working,
+        constructionSite: mem.constructionSite || '',
+        roadRoom: other.roadRoom || '',
+        siteRoom: (mem.sitePos && mem.sitePos.roomName) || '',
+        reuseWorkRoom: mem._reuseWorkRoom || '',
+        workActive: !!(pos && mem.destination && pos.roomName === mem.destination
+            && creep.store && creep.store.energy > 0
+            && (mem.working || mem.constructionSite
+                || mem.role === 'remoteBuilder' || mem.role === 'roadBuilder')),
+        roadJobActive: !!(creep.store && creep.store.energy > 0 && pos
+            && ((other.roadRoom && pos.roomName === other.roadRoom)
+                || (mem.constructionSite && mem.sitePos && pos.roomName === mem.sitePos.roomName)
+                || ((mem.role === 'remoteBuilder' || mem.role === 'roadBuilder')
+                    && mem.destination && pos.roomName === mem.destination))),
         now,
     };
 }
@@ -559,9 +610,28 @@ function assignReuse(creep, spawnRoom, queued, body) {
     const colony = spawnRoom.name;
     const destination = queued.destination || '';
     const jobRoom = destination || colony;
+    // Defense in depth: never hand off a remote builder standing in
+    // its assigned work room with usable energy and a live road job.
+    // The pick already blocks this; aborting here keeps a stale
+    // _reuseTo from walking it away if a caller bypasses the pick.
+    // A queued job in the same room is not walking away.
+    const hereNow = (creep.pos && creep.pos.roomName) || (creep.room && creep.room.name) || '';
+    const siteRoomNow = (mem.sitePos && mem.sitePos.roomName) || '';
+    const activeHereNow = (mem.role === 'remoteBuilder' || mem.role === 'roadBuilder')
+        && hereNow && creep.store && creep.store.energy > 0
+        && (mem.destination === hereNow
+            || (mem.other && mem.other.roadRoom === hereNow)
+            || (mem.constructionSite && siteRoomNow === hereNow)
+            || mem._reuseWorkRoom === hereNow);
+    if (activeHereNow && jobRoom !== hereNow) return false;
     mem.role = queued.role;
     mem.colony = colony;
-    if (destination) mem.destination = destination;
+    // Single coherent handoff: an active job here keeps its work room as
+    // destination and work mode, so the two can never disagree.
+    if (activeHereNow) {
+        mem.destination = hereNow;
+        mem.working = true;
+    } else if (destination) mem.destination = destination;
     else delete mem.destination;
     delete mem.operation;
     delete mem.military;
@@ -603,6 +673,7 @@ function assignReuse(creep, spawnRoom, queued, body) {
     delete mem.oldRole;
     delete mem.storageDestination;
     const here = (creep.pos && creep.pos.roomName) || (creep.room && creep.room.name);
+    delete mem._reuseWorkRoom;
     if (here && here !== jobRoom) mem._reuseTo = jobRoom;
     else delete mem._reuseTo;
     clearIdle(creep);
@@ -630,8 +701,15 @@ function tryReassignIdle(spawnRoom, queued, body) {
     }
     if (!live.length) return false;
     const now = Game.time;
+    const miscBoosts = queued.misc && queued.misc.boosts;
+    // Cheap body check first. toCandidate does room and INTEL lookups, so
+    // only build views for creeps that can actually match, and stop early.
     const views = [];
-    for (let i = 0; i < live.length; i++) views.push(toCandidate(live[i], now));
+    for (let i = 0; i < live.length && views.length < MAX_VIEWS; i++) {
+        if (!bodyMatches(live[i].body, body, queued.neededBoosts, miscBoosts)) continue;
+        views.push(toCandidate(live[i], now));
+    }
+    if (!views.length) return false;
     const request = {
         role,
         body,
@@ -643,13 +721,12 @@ function tryReassignIdle(spawnRoom, queued, body) {
         military: false,
         squad: false,
         neededBoosts: queued.neededBoosts,
-        miscBoosts: queued.misc && queued.misc.boosts,
+        miscBoosts,
         now,
     };
     const pick = pickIdleCreep(views, request);
     if (!pick || !pick.ref) return false;
-    assignReuse(pick.ref, spawnRoom, queued, body);
-    return true;
+    return assignReuse(pick.ref, spawnRoom, queued, body) !== false;
 }
 
 module.exports = {

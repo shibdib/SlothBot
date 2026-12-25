@@ -36,6 +36,108 @@ function bodyEnergyState(room) {
     return usableEnergyState(room);
 }
 
+const BOOTSTRAP_EXTENSION_COUNT = 5;
+
+/**
+ * RCL1-2 bootstrap economy: until a feed (pad container or controller link)
+ * and at least 5 extensions are live, keep every creep working from whatever
+ * energy is reachable. No retire, pad-rebuild or replacement-yield waits.
+ */
+function bootstrapEconomy(room) {
+    if (!room || !room.controller || room.controller.my === false) return false;
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (room._bootstrapEconomyTick === now && room._bootstrapEconomy !== undefined) {
+        return room._bootstrapEconomy;
+    }
+    const rcl = room.controller.level || 0;
+    let result = false;
+    if (rcl < 3) {
+        const feed = !!liveControllerLink(room) || !!liveControllerContainer(room);
+        const exts = room.extensions || [];
+        result = !(feed && exts.length >= BOOTSTRAP_EXTENSION_COUNT);
+    }
+    room._bootstrapEconomyTick = now;
+    room._bootstrapEconomy = result;
+    return result;
+}
+
+/**
+ * RCL2 extension queue still pending under bootstrap: fewer than the 5
+ * RCL2 extensions are built. This gates build-first bootstrap behavior in
+ * the upgrader/harvester roles and the minimum drone build crew in
+ * planEarlyDroneNeed. RCL1 is excluded so the RCL2 tick cannot move.
+ */
+function bootstrapExtensionPending(room) {
+    if (!room || !bootstrapEconomy(room)) return false;
+    const rcl = (room.controller && room.controller.level) || 0;
+    if (rcl < 2) return false;
+    return ((room.extensions || []).length < BOOTSTRAP_EXTENSION_COUNT);
+}
+
+/** True when extension sites are actually queued under bootstrap. */
+function bootstrapExtensionSitesQueued(room) {
+    return bootstrapExtensionPending(room) && extensionSitesQueued(room);
+}
+
+/**
+ * Queue bootstrap build work when the normal layout pass has not done so.
+ * The role build-first branches are keyed off real sites; waiting for sites
+ * that never appear leaves RCL2 with only a small upgrading crew.
+ * Create at most one site per tick near the spawn, avoiding terrain and all
+ * existing objects so an established layout remains authoritative.
+ */
+function ensureBootstrapExtensionSites(room) {
+    if (!bootstrapExtensionPending(room) || typeof Game === 'undefined' || !Game.rooms) return false;
+    if (room._bootstrapExtensionQueueTick === Game.time) return false;
+    room._bootstrapExtensionQueueTick = Game.time;
+
+    const rawRoom = Game.rooms[room.name];
+    const spawn = (room.spawns || [])[0];
+    if (!rawRoom || !spawn || !spawn.pos || typeof rawRoom.createConstructionSite !== 'function') return false;
+
+    // Use the cached room construction sites instead of rawRoom.find, and let
+    // createConstructionSite reject occupied tiles. The old lookForAt sweep
+    // (up to 144 calls per tick per bootstrap room) was the CPU/bucket drain.
+    const sites = room.constructionSites || [];
+    let queued = 0;
+    for (let i = 0; i < sites.length; i++) {
+        if (sites[i] && sites[i].structureType === STRUCTURE_EXTENSION) queued++;
+    }
+    if ((room.extensions || []).length + queued >= BOOTSTRAP_EXTENSION_COUNT) return false;
+
+    const terrain = typeof rawRoom.getTerrain === 'function' ? rawRoom.getTerrain() : null;
+    const center = spawn.pos;
+    let attempts = 0;
+    for (let radius = 1; radius <= 3 && attempts < 6; radius++) {
+        for (let dx = -radius; dx <= radius && attempts < 6; dx++) {
+            for (let dy = -radius; dy <= radius && attempts < 6; dy++) {
+                if (Math.max(Math.abs(dx), Math.abs(dy)) !== radius) continue;
+                const x = center.x + dx;
+                const y = center.y + dy;
+                if (x <= 0 || x >= 49 || y <= 0 || y >= 49) continue;
+                if (terrain && terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
+                // An attempt is counted only when a site placement is actually tried.
+                attempts++;
+                if (rawRoom.createConstructionSite(x, y, STRUCTURE_EXTENSION) === OK) return true;
+            }
+        }
+    }
+    return false;
+}
+
+/**
+ * WORK parts for a mobile bootstrap upgrader: full capacity minus one
+ * CARRY and one MOVE. RCL1 stays at 1 WORK (existing fast body); RCL2
+ * grows with each built extension (300->2W, 400->3W, 550->5W).
+ */
+function mobileUpgraderWork(room, energyAmount) {
+    const energy = energyAmount != null ? energyAmount : ((room && room.energyCapacityAvailable) || 0);
+    const rcl = (room && room.controller && room.controller.level) || 0;
+    const budget = Math.max(0, energy - BODYPART_COST[CARRY] - BODYPART_COST[MOVE]);
+    const cap = rcl <= 1 ? 1 : 15;
+    return Math.max(1, Math.min(Math.floor(budget / BODYPART_COST[WORK]) || 1, cap));
+}
+
 function droneHasBuildWork(room) {
     if (!room) return false;
     if (roomHasCriticalBuildSites(room)) return true;
@@ -283,7 +385,31 @@ function buildRoadDroneWaller(gen) {
     // Fixed pre-550 bootstrap drone: exactly 300 energy (2W 1C 1M). Percentage
     // shares rounded to inconsistent bodies; the 250-energy trim covers W C M.
     if (earlyBootstrap && !supportDrone && (gen.room.energyCapacityAvailable || 0) < 550) {
-        return {work: 2, carry: 1, move: 1};
+        // RCL2 bootstrap with some extensions already built: spend the
+        // larger capacity on WORK+CARRY instead of a fixed 300 body, so
+        // the remaining extension sites get built faster. Capacity 300
+        // (RCL1 and early RCL2) keeps the exact 300 body, so the RCL2
+        // tick cannot move.
+        const bootRcl = (gen.room.controller && gen.room.controller.level) || 0;
+        const capAvail = gen.room.energyCapacityAvailable || 0;
+        if (isDrone && bootRcl >= 2 && capAvail > 300 && bootstrapExtensionPending(gen.room)) {
+            const energy = gen.energyAmount || capAvail;
+            const carry = 2;
+            const move = 1;
+            let work = Math.max(1, Math.floor((energy - BODYPART_COST[CARRY] * carry - BODYPART_COST[MOVE] * move) / BODYPART_COST[WORK]) || 1);
+            if (work + carry + move > 50) work = Math.max(1, 50 - carry - move);
+            return {work, carry, move};
+        }
+        // Size the bootstrap body to the energy budget it was built from.
+        // A fixed 2W1C1M costs 300; when the spawn budget is trimmed below
+        // that (starved room, liquid budget), the body would exceed it and
+        // the spawn would wait forever. One WORK is the floor.
+        const energy = gen.energyAmount || capAvail || 300;
+        const carry = 1;
+        const move = 1;
+        let work = Math.max(1, Math.floor((energy - BODYPART_COST[CARRY] * carry - BODYPART_COST[MOVE] * move) / BODYPART_COST[WORK]) || 1);
+        if (work + carry + move > 50) work = Math.max(1, 50 - carry - move);
+        return {work, carry, move};
     }
     const halfMove = !gen.creepInfo.destination
         && !['remoteBuilder', 'roadBuilder', 'waller'].includes(gen.role)
@@ -313,9 +439,10 @@ function buildRoadDroneWaller(gen) {
         if (building) {
             // flowScale(0.3) → 0.1 when spare is negative, which is the whole
             // dump. Keep enough WORK to finish sites this life.
-            const scale = Math.max(0.65, gen.flowScale(0.7, 12));
+            const bootExt = isDrone && bootstrapExtensionSitesQueued(gen.room);
+            const scale = bootExt ? 1 : Math.max(0.65, gen.flowScale(0.7, 12));
             work *= scale;
-            carry *= Math.max(0.5, gen.flowScale(0.5, 12));
+            carry *= bootExt ? 1 : Math.max(0.5, gen.flowScale(0.5, 12));
         } else if (gen.role === 'waller' && wallerShouldDrip(gen.room, gen.spareIncome)) {
             // Low spare: a 15W body would spend the whole local harvest. Drip
             // keeps the seal ticking without draining a boxed or remote-less room.
@@ -509,9 +636,17 @@ function upgradeDumpBacklog(room) {
  * container while remotes stockpiled. Pre-storage extras need cargo on the pad.
  */
 function planUpgraderNeed(room, flow = {}) {
+    ensureBootstrapExtensionSites(room);
     const rcl = (room.controller && room.controller.level) || room.level || 0;
     const maxWork = maxStationaryUpgraderWork(room);
     if (rcl >= 8) return {count: 1, maxWork, backlog: 0};
+    if (rcl >= 2 && bootstrapEconomy(room)) {
+        // Two mobile, self-fetching bodies keep build/upgrade WORK moving even
+        // when no pad feed exists. These are not parked pad consumers; normal
+        // one-body planning resumes as soon as bootstrapEconomy clears.
+        // RCL1 falls through so the baseline RCL2 tick cannot move.
+        return {count: 2, maxWork: mobileUpgraderWork(room), backlog: upgradeDumpBacklog(room)};
+    }
 
     const container = liveControllerContainer(room);
     const hasLink = !!liveControllerLink(room);
@@ -596,6 +731,19 @@ function sourceHasLiveHarvester(room, source) {
         if (assigned === source.id) return true;
     }
     return false;
+}
+
+function liveHarvesterWork(room, source) {
+    if (!room || !source) return 0;
+    const creeps = room.myCreeps || [];
+    let work = 0;
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        if (!c || c.spawning || !c.memory || c.memory.role !== 'stationaryHarvester') continue;
+        const assigned = (c.memory.other && c.memory.other.source) || c.memory.source || c.memory.assignment;
+        if (assigned === source.id) work += c.getActiveBodyparts(WORK);
+    }
+    return work;
 }
 
 function roomHasPickupHauler(room) {
@@ -713,6 +861,7 @@ function droneCountForWork(room, work, spendPerWork, upgradePower, supplyRate) {
  * is just the build/upgrade crew.
  */
 function planEarlyDroneNeed(room, ctx = {}) {
+    ensureBootstrapExtensionSites(room);
     const hasWork = !!ctx.hasWork;
     const hasCriticalBuilds = !!ctx.hasCriticalBuilds;
     const rcl = (room.controller && room.controller.level) || 1;
@@ -733,7 +882,11 @@ function planEarlyDroneNeed(room, ctx = {}) {
         const cap = source.energyCapacity || SOURCE_ENERGY_CAPACITY || 3000;
         const regen = cap / regenTime;
         if (sourceHasLiveHarvester(room, source)) {
-            dropRate += regen;
+            // Drop rate is the live harvester's actual harvest, not the source
+            // regen. Using regen over-counted pickups (11 drones at RCL2) and
+            // starved the upgrader of energy.
+            const hw = liveHarvesterWork(room, source);
+            dropRate += Math.min(regen, Math.max(1, hw) * harvestPower);
             continue;
         }
         const slots = sourceOpenSlots(source);
@@ -743,6 +896,10 @@ function planEarlyDroneNeed(room, ctx = {}) {
 
     if (!selfSlots && roomHasPickupHauler(room)) {
         if (roomNeedsRcl3StructureDump(room)) return 3;
+        // Bootstrap extension pending: two haulers only deliver energy to
+        // the pad/spawn and never build, leaving capacity at 300 forever.
+        // Keep a minimum build crew until the RCL2 extensions are up.
+        if (bootstrapExtensionPending(room)) return 4;
         if (hasCriticalBuilds) return 2;
         return hasWork ? 2 : 1;
     }
@@ -783,6 +940,9 @@ function planEarlyDroneNeed(room, ctx = {}) {
 
     // RCL3+ still needs enough drones to meet the spending WORK target; a flat 6
     // capped the crew below it and stalled the climb to RCL3.
+    // Bootstrap: never let WORK-target sizing shrink the crew below a
+    // build-capable floor while RCL2 extensions are pending.
+    if (bootstrapExtensionPending(room)) count = Math.max(count, 4);
     const cap = rcl <= 1 ? 6 : (rcl <= 2 ? 16 : 12);
     return Math.max(1, Math.min(count, cap));
 }
@@ -792,7 +952,17 @@ function buildUpgrader(gen) {
     const hasContainer = !!liveControllerContainer(gen.room);
     let work, carry, move, halfMove;
 
-    if (gen.room.controller.level === 8) {
+    const bootRcl = (gen.room.controller && gen.room.controller.level) || 0;
+    if (bootRcl >= 2 && bootstrapEconomy(gen.room)) {
+        // Bootstrap mobile upgrader, even when a pad exists: a 0-MOVE pad
+        // body starves when drones have not yet learned to fill the pad,
+        // and at 300 capacity it is capped at 2 WORK forever while
+        // extensions stay unbuilt. Mobile + self-fetch + build-first
+        // (role.upgrader) breaks that loop. RCL1 keeps existing sizing.
+        work = mobileUpgraderWork(gen.room, gen.energyAmount);
+        carry = 1;
+        move = 1;
+    } else if (gen.room.controller.level === 8) {
         // One creep either way. 1 WORK holds the controller while a funnel
         // room still needs the energy; surplus with no funnel sizes WORK to
         // spare income, capped at the 15/tick controller limit.
@@ -897,9 +1067,20 @@ function buildUpgrader(gen) {
             if (work + carry + move > 50) work = Math.max(1, 50 - carry - move);
         }
     } else {
-        work = Math.min(Math.floor(gen.energyAmount * 0.4 / BODYPART_COST[WORK]) || 1, 15);
-        carry = Math.min(Math.floor(gen.energyAmount * 0.1 / BODYPART_COST[CARRY]) || 1, 10);
-        if (colonyRoadsBuilt(gen.room.name)) halfMove = true;
+        // RCL1-2 bootstrap: no pad yet. Spend the budget on WORK so the
+        // controller actually moves. At RCL1 keep the body cheap (1W1C1M) so
+        // the first upgrader spawns fast; from RCL2 spend the full budget.
+        // The old 40%/10% split left 1W1C1M at 300 energy (100 unused) and
+        // upgraded at 1/tick, which is why the startup run stalled at RCL2.
+        const rcl = (gen.room.controller && gen.room.controller.level) || 1;
+        const carryParts = 1;
+        const moveParts = 1;
+        const budget = Math.max(0, (gen.energyAmount || 0)
+            - BODYPART_COST[CARRY] * carryParts - BODYPART_COST[MOVE] * moveParts);
+        const maxWork = rcl <= 1 ? 1 : 15;
+        work = Math.max(1, Math.min(Math.floor(budget / BODYPART_COST[WORK]) || 1, maxWork));
+        carry = carryParts;
+        move = moveParts;
     }
 
     // A closed funnel drain does not rebuild the pack that was burning
@@ -1327,4 +1508,9 @@ module.exports = {
     LEAN_HAULER_CARRY,
     roomHomeLinked,
     leanHaulerMode,
+    bootstrapEconomy,
+    bootstrapExtensionPending,
+    bootstrapExtensionSitesQueued,
+    extensionSitesQueued,
+    mobileUpgraderWork,
 };
