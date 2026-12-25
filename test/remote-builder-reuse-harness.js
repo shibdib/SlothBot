@@ -55,7 +55,8 @@ function testWorkingBuilderNotReused() {
 }
 
 function testIdleBuilderStillReused() {
-    const idleBuilder = candidate({workActive: false});
+    // A donor must be sustained-idle: idleUntil past now and idleSince old enough.
+    const idleBuilder = candidate({workActive: false, idleUntil: 1100, idleSince: 900});
     assert.strictEqual(idle.pickIdleCreep([idleBuilder], request), idleBuilder,
         'an idle builder with no active work remains a valid donor');
 }
