@@ -612,6 +612,19 @@ function sourceHasLiveHarvester(room, source) {
     return false;
 }
 
+function liveHarvesterWork(room, source) {
+    if (!room || !source) return 0;
+    const creeps = room.myCreeps || [];
+    let work = 0;
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        if (!c || c.spawning || !c.memory || c.memory.role !== 'stationaryHarvester') continue;
+        const assigned = (c.memory.other && c.memory.other.source) || c.memory.source || c.memory.assignment;
+        if (assigned === source.id) work += c.getActiveBodyparts(WORK);
+    }
+    return work;
+}
+
 function roomHasPickupHauler(room) {
     const creeps = room.myCreeps || [];
     for (let i = 0; i < creeps.length; i++) {
@@ -747,7 +760,11 @@ function planEarlyDroneNeed(room, ctx = {}) {
         const cap = source.energyCapacity || SOURCE_ENERGY_CAPACITY || 3000;
         const regen = cap / regenTime;
         if (sourceHasLiveHarvester(room, source)) {
-            dropRate += regen;
+            // Drop rate is the live harvester's actual harvest, not the source
+            // regen. Using regen over-counted pickups (11 drones at RCL2) and
+            // starved the upgrader of energy.
+            const hw = liveHarvesterWork(room, source);
+            dropRate += Math.min(regen, Math.max(1, hw) * harvestPower);
             continue;
         }
         const slots = sourceOpenSlots(source);
@@ -911,9 +928,20 @@ function buildUpgrader(gen) {
             if (work + carry + move > 50) work = Math.max(1, 50 - carry - move);
         }
     } else {
-        work = Math.min(Math.floor(gen.energyAmount * 0.4 / BODYPART_COST[WORK]) || 1, 15);
-        carry = Math.min(Math.floor(gen.energyAmount * 0.1 / BODYPART_COST[CARRY]) || 1, 10);
-        if (colonyRoadsBuilt(gen.room.name)) halfMove = true;
+        // RCL1-2 bootstrap: no pad yet. Spend the budget on WORK so the
+        // controller actually moves. At RCL1 keep the body cheap (1W1C1M) so
+        // the first upgrader spawns fast; from RCL2 spend the full budget.
+        // The old 40%/10% split left 1W1C1M at 300 energy (100 unused) and
+        // upgraded at 1/tick, which is why the startup run stalled at RCL2.
+        const rcl = (gen.room.controller && gen.room.controller.level) || 1;
+        const carryParts = 1;
+        const moveParts = 1;
+        const budget = Math.max(0, (gen.energyAmount || 0)
+            - BODYPART_COST[CARRY] * carryParts - BODYPART_COST[MOVE] * moveParts);
+        const maxWork = rcl <= 1 ? 1 : 15;
+        work = Math.max(1, Math.min(Math.floor(budget / BODYPART_COST[WORK]) || 1, maxWork));
+        carry = carryParts;
+        move = moveParts;
     }
 
     // A closed funnel drain does not rebuild the pack that was burning

@@ -222,6 +222,8 @@ class RoleStationaryHarvester {
         if (this.creep.spawning || this.creep.memory.onContainer) return false;
         if (this.creep.hasActiveBodyparts(MOVE)) return false;
         if (this.creep.memory.towCreep) return false;
+        // Bootstrap: never suicide a harvester while the room is still coming up.
+        if (bootstrapEconomy(this.room)) return false;
         const sourceId = (this.creep.memory.other && this.creep.memory.other.source)
             || this.creep.memory.assignment;
         const source = sourceId && Game.getObjectById(sourceId);

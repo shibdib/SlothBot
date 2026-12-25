@@ -226,12 +226,18 @@ class RoleUpgrader {
         // Early room (owned, no storage yet): a missing structure must never
         // retire or recycle an upgrader. It upgrades as a mobile creep instead
         // of looping spawn -> recycle while no pad is ever built.
-        const early = !!(this.room.controller && !this.room.storage) || bootstrapEconomy(this.room);
+        const bootstrap = bootstrapEconomy(this.room);
+        const early = !!(this.room.controller && !this.room.storage) || bootstrap;
         const expectsPad = !!this.room._upgraderPadExpects && !early;
         const noMove = !!this.creep.memory.other.noMove || !this.creep.hasActiveBodyparts(MOVE);
         const padDown = padDownFallback(this.room, expectsPad, canStation);
         let step;
-        if (canStation) {
+        if (bootstrap && !this.canWithdrawHere()) {
+            // RCL1-2 bootstrap: no usable feed yet. Never park on an empty pad
+            // or wait for a rebuild — upgrade from whatever energy is reachable.
+            this.mobileUpgrading();
+            step = 'up.boot';
+        } else if (canStation) {
             this.stationaryUpgrading();
             step = 'up.stat';
         } else if (expectsPad && !this.isYoung() && !padDown) {
@@ -313,6 +319,11 @@ class RoleUpgrader {
         if (funnelSpendHeld(this.room) || this.rebuildSpendHeld()) {
             this.creep.idleFor(5);
             return;
+        }
+        if (bootstrapEconomy(this.room) && !this.canWithdrawHere()
+            && !(this.creep.store[RESOURCE_ENERGY] > 0)) {
+            // Bootstrap pad ran dry: go find energy instead of parking.
+            return this.mobileUpgrading();
         }
         if (!this.container && !this.link) {
             const expectsPad = this.room._upgraderPadExpects && !!this.room.storage;
