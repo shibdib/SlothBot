@@ -388,7 +388,7 @@ function isOperableLab(lab, producing, hubReady) {
         isBoostClaimed: !!mem.neededBoost,
         isPaused: !!mem.paused,
         wrongMineral: !!(lab.mineralType && producing && lab.mineralType !== producing),
-        hasFreeCapacity: () => !!lab.store && ((lab.store.getFreeCapacity(producing) || 0) >= min),
+        hasFreeCapacity: !!lab.store && ((lab.store.getFreeCapacity(producing) || 0) >= min),
         hubReagentsReady: !!hubReady,
     });
     if (!ok) return false;
