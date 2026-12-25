@@ -340,10 +340,35 @@ class Colony {
         // outside and sit. Breach, safe-mode, and nuke flee already returned.
         if (lowPower.parkCreep(minion)) return;
 
+        // Idle-reuse preemption must run before the idle fast path. A reused
+        // remote builder already in its assigned work room with any carried
+        // energy stays and spends it there instead of walking to the queued
+        // room. Restore destination before dropping the preserved work-room
+        // marker; that marker may be the only record of the original job.
+        const reuseHere = minion.room && minion.room.name;
+        const reuseSiteRoom = (minion.memory.sitePos && minion.memory.sitePos.roomName) || '';
+        const reuseBuilder = minion.memory.role === 'remoteBuilder' || minion.memory.role === 'roadBuilder';
+        const reuseWorkRoom = minion.memory._reuseWorkRoom === reuseHere;
+        const reuseAtWorkEarly = !!minion.memory._reuseTo && reuseHere
+            && minion.store && minion.store.energy > 0
+            && (minion.memory.destination === reuseHere
+                || (minion.memory.other && minion.memory.other.roadRoom === reuseHere)
+                || (minion.memory.constructionSite && reuseSiteRoom === reuseHere)
+                || reuseWorkRoom);
+        if (reuseAtWorkEarly) {
+            delete minion.memory._reuseTo;
+            if (minion.memory.recycling) minion.memory.recycling = undefined;
+            if (reuseBuilder) {
+                minion.memory.working = true;
+                minion.memory.destination = reuseHere;
+            }
+            delete minion.memory._reuseWorkRoom;
+        }
+
         // Parked economy creeps already skip their role via the idle getter.
         // Once they have stepped off the road, skip that getter on most ticks.
         // Combat, claim, and injured creeps are not eligible.
-        if (scheduler.economyIdleSkip(minion)) return;
+        if (!reuseAtWorkEarly && scheduler.economyIdleSkip(minion)) return;
 
         // Disable notifications if not already disabled
         if (minion.ticksToLive < 1499 && !minion.memory.notifyDisabled) {
@@ -357,32 +382,6 @@ class Colony {
 
         if (shouldRecycleUnguardedSkCreep(minion)) return minion.recycleCreep();
 
-        // Idle-reuse preemption: a reused remote builder already in its
-        // assigned work room with usable energy stays and spends that
-        // energy there instead of walking to the queued room. Partial
-        // energy counts - the role builds/repairs on any carry in the
-        // work room. Clear the reuse walk (and a stale recycling flag
-        // from donor registration) so the role runs below.
-        const reuseHere = minion.room && minion.room.name;
-        const reuseSiteRoom = (minion.memory.sitePos && minion.memory.sitePos.roomName) || '';
-        const reuseAtWorkEarly = !!minion.memory._reuseTo && reuseHere
-            && minion.store && minion.store.energy > 0
-            && (minion.memory.destination === reuseHere
-                || (minion.memory.other && minion.memory.other.roadRoom === reuseHere)
-                || (minion.memory.constructionSite && reuseSiteRoom === reuseHere)
-                || minion.memory._reuseWorkRoom === reuseHere);
-        if (reuseAtWorkEarly) {
-            delete minion.memory._reuseTo;
-            delete minion.memory._reuseWorkRoom;
-            if (minion.memory.recycling) minion.memory.recycling = undefined;
-            if ((minion.memory.role === 'remoteBuilder' || minion.memory.role === 'roadBuilder')
-                && minion.memory.destination !== reuseHere
-                && ((minion.memory.other && minion.memory.other.roadRoom === reuseHere)
-                    || (minion.memory.constructionSite && reuseSiteRoom === reuseHere)
-                    || minion.memory._reuseWorkRoom === reuseHere)) {
-                minion.memory.destination = reuseHere;
-            }
-        }
 
         // Return if idle (unless reuse preemption kept this creep on its work-room job)
         if (minion.idle && !reuseAtWorkEarly) return;

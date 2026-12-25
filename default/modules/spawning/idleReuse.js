@@ -414,6 +414,7 @@ function activeWorkRoomOf(creep) {
     if (creep.constructionSite && hasEnergy) return creep.roomName;
     if (creep.siteRoom && creep.siteRoom === creep.roomName && hasEnergy) return creep.roomName;
     if (creep.roadRoom && creep.roadRoom === creep.roomName && hasEnergy) return creep.roomName;
+    if (creep.reuseWorkRoom && creep.reuseWorkRoom === creep.roomName && hasEnergy) return creep.roomName;
     if (creep.destination && creep.destination === creep.roomName) {
         if (hasEnergy) return creep.roomName;
         if (builderRole && creep.working) return creep.roomName;
@@ -543,6 +544,7 @@ function toCandidate(creep, now) {
         constructionSite: mem.constructionSite || '',
         roadRoom: other.roadRoom || '',
         siteRoom: (mem.sitePos && mem.sitePos.roomName) || '',
+        reuseWorkRoom: mem._reuseWorkRoom || '',
         workActive: !!(pos && mem.destination && pos.roomName === mem.destination
             && creep.store && creep.store.energy > 0
             && (mem.working || mem.constructionSite

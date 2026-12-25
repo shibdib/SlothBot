@@ -143,15 +143,18 @@ class RoleRemoteBuilder {
         // Assigned means destination, recorded road room, a live site in
         // this room, or a work room preserved across an idle-reuse handoff.
         const siteRoomHere = this.creep.memory.sitePos && this.creep.memory.sitePos.roomName;
+        const preservedWorkHere = here.name !== colony
+            && this.creep.memory._reuseWorkRoom === here.name;
         const workHere = here.name !== colony
             && (this.creep.memory.destination === here.name
                 || (this.creep.memory.other && this.creep.memory.other.roadRoom === here.name)
                 || (this.creep.memory.constructionSite && siteRoomHere === here.name)
-                || this.creep.memory._reuseWorkRoom === here.name);
+                || preservedWorkHere);
         // Any carry is enough to spend on a live pad, on assigned work, or to leave home for a job.
         if (this.creep.isFull || (energy && padSite) || (energy && workHere)
             || (energy && atColony && this.hasReadyWorkRoom())) {
             this.creep.memory.working = true;
+            if (preservedWorkHere) this.creep.memory.destination = here.name;
             delete this.creep.memory.energyDestination;
             delete this.creep.memory.noWorkSince;
             delete this.creep.memory._reuseTo;
@@ -301,8 +304,12 @@ class RoleRemoteBuilder {
             && this.creep.memory.sitePos.roomName === this.creep.room.name) {
             destination = this.creep.room.name;
         }
-        if (!destination && this.creep.memory._reuseWorkRoom === this.creep.room.name) {
+        if (this.creep.memory._reuseWorkRoom === this.creep.room.name
+            && this.creep.room.name !== colony) {
             destination = this.creep.room.name;
+            this.creep.memory.destination = destination;
+            delete this.creep.memory._reuseTo;
+            delete this.creep.memory._reuseWorkRoom;
         }
         // A live site in this room is the job, even if an idle-reuse
         // handoff overwrote destination with the queued room. Staying
