@@ -5880,14 +5880,15 @@ function lowTowerTransitState(creep, members, dest, now) {
     // siegeLowTower's sustained consecutive strike is the only abort
     // path, not a transient tower/cover read. `members` is kept in
     // the signature for callers but is no longer the gate.
-    const committed = !!(mem.initialFormUp || misc.sealed || sq.transit || sq.cross);
+    const recordedTransit = !!(sq.transit || sq.cross);
+    const committed = !!(mem.initialFormUp || misc.sealed || recordedTransit);
     if (!committed) return null;
-    // A partially grouped committed squad (two or more bodies present,
-    // members.length >= 2) stays protected; a lone straggler does not
-    // start a transit by itself.
-    if (members && members.length < 2 && !sq.transit && !sq.cross) return null;
+    // Two or more live bodies can keep a committed crossing protected.
+    // Once transit is recorded it persists even if snapshot() temporarily
+    // contains only the leader; a lone body cannot start a new transit.
+    if (members && members.length < 2 && !recordedTransit) return null;
     const sealed = !!misc.sealed;
-    const started = !!(sq.transit || sq.cross || (here && colony && here !== colony));
+    const started = !!(recordedTransit || (here && colony && here !== colony));
     if (!started && !sealed) return null;
     // A stalled transit is not a crossing. plan() counts stall only when
     // the square has not moved and has not closed on its slots, and it
@@ -5915,14 +5916,18 @@ function run(role) {
     const mem = creep.memory;
     if (mem.sq && mem.sq.look) dbg('square', {when: 'next', tiles: relog(mem.sq.look)});
     const misc = mem.misc || {};
-    const committed = role.isSquadCommitted ? !!role.isSquadCommitted(creep) : !!misc.sealed;
-    // SB-64 low-tower transit invariant: a released four-creep low-tower squad
+    const roleCommitted = role.isSquadCommitted ? !!role.isSquadCommitted(creep) : !!misc.sealed;
+    // SB-64 low-tower transit invariant: a committed low-tower squad
     // that has begun crossing keeps one authoritative transit state until it
     // arrives or the op is gone. Stale phase decisions, per-creep role moves,
     // and conflicting issuers must not restart or reverse the crossing.
     const ltTransit = lowTowerTransitState(creep, members, mem.destination, now);
     const ltReleased = !!(ltTransit && ltTransit.released);
     const ltActive = ltTransit && !ltReleased ? ltTransit : null;
+    // The transit record is authoritative even if a stale role flag still
+    // says the wave is uncommitted. plan() must see the same commitment as
+    // the guard; relabelling its phase afterwards would leave stale intents.
+    const committed = !!ltActive || roleCommitted;
     if (ltActive) {
         if (!mem.misc) mem.misc = misc;
         if (misc.intent === 'retreat' || misc.intent === 'pullback') {
@@ -5949,7 +5954,8 @@ function run(role) {
             latch = true;
         }
     }
-    const remnant = !!(misc.remnantHome);
+    // An active crossing cannot be diverted home by a stale remnant flag.
+    const remnant = !ltActive && !!(misc.remnantHome);
     const colony = misc.formColony || mem.colony;
     const safe = (retreating || latch) ? (misc.stagingRoom || colony) : (remnant ? colony : null);
     let goalRoom = dest;

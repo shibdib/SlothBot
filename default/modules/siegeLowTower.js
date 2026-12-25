@@ -184,6 +184,24 @@ function isInTransit(op, intel) {
     return false;
 }
 
+function resetLowTowerStrike(op) {
+    op.lowTowerStrike = 0;
+    op.lowTowerClean = 0;
+    op.lowTowerFirst = undefined;
+    op.lowTowerStrikeTick = undefined;
+}
+
+function sustainedLowTowerFailure(op, reason, t) {
+    op.lowTowerClean = 0;
+    if (op.lowTowerStrikeTick !== t) {
+        op.lowTowerStrike = (op.lowTowerStrike || 0) + 1;
+        op.lowTowerStrikeTick = t;
+    }
+    if (op.lowTowerFirst == null) op.lowTowerFirst = t;
+    const spanned = t - op.lowTowerFirst >= LOWTOWER_STRIKE_TICKS;
+    return ((op.lowTowerStrike || 0) >= LOWTOWER_STRIKE_SWEEPS && spanned) ? reason : '';
+}
+
 // '' while the op may continue. Uncommitted: tower growth or cover fail
 // aborts immediately. Committed: the failure must persist across
 // LOWTOWER_STRIKE_SWEEPS consecutive sweeps spanning at least
@@ -209,12 +227,22 @@ function abortReason(op, intel, now) {
     // Live verdict for committed and uncommitted alike. The strike
     // counter below is the transient guard; there is no permanent latch.
     else if (intel && !unboostedCovers(intel, name)) reason = 'cover';
+    // A crossing gets no teardown from one bad read. Missing intel is not
+    // evidence either way; a clean live read breaks the consecutive chain.
+    if (committed && inTransit) {
+        if (!intel) {
+            op.lowTowerClean = 0;
+            return '';
+        }
+        if (!reason) {
+            resetLowTowerStrike(op);
+            return '';
+        }
+        return sustainedLowTowerFailure(op, reason, t);
+    }
     if (!reason) {
         if (!committed) {
-            op.lowTowerStrike = 0;
-            op.lowTowerClean = 0;
-            op.lowTowerFirst = undefined;
-            op.lowTowerStrikeTick = undefined;
+            resetLowTowerStrike(op);
             return '';
         }
         // Missing intel neither increments nor clears the strike.
@@ -223,48 +251,23 @@ function abortReason(op, intel, now) {
             op.lowTowerClean = 0;
             return '';
         }
-        // In transit the strike is consecutive: one clean sweep breaks
-        // the chain, so intermittent bad reads cannot accumulate into
-        // a teardown of a crossing squad.
-        if (inTransit) {
-            op.lowTowerStrike = 0;
-            op.lowTowerClean = 0;
-            op.lowTowerFirst = undefined;
-            op.lowTowerStrikeTick = undefined;
-            return '';
-        }
         if (!(op.lowTowerStrike > 0)) {
-            op.lowTowerStrike = 0;
-            op.lowTowerClean = 0;
-            op.lowTowerFirst = undefined;
-            op.lowTowerStrikeTick = undefined;
+            resetLowTowerStrike(op);
             return '';
         }
         // Non-transit committed strike resets only after two clean
         // re-reads; the sustained strike remains the only teardown.
         op.lowTowerClean = (op.lowTowerClean || 0) + 1;
         if (op.lowTowerClean >= 2) {
-            op.lowTowerStrike = 0;
-            op.lowTowerClean = 0;
-            op.lowTowerFirst = undefined;
-            op.lowTowerStrikeTick = undefined;
+            resetLowTowerStrike(op);
         }
         return '';
     }
     if (!committed) return reason;
-    // A committed wave in transit is not torn down by a transient
-    // re-read. The failure must persist across LOWTOWER_STRIKE_SWEEPS
-    // consecutive sweeps (clean sweeps reset above in transit) and
-    // span at least LOWTOWER_STRIKE_TICKS ticks before it counts.
-    // One strike per tick: sweep() may be asked several times a tick.
-    op.lowTowerClean = 0;
-    if (op.lowTowerStrikeTick !== t) {
-        op.lowTowerStrike = (op.lowTowerStrike || 0) + 1;
-        op.lowTowerStrikeTick = t;
-    }
-    if (op.lowTowerFirst == null) op.lowTowerFirst = t;
-    const spanned = t - op.lowTowerFirst >= LOWTOWER_STRIKE_TICKS;
-    return ((op.lowTowerStrike || 0) >= LOWTOWER_STRIKE_SWEEPS && spanned) ? reason : '';
+    // Committed non-transit failures use the same sustained strike. The
+    // helper records at most one strike per tick, however often sweep()
+    // is called during that tick.
+    return sustainedLowTowerFailure(op, reason, t);
 }
 
 // Escalation point. Returns the next tier for a stamped op whose abort
