@@ -45,11 +45,20 @@ const BOOTSTRAP_EXTENSION_COUNT = 5;
  */
 function bootstrapEconomy(room) {
     if (!room || !room.controller || room.controller.my === false) return false;
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (room._bootstrapEconomyTick === now && room._bootstrapEconomy !== undefined) {
+        return room._bootstrapEconomy;
+    }
     const rcl = room.controller.level || 0;
-    if (rcl >= 3) return false;
-    const feed = !!liveControllerLink(room) || !!liveControllerContainer(room);
-    const exts = room.extensions || [];
-    return !(feed && exts.length >= BOOTSTRAP_EXTENSION_COUNT);
+    let result = false;
+    if (rcl < 3) {
+        const feed = !!liveControllerLink(room) || !!liveControllerContainer(room);
+        const exts = room.extensions || [];
+        result = !(feed && exts.length >= BOOTSTRAP_EXTENSION_COUNT);
+    }
+    room._bootstrapEconomyTick = now;
+    room._bootstrapEconomy = result;
+    return result;
 }
 
 /**
@@ -86,9 +95,10 @@ function ensureBootstrapExtensionSites(room) {
     const spawn = (room.spawns || [])[0];
     if (!rawRoom || !spawn || !spawn.pos || typeof rawRoom.createConstructionSite !== 'function') return false;
 
-    const sites = typeof rawRoom.find === 'function'
-        ? rawRoom.find(FIND_CONSTRUCTION_SITES)
-        : (room.constructionSites || []);
+    // Use the cached room construction sites instead of rawRoom.find, and let
+    // createConstructionSite reject occupied tiles. The old lookForAt sweep
+    // (up to 144 calls per tick per bootstrap room) was the CPU/bucket drain.
+    const sites = room.constructionSites || [];
     let queued = 0;
     for (let i = 0; i < sites.length; i++) {
         if (sites[i] && sites[i].structureType === STRUCTURE_EXTENSION) queued++;
@@ -97,18 +107,16 @@ function ensureBootstrapExtensionSites(room) {
 
     const terrain = typeof rawRoom.getTerrain === 'function' ? rawRoom.getTerrain() : null;
     const center = spawn.pos;
-    for (let radius = 1; radius <= 3; radius++) {
-        for (let dx = -radius; dx <= radius; dx++) {
-            for (let dy = -radius; dy <= radius; dy++) {
+    let attempts = 0;
+    for (let radius = 1; radius <= 3 && attempts < 6; radius++) {
+        for (let dx = -radius; dx <= radius && attempts < 6; dx++) {
+            for (let dy = -radius; dy <= radius && attempts < 6; dy++) {
                 if (Math.max(Math.abs(dx), Math.abs(dy)) !== radius) continue;
                 const x = center.x + dx;
                 const y = center.y + dy;
                 if (x <= 0 || x >= 49 || y <= 0 || y >= 49) continue;
                 if (terrain && terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
-                if (typeof rawRoom.lookForAt === 'function' && (
-                    rawRoom.lookForAt(LOOK_STRUCTURES, x, y).length ||
-                    rawRoom.lookForAt(LOOK_CONSTRUCTION_SITES, x, y).length ||
-                    rawRoom.lookForAt(LOOK_SOURCES, x, y).length)) continue;
+                attempts++;
                 if (rawRoom.createConstructionSite(x, y, STRUCTURE_EXTENSION) === OK) return true;
             }
         }

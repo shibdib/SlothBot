@@ -274,7 +274,7 @@ class RoleUpgrader {
         const noMove = !!this.creep.memory.other.noMove || !this.creep.hasActiveBodyparts(MOVE);
         const padDown = padDownFallback(this.room, expectsPad, canStation);
         let step;
-        if (bootstrapExtensionSitesQueued(this.room)) {
+        if (this.bootSitesQueued()) {
             // RCL2 bootstrap, extensions pending: mobile self-fetch and
             // build extensions first (see mobileUpgrading). Never park on
             // the pad here: draining the pad feed into the controller at
@@ -308,6 +308,14 @@ class RoleUpgrader {
     isYoung() {
         if (this.creep.spawning) return true;
         return (this.creep.ticksToLive || 0) > 1450;
+    }
+
+    /** Cached per tick: queued bootstrap extension sites in this room. */
+    bootSitesQueued() {
+        if (this._bootSitesTick === Game.time) return this._bootSites;
+        this._bootSitesTick = Game.time;
+        this._bootSites = bootstrapExtensionSitesQueued(this.room);
+        return this._bootSites;
     }
 
     housekeeping() {
@@ -377,7 +385,7 @@ class RoleUpgrader {
         // Bootstrap extension queue: a parked body that can reach a site
         // builds it instead of draining the pad into the controller at
         // the 300-capacity ceiling. Out-of-range sites fall through.
-        if (bootstrapExtensionSitesQueued(this.room)
+        if (this.bootSitesQueued()
             && (this.creep.store[RESOURCE_ENERGY] || 0) > 0) {
             const site = nearestExtensionSite(this.room, this.creep.pos);
             if (site && this.creep.pos.getRangeTo(site) <= 3) {
@@ -493,7 +501,7 @@ class RoleUpgrader {
         // Bootstrap extension queue first: carried energy builds the RCL2
         // extensions that raise capacity (and thus upgrader WORK), instead
         // of being spent upgrading at the 300-capacity ceiling.
-        if (bootstrapExtensionSitesQueued(this.room)
+        if (this.bootSitesQueued()
             && (this.creep.store[RESOURCE_ENERGY] || 0) > 0
             && tryBuildExtensionSite(this.creep, this.room)) {
             this.creep.memory.other.stationary = undefined;
