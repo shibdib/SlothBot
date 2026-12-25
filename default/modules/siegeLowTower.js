@@ -18,8 +18,7 @@ const QUAD = 4;
 // for the same room many times a tick. A tower-count change invalidates it.
 const COVER_TTL = 100;
 // A committed op ignores a one-read tower spike. The same elevated count
-// must be observed on a later intel read before it can abort the op.
-const TOWER_CONFIRM_TICKS = 20;
+// must be observed on a second intel read before it can abort the op.
 const COVER_CACHE = Object.create(null);
 
 function enabled() {
@@ -210,11 +209,16 @@ function abortReason(op, intel, now) {
             towerGrowth = committed;
         }
     }
-    // Stamped ops route cover through the latched verdict. Uncommitted
-    // latchedCover still returns the live verdict until the role latches
-    // the commit-time verdict; committed ops return the stored latch, so
-    // per-tick intel re-reads cannot flip the phase.
-    if (!reason && intel && !latchedCover(op, name, intel)) reason = 'cover';
+    // Cover is judged on the live verdict. A committed op needs two
+    // consecutive failing sweeps (strike) to abort, so a per-tick re-read
+    // cannot flip the phase, and a verdict taken while the damage model is
+    // unknown is never counted against it. The commit-time latch stays
+    // authoritative for the role's commit and survival decisions.
+    if (!reason && intel) {
+        const covered = unboostedCovers(intel, name)
+            || (committed && !damageKnown(intel, name));
+        if (!covered) reason = 'cover';
+    }
     // A different or clean read re-arms tower confirmation. The strike
     // itself is cleared only by the persistent-clean logic below.
     if (committed && !towerGrowth) {
@@ -243,8 +247,8 @@ function abortReason(op, intel, now) {
     }
     if (!committed) return reason;
     if (towerGrowth) {
-        // The first elevated read only arms confirmation. A later read must
-        // see the same count after the sustain window; a new count re-arms it.
+        // The first elevated read only arms confirmation. A second read must
+        // see the same count; a different count re-arms it.
         if (op.lowTowerTowerSeen !== towers || op.lowTowerTowerSince == null) {
             op.lowTowerTowerSeen = towers;
             op.lowTowerTowerSince = t;
@@ -257,8 +261,7 @@ function abortReason(op, intel, now) {
         op.lowTowerStrike = (op.lowTowerStrike || 0) + 1;
         op.lowTowerClean = 0;
         op.lowTowerCleanSince = undefined;
-        if (t - op.lowTowerTowerSince < TOWER_CONFIRM_TICKS) return '';
-        return reason;
+        return op.lowTowerStrike >= 2 ? reason : '';
     }
     if (op.lowTowerStrikeSince == null) op.lowTowerStrikeSince = t;
     op.lowTowerClean = 0;
