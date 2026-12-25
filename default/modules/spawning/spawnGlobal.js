@@ -398,6 +398,26 @@ function rebuildBoostedSquadLive(key) {
     return false;
 }
 
+// An armed rebuild escort (longbow or longbowSquad) alive in the room. Drones
+// are held at home until one is actually present, so they never walk into a
+// hostile room alone while the escort is still traveling or waiting to spawn.
+function rebuildEscortLive(key) {
+    const room = Game.rooms[key];
+    const creeps = room && room.myCreeps || [];
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        if (!c.memory || c.spawning) continue;
+        const role = c.memory.role;
+        if (role !== 'longbow' && role !== 'longbowSquad') continue;
+        const body = c.body || [];
+        for (let j = 0; j < body.length; j++) {
+            const p = body[j];
+            if (p.hits > 0 && (p.type === ATTACK || p.type === RANGED_ATTACK)) return true;
+        }
+    }
+    return false;
+}
+
 // Drops only unboosted rebuild squad entries. Boosted entries stay queued.
 function clearUnboostedRebuildSquad(key) {
     if (typeof CREEP_QUEUES === 'undefined' || !CREEP_QUEUES) return;
@@ -714,14 +734,21 @@ function globalCreepQueue() {
                     if (operation.cannotHold) delete operation.cannotHold;
                     const rebuildIntel = INTEL[key];
                     const hostilePower = (rebuildIntel && rebuildIntel.hostilePower) || 0;
-                    // Drones dispatch concurrently with the guard; the drone's local retreat
-                    // covers the gap while the escort travels or fails to spawn.
-                    queueRebuildDrones(key, rebuildPriority);
+                    const hostileInRoom = hostilePower > 0 || (rebuildIntel && (rebuildIntel.threatLevel || 0) > 0);
+                    const needsGuard = hostileInRoom || rebuildNeedsGuard(key) || rebuildLacksDefense(key);
                     if (operation.waitFor) delete operation.waitFor;
-                    if (hostilePower > 0 || rebuildNeedsGuard(key) || rebuildLacksDefense(key)) {
-                        // With or ahead of the drones: never a worse priority than theirs.
+                    if (needsGuard) {
+                        // Queue the escort first. In a hostile room, hold drones at
+                        // home until an armed escort is actually present, so they
+                        // never walk in alone while it travels or waits to spawn.
                         queueRebuildSquad(key, Math.min(priority + 1, rebuildPriority), rebuildGuardPlan(key));
+                        if (hostileInRoom && !rebuildEscortLive(key)) {
+                            clearOpQueueRole('drone', key);
+                        } else {
+                            queueRebuildDrones(key, rebuildPriority);
+                        }
                     } else {
+                        queueRebuildDrones(key, rebuildPriority);
                         clearOpQueueRole('longbowSquad', key, 'rebuild');
                         clearOpQueueRole('longbow', key, 'rebuild');
                     }
