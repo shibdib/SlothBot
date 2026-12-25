@@ -4,6 +4,13 @@
 
 const profiler = require("tools.profiler");
 const {planUpgraderNeed, funnelSpendHeld, bootstrapEconomy, bootstrapExtensionSitesQueued} = require('bodyEconomic');
+const {liveControllerLink, roomExpectsUpgradePad} = require('bodyHelpers');
+const {
+    pickLinkUpgradeStand,
+    pickContainerUpgradeStand,
+    linkUpgradeStandPenalty,
+} = require('planUtils');
+const {clearTrailerTowState} = require('pathUtils');
 
 /**
  * Nearest queued RCL2 extension site under bootstrap, or null. Build-first
@@ -43,13 +50,6 @@ function tryBuildExtensionSite(creep, room) {
     creep.shibMove(site, {range: 3});
     return true;
 }
-const {liveControllerLink, roomExpectsUpgradePad} = require('bodyHelpers');
-const {
-    pickLinkUpgradeStand,
-    pickContainerUpgradeStand,
-    linkUpgradeStandPenalty,
-} = require('planUtils');
-const {clearTrailerTowState} = require('pathUtils');
 
 const RETIRE_INTERVAL = 10;
 const SURPLUS_GRACE = 50;
