@@ -386,6 +386,27 @@ function powerPlanBoostMult(reservedMult) {
     return typeof reservedMult === 'number' && reservedMult > 1 ? reservedMult : 1;
 }
 
+/**
+ * True when a lab carries a flag that keeps it out of boost work: an unboost
+ * lab, a reagent hold, a boost claim, or a pause. Shared by the operator and
+ * the lab controller so both read the same rules.
+ */
+function labFlagBlocked(mem) {
+    if (!mem) return false;
+    return !!(mem.unboost || mem.itemNeeded || mem.neededBoost || mem.paused);
+}
+
+/**
+ * OPERATE_LAB. Fires only on a lab free of flags that holds room for the
+ * product, while the hub holds the reagents it reacts from.
+ */
+function operateLabFires(opts) {
+    const o = opts || {};
+    if (o.isUnboost || o.isReagent || o.isBoostClaimed || o.isPaused || o.wrongMineral) return false;
+    if (!o.hasFreeCapacity) return false;
+    return !!o.hubReagentsReady;
+}
+
 module.exports = {
     POWER_FRESH_RANGE,
     POWER_FAR_MIN_AMOUNT,
@@ -416,4 +437,6 @@ module.exports = {
     powerBankGoneOutcome,
     powerOpAlive,
     powerPlanBoostMult,
+    labFlagBlocked,
+    operateLabFires,
 };
