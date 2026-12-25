@@ -2379,12 +2379,19 @@ function sortOwnedRoadMissing(room, missing) {
     const terrain = Game.map.getRoomTerrain(room.name);
     const labRing = getLabRingRoadTiles(room);
     const walkway = getWalkwayRoadTiles(room);
+    // Memoize per tile: the comparator calls klass repeatedly, and each call
+    // rebuilt the key and re-tested three sets.
+    const classCache = new Map();
     const klass = (pos) => {
         const key = pos.x + 'x' + pos.y;
-        if (walkway.has(key)) return 3;
-        if (isOwnedExitBand(pos)) return 2;
-        if (labRing.has(key)) return 1;
-        return 0;
+        const hit = classCache.get(key);
+        if (hit !== undefined) return hit;
+        let k = 0;
+        if (walkway.has(key)) k = 3;
+        else if (isOwnedExitBand(pos)) k = 2;
+        else if (labRing.has(key)) k = 1;
+        classCache.set(key, k);
+        return k;
     };
     missing.sort((a, b) => {
         const ca = klass(a);
