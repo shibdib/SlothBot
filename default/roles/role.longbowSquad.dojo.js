@@ -161,6 +161,13 @@ module.exports = {
         this.noteStuck(creep, rec);
         const dest = creep.memory && creep.memory.destination;
         const committed = this.isSquadCommitted(creep);
+        let lowTowerCommitted = false;
+        if (committed && dest) {
+            try {
+                const lt = require('siegeLowTower');
+                lowTowerCommitted = !!(lt && typeof lt.isLowTowerDest === 'function' && lt.isLowTowerDest(dest));
+            } catch (e) { lowTowerCommitted = false; }
+        }
         const phase = (creep.memory && creep.memory.sq && creep.memory.sq.phase) || '';
         let squadFatigue = creep.fatigue || 0;
         const watched = this.debugBodies(creep);
@@ -176,9 +183,10 @@ module.exports = {
                 rec.progressTick = Game.time;
             }
             if (!rec.progressTick) rec.progressTick = Game.time;
-            // transit-stall and squad-still are downstream of the low-tower
-            // abort path (siegeLowTower.abortReason); no behavior change here.
-            if (committed && creep.pos.roomName !== dest) {
+            // Low-tower committed squads are exempt from transit-stall /
+            // squad-still: siegeLowTower.abortReason's two-sweep strike
+            // (via handoff) is the only teardown path for their transit.
+            if (committed && !lowTowerCommitted && creep.pos.roomName !== dest) {
                 this.raiseDojo(creep, 'transit-stall', {
                     kind: 'transit', ticks: Game.time - rec.progressTick,
                 }, dest);
@@ -202,9 +210,11 @@ module.exports = {
         this.raiseDojo(creep, 'squad-gap', {kind: 'gap', rooms: farRooms, ticks: farTicks}, String(farRooms));
         if (moved || squadFatigue > 0) rec.stillTick = Game.time;
         else if (!rec.stillTick) rec.stillTick = Game.time;
-        this.raiseDojo(creep, 'squad-still', {
-            kind: 'still', committed: committed, ticks: Game.time - (rec.stillTick || Game.time),
-        }, '');
+        if (!lowTowerCommitted) {
+            this.raiseDojo(creep, 'squad-still', {
+                kind: 'still', committed: committed, ticks: Game.time - (rec.stillTick || Game.time),
+            }, '');
+        }
         const flipPhase = creep._dbgPhase || '';
         if (flipPhase.indexOf('retreat') === 0 || flipPhase.indexOf('enter') === 0) {
             if (rec.lastFlip !== flipPhase) {

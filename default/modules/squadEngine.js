@@ -5863,8 +5863,12 @@ function lowTowerTransitState(creep, members, dest, now) {
     const here = creep.pos && creep.pos.roomName;
     if (here === dest) return null;
     const sq = mem.sq || {};
+    const sealed = !!misc.sealed;
     const started = !!(sq.transit || sq.cross || (here && colony && here !== colony));
-    if (!started) return null;
+    // Sealed low-tower squads keep transit state for the whole committed
+    // phase, even before a cross/transit marker exists. The two-sweep
+    // strike in siegeLowTower.abortReason is the only teardown path.
+    if (!started && !sealed) return null;
     return {dest: dest, colony: colony || '', since: (sq.transit && sq.transit.since) || now};
 }
 

@@ -171,6 +171,14 @@ function abortReason(op, intel, now) {
             op.lowTowerClean = 0;
             return '';
         }
+        // Committed strike resets only on a clean cover re-read. Missing
+        // intel or a hot live dump neither increments clean nor clears
+        // the strike; the two-sweep strike remains the only teardown.
+        const liveClean = !!(intel && unboostedCovers(intel, name));
+        if (!liveClean) {
+            op.lowTowerClean = 0;
+            return '';
+        }
         op.lowTowerClean = (op.lowTowerClean || 0) + 1;
         if (op.lowTowerClean >= 2) {
             op.lowTowerStrike = 0;

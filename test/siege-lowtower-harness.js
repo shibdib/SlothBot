@@ -465,6 +465,33 @@ function testCoverCache() {
     delete global.SIEGE_LOWTOWER_ENABLED;
 }
 
+function testCoverReReadGating() {
+    reset();
+    global.SIEGE_LOWTOWER_ENABLED = true;
+    // A stamped committed op that grows past one tower must escalate/abort
+    // on the second sweep; a missing-intel or hot cover re-read must not
+    // reset the strike. Only two clean cover re-reads clear it.
+    const op = {type: 'roomDenial', lowTower: 1, committed: 1};
+    INTEL.W0N4 = mkIntel(1);
+    body.damage = 600;
+    assert(lt.abortReason(op, mkIntel(2), Game.time) === '', 're-read gating: first tower-growth strike waits');
+    assert(lt.abortReason(op, null, Game.time) === '', 're-read gating: missing intel does not abort or clear');
+    assert(lt.abortReason(op, mkIntel(2), Game.time) === 'towers', 're-read gating: tower growth aborts on second bad read after missing intel');
+    const hotOp = {type: 'roomDenial', lowTower: 1, committed: 1};
+    body.damage = 600;
+    assert(lt.abortReason(hotOp, mkIntel(2), Game.time) === '', 're-read gating: hot-op first tower strike waits');
+    body.damage = 900;
+    assert(lt.abortReason(hotOp, mkIntel(1), Game.time) === '', 're-read gating: hot cover re-read does not clear strike');
+    body.damage = 600;
+    assert(lt.abortReason(hotOp, mkIntel(2), Game.time) === 'towers', 're-read gating: tower growth aborts after hot re-read');
+    const coverOp = {type: 'roomDenial', lowTower: 1, committed: 1};
+    body.damage = 900;
+    assert(lt.abortReason(coverOp, mkIntel(1), Game.time) === '', 're-read gating: first cover fail waits');
+    assert(lt.abortReason(coverOp, mkIntel(1), Game.time) === 'cover', 're-read gating: persistent cover fail aborts');
+    assert(lt.handoff(coverOp, mkIntel(1), 'cover') === 'abort:cover', 're-read gating: cover fail escalates through handoff');
+    body.damage = 600;
+}
+
 testFlagOff();
 testEligibility();
 testLaunchGate();
@@ -477,6 +504,7 @@ testTargets();
 testWiring();
 testConfirmedEscalation();
 testCoverCache();
+testCoverReReadGating();
 
 Module.prototype.require = origRequire;
 
