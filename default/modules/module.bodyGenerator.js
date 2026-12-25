@@ -192,7 +192,7 @@ class ModuleBodyGenerator {
             const mineralBody = destBoosts || (listed && (
                 listed.includes(MOVE) || listed.includes(HEAL) || listed.includes(TOUGH)
             ));
-            if (!mineralBody) {
+            if (!mineralBody && this.bodyCost(bodyCache[cacheKey]) <= this.energyAmount) {
                 return {body: bodyCache[cacheKey], info: this.creepInfo};
             }
         }
