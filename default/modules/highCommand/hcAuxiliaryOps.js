@@ -95,7 +95,23 @@ const REBUILD_ABANDON_MAX_RCL = 3;
 // make a rebuild unsafe and does not clear the drone queue.
 const REBUILD_TRIVIAL_HOSTILE = 600;
 
+let rebuildSafeTick = -1;
+const rebuildSafeByRoom = Object.create(null);
+
+// Per-tick cache: every rebuild drone asks this each tick, so the intel read
+// runs once per room per tick instead of once per drone.
 function rebuildIsSafe(roomName) {
+    if (rebuildSafeTick !== Game.time) {
+        rebuildSafeTick = Game.time;
+        for (const key in rebuildSafeByRoom) delete rebuildSafeByRoom[key];
+    }
+    if (roomName in rebuildSafeByRoom) return rebuildSafeByRoom[roomName];
+    const safe = rebuildSafeCompute(roomName);
+    rebuildSafeByRoom[roomName] = safe;
+    return safe;
+}
+
+function rebuildSafeCompute(roomName) {
     const room = Game.rooms[roomName];
     if (room && room.controller && room.controller.my && room.controller.safeMode) return true;
     const intel = typeof INTEL !== 'undefined' ? INTEL[roomName] : null;

@@ -355,6 +355,8 @@ function planRebuildForce(roomName) {
     const threat = intel.threatLevel || 0;
     const hostile = intel.hostilePower || 0;
     const friendly = intel.friendlyPower || 0;
+    // Trivial harasser: one unboosted longbow, no lab wait.
+    if (hostile > 0 && hostile <= REBUILD_TRIVIAL_HOSTILE) return {waitFor: 1, canWin: true, boosted: false};
     const need = Math.max(0, hostile * REBUILD_WIN_MARGIN - friendly);
     const one = estimateLongbowSquadPower();
     const duo = one * 2;
