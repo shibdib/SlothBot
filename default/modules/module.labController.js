@@ -3,6 +3,7 @@
  */
 const profiler = require("tools.profiler");
 const {warehouseAmount, warehouseEmpireAmount, getRoomKeepAmount} = require('termKeep');
+const {labFlagBlocked} = require('powerPlan');
 const {
     empireStockFilled,
     soonestReactionCooldown,
@@ -594,7 +595,7 @@ class LabManager {
     isProductionOutputLab(lab, hubIds, structMem) {
         if (!lab || hubIds.includes(lab.id) || !this.inReactionRange(lab)) return false;
         const mem = (structMem && structMem[lab.id]) || lab.memory;
-        if (mem && (mem.itemNeeded || mem.neededBoost || mem.paused || mem.unboost)) return false;
+        if (labFlagBlocked(mem)) return false;
         return true;
     }
 
