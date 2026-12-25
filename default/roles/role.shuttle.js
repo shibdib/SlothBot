@@ -180,6 +180,22 @@ class RoleShuttle {
         return best;
     }
 
+    findFallbackContainer() {
+        const minEnergy = 100;
+        let best;
+        for (const source of this.room.sources || []) {
+            const containers = source.pos.findInRange(FIND_STRUCTURES, 2, {
+                filter: (s) => s.structureType === STRUCTURE_CONTAINER && s.store[RESOURCE_ENERGY] >= minEnergy,
+            });
+            for (const container of containers) {
+                if (!best || container.store[RESOURCE_ENERGY] > best.container.store[RESOURCE_ENERGY]) {
+                    best = {source: source, container: container};
+                }
+            }
+        }
+        return best;
+    }
+
     roomUnderTowerThreat() {
         return policyTowerThreat(this.room);
     }
@@ -233,6 +249,17 @@ class RoleShuttle {
 
         if (container && container.store[RESOURCE_ENERGY] > 0) {
             this.creep.memory.energyDestination = container.id;
+            this.creep.withdrawResource();
+            return;
+        }
+
+        // Assigned pad is missing or empty: look for a neighbouring source's
+        // container that holds energy and re-point the assignment at it.
+        const fallback = this.findFallbackContainer();
+        if (fallback) {
+            this.creep.memory.assignment = fallback.source.id;
+            this.creep.memory.noPadTicks = 0;
+            this.creep.memory.energyDestination = fallback.container.id;
             this.creep.withdrawResource();
             return;
         }
