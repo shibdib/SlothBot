@@ -132,19 +132,25 @@ function isCommitted(op) {
     return !!(op.initialFormUp || op.committed || (op.waves || 0) > 0 || op.launchTick);
 }
 
-// Cover verdict latched on the op at commit time. Per-tick re-reads of intel
-// do not move a committed wave between phases.
+// Cover verdict recorded on the op at commit time, for diagnostics only.
+// Abort decisions use the live verdict with the sustained two-sweep
+// strike in abortReason: a stale/transient read at commit must not
+// permanently doom (or permanently shield) a committed wave in transit.
 function latchCover(op, intel, dest) {
     if (!op || !intel || op.lowTowerLatched !== undefined) return;
     if (!isCommitted(op)) return;
     op.lowTowerLatched = unboostedCovers(intel, dest) ? 1 : 0;
 }
 
- // Latched verdict for a committed op, otherwise the live verdict.
+// Live verdict when intel is present (recording the commit-time latch
+// on first committed read); the latched value only when intel is
+// missing, so a missing read neither flips nor aborts the wave.
 function latchedCover(op, dest) {
-    if (op && op.lowTowerLatched !== undefined) return op.lowTowerLatched === 1;
     const intel = intelFor(dest);
-    if (op && intel) latchCover(op, intel, dest);
+    if (intel) {
+        if (op) latchCover(op, intel, dest);
+        return unboostedCovers(intel, dest);
+    }
     if (op && op.lowTowerLatched !== undefined) return op.lowTowerLatched === 1;
     return unboostedCovers(intel, dest);
 }
@@ -164,7 +170,10 @@ function abortReason(op, intel, now) {
     if (committed) latchCover(op, intel, name);
     let reason = '';
     if (intel && (intel.towers || 0) > MAX_TOWERS) reason = 'towers';
-    else if (intel && !(committed ? latchedCover(op, name) : unboostedCovers(intel, name))) reason = 'cover';
+    // Live verdict for committed and uncommitted alike. The strike
+    // counter below (two consecutive bad sweeps, cleared by two clean
+    // live reads) is the transient guard; there is no permanent latch.
+    else if (intel && !unboostedCovers(intel, name)) reason = 'cover';
     if (!reason) {
         if (!committed || !(op.lowTowerStrike > 0)) {
             op.lowTowerStrike = 0;
@@ -174,7 +183,7 @@ function abortReason(op, intel, now) {
         // Committed strike resets only on a clean cover re-read. Missing
         // intel or a hot live dump neither increments clean nor clears
         // the strike; the two-sweep strike remains the only teardown.
-        const liveClean = !!(intel && unboostedCovers(intel, name));
+        const liveClean = !!(intel && (intel.towers || 0) <= MAX_TOWERS && unboostedCovers(intel, name));
         if (!liveClean) {
             op.lowTowerClean = 0;
             return '';
@@ -194,9 +203,15 @@ function abortReason(op, intel, now) {
 
 // Escalation point. Returns the next tier for a stamped op whose abort
 // reason is set; stage 3 plugs in here before falling back to abort.
-// Stages 3 and 4 are not built, so this currently always falls back to abort.
+// When a higher-tier (boosted) operation already exists for this dest
+// (op.higherTier / op.escalateTo), hand off to it instead of aborting
+// the low-tower op. No such operation is built yet, so stamped ops
+// (boostTier 'none', no higher tier) fall through to abort. Callers
+// must only abort when this returns 'abort:<reason>'.
 function handoff(op, intel, reason) {
     if (!op || !reason) return '';
+    const higher = op.higherTier || op.escalateTo || '';
+    if (higher) return 'escalate:' + higher;
     return 'abort:' + reason;
 }
 

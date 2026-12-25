@@ -204,13 +204,16 @@ function testAbort() {
     assert(lt.abortReason(coverOp, mkIntel(1), Game.time) === '', 'committed cover fail waits one sweep');
     assert(lt.abortReason(coverOp, mkIntel(1), Game.time) === 'cover', 'committed cover fail aborts on the second sweep');
     body.damage = 600;
-    assert(lt.abortReason(coverOp, mkIntel(1), Game.time) === 'cover', 'latched cover fail is not cleared by a later healthy dump');
+    assert(lt.abortReason(coverOp, mkIntel(1), Game.time) === '', 'healthy re-read after a cover abort does not re-abort; strike clears only after a second clean read');
+    assert(lt.abortReason(coverOp, mkIntel(1), Game.time) === '', 'second clean live read clears the cover strike');
 
     const okOp = {type: 'roomDenial', lowTower: 1, committed: 1};
     body.damage = 600;
     assert(lt.abortReason(okOp, mkIntel(1), Game.time) === '', 'committed covered dump does not abort');
     body.damage = 900;
-    assert(lt.abortReason(okOp, mkIntel(1), Game.time) === '', 'latched cover is not flipped by a later hot dump');
+    assert(lt.abortReason(okOp, mkIntel(1), Game.time) === '', 'first hot re-read after a covered commit waits one sweep (no permanent latch)');
+    assert(lt.abortReason(okOp, mkIntel(1), Game.time) === 'cover', 'genuine sustained cover fail aborts on the second sweep');
+    body.damage = 600;
 
     const strikeOp = {type: 'roomDenial', lowTower: 1, committed: 1};
     body.damage = 600;
@@ -219,7 +222,8 @@ function testAbort() {
     assert(lt.abortReason(strikeOp, mkIntel(1), Game.time) === '', 'two clean reads clear the strike');
     assert(lt.abortReason(strikeOp, mkIntel(2), Game.time) === '', 'after clear, tower growth waits one sweep again');
 
-    assert(lt.handoff(committed, INTEL.W0N4, 'cover') === 'abort:cover', 'handoff falls back to abort until stage 3');
+    assert(lt.handoff(committed, INTEL.W0N4, 'cover') === 'abort:cover', 'handoff falls back to abort when no higher-tier op exists');
+    assert(lt.handoff({type: 'roomDenial', lowTower: 1, higherTier: 'boostedQuad'}, INTEL.W0N4, 'cover') === 'escalate:boostedQuad', 'handoff escalates to a higher-tier op when one exists');
     assert(lt.handoff(committed, INTEL.W0N4, '') === '', 'handoff with no reason is empty');
     op.waves = 3;
     assert(lt.abortReason(op, INTEL.W0N4, Game.time) === '', 'three waves is still allowed');
@@ -407,6 +411,16 @@ function testWiring() {
     assert(branch.indexOf("'lowtower '") !== -1, 'the branch stamps a queue reason');
 }
 
+function testSquadEngineTransit() {
+    const src = read('default/modules/squadEngine.js');
+    assert(src.indexOf('if (!members || members.length !== 4) return null;') === -1, 'transit guard: no fragile 4-body snapshot check in lowTowerTransitState');
+    assert(src.indexOf('mem.initialFormUp || misc.sealed || sq.transit || sq.cross') !== -1, 'transit guard: committed transit is recorded on leader sq.transit/sq.cross');
+    assert(src.indexOf('mem.sq.transit = {since: ltTransit.since') !== -1, 'transit guard: transit state persists on leader memory each guarded tick');
+    const ltSrc = read('default/modules/siegeLowTower.js');
+    assert(ltSrc.indexOf("!(committed ? latchedCover(op, name) : unboostedCovers(intel, name))") === -1, 'abortReason: committed cover uses the live verdict, not a permanent latch');
+    assert(ltSrc.indexOf("op.higherTier || op.escalateTo") !== -1, 'handoff: a higher-tier op escalates instead of aborting');
+}
+
 function testConfirmedEscalation() {
     reset();
     global.SIEGE_LOWTOWER_ENABLED = true;
@@ -421,7 +435,9 @@ function testConfirmedEscalation() {
         'confirmed escalation: second consecutive cover fail escalates via handoff to abort, got ' + JSON.stringify(out));
     body.damage = 600;
     out = lt.sweep(Game.time);
-    assert(out.length === 1 && out[0].why === 'cover', 'confirmed escalation: latched cover fail stays abort after a healthy re-read, got ' + JSON.stringify(out));
+    assert(out.length === 0, 'confirmed escalation: healthy re-read after a cover abort reports nothing, got ' + JSON.stringify(out));
+    out = lt.sweep(Game.time);
+    assert(out.length === 0, 'confirmed escalation: second clean live read clears the strike, got ' + JSON.stringify(out));
 
     const latchOp = {type: 'roomDenial', lowTower: 1, committed: 1};
     body.damage = 600;
@@ -429,7 +445,7 @@ function testConfirmedEscalation() {
     assert(lt.latchedCover(latchOp, 'W0N4') === true, 'latchedCover latches a covered committed op');
     assert(latchOp.lowTowerLatched === 1, 'latchedCover writes lowTowerLatched on first committed read');
     body.damage = 900;
-    assert(lt.latchedCover(latchOp, 'W0N4') === true, 'latchedCover does not flip on a later transient bad read');
+    assert(lt.latchedCover(latchOp, 'W0N4') === false, 'latchedCover follows the live verdict after commit; the latch is diagnostic only');
     const openOp = {type: 'roomDenial', lowTower: 1};
     body.damage = 600;
     assert(lt.latchedCover(openOp, 'W0N4') === true, 'latchedCover returns the live verdict before commit');
@@ -481,7 +497,7 @@ function testCoverReReadGating() {
     body.damage = 600;
     assert(lt.abortReason(hotOp, mkIntel(2), Game.time) === '', 're-read gating: hot-op first tower strike waits');
     body.damage = 900;
-    assert(lt.abortReason(hotOp, mkIntel(1), Game.time) === '', 're-read gating: hot cover re-read does not clear strike');
+    assert(lt.abortReason(hotOp, mkIntel(1), Game.time) === 'cover', 're-read gating: hot cover re-read is a second consecutive bad sweep and escalates as cover instead of clearing the strike');
     body.damage = 600;
     assert(lt.abortReason(hotOp, mkIntel(2), Game.time) === 'towers', 're-read gating: tower growth aborts after hot re-read');
     const coverOp = {type: 'roomDenial', lowTower: 1, committed: 1};
@@ -502,6 +518,7 @@ testPauseLoopAndConversion();
 testSiegeAffordable();
 testTargets();
 testWiring();
+testSquadEngineTransit();
 testConfirmedEscalation();
 testCoverCache();
 testCoverReReadGating();

@@ -5856,18 +5856,25 @@ function lowTowerTransitState(creep, members, dest, now) {
     if (!lowTowerDest(dest)) return null;
     const mem = creep.memory;
     const misc = mem.misc || {};
-    const committed = !!(mem.initialFormUp || misc.sealed);
+    const sq = mem.sq || {};
+    // Transit is recorded on the leader (sq.transit, rewritten every
+    // guarded tick in run()) and on the sealed wave flag. It must not
+    // depend on snapshot().length: snapshot drops spawning, dead, and
+    // split-room members, so a 4-body check flickers exactly while the
+    // quad is crossing a door and lets a stale retreat/pullback phase
+    // reverse it (oscillate / phase-flip / squad-still in the dojo
+    // lowtower suites). Once recorded, transit persists until the
+    // leader reaches dest or the op is gone (lowTowerDest above);
+    // siegeLowTower's sustained two-sweep strike is the only abort
+    // path, not a transient tower/cover read. `members` is kept in
+    // the signature for callers but is no longer the gate.
+    const committed = !!(mem.initialFormUp || misc.sealed || sq.transit || sq.cross);
     if (!committed) return null;
-    if (!members || members.length !== 4) return null;
     const colony = misc.formColony || mem.colony;
     const here = creep.pos && creep.pos.roomName;
-    if (here === dest) return null;
-    const sq = mem.sq || {};
+    if (!here || here === dest) return null;
     const sealed = !!misc.sealed;
     const started = !!(sq.transit || sq.cross || (here && colony && here !== colony));
-    // Sealed low-tower squads keep transit state for the whole committed
-    // phase, even before a cross/transit marker exists. The two-sweep
-    // strike in siegeLowTower.abortReason is the only teardown path.
     if (!started && !sealed) return null;
     return {dest: dest, colony: colony || '', since: (sq.transit && sq.transit.since) || now};
 }
@@ -5891,6 +5898,7 @@ function run(role) {
     // and conflicting issuers must not restart or reverse the crossing.
     const ltTransit = lowTowerTransitState(creep, members, mem.destination, now);
     if (ltTransit) {
+        if (!mem.misc) mem.misc = misc;
         if (misc.intent === 'retreat' || misc.intent === 'pullback') {
             misc.intent = undefined;
             misc.pullback = undefined;
