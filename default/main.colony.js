@@ -27,20 +27,39 @@ const lowPower = require('module.lowPower');
 // room with any carried energy stays and spends it there instead of walking to
 // the queued room. Restores destination before dropping the preserved
 // work-room marker, which may be the only record of the original job.
+// Live local build or repair task in the room. Cached once per room per tick.
+function localBuildWork(room) {
+    if (!room || typeof room.find !== 'function') return false;
+    const now = Game.time;
+    if (room._reuseLocalWorkTick === now) return room._reuseLocalWork;
+    let found = room.find(FIND_MY_CONSTRUCTION_SITES).length > 0;
+    if (!found) {
+        found = room.find(FIND_STRUCTURES, {
+            filter: s => s.hitsMax > 0 && s.hits < s.hitsMax
+                && s.structureType !== 'constructedWall' && s.structureType !== 'rampart'
+        }).length > 0;
+    }
+    room._reuseLocalWorkTick = now;
+    room._reuseLocalWork = found;
+    return found;
+}
+
 function reuseWorkPreempt(minion) {
     const mem = minion.memory;
     if (!mem._reuseTo) return false;
     const here = minion.room && minion.room.name;
     if (!here || !minion.store || !(minion.store.energy > 0)) return false;
     const siteRoom = (mem.sitePos && mem.sitePos.roomName) || '';
+    const builder = mem.role === 'remoteBuilder' || mem.role === 'roadBuilder';
     const atWork = mem.destination === here
         || (mem.other && mem.other.roadRoom === here)
         || (mem.constructionSite && siteRoom === here)
-        || mem._reuseWorkRoom === here;
+        || mem._reuseWorkRoom === here
+        || (builder && localBuildWork(minion.room));
     if (!atWork) return false;
     delete mem._reuseTo;
     if (mem.recycling) mem.recycling = undefined;
-    if (mem.role === 'remoteBuilder' || mem.role === 'roadBuilder') {
+    if (builder) {
         mem.working = true;
         mem.destination = here;
     }
@@ -455,4 +474,6 @@ class Colony {
 }
 
 profiler.registerClass(Colony, 'Colony');
+// Exposed for the idle-reuse builder regression harness.
+Colony.reuseWorkPreempt = reuseWorkPreempt;
 module.exports = Colony;
