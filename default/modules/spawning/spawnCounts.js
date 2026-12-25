@@ -5,7 +5,8 @@
 const generator = require('module.bodyGenerator');
 const {launchPull, decayLevel} = require('hcCombatAdapt');
 
-const CREEP_COUNT_CACHE = {counts: {}, tick: 0, harvesterBySource: {}};
+ // Full rebuilds are reserved for the first prime and explicit invalidation.
+const CREEP_COUNT_CACHE = {counts: {}, tick: 0, harvesterBySource: {}, needsFullRebuild: true};
 const SQUAD_STAT_CACHE = {tick: 0, stats: {}};
 
 function getWaitForSquadStats(creep) {
@@ -254,6 +255,7 @@ function fullRebuildCreepCountCache(currentTick, keyCache, gen, t0) {
     for (const key in fullDirty) incRecomputeKey(key);
     CREEP_COUNT_CACHE.incCounts = CREEP_COUNT_CACHE.counts;
     CREEP_COUNT_CACHE.snapshotValid = true;
+    CREEP_COUNT_CACHE.needsFullRebuild = false;
     CREEP_COUNT_CACHE.tick = currentTick;
     CREEP_COUNT_CACHE.snapshotTick = currentTick;
     if (typeof noteHot === 'function') noteHot('cnt', 'emp', Game.cpu.getUsed() - t0);
@@ -276,8 +278,9 @@ function updateCreepCountCache() {
     // absolute expiries and the walk below reconciles with Game.creeps,
     // recomputing only dirty keys. The per-tick path never iterates counts
     // (incCountsIntact is test-only) and never decrements a minTTL.
-    const canIncrement = creepCountSnapshotValid();
-    if (!canIncrement) {
+    // Snapshot validity alone must never trigger a rebuild. Consecutive and
+    // skipped ticks reconcile absolute expiries through the incremental path.
+    if (CREEP_COUNT_CACHE.needsFullRebuild) {
         fullRebuildCreepCountCache(currentTick, keyCache, gen, t0);
         cleanupCreepCountKeyCache(keyCache, gen);
         return;
@@ -702,6 +705,7 @@ function notePendingSpawn(name, memory, body, roomName) {
 }
 
 function invalidateCreepCountCache() {
+    CREEP_COUNT_CACHE.needsFullRebuild = true;
     CREEP_COUNT_CACHE.tick = 0;
     // Force the next update to be a full rebuild. This (and the first-ever
     // prime, when no snapshot exists) is the only path to
