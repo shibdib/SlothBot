@@ -5,7 +5,7 @@
 const generator = require('module.bodyGenerator');
 const {launchPull, decayLevel} = require('hcCombatAdapt');
 
- // Full rebuilds are reserved for the first prime and explicit invalidation.
+// Full rebuilds are reserved for the first prime and explicit invalidation.
 const CREEP_COUNT_CACHE = {counts: {}, tick: 0, harvesterBySource: {}, needsFullRebuild: true};
 const SQUAD_STAT_CACHE = {tick: 0, stats: {}};
 
@@ -146,6 +146,17 @@ function incRemoveContribution(name, dirtyKeys) {
     delete cache.contribByName[name];
 }
 
+// Shared prototype for count entries. The TTL getters are defined once here
+// instead of as per-entry closures, so recomputing a key allocates only data.
+const COUNT_ENTRY_PROTO = {
+    get minTTL() {
+        return this.minExpiry === Infinity ? Infinity : this.minExpiry - Game.time;
+    },
+    get minTTLAtDest() {
+        return this.minExpiryAtDest === Infinity ? Infinity : this.minExpiryAtDest - Game.time;
+    }
+};
+
 // TTLs are kept as absolute expiry ticks (Game.time + ttl), so a key's entry
 // never needs a per-tick decrement. Ordering by expiry equals ordering by ttl
 // within one tick.
@@ -186,19 +197,13 @@ function incRecomputeKey(key) {
     }
     // minTTL / minTTLAtDest are derived on read from the absolute expiry, so
     // nothing is decremented per tick.
-    cache.counts[key] = {
-        count: count,
-        minExpiry: minExpiry,
-        bodyLen: bodyLen,
-        minExpiryAtDest: minExpiryAtDest,
-        bodyLenAtDest: bodyLenAtDest,
-        get minTTL() {
-            return this.minExpiry === Infinity ? Infinity : this.minExpiry - Game.time;
-        },
-        get minTTLAtDest() {
-            return this.minExpiryAtDest === Infinity ? Infinity : this.minExpiryAtDest - Game.time;
-        }
-    };
+    const entry = Object.create(COUNT_ENTRY_PROTO);
+    entry.count = count;
+    entry.minExpiry = minExpiry;
+    entry.bodyLen = bodyLen;
+    entry.minExpiryAtDest = minExpiryAtDest;
+    entry.bodyLenAtDest = bodyLenAtDest;
+    cache.counts[key] = entry;
 }
 
 // Test-only consistency check: the cached counts still match the incremental
