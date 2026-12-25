@@ -209,6 +209,14 @@ function testAbort() {
     assert(lt.abortReason(committed, INTEL.W0N4, Game.time) === '', 'a healthy read resets the strike');
     assert(lt.handoff(committed, INTEL.W0N4, 'cover') === 'abort:cover', 'handoff falls back to abort until stage 3');
     assert(lt.handoff(committed, INTEL.W0N4, '') === '', 'handoff with no reason is empty');
+    const stageUp = {type: 'roomDenial', lowTower: 1, committed: 1};
+    const sweepIntel = {};
+    INTEL.W0N4 = mkIntel(2);
+    lt.sweep(Game.time);
+    assert(stageUp.lowTowerStrike === undefined, 'a non-stamped op is not swept by this check');
+    assert(lt.abortReason(stageUp, INTEL.W0N4, Game.time) === '', 'committed tower growth waits for the strike count');
+    assert(lt.abortReason(stageUp, INTEL.W0N4, Game.time) === 'towers', 'committed tower growth reaches the handoff on the second sweep');
+    assert(sweepIntel && lt.handoff(stageUp, INTEL.W0N4, 'towers') === 'abort:towers', 'a sustained tower failure routes through handoff');
     op.waves = 3;
     assert(lt.abortReason(op, INTEL.W0N4, Game.time) === '', 'three waves is still allowed');
     op.waves = 4;
