@@ -141,9 +141,17 @@ function latchCover(op, intel, dest) {
 }
 
 // Latched verdict for a committed op, otherwise the live verdict.
+// A committed op latches on first read so a per-tick intel re-read (or a
+// sweep() that runs after the role) cannot flip the phase before the latch
+// is written.
 function latchedCover(op, dest) {
     if (op && op.lowTowerLatched !== undefined) return op.lowTowerLatched === 1;
-    return unboostedCovers(intelFor(dest), dest);
+    const intel = intelFor(dest);
+    if (op && intel && isCommitted(op)) {
+        op.lowTowerLatched = unboostedCovers(intel, dest) ? 1 : 0;
+        return op.lowTowerLatched === 1;
+    }
+    return unboostedCovers(intel, dest);
 }
 
 // '' while the op may continue. Uncommitted: tower growth or cover fail

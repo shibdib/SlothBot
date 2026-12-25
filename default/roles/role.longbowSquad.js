@@ -5675,6 +5675,25 @@ class RoleLongbowSquad {
         const squad = members && members.length ? members : [creep];
         const surviveKey = squad.length + ':' + (margin == null ? 'd' : margin);
         if (creep._surviveTick === Game.time && creep._surviveKey === surviveKey) return creep._survive;
+        // Low-tower waves take the cover verdict from the op latch, not live
+        // tower damage. A tower that drains and refills used to flip the
+        // retreat decision every few ticks (phase-flip / oscillate).
+        if (this.lowTowerWave(creep)) {
+            const dest = creep.memory && creep.memory.destination;
+            const op = dest && typeof Memory !== 'undefined' && Memory.targetRooms
+                ? Memory.targetRooms[dest] : null;
+            let covered = true;
+            try {
+                covered = require('siegeLowTower').latchedCover(op, dest);
+            } catch (e) {
+                covered = true;
+            }
+            const exceeds = !covered;
+            creep._surviveTick = Game.time;
+            creep._surviveKey = surviveKey;
+            creep._survive = exceeds;
+            return exceeds;
+        }
         const present = [];
         for (let i = 0; i < squad.length; i++) if (squad[i]) present.push(squad[i]);
         const modeled = this.modeledTowers(creep, present);
