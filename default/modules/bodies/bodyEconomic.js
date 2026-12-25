@@ -46,17 +46,19 @@ const BOOTSTRAP_EXTENSION_COUNT = 5;
 function bootstrapEconomy(room) {
     if (!room || !room.controller || room.controller.my === false) return false;
     const now = (typeof Game !== 'undefined' && Game.time) || 0;
-    if (room._bootstrapEconomyTick === now && room._bootstrapEconomy !== undefined) {
+    const rcl = room.controller.level || 0;
+    const exts = room.extensions || [];
+    // Feed lookups only matter below RCL3, so skip them above it.
+    const feed = rcl < 3 && (!!liveControllerLink(room) || !!liveControllerContainer(room));
+    // The cached value is only reused while every input it was computed from
+    // is unchanged, so a same-tick change to the room cannot be served stale.
+    const key = rcl + ':' + exts.length + ':' + (feed ? 1 : 0);
+    if (room._bootstrapEconomyTick === now && room._bootstrapEconomyKey === key) {
         return room._bootstrapEconomy;
     }
-    const rcl = room.controller.level || 0;
-    let result = false;
-    if (rcl < 3) {
-        const feed = !!liveControllerLink(room) || !!liveControllerContainer(room);
-        const exts = room.extensions || [];
-        result = !(feed && exts.length >= BOOTSTRAP_EXTENSION_COUNT);
-    }
+    const result = rcl < 3 && !(feed && exts.length >= BOOTSTRAP_EXTENSION_COUNT);
     room._bootstrapEconomyTick = now;
+    room._bootstrapEconomyKey = key;
     room._bootstrapEconomy = result;
     return result;
 }
@@ -117,6 +119,12 @@ function ensureBootstrapExtensionSites(room) {
                 if (x <= 0 || x >= 49 || y <= 0 || y >= 49) continue;
                 if (terrain && terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
                 attempts++;
+                // Bounded occupancy check (at most 3 lookups per attempt, 6 attempts per tick).
+                // Without it, attempts are spent on occupied tiles and no site is placed.
+                if (typeof rawRoom.lookForAt === 'function' && (
+                    rawRoom.lookForAt(LOOK_STRUCTURES, x, y).length ||
+                    rawRoom.lookForAt(LOOK_CONSTRUCTION_SITES, x, y).length ||
+                    rawRoom.lookForAt(LOOK_SOURCES, x, y).length)) continue;
                 if (rawRoom.createConstructionSite(x, y, STRUCTURE_EXTENSION) === OK) return true;
             }
         }

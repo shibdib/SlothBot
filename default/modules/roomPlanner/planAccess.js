@@ -103,7 +103,6 @@ function terrainAccess(terrain, spec) {
         if (roomName) terrainByRoom.set(roomName, hit);
         return hit;
     }
-    if (global._plannerStats) global._plannerStats.flood = (global._plannerStats.flood || 0) + 1;
     const comp = new Int16Array(2500);
     for (let i = 0; i < 2500; i++) comp[i] = -1;
     const walls = new Set();
@@ -112,6 +111,9 @@ function terrainAccess(terrain, spec) {
             if (isTerrainWall(terrain, x, y)) walls.add(keyOf(x, y));
         }
     }
+    // Out of CPU: skip the component flood and do not cache, so the next tick builds it.
+    if (budgetTripped()) return {walls, comp: null, deferred: true};
+    if (global._plannerStats) global._plannerStats.flood = (global._plannerStats.flood || 0) + 1;
     let nextId = 0;
     for (let y = 0; y < 50; y++) {
         for (let x = 0; x < 50; x++) {
@@ -611,6 +613,7 @@ function reservePaths(terrain, hub, obstacles, spec) {
     const empty = {ok: false, failed: ['no-hub'], reserved: new Set(), groups: []};
     if (!terrain || !hub) return empty;
     const index = terrainAccess(terrain, spec);
+    if (index.deferred) return {ok: false, failed: ['budget'], reserved: new Set(), groups: [], deferred: true};
     const all = accessGroups(terrain, spec);
     // Open-terrain reachability is the cached component id. Only the obstacle
     // flood depends on this hub, and that result is cached by cachedAccess.
@@ -675,6 +678,11 @@ function cachedAccess(terrain, hub, template, spec) {
     const t0 = cpuUsed();
     const obstacles = obstacleKeys(terrain, hub, template);
     const plan = reservePaths(terrain, hub, obstacles, spec);
+    // Partial work from an exhausted budget is never cached as a real verdict.
+    if (plan.deferred) return {ok: false, failed: ['budget'], reserved: new Set(), groups: [], deferred: true};
+    if (plan.ok && budgetTripped()) {
+        return {ok: false, failed: ['budget'], reserved: new Set(), groups: [], deferred: true};
+    }
     const egress = plan.ok && spawnsCanLeave(terrain, hub, template, obstacles, spec);
     const spent = cpuUsed() - t0;
     if (spent > ACCESS_CPU_LOG_MS && typeof Game !== 'undefined' && accessCpuLogTick !== Game.time) {
