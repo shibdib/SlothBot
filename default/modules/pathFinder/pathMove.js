@@ -942,7 +942,9 @@ function executePath(creep, pathInfo, options, origin, heading, target) {
         // In-room target: leftover last-hop (maxRooms 2) paths can re-exit
         // through the previous room. Remote haulers store colony in
         // memory.destination, so a dest-only gate misses them.
-        if (pathTargetRoom && creep.pos.roomName === pathTargetRoom && !pathInfo.sameRoomDetour) {
+        // A route deliberately crossing into the destination is not a re-exit.
+        if (pathTargetRoom && creep.pos.roomName === pathTargetRoom && !pathInfo.sameRoomDetour
+            && !routeCrossingDestExit(creep)) {
             if (leavePos && leavePos.roomName !== pathTargetRoom) {
                 clearShibMove(creep);
                 if (stepInlandOffExit(creep)) return true;
@@ -1396,6 +1398,10 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
 function stepOffArrivalExit(creep, options) {
     if (!creep || !creep.pos || !onExitTile(creep.pos)) return false;
     if (options && options.hopExitDir && onExitToward(creep.pos, options.hopExitDir)) return false;
+    // A reserver/remote mover whose route is deliberately entering its
+    // destination through this exit keeps the step; yanking inland here
+    // bounced it back off the south border.
+    if (routeCrossingDestExit(creep)) return false;
     const mem = creep.memory;
     if (mem && (mem.military || mem.holdPortal)) return false;
     if (isSquadCreep(creep)) return false;
@@ -1404,6 +1410,16 @@ function stepOffArrivalExit(creep, options) {
 
 // Economy movers only: haulers, remote haulers, pre-haulers and other non-military
 // walkers. Military, squad and quad movement keeps the existing incomplete tail.
+function routeCrossingDestExit(creep) {
+    const mem = creep && creep.memory;
+    const dest = mem && mem.destination;
+    if (!dest || !creep.pos || creep.pos.roomName === dest) return false;
+    const state = getShibMove(creep);
+    if (!state || !state.path || !state.path.length) return false;
+    const next = nextPosFromPath(state, creep);
+    return !!(next && next.roomName !== creep.pos.roomName && next.roomName === dest);
+}
+
 function isEconomyPathMover(creep) {
     const mem = creep && creep.memory;
     if (!mem) return false;

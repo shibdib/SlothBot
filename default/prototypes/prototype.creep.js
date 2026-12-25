@@ -2320,6 +2320,16 @@ function liveBorderHold(creep) {
     return 1;
 }
 
+// Next cached path step lands in the destination room (exit crossing).
+function creepRouteEntersDest(creep, dest) {
+    const state = getShibMove(creep);
+    if (!state || !state.path || !state.path.length) return false;
+    const dir = parseInt(state.path[0], 10);
+    if (!dir) return false;
+    const next = creep.pos.getAdjacentPosition ? creep.pos.getAdjacentPosition(dir) : null;
+    return !!(next && next.roomName === dest);
+}
+
 function clearBorderHold(creep) {
     if (creep && creep.name) delete BORDER_HOLD[creep.name];
 }
@@ -2387,6 +2397,14 @@ Creep.prototype.borderCheck = function () {
     }
 
     if (pathIsSameRoomDetour(this)) {
+        this.memory.borderCountDown = undefined;
+        return false;
+    }
+
+    // Route is stepping out through this exit toward the destination: let the
+    // path cross instead of forcing the creep back inland.
+    if (dest && dest !== this.room.name && this.memory.role === 'reserver'
+        && this.pos && this.pos.getRangeTo && creepRouteEntersDest(this, dest)) {
         this.memory.borderCountDown = undefined;
         return false;
     }
