@@ -19,14 +19,44 @@ function inList(list, v) {
 const LOW_STOCK_WINDOW = 2000;
 
 let cachedLowFloor = null;
+let floorRetryAt = -Infinity;
+
+// Cached floor-park predicate (remoteMining.remoteFloorParked, falling back
+// to remoteBudget.floorParked -- the predicate the remoteBuilder change in
+// ship-b724 used). Caching the loaded function avoids a require() on every
+// call; only a successful load is cached, so a missing module is retried on
+// the next call instead of being pinned for 1000 ticks.
+let cachedFloorParkedFn = null;
+
+function floorParkedFn() {
+  if (cachedFloorParkedFn) return cachedFloorParkedFn;
+  try {
+    const rm = require('remoteMining');
+    if (rm && typeof rm.remoteFloorParked === 'function') {
+      cachedFloorParkedFn = rm.remoteFloorParked;
+      return cachedFloorParkedFn;
+    }
+  } catch (e) {}
+  try {
+    const rb = require('remoteBudget');
+    if (rb && typeof rb.floorParked === 'function') {
+      cachedFloorParkedFn = rb.floorParked;
+      return cachedFloorParkedFn;
+    }
+  } catch (e) {}
+  return null;
+}
 
 /**
  * Soft storage floor, owned by module.colonyProfile. Required lazily because
  * colonyProfile pulls in tools.profiler, which needs Game at load time.
  * Returns null when it cannot be loaded; callers skip the soft alert then.
+ * A failed load is retried at most once every 1000 ticks, not on every call.
  */
 function lowStockFloor() {
   if (cachedLowFloor > 0) return cachedLowFloor;
+  if (Game.time < floorRetryAt) return null;
+  floorRetryAt = Game.time + 1000;
   try {
     const floor = require('module.colonyProfile').LOW_STOCK_FLOOR;
     if (floor > 0) cachedLowFloor = floor;
@@ -64,8 +94,10 @@ function defaultDeps() {
       return !!(i && ((i.invaderCore > Game.time) || i.towers || (i.invaderTTL > Game.time)));
     },
     remoteFloorParked(r) {
+      const fn = floorParkedFn();
+      if (!fn) return false;
       try {
-        return !!require('remoteMining').remoteFloorParked(r);
+        return !!fn(r);
       } catch (e) {
         return false;
       }
@@ -313,6 +345,10 @@ function countCs(ctx) {
   for (const e of roles(ctx, ['remoteBuilder', 'roadBuilder', 'drone'])) {
     const dest = e.m.destination || e.m.colony;
     if (dest) assigned[dest] = true;
+    const siteRoom = e.m.sitePos && e.m.sitePos.roomName;
+    if (siteRoom) assigned[siteRoom] = true;
+    const roadRoom = e.m.other && e.m.other.roadRoom;
+    if (roadRoom) assigned[roadRoom] = true;
     const here = e.c.pos ? e.c.pos.roomName : (e.c.room && e.c.room.name);
     if (here) present[here] = true;
   }
@@ -335,10 +371,24 @@ function countCs(ctx) {
   const next = {};
   for (const rn in sums) {
     const prev = ctx.cs[rn];
-    const parked = !!(ctx.deps.remoteFloorParked && ctx.deps.remoteFloorParked(rn));
-    // Idle (no alert clock) when no builder is assigned or present, or the remote is floor-parked.
-    // Not building (no builder-class creep here, or remote floor-parked): keep the clock at now.
-    const idle = !(assigned[rn] || present[rn]) || parked;
+    const hasBuilder = !!(assigned[rn] || present[rn]);
+    // Idle (no alert clock) when no builder is assigned or present, or the
+    // remote is floor-parked: building cannot happen there right now (e.g.
+    // E34S16, a parked remote with a leftover container site and no builder
+    // sent to it), so frozen progress is expected, not a fault.
+    // Only consult the floor-park predicate when it can change the verdict:
+    // a builder is assigned/present and the room is not owned. Calling it
+    // for every site room (owned rooms and no-builder rooms included) every
+    // 100 ticks is pure CPU -- the bucket drain behind the ship-b724
+    // rollback -- with no effect on the outcome, since those rooms are
+    // already idle or cannot be floor-parked remotes. A non-parked room
+    // with an assigned/present builder and no progress for 2000 ticks
+    // still alerts below, so a genuine stall is not hidden.
+    const vis = (typeof Game !== 'undefined' && Game.rooms) ? Game.rooms[rn] : null;
+    const owned = !!(vis && vis.controller && vis.controller.my);
+    const parked = hasBuilder && !owned
+      && !!(ctx.deps.remoteFloorParked && ctx.deps.remoteFloorParked(rn));
+    const idle = !hasBuilder || parked;
     let sinceTick = ctx.now;
     if (!idle && prev && prev[0] === sums[rn]) sinceTick = prev[1];
     next[rn] = [sums[rn], sinceTick];
