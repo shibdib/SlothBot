@@ -459,8 +459,13 @@ function pickQueueItem(queue, energyLeft, energyCapacity, opts) {
         }
         // Stale shuttle queue entries outlive dead harvesters, and a cheap
         // shuttle body wins the energy skip over a 5W harvester.
+        // Confirmed for the E2N27 assignment bug: this gate is per-source
+        // harvester coverage, not the pad lookup. A shuttle whose pad is
+        // missing or empty is re-pointed in role.shuttle.js pickup(); it must
+        // not be spawned ahead of the harvesters that fill those pads.
         if (item.role === 'shuttle' && opts.room) {
-            const needed = (opts.room.sources && opts.room.sources.length) || 0;
+            const sources = opts.room.sources || [];
+            const needed = sources.length;
             if (!needed || getCreepCount(opts.room, 'stationaryHarvester') < needed) continue;
         }
         const left = (item.remaining || 1) - (spawned[item.cacheKey] || 0);
