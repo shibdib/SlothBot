@@ -919,6 +919,10 @@ function ensureRoomResourceScan(room) {
     room._resourceStore = Object.create(null);
     room._resourceStoreUnused = Object.create(null);
     room._droppedResources = undefined;
+    if (room._droppedRawTick !== Game.time) {
+        room._droppedRaw = undefined;
+        room._droppedRawTick = undefined;
+    }
 
     const add = (map, resource, amount) => {
         map[resource] = (map[resource] || 0) + amount;
@@ -952,7 +956,10 @@ function ensureRoomResourceScan(room) {
         }
     }
 
-    for (const r of room.droppedResources) {
+    const dropped = droppedRawForTick(room);
+    for (let i = 0; i < dropped.length; i++) {
+        const r = dropped[i];
+        if (r.resourceType === RESOURCE_ENERGY) continue;
         add(room._resourceStore, r.resourceType, r.amount);
         add(room._resourceStoreUnused, r.resourceType, r.amount);
     }
