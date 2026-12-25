@@ -382,8 +382,8 @@ class RoleStationaryHarvester {
     /** Spend a full or regeneration-waiting carry on extensions before dropping it. */
     buildBootstrapExtension() {
         const creep = this.creep;
-        if (!bootstrapExtensionSitesQueued(this.room)) return false;
         if ((creep.store[RESOURCE_ENERGY] || 0) <= 0) return false;
+        if (!bootstrapExtensionSitesQueued(this.room)) return false;
         const sourceId = (creep.memory.other && creep.memory.other.source) || creep.memory.assignment;
         const source = sourceId && Game.getObjectById(sourceId);
         const full = !creep.store.getFreeCapacity();
@@ -615,7 +615,7 @@ function onSourceEmpty(creep, source, container) {
     // Bootstrap: a queued extension in build range outranks depositing or
     // idling through regeneration. Full carry + empty source otherwise
     // idles here while extensions stay unbuilt.
-    if (bootstrapExtensionSitesQueued(creep.room) && creep.store[RESOURCE_ENERGY]
+    if (creep.store[RESOURCE_ENERGY] && bootstrapExtensionSitesQueued(creep.room)
         && tryBuildExtensionSite(creep, creep.room)) {
         return;
     }
