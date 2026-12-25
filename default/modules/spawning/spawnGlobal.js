@@ -680,7 +680,11 @@ function globalCreepQueue() {
                     const rebuildIntel = INTEL[key];
                     const hostilePower = (rebuildIntel && rebuildIntel.hostilePower) || 0;
                     // Escort-gated: with a hostile on the books, drones wait until a guard is in the room.
-                    if (hostilePower <= 0 || rebuildEscortLive(key)) queueRebuildDrones(key, rebuildPriority);
+                    if (hostilePower <= 0 || rebuildEscortLive(key)) {
+                        queueRebuildDrones(key, rebuildPriority);
+                    } else {
+                        logRebuildHold(operation, `Rebuild in ${roomLink(key)} waiting for an armed escort before drones.`);
+                    }
                     if (operation.waitFor) delete operation.waitFor;
                     if (hostilePower > 0 || rebuildNeedsGuard(key) || rebuildLacksDefense(key)) {
                         // With or ahead of the drones: never a worse priority than theirs.

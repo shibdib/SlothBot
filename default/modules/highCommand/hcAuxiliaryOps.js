@@ -110,15 +110,16 @@ function rebuildIsSafe(roomName) {
     return true;
 }
 
-// Escort gate: true only when a friendly guard is actually in the room.
-// Drones wait for this when the room has a known hostile.
+// Escort gate: true only when a live, armed guard is in the room and not
+// walking home. An unarmed or recycling creep cannot protect the drones.
 function rebuildEscortLive(roomName) {
     const room = Game.rooms[roomName];
     if (!room || !room.myCreeps) return false;
     for (let i = 0; i < room.myCreeps.length; i++) {
         const c = room.myCreeps[i];
-        if (!c || c.spawning || !c.memory) continue;
-        if (c.memory.role === 'longbow' || c.memory.role === 'longbowSquad') return true;
+        if (!c || c.spawning || !c.memory || c.memory.recycling) continue;
+        if (c.memory.role !== 'longbow' && c.memory.role !== 'longbowSquad') continue;
+        if (c.hasActiveBodyparts(ATTACK) || c.hasActiveBodyparts(RANGED_ATTACK)) return true;
     }
     return false;
 }

@@ -59,7 +59,7 @@ class RoleDrone {
             const near = rebuildArmedWithin(this.creep, REBUILD_HOSTILE_RANGE);
             const threats = near.length ? near
                 : (this.creep.memory.retreating ? rebuildArmedWithin(this.creep, REBUILD_FLEE_RANGE) : []);
-            if (threats.length && !rebuildEscortAdjacent(this.creep)) {
+            if (threats.length && !rebuildEscortCovering(this.creep)) {
                 if (!this.creep.memory.retreating) clearRebuildWorkForRetreat(this.creep);
                 this.creep.memory.retreating = true;
                 this.creep.say('Retreat!', true);
@@ -888,27 +888,24 @@ function rebuildArmedFriendlies(room) {
     const creeps = room.myCreeps || [];
     for (let i = 0; i < creeps.length; i++) {
         const c = creeps[i];
-        if (!c) continue;
-        const body = c.body || [];
-        for (let j = 0; j < body.length; j++) {
-            const p = body[j];
-            if (p.hits > 0 && (p.type === ATTACK || p.type === RANGED_ATTACK)) {
-                armed.push(c);
-                break;
-            }
-        }
+        if (!c || c.spawning || !c.memory || c.memory.recycling) continue;
+        if (c.memory.role !== 'longbow' && c.memory.role !== 'longbowSquad') continue;
+        if (c.hasActiveBodyparts(ATTACK) || c.hasActiveBodyparts(RANGED_ATTACK)) armed.push(c);
     }
     rebuildEscortByRoom[room.name] = armed;
     return armed;
 }
 
-// A friendly armed creep next to the drone means the escort has arrived.
-function rebuildEscortAdjacent(creep) {
+// Armed escort within ranged-attack reach of the drone: it can engage a
+// hostile that closes on the work. Same condition gates retreat and resume.
+const REBUILD_ESCORT_RANGE = 3;
+
+function rebuildEscortCovering(creep) {
     const armed = rebuildArmedFriendlies(creep.room);
     for (let i = 0; i < armed.length; i++) {
         const c = armed[i];
         if (c.id === creep.id) continue;
-        if (c.pos.getRangeTo(creep.pos) <= 1) return true;
+        if (c.pos.getRangeTo(creep.pos) <= REBUILD_ESCORT_RANGE) return true;
     }
     return false;
 }
