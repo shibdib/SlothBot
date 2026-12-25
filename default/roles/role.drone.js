@@ -62,7 +62,7 @@ class RoleDrone {
             const threats = near.length ? near
                 : (this.creep.memory.retreating ? rebuildArmedWithin(this.creep, REBUILD_FLEE_RANGE) : []);
             if (threats.length && !rebuildEscortCovering(this.creep)) {
-                if (!this.creep.memory.retreating) clearRebuildWorkForRetreat(this.creep);
+                clearRebuildWorkForRetreat(this.creep);
                 this.creep.memory.retreating = true;
                 this.creep.say('Retreat!', true);
                 if (rebuildFlee(this.creep, threats)) return true;
