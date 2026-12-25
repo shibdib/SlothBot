@@ -80,6 +80,11 @@ const PAD_DOWN_FALLBACK_TICKS = 100;
 // Consecutive ticks a parked upgrader may sit on a dry stand before it sources
 // energy itself. Stops a stalled feed from starving the controller.
 const PAD_DRY_FALLBACK_TICKS = 3;
+// Consecutive failed controller actions (not dry, not OK) on a stand before the
+// stand is treated as stale and dropped for a fresh pick.
+const PAD_STALL_TICKS = 5;
+// Ticks a stalled upgrader works mobile before it is allowed to re-pick a stand.
+const PAD_STALL_FALLBACK_TICKS = 20;
 // Consecutive ticks a spend hold may idle a creep that already carries energy.
 // After this, the hold releases so the controller keeps progressing.
 const SPEND_HOLD_MAX_TICKS = 10;
@@ -408,6 +413,12 @@ class RoleUpgrader {
             this.creep.idleFor(5);
             return;
         }
+        // Stall window after a stand was dropped: work mobile until it expires.
+        const stallOther = this.creep.memory.other;
+        if (stallOther.stallUntil) {
+            if (Game.time < stallOther.stallUntil) return this.mobileUpgrading();
+            stallOther.stallUntil = undefined;
+        }
         // Bootstrap extension queue: a parked body that can reach a site
         // builds it instead of draining the pad into the controller at
         // the 300-capacity ceiling. Out-of-range sites fall through.
@@ -480,7 +491,11 @@ class RoleUpgrader {
 
         const result = this.creep.upgradeController(this.room.controller);
         if (result === OK) {
+            this.creep.memory.other.stallTicks = 0;
             this.withdraw();
+        } else if (result !== ERR_NOT_ENOUGH_RESOURCES && this.noteStandStall()) {
+            // Stand keeps failing: it was dropped above; work mobile for a window.
+            return this.mobileUpgrading();
         } else if (result === ERR_NOT_IN_RANGE) {
             const stand = this.creep.memory.upgradeStandPos || this.creep.memory.linkUpgradePos;
             if (stand) {
@@ -490,6 +505,25 @@ class RoleUpgrader {
         } else if (result === ERR_NOT_ENOUGH_RESOURCES) {
             this.withdraw();
         }
+    }
+
+    /**
+     * Counts consecutive failed controller actions on a stand. Once the count
+     * reaches PAD_STALL_TICKS, the remembered stand and in-position state are
+     * cleared and a mobile window is opened so the next stand pick is fresh.
+     * Returns true when the stand was dropped.
+     */
+    noteStandStall() {
+        const other = this.creep.memory.other;
+        other.stallTicks = (other.stallTicks || 0) + 1;
+        if (other.stallTicks < PAD_STALL_TICKS) return false;
+        other.stallTicks = 0;
+        other.dryTicks = 0;
+        other.stallUntil = Game.time + PAD_STALL_FALLBACK_TICKS;
+        this.creep.memory.inPosition = undefined;
+        other.stationary = undefined;
+        this.rememberStand(undefined);
+        return true;
     }
 
     /** RCL2 bootstrap fallback: never idle while a source can supply energy. */
