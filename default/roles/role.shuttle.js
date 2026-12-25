@@ -182,15 +182,41 @@ class RoleShuttle {
 
     findFallbackContainer() {
         const minEnergy = 100;
-        let best;
-        for (const source of this.room.sources || []) {
-            const containers = source.pos.findInRange(FIND_STRUCTURES, 2, {
-                filter: (s) => s.structureType === STRUCTURE_CONTAINER && s.store[RESOURCE_ENERGY] >= minEnergy,
-            });
+        const containers = this.room.containers;
+        if (Array.isArray(containers) && containers.length) {
+            let best;
             for (const container of containers) {
+                if (!container || !container.store || container.store[RESOURCE_ENERGY] < minEnergy) continue;
+                const source = this.adjacentSource(container);
+                if (!source) continue;
                 if (!best || container.store[RESOURCE_ENERGY] > best.container.store[RESOURCE_ENERGY]) {
                     best = {source: source, container: container};
                 }
+            }
+            return best;
+        }
+        let best;
+        for (const source of this.room.sources || []) {
+            const found = source.pos.findInRange(FIND_STRUCTURES, 2, {
+                filter: (s) => s.structureType === STRUCTURE_CONTAINER && s.store[RESOURCE_ENERGY] >= minEnergy,
+            });
+            for (const container of found) {
+                if (!best || container.store[RESOURCE_ENERGY] > best.container.store[RESOURCE_ENERGY]) {
+                    best = {source: source, container: container};
+                }
+            }
+        }
+        return best;
+    }
+
+    adjacentSource(container) {
+        let best;
+        let bestRange = 3;
+        for (const source of this.room.sources || []) {
+            const range = container.pos.getRangeTo(source.pos);
+            if (range <= 2 && range < bestRange) {
+                best = source;
+                bestRange = range;
             }
         }
         return best;
@@ -253,8 +279,10 @@ class RoleShuttle {
             return;
         }
 
-        // Assigned pad is missing or empty: look for a neighbouring source's
-        // container that holds energy and re-point the assignment at it.
+        // Assigned pad is missing or empty: scan the room's containers for one
+        // that holds energy and re-point the assignment at its adjacent source.
+        // Scanning containers (not the source's range) covers the north/south
+        // mismatch where the assigned pad sits on the far side of the source.
         const fallback = this.findFallbackContainer();
         if (fallback) {
             this.creep.memory.assignment = fallback.source.id;
@@ -264,18 +292,16 @@ class RoleShuttle {
             return;
         }
 
-        // Assigned pad is empty. Do not locateEnergy — that claims hub/controller
-        // links and walks them onto the bunker with a leftover path, so they
-        // never idle and look "leaving" (unbumpable).
-        // A missing pad for several ticks in a row clears the assignment so
-        // it is re-picked (linked source, destroyed pad, etc.).
-        if (!container) {
-            this.creep.memory.noPadTicks = (this.creep.memory.noPadTicks || 0) + 1;
-            if (this.creep.memory.noPadTicks >= NO_PAD_LIMIT) {
-                this.creep.memory.assignment = undefined;
-                this.creep.memory.noPadTicks = 0;
-            }
-        } else {
+        // Assigned pad is missing or empty and no container in the room holds
+        // energy. Do not locateEnergy — that claims hub/controller links and
+        // walks them onto the bunker with a leftover path, so they never idle
+        // and look "leaving" (unbumpable).
+        // Only clear the assignment when no container with energy exists; a
+        // missing or empty pad for several ticks in a row clears it so it is
+        // re-picked (linked source, destroyed pad, etc.).
+        this.creep.memory.noPadTicks = (this.creep.memory.noPadTicks || 0) + 1;
+        if (this.creep.memory.noPadTicks >= NO_PAD_LIMIT) {
+            this.creep.memory.assignment = undefined;
             this.creep.memory.noPadTicks = 0;
         }
         this.waitIdle(container);
