@@ -1313,9 +1313,11 @@ function ensurePerimeterSites(room, options = {}) {
         const otherSite = pos.lookFor(LOOK_CONSTRUCTION_SITES).find(s =>
             s.structureType !== STRUCTURE_RAMPART && s.structureType !== STRUCTURE_WALL);
         if (otherSite) {
-            // Clear stray blockers (no progress, not in the plan) so the perimeter hole
-            // can take its barrier. Planned work and barrier sites are never cleared.
-            if (!otherSite.progress && !isPlannedConstructionSite(room, otherSite)) {
+            // Clear only a stray idle road (no progress, not in the plan) so the perimeter
+            // hole can take its barrier. Planned work, barrier sites and other types are kept.
+            if (otherSite.structureType === STRUCTURE_ROAD
+                && !otherSite.progress
+                && !isPlannedConstructionSite(room, otherSite)) {
                 try {
                     otherSite.remove();
                     invalidateRoomConstructionSiteCache(room);

@@ -1991,13 +1991,13 @@ function isOnPerimeterPlanTile(room, x, y) {
 }
 
 /**
- * A non-barrier construction site blocking a perimeter hole can be cleared when
- * it has no progress and is not part of the planned layout (stray idle road,
- * stray unplanned site). Barrier sites and planned/progressing work are kept.
+ * An idle, unplanned road site blocking a perimeter hole can be cleared so the
+ * barrier can take the tile. Every other construction type (barrier sites,
+ * planned work, progressing work, other structures) is kept.
  */
 function isClearableBlockingSite(room, site) {
     if (!site) return false;
-    if (site.structureType === STRUCTURE_RAMPART || site.structureType === STRUCTURE_WALL) return false;
+    if (site.structureType !== STRUCTURE_ROAD) return false;
     if (site.progress) return false;
     return !isPlannedConstructionSite(room, site);
 }
