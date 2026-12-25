@@ -401,8 +401,9 @@ class Colony {
         // A reused remote builder already working its room with energy stays
         // there. Walking it to the queued room dropped its carried energy.
         const reuseRoom = minion.memory._reuseTo;
-        const reuseAtWork = !!reuseRoom && !!minion.memory.working
-            && minion.memory.destination === minion.room.name
+        const reuseAtWork = !!reuseRoom
+            && (minion.memory.destination === minion.room.name
+                || (minion.memory.other && minion.memory.other.roadRoom === minion.room.name))
             && minion.store && minion.store.energy > 0;
         if (reuseAtWork) {
             delete minion.memory._reuseTo;
