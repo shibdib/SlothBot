@@ -385,6 +385,50 @@ assert(Object.keys(MEMS).length > 400, 'the fixture has the live creep set');
     world.creeps[anyName].memory.role = role;
 }
 
+// Regression: a consecutive-tick update is incremental. It must not run a full
+// rebuild and must not enumerate the counts object. An explicit invalidation
+// must still rebuild, which proves the counters actually observe rebuilds.
+{
+    const world = buildCreeps(1);
+    let tick = 60;
+    setGame(tick, world);
+    newMod.invalidateCreepCountCache();
+    newMod.primeCreepCounts();
+
+    tick++;
+    advanceWorld(world);
+    setGame(tick, world);
+    const cache = newMod._cacheForTest();
+    const rawCounts = cache.counts;
+    let enumerations = 0;
+    cache.counts = new Proxy(rawCounts, {
+        ownKeys(target) {
+            enumerations++;
+            return Reflect.ownKeys(target);
+        },
+    });
+    const before = Object.assign({}, newMod._testStatsForTest());
+    newMod.primeCreepCounts();
+    const after = Object.assign({}, newMod._testStatsForTest());
+    const enumeratedOnTick = enumerations;
+    cache.counts = rawCounts;
+
+    assert(after.fullRebuilds === before.fullRebuilds,
+        'consecutive tick does not call fullRebuildCreepCountCache');
+    assert(after.countsScans === before.countsScans,
+        'consecutive tick does not run the counts integrity scan');
+    assert(enumeratedOnTick === 0, 'consecutive tick does not enumerate counts, got ' + enumeratedOnTick);
+
+    forceFullRebuild(fullMod);
+    assertCacheEqual('consecutive tick after regression capture', newMod, fullMod);
+
+    newMod.invalidateCreepCountCache();
+    const beforeInvalidate = newMod._testStatsForTest().fullRebuilds;
+    newMod.primeCreepCounts();
+    assert(newMod._testStatsForTest().fullRebuilds === beforeInvalidate + 1,
+        'explicit invalidation still runs exactly one full rebuild');
+}
+
 // Rough speed check (informational; not a gate).
 {
     const world = buildCreeps(1);
