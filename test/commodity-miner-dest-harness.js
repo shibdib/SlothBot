@@ -186,17 +186,40 @@ assert(!out.threw, 'cargo+carry one tick above cutoff does not throw');
 assert(ctx.creep.returned === 0, 'cargo+carry one tick above cutoff does not call returnResource');
 assert(ctx.creep.recycled === 0, 'cargo+carry one tick above cutoff does not recycle');
 
-// (j) cargo + active CARRY at cutoff: returnResource must run before any recycle,
-// and the decision path must not recycle at all.
-reset();
-ctx = makeLifeCtx({ticksToLive: 150, cargo: 50, carry: true});
-const order = [];
-ctx.creep.returnResource = function () { order.push('return'); this.returned++; return 0; };
-ctx.creep.recycleCreep = function () { order.push('recycle'); this.recycled++; };
-out = run(ctx);
-assert(!out.threw, 'ordered cargo+carry at cutoff does not throw');
-assert(order.length === 1 && order[0] === 'return', 'ordered cargo+carry at cutoff returns cargo only');
-assert(ctx.creep.recycled === 0, 'ordered cargo+carry at cutoff does not recycle');
+ // (j) Focused regression for bug-20261224-011339545: the previous pass did
+// not change a regression harness. Exercise housekeeping's actual decision
+// path at the cutoff, including both converse cases, rather than relying on
+// a helper shortcut or production-code inspection alone.
+const cutoffCases = [
+    {name: 'cargo with active CARRY', cargo: 50, carry: true, expected: 'return'},
+    {name: 'no cargo with active CARRY', cargo: 0, carry: true, expected: 'recycle'},
+    {name: 'cargo without active CARRY', cargo: 50, carry: false, expected: 'recycle'},
+    {name: 'no cargo without active CARRY', cargo: 0, carry: false, expected: 'recycle'}
+];
+for (const cutoffCase of cutoffCases) {
+    reset();
+    ctx = makeLifeCtx({ticksToLive: 200, cargo: cutoffCase.cargo, carry: cutoffCase.carry});
+    const calls = [];
+    ctx.creep.returnResource = function () {
+        calls.push('return');
+        this.returned++;
+        return 0;
+    };
+    ctx.creep.recycleCreep = function () {
+        calls.push('recycle');
+        this.recycled++;
+    };
+    out = run(ctx);
+    assert(!out.threw, cutoffCase.name + ' at cutoff does not throw');
+    assert(calls.length === 1 && calls[0] === cutoffCase.expected,
+        cutoffCase.name + ' at cutoff makes only the expected decision');
+    assert(ctx.creep.returned === (cutoffCase.expected === 'return' ? 1 : 0),
+        cutoffCase.name + ' at cutoff has the expected returnResource count');
+    assert(ctx.creep.recycled === (cutoffCase.expected === 'recycle' ? 1 : 0),
+        cutoffCase.name + ' at cutoff has the expected recycle count');
+    assert(ctx.creep.memory.tickCutoff === 200,
+        cutoffCase.name + ' at cutoff sets tickCutoff');
+}
 
 // (k) no cargo and no active CARRY at cutoff: recycle, no return.
 reset();
