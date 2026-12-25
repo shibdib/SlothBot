@@ -77,6 +77,13 @@ function reset() {
 function run(ctx) {
     let result;
     let threw = false;
+    // housekeeping() calls this.returnResource(), a role method; the fake
+    // context only carries creep/room, so delegate to the creep's stub.
+    if (typeof ctx.returnResource !== 'function') {
+        ctx.returnResource = function () {
+            return this.creep.returnResource();
+        };
+    }
     try {
         result = RoleCommodityMiner.prototype.housekeeping.call(ctx);
     } catch (e) {
