@@ -38,6 +38,9 @@ function rebuildStockStarved(room) {
 // Ticks the pad may stay down before upgraders fall back to mobile upgrading
 // instead of recycling, when no drone is alive to rebuild it.
 const PAD_DOWN_FALLBACK_TICKS = 100;
+// Consecutive ticks a parked upgrader may sit on a dry stand before it sources
+// energy itself. Stops a stalled feed from starving the controller.
+const PAD_DRY_FALLBACK_TICKS = 3;
 
 function roomHasDrone(room) {
     if (room._hasDroneTick === Game.time) return room._hasDrone;
@@ -323,6 +326,18 @@ class RoleUpgrader {
         const canFeed = this.canWithdrawHere();
         const inUpgradeRange = this.creep.pos.getRangeTo(this.room.controller) <= 3;
         const hasEnergy = (this.creep.store[RESOURCE_ENERGY] || 0) > 0;
+        // Dry on a stand with nothing to withdraw: count the ticks. After a short
+        // run, fall back to mobile energy sourcing instead of sitting idle.
+        if (!hasEnergy && !canFeed) {
+            this.creep.memory.other.dryTicks = (this.creep.memory.other.dryTicks || 0) + 1;
+        } else {
+            this.creep.memory.other.dryTicks = 0;
+        }
+        if (this.creep.memory.other.dryTicks >= PAD_DRY_FALLBACK_TICKS) {
+            this.creep.memory.inPosition = undefined;
+            this.creep.memory.other.dryTicks = 0;
+            return this.mobileUpgrading();
+        }
         // On a stand next to the link or container: wait here when dry instead of reselecting.
         const onSourceStand = inUpgradeRange && ((!!this.link && this.creep.pos.isNearTo(this.link))
             || (!!this.container && this.creep.pos.isNearTo(this.container)));
