@@ -36,6 +36,20 @@ function bodyEnergyState(room) {
     return usableEnergyState(room);
 }
 
+/**
+ * RCL1-2 bootstrap economy: until a feed (pad container or controller link)
+ * and at least 5 extensions are live, keep every creep working from whatever
+ * energy is reachable. No retire, pad-rebuild or replacement-yield waits.
+ */
+function bootstrapEconomy(room) {
+    if (!room || !room.controller || room.controller.my === false) return false;
+    const rcl = room.controller.level || 0;
+    if (rcl >= 3) return false;
+    const feed = !!liveControllerLink(room) || !!liveControllerContainer(room);
+    const exts = room.extensions || [];
+    return !(feed && exts.length >= 5);
+}
+
 function droneHasBuildWork(room) {
     if (!room) return false;
     if (roomHasCriticalBuildSites(room)) return true;
@@ -1327,4 +1341,5 @@ module.exports = {
     LEAN_HAULER_CARRY,
     roomHomeLinked,
     leanHaulerMode,
+    bootstrapEconomy,
 };

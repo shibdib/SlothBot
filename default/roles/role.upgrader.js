@@ -3,7 +3,7 @@
  */
 
 const profiler = require("tools.profiler");
-const {planUpgraderNeed, funnelSpendHeld} = require('bodyEconomic');
+const {planUpgraderNeed, funnelSpendHeld, bootstrapEconomy} = require('bodyEconomic');
 const {liveControllerLink, roomExpectsUpgradePad} = require('bodyHelpers');
 const {
     pickLinkUpgradeStand,
@@ -226,7 +226,7 @@ class RoleUpgrader {
         // Early room (owned, no storage yet): a missing structure must never
         // retire or recycle an upgrader. It upgrades as a mobile creep instead
         // of looping spawn -> recycle while no pad is ever built.
-        const early = !!(this.room.controller && !this.room.storage);
+        const early = !!(this.room.controller && !this.room.storage) || bootstrapEconomy(this.room);
         const expectsPad = !!this.room._upgraderPadExpects && !early;
         const noMove = !!this.creep.memory.other.noMove || !this.creep.hasActiveBodyparts(MOVE);
         const padDown = padDownFallback(this.room, expectsPad, canStation);
@@ -271,6 +271,8 @@ class RoleUpgrader {
         if ((this.creep.ticksToLive || 1500) < 200) return false;
         // A fresh body is never surplus-culled; the spawn energy is already spent.
         if (this.isYoung()) return false;
+        // Bootstrap: no retire or cull while the feed and extensions are still coming up.
+        if (bootstrapEconomy(this.room)) return false;
         const state = getUpgraderRetireState(this.room);
         if (state.cull[this.creep.id]) return true;
         // Rebuild is short on funding: only the keeper stays on the controller.

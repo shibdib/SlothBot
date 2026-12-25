@@ -4,6 +4,7 @@
 
 const profiler = require("tools.profiler");
 const {harvestStandPos, sourceDumpLink: liveSourceDumpLink} = require('planUtils');
+const {bootstrapEconomy} = require('bodyEconomic');
 
 // Bucket for harvesters with no source yet. Source ids never collide with it.
 const UNCLAIMED_KEY = '_unclaimed';
@@ -107,6 +108,8 @@ class RoleStationaryHarvester {
     yieldPadToReplacement() {
         const creep = this.creep;
         if (creep.spawning) return false;
+        // Bootstrap: never suicide a working harvester; the replacement waits.
+        if (bootstrapEconomy(this.room)) return false;
         const sourceId = (creep.memory.other && creep.memory.other.source) || creep.memory.assignment;
         if (!sourceId) return false;
         const source = Game.getObjectById(sourceId);
