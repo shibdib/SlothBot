@@ -259,7 +259,12 @@ class RoleDrone {
             delete this.creep.memory.task;
         }
 
-        if (this.creep.memory.task && this.taskedOut()) return;
+        if (this.creep.memory.task) {
+            if (this.taskedOut()) return;
+            // The task was relinquished (ineligible upgrade or stale work).
+            // Clear it and fall through to normal selection this tick instead of idling.
+            if (this.creep.memory.task === 'upgrade') delete this.creep.memory.task;
+        }
 
         // Fill spawn/extensions before sites until a live shuttle or hauler exists.
         if (this.hauling()) return;
