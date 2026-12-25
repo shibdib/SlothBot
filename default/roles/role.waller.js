@@ -226,6 +226,29 @@ function rampartsNeedBootstrap(room) {
 let attackTick = -1;
 const attackCache = {};
 
+// Per-room rampart hit watch: id -> {hits, hurtTick}. Rebuilt each tick from the
+// room's current ramparts, so destroyed ramparts drop out automatically.
+const hitWatch = {};
+
+/**
+ * Records each rampart's hits this tick and the last tick its hits fell.
+ * Returns the watch map for the room.
+ */
+function noteRampartHurt(room) {
+    const prevAll = hitWatch[room.name] || {};
+    const next = {};
+    const ramparts = room.ramparts || [];
+    for (let i = 0; i < ramparts.length; i++) {
+        const r = ramparts[i];
+        const prev = prevAll[r.id];
+        let hurtTick = prev ? prev.hurtTick : -1;
+        if (prev && r.hits < prev.hits) hurtTick = Game.time;
+        next[r.id] = {hits: r.hits, hurtTick};
+    }
+    hitWatch[room.name] = next;
+    return next;
+}
+
 /**
  * Ramparts within reach of an armed or dismantling hostile: range 1 for ATTACK or WORK,
  * range 3 for RANGED_ATTACK. One scan per room per tick. Empty during own safe mode.
@@ -241,6 +264,7 @@ function attackedRamparts(room) {
     const ramparts = room.ramparts || [];
     const hostiles = room.hostileCreeps || [];
     const safe = room.controller && room.controller.my && room.controller.safeMode;
+    const watch = noteRampartHurt(room);
     if (!safe && ramparts.length && hostiles.length) {
         const reach = [];
         for (let h = 0; h < hostiles.length; h++) {
@@ -263,6 +287,13 @@ function attackedRamparts(room) {
                     break;
                 }
             }
+        }
+        // A rampart that lost hits this tick or last tick is under attack, even when
+        // the body-part reach scan misses the attacker.
+        for (let r = 0; r < ramparts.length; r++) {
+            const rampart = ramparts[r];
+            const w = watch[rampart.id];
+            if (w && w.hurtTick >= Game.time - 1 && list.indexOf(rampart) < 0) list.push(rampart);
         }
     }
     attackCache[room.name] = list;
