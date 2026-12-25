@@ -593,10 +593,10 @@ class LabManager {
     }
 
     isProductionOutputLab(lab, hubIds, structMem) {
-        if (!lab || hubIds.includes(lab.id) || !this.inReactionRange(lab)) return false;
+        if (!lab || hubIds.includes(lab.id)) return false;
         const mem = (structMem && structMem[lab.id]) || lab.memory;
         if (labFlagBlocked(mem)) return false;
-        return true;
+        return this.inReactionRange(lab);
     }
 
     isReadyReactionSecondary(lab, hubIds, structMem, producingBoost) {

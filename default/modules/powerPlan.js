@@ -402,9 +402,10 @@ function labFlagBlocked(mem) {
  */
 function operateLabFires(opts) {
     const o = opts || {};
-    if (o.isUnboost || o.isReagent || o.isBoostClaimed || o.isPaused || o.wrongMineral) return false;
+    // Cheapest, most common rejects first. Result is unchanged.
+    if (!o.hubReagentsReady) return false;
     if (!o.hasFreeCapacity) return false;
-    return !!o.hubReagentsReady;
+    return !(o.isUnboost || o.isReagent || o.isBoostClaimed || o.isPaused || o.wrongMineral);
 }
 
 module.exports = {
