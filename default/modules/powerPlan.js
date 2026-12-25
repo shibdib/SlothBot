@@ -407,7 +407,10 @@ function labFlagBlocked(mem) {
 function operateLabFires(opts) {
     if (!opts || !opts.hubReagentsReady) return false;
     if (opts.isUnboost || opts.isReagent || opts.isBoostClaimed || opts.isPaused || opts.wrongMineral) return false;
-    return !!opts.hasFreeCapacity;
+    // Accepts a boolean or a thunk. A thunk defers the store read until
+    // every cheap reject above has passed.
+    const free = opts.hasFreeCapacity;
+    return !!(typeof free === 'function' ? free() : free);
 }
 
 module.exports = {
