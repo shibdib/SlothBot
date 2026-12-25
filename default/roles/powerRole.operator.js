@@ -344,6 +344,7 @@ function hubReagentsReady(room, producing) {
             if (!lab || !lab.store) continue;
             if ((lab.store[components[0]] || 0) >= min) haveA = true;
             if ((lab.store[components[1]] || 0) >= min) haveB = true;
+            if (haveA && haveB) break;
         }
         ready = haveA && haveB;
     }
@@ -374,6 +375,12 @@ function isOperableLab(lab, producing, hubReady) {
     // Cheapest and most common reject (dry hub) goes first, before any store read.
     if (!hubReady) return false;
     const mem = lab.memory || {};
+    // Cheap flag/mineral rejects before the store read. operateLabFires
+    // would reject these too, but its opts object is evaluated eagerly:
+    // computing getFreeCapacity() there for every hub/reagent/claimed lab
+    // on every tick was the PR714 CPU spike (+8% empire CPU, bucket drop).
+    if (mem.unboost || mem.itemNeeded || mem.neededBoost || mem.paused) return false;
+    if (lab.mineralType && producing && lab.mineralType !== producing) return false;
     const min = typeof LAB_REACTION_MINERAL === 'number' ? LAB_REACTION_MINERAL : 5;
     const ok = operateLabFires({
         isUnboost: !!mem.unboost,
@@ -381,7 +388,7 @@ function isOperableLab(lab, producing, hubReady) {
         isBoostClaimed: !!mem.neededBoost,
         isPaused: !!mem.paused,
         wrongMineral: !!(lab.mineralType && producing && lab.mineralType !== producing),
-        hasFreeCapacity: (lab.store.getFreeCapacity(producing) || 0) >= min,
+        hasFreeCapacity: !!lab.store && ((lab.store.getFreeCapacity(producing) || 0) >= min),
         hubReagentsReady: !!hubReady,
     });
     if (!ok) return false;
