@@ -16,8 +16,12 @@ const MAX_TOWERS = 1;
 const QUAD = 4;
 // Sustained-failure threshold for a committed wave: at least this many
 // consecutive bad sweeps, spanning at least this many ticks.
+// A wave with live evidence of crossing (launchTick set, a creep still
+// outside dest) is held to the strict window below. Any other committed
+// op confirms after LOWTOWER_CONFIRM_SWEEPS consecutive bad sweeps.
 const LOWTOWER_STRIKE_SWEEPS = 5;
 const LOWTOWER_STRIKE_TICKS = 20;
+const LOWTOWER_CONFIRM_SWEEPS = 2;
 // Cover verdicts are cached per room (CPU): the planner and spawn loop ask
 // for the same room many times a tick. A tower-count change invalidates it.
 const COVER_TTL = 100;
@@ -191,21 +195,32 @@ function resetLowTowerStrike(op) {
     op.lowTowerStrikeTick = undefined;
 }
 
-function sustainedLowTowerFailure(op, reason, t) {
+function sustainedLowTowerFailure(op, reason, t, inTransit) {
     op.lowTowerClean = 0;
-    if (op.lowTowerStrikeTick !== t) {
-        op.lowTowerStrike = (op.lowTowerStrike || 0) + 1;
-        op.lowTowerStrikeTick = t;
+    if (inTransit) {
+        // A crossing squad: one strike per tick, and the failure must
+        // span LOWTOWER_STRIKE_TICKS before it counts.
+        if (op.lowTowerStrikeTick !== t) {
+            op.lowTowerStrike = (op.lowTowerStrike || 0) + 1;
+            op.lowTowerStrikeTick = t;
+        }
+        if (op.lowTowerFirst == null) op.lowTowerFirst = t;
+        const spanned = t - op.lowTowerFirst >= LOWTOWER_STRIKE_TICKS;
+        return ((op.lowTowerStrike || 0) >= LOWTOWER_STRIKE_SWEEPS && spanned) ? reason : '';
     }
+    // Committed, not crossing: the first bad read waits one sweep, the
+    // next consecutive bad read confirms.
+    op.lowTowerStrike = (op.lowTowerStrike || 0) + 1;
+    op.lowTowerStrikeTick = t;
     if (op.lowTowerFirst == null) op.lowTowerFirst = t;
-    const spanned = t - op.lowTowerFirst >= LOWTOWER_STRIKE_TICKS;
-    return ((op.lowTowerStrike || 0) >= LOWTOWER_STRIKE_SWEEPS && spanned) ? reason : '';
+    return (op.lowTowerStrike >= LOWTOWER_CONFIRM_SWEEPS) ? reason : '';
 }
 
 // '' while the op may continue. Uncommitted: tower growth or cover fail
 // aborts immediately. Committed: the failure must persist across
-// LOWTOWER_STRIKE_SWEEPS consecutive sweeps spanning at least
-// LOWTOWER_STRIKE_TICKS ticks. In transit (launchTick set, creep not
+// LOWTOWER_CONFIRM_SWEEPS consecutive sweeps. In transit
+// (LOWTOWER_STRIKE_SWEEPS sweeps spanning LOWTOWER_STRIKE_TICKS ticks;
+// launchTick set, creep not
 // yet in dest) a single clean sweep breaks the chain and repeated
 // sweeps in one tick count once, so transient/intermittent re-reads
 // cannot tear down a crossing; a genuine sustained failure still
@@ -238,7 +253,7 @@ function abortReason(op, intel, now) {
             resetLowTowerStrike(op);
             return '';
         }
-        return sustainedLowTowerFailure(op, reason, t);
+        return sustainedLowTowerFailure(op, reason, t, true);
     }
     if (!reason) {
         if (!committed) {
@@ -264,10 +279,9 @@ function abortReason(op, intel, now) {
         return '';
     }
     if (!committed) return reason;
-    // Committed non-transit failures use the same sustained strike. The
-    // helper records at most one strike per tick, however often sweep()
-    // is called during that tick.
-    return sustainedLowTowerFailure(op, reason, t);
+    // Committed, not crossing: two consecutive bad sweeps confirm. A
+    // single transient read waits one sweep and never tears the op down.
+    return sustainedLowTowerFailure(op, reason, t, false);
 }
 
 // Escalation point. Returns the next tier for a stamped op whose abort

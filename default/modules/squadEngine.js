@@ -5880,8 +5880,8 @@ function lowTowerTransitState(creep, members, dest, now) {
     // siegeLowTower's sustained consecutive strike is the only abort
     // path, not a transient tower/cover read. `members` is kept in
     // the signature for callers but is no longer the gate.
+    const committed = !!(mem.initialFormUp || misc.sealed || sq.transit || sq.cross);
     const recordedTransit = !!(sq.transit || sq.cross);
-    const committed = !!(mem.initialFormUp || misc.sealed || recordedTransit);
     if (!committed) return null;
     // Two or more live bodies can keep a committed crossing protected.
     // Once transit is recorded it persists even if snapshot() temporarily
@@ -6154,7 +6154,7 @@ function run(role) {
     const prevHub = mem.sq && mem.sq.hubBlock || 0;
     mem.sq = decided.sq;
     if (ltActive && mem.sq) {
-        mem.sq.transit = {since: ltActive.since, dest: ltActive.dest, colony: ltActive.colony};
+        mem.sq.transit = {since: ltTransit.since, dest: ltTransit.dest, colony: ltTransit.colony};
     }
     if (ltReleased && mem.sq && ltTransit) {
         mem.sq.transitReleased = {dest: ltTransit.dest, since: ltTransit.since};
