@@ -17,6 +17,9 @@ const QUAD = 4;
 // Cover verdicts are cached per room (CPU): the planner and spawn loop ask
 // for the same room many times a tick. A tower-count change invalidates it.
 const COVER_TTL = 100;
+// A committed op ignores a one-read tower spike. The same elevated count
+// must be observed on a later intel read before it can abort the op.
+const TOWER_CONFIRM_TICKS = 20;
 const COVER_CACHE = Object.create(null);
 
 function enabled() {
@@ -104,6 +107,9 @@ function stamp(op, intel, dest) {
     if (applies(op, intel, dest)) {
         op.lowTower = 1;
         op.lowTowerLatched = undefined;
+        op.lowTowerTowerCount = undefined;
+        op.lowTowerTowerSince = undefined;
+        op.lowTowerTowerSeen = undefined;
         op.lowTowerStrike = 0;
         op.lowTowerClean = 0;
         op.lowTowerStrikeSince = undefined;
@@ -156,8 +162,13 @@ function damageKnown(intel, name) {
 // from an unknown damage model: return it live for this read, but let a
 // later known read latch instead of poisoning the op with a transient false.
 function latchCover(op, intel, dest) {
-    if (!op || !intel || op.lowTowerLatched !== undefined) return;
-    if (!isCommitted(op)) return;
+    if (!op || !intel || !isCommitted(op)) return;
+    // Preserve the commit-time baseline even when the role wrote the cover
+    // latch first. Only growth beyond this baseline is a new tower threat.
+    if (op.lowTowerTowerCount === undefined) {
+        op.lowTowerTowerCount = Math.min(intel.towers || 0, MAX_TOWERS);
+    }
+    if (op.lowTowerLatched !== undefined) return;
     const ok = unboostedCovers(intel, dest);
     if (!ok && !damageKnown(intel, dest)) return;
     op.lowTowerLatched = ok ? 1 : 0;
@@ -167,15 +178,12 @@ function latchCover(op, intel, dest) {
 // A committed op latches on first read so a per-tick intel re-read (or a
 // sweep() that runs after the role) cannot flip the phase before the latch
 // is written.
-function latchedCover(op, dest) {
+function latchedCover(op, dest, intel) {
+    // abortReason supplies its fresh read directly; role callers may omit it.
+    const read = intel || intelFor(dest);
+    if (op && read && isCommitted(op)) latchCover(op, read, dest);
     if (op && op.lowTowerLatched !== undefined) return op.lowTowerLatched === 1;
-    const intel = intelFor(dest);
-    if (op && intel && isCommitted(op)) {
-        const ok = unboostedCovers(intel, dest);
-        if (ok || damageKnown(intel, dest)) op.lowTowerLatched = ok ? 1 : 0;
-        return ok;
-    }
-    return unboostedCovers(intel, dest);
+    return unboostedCovers(read, dest);
 }
 
 // '' while the op may continue. Uncommitted: tower growth or cover fail
@@ -193,12 +201,26 @@ function abortReason(op, intel, now) {
     const t = typeof now === 'number' ? now : ((typeof Game !== 'undefined' && Game.time) || 0);
     if (committed) latchCover(op, intel, name);
     let reason = '';
-    if (intel && (intel.towers || 0) > MAX_TOWERS) reason = 'towers';
+    let towerGrowth = false;
+    const towers = intel ? (intel.towers || 0) : 0;
+    if (intel && towers > MAX_TOWERS) {
+        const baseline = op.lowTowerTowerCount === undefined ? MAX_TOWERS : op.lowTowerTowerCount;
+        if (!committed || towers > baseline) {
+            reason = 'towers';
+            towerGrowth = committed;
+        }
+    }
     // Stamped ops route cover through the latched verdict. Uncommitted
     // latchedCover still returns the live verdict until the role latches
     // the commit-time verdict; committed ops return the stored latch, so
     // per-tick intel re-reads cannot flip the phase.
-    else if (intel && !latchedCover(op, name)) reason = 'cover';
+    if (!reason && intel && !latchedCover(op, name, intel)) reason = 'cover';
+    // A different or clean read re-arms tower confirmation. The strike
+    // itself is cleared only by the persistent-clean logic below.
+    if (committed && !towerGrowth) {
+        op.lowTowerTowerSince = undefined;
+        op.lowTowerTowerSeen = undefined;
+    }
     if (!reason) {
         if (!committed || !(op.lowTowerStrike > 0)) {
             op.lowTowerStrike = 0;
@@ -220,6 +242,24 @@ function abortReason(op, intel, now) {
         return '';
     }
     if (!committed) return reason;
+    if (towerGrowth) {
+        // The first elevated read only arms confirmation. A later read must
+        // see the same count after the sustain window; a new count re-arms it.
+        if (op.lowTowerTowerSeen !== towers || op.lowTowerTowerSince == null) {
+            op.lowTowerTowerSeen = towers;
+            op.lowTowerTowerSince = t;
+            op.lowTowerStrike = 1;
+            op.lowTowerStrikeSince = t;
+            op.lowTowerClean = 0;
+            op.lowTowerCleanSince = undefined;
+            return '';
+        }
+        op.lowTowerStrike = (op.lowTowerStrike || 0) + 1;
+        op.lowTowerClean = 0;
+        op.lowTowerCleanSince = undefined;
+        if (t - op.lowTowerTowerSince < TOWER_CONFIRM_TICKS) return '';
+        return reason;
+    }
     if (op.lowTowerStrikeSince == null) op.lowTowerStrikeSince = t;
     op.lowTowerClean = 0;
     op.lowTowerCleanSince = undefined;

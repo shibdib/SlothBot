@@ -3095,6 +3095,8 @@ class RoleLongbowSquad {
             return true;
         }
 
+        // Use one wave classification for both low-tower commit exits below.
+        const lowTower = this.lowTowerWave(creep);
         const paired = !this.needsAdjacentHealer(creep) || this.formationReady(creep);
         const report = this.waveBoostReport(creep);
         const waitFor = (creep.memory.misc && creep.memory.misc.waitFor) || mates.length;
@@ -3123,12 +3125,14 @@ class RoleLongbowSquad {
             // that allows the commit is latched on the op here, at commit
             // time; later per-tick re-reads must not flip the phase or
             // poison the latch with a transient false.
-            const ltOp = typeof Memory !== 'undefined' && Memory.targetRooms
+            const ltOp = lowTower && typeof Memory !== 'undefined' && Memory.targetRooms
                 ? Memory.targetRooms[creep.memory.destination] : null;
-            const ltCover = this.lowTowerWave(creep)
+            // The low-tower commit is authorized by the op latch alone. The
+            // live survival forecast remains only for other siege waves.
+            const ltCover = lowTower
                 ? require('siegeLowTower').latchedCover(ltOp, creep.memory.destination)
                 : null;
-            const dumpHold = this.lowTowerWave(creep)
+            const dumpHold = lowTower
                 ? ltCover === false
                 : this.incomingExceedsSurvival(creep, this.squadForWave(creep));
             if (dumpHold) {
@@ -3140,7 +3144,14 @@ class RoleLongbowSquad {
                 if (colony && creep.room.name !== colony) this.retreatSquad(creep);
                 return true;
             }
-            if (ltOp && ltCover) ltOp.lowTowerLatched = 1;
+            if (ltOp && ltCover) {
+                ltOp.lowTowerLatched = 1;
+                const ltIntel = typeof INTEL !== 'undefined' && INTEL
+                    ? INTEL[creep.memory.destination] : null;
+                if (ltIntel && ltOp.lowTowerTowerCount === undefined) {
+                    ltOp.lowTowerTowerCount = Math.min(ltIntel.towers || 0, require('siegeLowTower').MAX_TOWERS);
+                }
+            }
             this.commitSquad(creep);
             return false;
         }
@@ -3150,12 +3161,19 @@ class RoleLongbowSquad {
                 // Same latched commit decision as the primary path above:
                 // a low-tower wave must not commit on a live cover flip,
                 // and the verdict that allows commit is latched on the op.
-                if (this.lowTowerWave(creep)) {
+                if (lowTower) {
                     const ltOp2 = typeof Memory !== 'undefined' && Memory.targetRooms
                         ? Memory.targetRooms[creep.memory.destination] : null;
                     const ltCover2 = require('siegeLowTower').latchedCover(ltOp2, creep.memory.destination);
                     if (ltCover2 === false) return true;
-                    if (ltOp2 && ltCover2) ltOp2.lowTowerLatched = 1;
+                    if (ltOp2 && ltCover2) {
+                        ltOp2.lowTowerLatched = 1;
+                        const ltIntel2 = typeof INTEL !== 'undefined' && INTEL
+                            ? INTEL[creep.memory.destination] : null;
+                        if (ltIntel2 && ltOp2.lowTowerTowerCount === undefined) {
+                            ltOp2.lowTowerTowerCount = Math.min(ltIntel2.towers || 0, require('siegeLowTower').MAX_TOWERS);
+                        }
+                    }
                 }
                 this.commitSquad(creep);
                 return false;
