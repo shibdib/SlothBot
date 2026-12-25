@@ -16,6 +16,8 @@ const MIN_JOB_TICKS = 100;
 const TILES_PER_ROOM = 50;
 /** Farthest room an idle creep may walk to take a job. Beyond this it spawns fresh. */
 const IDLE_REUSE_MAX_ROOMS = 5;
+/** Cap on candidates built per spawn request. Bounds CPU on large donor pools. */
+const MAX_VIEWS = 24;
 const REASSIGNED = 'reassigned';
 
 // Best tier first, same order as global.BOOST_USE. Used when that global
@@ -622,10 +624,14 @@ function assignReuse(creep, spawnRoom, queued, body) {
             || (mem.constructionSite && siteRoomNow === hereNow)
             || mem._reuseWorkRoom === hereNow);
     if (activeHereNow && jobRoom !== hereNow) return false;
-    const preservedWorkRoom = activeHereNow ? hereNow : '';
     mem.role = queued.role;
     mem.colony = colony;
-    if (destination) mem.destination = destination;
+    // Single coherent handoff: an active job here keeps its work room as
+    // destination and work mode, so the two can never disagree.
+    if (activeHereNow) {
+        mem.destination = hereNow;
+        mem.working = true;
+    } else if (destination) mem.destination = destination;
     else delete mem.destination;
     delete mem.operation;
     delete mem.military;
@@ -667,8 +673,7 @@ function assignReuse(creep, spawnRoom, queued, body) {
     delete mem.oldRole;
     delete mem.storageDestination;
     const here = (creep.pos && creep.pos.roomName) || (creep.room && creep.room.name);
-    if (preservedWorkRoom) mem._reuseWorkRoom = preservedWorkRoom;
-    else delete mem._reuseWorkRoom;
+    delete mem._reuseWorkRoom;
     if (here && here !== jobRoom) mem._reuseTo = jobRoom;
     else delete mem._reuseTo;
     clearIdle(creep);
@@ -696,8 +701,15 @@ function tryReassignIdle(spawnRoom, queued, body) {
     }
     if (!live.length) return false;
     const now = Game.time;
+    const miscBoosts = queued.misc && queued.misc.boosts;
+    // Cheap body check first. toCandidate does room and INTEL lookups, so
+    // only build views for creeps that can actually match, and stop early.
     const views = [];
-    for (let i = 0; i < live.length; i++) views.push(toCandidate(live[i], now));
+    for (let i = 0; i < live.length && views.length < MAX_VIEWS; i++) {
+        if (!bodyMatches(live[i].body, body, queued.neededBoosts, miscBoosts)) continue;
+        views.push(toCandidate(live[i], now));
+    }
+    if (!views.length) return false;
     const request = {
         role,
         body,
@@ -709,7 +721,7 @@ function tryReassignIdle(spawnRoom, queued, body) {
         military: false,
         squad: false,
         neededBoosts: queued.neededBoosts,
-        miscBoosts: queued.misc && queued.misc.boosts,
+        miscBoosts,
         now,
     };
     const pick = pickIdleCreep(views, request);
