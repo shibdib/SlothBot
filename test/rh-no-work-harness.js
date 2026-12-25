@@ -361,6 +361,31 @@ test('(d) decayingRoadInRange picks the worst road within 3, ignores 80% roads',
     assert.strictEqual(picked.hits, 500);
 });
 
+test('(d) decayingRoadInRange uses bounded findInRange and never reads room.roads', () => {
+    let calls = 0;
+    let seenRange = null;
+    const near = {hits: 500, hitsMax: 5000, structureType: 'road', pos: pos(11, 10)};
+    const far = {hits: 100, hitsMax: 5000, structureType: 'road', pos: pos(30, 30)};
+    const p = pos(10, 10);
+    p.findInRange = (type, range, opts) => {
+        calls++;
+        seenRange = range;
+        return [near].filter(opts.filter);
+    };
+    const room = {};
+    Object.defineProperty(room, 'roads', {
+        get() {
+            throw new Error('room.roads scanned');
+        },
+    });
+    const creep = {pos: p, room: room};
+    const picked = padIdle.decayingRoadInRange(creep, padIdle.REPAIR_RANGE, padIdle.PAD_REPAIR_RATIO);
+    assert.strictEqual(calls, 1, 'findInRange called once');
+    assert.strictEqual(seenRange, 3, 'lookup bounded to range 3');
+    assert.strictEqual(picked, near);
+    assert.notStrictEqual(picked, far);
+});
+
 test('(d) onSourceEmpty wires pickPadIdleWork; harvest still runs while the source has energy', () => {
     assert.ok(rhSrc.includes('pickPadIdleWork(carry, this.container, road, dropped)'),
         'onSourceEmpty does not call pickPadIdleWork');

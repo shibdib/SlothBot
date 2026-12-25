@@ -53,6 +53,20 @@ function replacementInPosition(otherPos, sourcePos, padPos) {
     return otherPos.getRangeTo(sourcePos) <= 1;
 }
 
+/**
+ * True when a different, non-spawning peer on the source outlives this creep.
+ * Checked before any pad/link/stand lookup so the common no-peer case is cheap.
+ * Does not use a length shortcut: the per-tick map may lack this creep.
+ */
+function hasLongerLivedPeer(peers, creep, myTtl) {
+    for (let i = 0; i < peers.length; i++) {
+        const other = peers[i];
+        if (!other || other.id === creep.id || other.spawning) continue;
+        if ((other.ticksToLive || 0) > myTtl) return true;
+    }
+    return false;
+}
+
 let padYields = 0;
 
 class RoleStationaryHarvester {
@@ -72,6 +86,7 @@ class RoleStationaryHarvester {
             this.creep.memory.onContainer = undefined;
             this.creep.memory.containerID = undefined;
         }
+        if (this.tryParkedFastPath()) return;
         if (!this.creep.memory.other.source) this.findSource();
         // findSource can inherit nothing from an unassigned peer. Claim here so
         // no harvester reaches the yield/retarget/pad steps still unassigned.
@@ -98,12 +113,13 @@ class RoleStationaryHarvester {
         if (!source) return false;
 
         const myTtl = creep.ticksToLive || 0;
+        const peers = homeHarvestersOnSource(this.room, sourceId);
+        if (!hasLongerLivedPeer(peers, creep, myTtl)) return false;
         const myWork = creep.getActiveBodyparts(WORK);
         const pad = Game.getObjectById(creep.memory.containerID)
             || (source.memory && source.memory.container && Game.getObjectById(source.memory.container));
         const link = cachedParkedLink(creep, source) || liveSourceDumpLink(source, this.room);
         const stand = (pad && pad.pos) || harvestStandPos(source, link);
-        const peers = homeHarvestersOnSource(this.room, sourceId);
         for (let i = 0; i < peers.length; i++) {
             const other = peers[i];
             if (!other || other.id === creep.id || other.spawning) continue;
@@ -184,6 +200,19 @@ class RoleStationaryHarvester {
             }
         }
         return true;
+    }
+
+    /**
+     * Fast path for a harvester locked on its pad with a valid source.
+     * Yield check first, then parked harvest. Returns false to fall through
+     * to the normal flow (parkedHarvest clears onContainer when off-stand).
+     */
+    tryParkedFastPath() {
+        const creep = this.creep;
+        if (!creep.memory.onContainer) return false;
+        if (!creep.memory.other || !creep.memory.other.source) return false;
+        if (this.yieldPadToReplacement()) return true;
+        return this.parkedHarvest();
     }
 
     recycleImmobileRecovery() {

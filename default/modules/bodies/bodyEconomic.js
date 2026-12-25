@@ -698,7 +698,10 @@ function droneCountForWork(room, work, spendPerWork, upgradePower, supplyRate) {
     let spendable = supplyRate - upkeep - upgraderDraw;
     if (spendable <= 0) return 0;
     // Low source containers: fewer drones so the spawn and pads are not starved.
-    if (sourceContainerFillRatio(room) < 0.25) spendable *= 0.75;
+    // Graded so a half-drained source does not swing the crew back to full size.
+    const fill = sourceContainerFillRatio(room);
+    if (fill < 0.25) spendable *= 0.6;
+    else if (fill < 0.5) spendable *= 0.85;
     const targetWork = Math.ceil(spendable / spendPerWork);
     return Math.ceil(targetWork / Math.max(1, work));
 }
@@ -773,10 +776,14 @@ function planEarlyDroneNeed(room, ctx = {}) {
     const spendPerWork = spendingUpgrade ? upgradePower : buildPower;
     const workCount = droneCountForWork(room, work, spendPerWork, upgradePower, supplyRate);
 
+    // The WORK target sizes the crew. Haul needs (sitters + pickups) set the
+    // floor. A fixed 3 used to override the WORK sizing on every early room.
     let count = Math.max(sitters + pickups, workCount);
-    if (rcl === 1 || selfSlots) count = Math.max(count, 3);
+    if (rcl === 1 || selfSlots) count = Math.max(count, 2);
 
-    const cap = rcl <= 1 ? 6 : (rcl <= 2 ? 16 : 6);
+    // RCL3+ still needs enough drones to meet the spending WORK target; a flat 6
+    // capped the crew below it and stalled the climb to RCL3.
+    const cap = rcl <= 1 ? 6 : (rcl <= 2 ? 16 : 12);
     return Math.max(1, Math.min(count, cap));
 }
 

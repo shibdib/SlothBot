@@ -4552,9 +4552,32 @@ function ownSpawnsInRoom(room) {
     return mine;
 }
 
+ // One gate for every voluntary recycle. A spawning creep has no ticksToLive
+// yet, so the age check alone let newborns be recycled on the spawn apron.
+// Module-level so recycleCreep works on any creep-like object, including ones
+// that do not inherit Creep.prototype (test harnesses call it with .call()).
+function canVoluntaryRecycle(creep) {
+    const mem = creep.memory;
+    if (!mem) return false;
+    const ttl = creep.ticksToLive;
+    // Fail closed: a preset recycling flag, a spawning body, or an unknown
+    // TTL must never bypass the age gate. Legitimate recycles only lose TTL.
+    if (creep.spawning || typeof ttl !== 'number' || !isFinite(ttl) || ttl > RECYCLE_MIN_LIFE) {
+        delete mem.recycling;
+        return false;
+    }
+    return true;
+}
+
+Creep.prototype.canVoluntaryRecycle = function () {
+    return canVoluntaryRecycle(this);
+};
+
 Creep.prototype.recycleCreep = function () {
     const role = (this.memory && this.memory.role) || inferRoleFromName(this.name);
-    if (role === 'drone') {
+    // Ordinary drone recycles are declined. An idle drone explicitly opts in
+    // with idleRecycle so it uses this same gate and cleanup path.
+    if (role === 'drone' && !(this.memory && this.memory.idleRecycle)) {
         if (this.memory) {
             this.memory.role = 'drone';
             this.memory.recycling = undefined;
@@ -4566,8 +4589,14 @@ Creep.prototype.recycleCreep = function () {
         return false;
     }
     // Age gate runs before any recycle state is written, so the creep stays
-    // in spawn counts and no replacement is ordered.
-    if (!this.memory.recycling && this.ticksToLive > RECYCLE_MIN_LIFE) return false;
+    // in spawn counts and no replacement is ordered. A spawning creep has no
+    // ticksToLive yet, so it must be rejected explicitly. On rejection clear
+    // any stale recycling flag so it cannot bypass the gate on a later tick
+    // or be acted on by other systems.
+    if (!canVoluntaryRecycle(this)) {
+        if (this.memory) delete this.memory.recycling;
+        return false;
+    }
     // Release labs on the first recycle tick, or when a claim record came
     // back. Repeating it every tick walked every lab (twice with a home
     // room) for every recycling creep; the death sweep still clears names.

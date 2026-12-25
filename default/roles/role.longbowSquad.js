@@ -70,26 +70,63 @@ const STAGING_CACHE_TTL = 20;
 const MUSTER_CACHE_TTL = 50;
 
 
-function quadMoveCaller() {
-    let stack = '';
-    try { stack = (new Error()).stack || ''; } catch (e) { return 'move'; }
-    const lines = stack.split('\n');
-    const skip = {
-        quadMoveCaller: 1, recordQuadMove: 1, armQuadTrace: 1, wrappedFunction: 1, Object: 1,
+// Seven move-family wrappers, built once at module load. Each reads its
+// original method from this._quadMoveOrig[name] and the role instance from
+// this._quadRole (set per tick by armQuadTrace).
+function makeQuadMoveWrapper(name) {
+    return function (target) {
+        const role = this._quadRole;
+        const orig = this._quadMoveOrig[name];
+        const direct = name === 'move' || name === 'moveTo' || name === 'moveByPath';
+        const nested = !!(direct && this._moveDepth);
+        const engine = !nested && (direct || name === 'shibMove' || name === 'shibSquadMovement');
+        if (!direct) this._moveDepth = (this._moveDepth || 0) + 1;
+        if (direct && typeof target === 'number' && role.refuseSquadMove(this, target)) {
+            if (!this._moveIssuer) this._moveIssuer = 'refused';
+            if (!direct) this._moveDepth--;
+            role.recordQuadMove(this, name, target, typeof ERR_INVALID_ARGS !== 'undefined' ? ERR_INVALID_ARGS : -10, nested);
+            return typeof ERR_INVALID_ARGS !== 'undefined' ? ERR_INVALID_ARGS : -10;
+        }
+        const shape = require('siegeSquad');
+        const issuedDir = typeof target === 'number' ? target : 0;
+        const nextRank = shape.movePriority(!!this._engineIssue, this._moveIssuer || this._quadPath || '', issuedDir);
+        // A rank-0 move after an engine move this tick is a second intent. Drop it.
+        const dropped = this._quadMoveDoneTick === Game.time && nextRank === 0
+            && (name === 'move' || name === 'shibMove');
+        let decision = engine
+            ? shape.squadMoveDecision(this._moveRank || 0, nextRank)
+            : {apply: true, later: false, rank: this._moveRank || 0};
+        if (dropped) decision = {apply: false, later: false, rank: this._moveRank || 0};
+        if (!decision.apply) {
+            if (!direct) this._moveDepth--;
+            this._moveLater = !!decision.later;
+            if (decision.rank) this._moveRank = decision.rank;
+            role.recordQuadMove(this, name, target, typeof OK !== 'undefined' ? OK : 0, nested);
+            this._moveLater = false;
+            return direct ? (typeof OK !== 'undefined' ? OK : 0) : false;
+        }
+        if (decision.rank) this._moveRank = decision.rank;
+        let rc;
+        try {
+            rc = orig.apply(this, arguments);
+        } catch (err) {
+            if (!direct) this._moveDepth--;
+            role.recordQuadMove(this, name, target, 'throw', nested);
+            throw err;
+        }
+        if (!direct) this._moveDepth--;
+        if (rc === (typeof OK !== 'undefined' ? OK : 0) || rc === true || rc === null) {
+            this._quadMoveDoneTick = Game.time;
+        }
+        role.recordQuadMove(this, name, target, rc, nested);
+        return rc;
     };
-    let fallback = 'move';
-    for (let i = 0; i < lines.length; i++) {
-        const line = lines[i];
-        const named = line.match(/at\s+(?:[\w.$]+\.)?([A-Za-z_][A-Za-z0-9_]*)/);
-        const name = named && named[1];
-        if (!name || skip[name]) continue;
-        if (line.indexOf('longbowSquad.js') !== -1 || line.indexOf('pathMove.js') !== -1
-            || line.indexOf('pathSquad.js') !== -1) return name;
-        if (fallback === 'move' && name !== 'move' && name !== 'moveTo'
-            && name !== 'shibMove' && name !== 'shibSquadMovement'
-            && name !== 'moveByPath' && name !== 'cancelOrder' && name !== 'pull') fallback = name;
-    }
-    return fallback;
+}
+
+const QUAD_MOVE_NAMES = ['move', 'moveTo', 'moveByPath', 'shibMove', 'shibSquadMovement', 'cancelOrder', 'pull'];
+const QUAD_MOVE_WRAPPERS = {};
+for (let i = 0; i < QUAD_MOVE_NAMES.length; i++) {
+    QUAD_MOVE_WRAPPERS[QUAD_MOVE_NAMES[i]] = makeQuadMoveWrapper(QUAD_MOVE_NAMES[i]);
 }
 
 function patrolDestHot(dest) {
@@ -371,62 +408,18 @@ class RoleLongbowSquad {
     }
 
     armQuadTrace(creep) {
-        if (!creep || creep._quadTraceOn === Game.time) return;
+        if (!creep) return;
+        // Role instance is per tick; the shared wrappers read it from here.
+        creep._quadRole = this;
+        if (creep._quadTraceOn === Game.time) return;
         if (!creep._quadMoveOrig) creep._quadMoveOrig = {};
-        const role = this;
-        const names = ['move', 'moveTo', 'moveByPath', 'shibMove', 'shibSquadMovement', 'cancelOrder', 'pull'];
-        for (let i = 0; i < names.length; i++) {
-            const name = names[i];
+        for (let i = 0; i < QUAD_MOVE_NAMES.length; i++) {
+            const name = QUAD_MOVE_NAMES[i];
             if (typeof creep._quadMoveOrig[name] !== 'function') {
                 if (typeof creep[name] !== 'function') continue;
                 creep._quadMoveOrig[name] = creep[name];
             }
-            const orig = creep._quadMoveOrig[name];
-            creep[name] = function (target) {
-                const direct = name === 'move' || name === 'moveTo' || name === 'moveByPath';
-                const nested = !!(direct && this._moveDepth);
-                const engine = !nested && (direct || name === 'shibMove' || name === 'shibSquadMovement');
-                if (!direct) this._moveDepth = (this._moveDepth || 0) + 1;
-                if (direct && typeof target === 'number' && role.refuseSquadMove(this, target)) {
-                    if (!this._moveIssuer) this._moveIssuer = 'refused';
-                    if (!direct) this._moveDepth--;
-                    role.recordQuadMove(this, name, target, typeof ERR_INVALID_ARGS !== 'undefined' ? ERR_INVALID_ARGS : -10, nested);
-                    return typeof ERR_INVALID_ARGS !== 'undefined' ? ERR_INVALID_ARGS : -10;
-                }
-                const shape = require('siegeSquad');
-                const issuedDir = typeof target === 'number' ? target : 0;
-                const nextRank = shape.movePriority(!!this._engineIssue, this._moveIssuer || this._quadPath || '', issuedDir);
-                // A rank-0 move after an engine move this tick is a second intent. Drop it.
-                const dropped = this._quadMoveDoneTick === Game.time && nextRank === 0
-                    && (name === 'move' || name === 'shibMove');
-                let decision = engine
-                    ? shape.squadMoveDecision(this._moveRank || 0, nextRank)
-                    : {apply: true, later: false, rank: this._moveRank || 0};
-                if (dropped) decision = {apply: false, later: false, rank: this._moveRank || 0};
-                if (!decision.apply) {
-                    if (!direct) this._moveDepth--;
-                    this._moveLater = !!decision.later;
-                    if (decision.rank) this._moveRank = decision.rank;
-                    role.recordQuadMove(this, name, target, typeof OK !== 'undefined' ? OK : 0, nested);
-                    this._moveLater = false;
-                    return direct ? (typeof OK !== 'undefined' ? OK : 0) : false;
-                }
-                if (decision.rank) this._moveRank = decision.rank;
-                let rc;
-                try {
-                    rc = orig.apply(this, arguments);
-                } catch (err) {
-                    if (!direct) this._moveDepth--;
-                    role.recordQuadMove(this, name, target, 'throw', nested);
-                    throw err;
-                }
-                if (!direct) this._moveDepth--;
-                if (rc === (typeof OK !== 'undefined' ? OK : 0) || rc === true || rc === null) {
-                    this._quadMoveDoneTick = Game.time;
-                }
-                role.recordQuadMove(this, name, target, rc, nested);
-                return rc;
-            };
+            creep[name] = QUAD_MOVE_WRAPPERS[name];
         }
         creep._quadTraceOn = Game.time;
     }
@@ -442,8 +435,8 @@ class RoleLongbowSquad {
         const entry = {
             t: Game.time,
             name: creep.name || creep.id,
-            path: creep._quadPath || quadMoveCaller(),
-            issuer: creep._moveIssuer || creep._quadPath || quadMoveCaller(),
+            path: creep._quadPath || via,
+            issuer: creep._moveIssuer || creep._quadPath || via,
             reason: creep._moveReason || '',
             later: creep._moveLater ? 1 : 0,
             via: via,

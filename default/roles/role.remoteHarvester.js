@@ -485,7 +485,9 @@ class RoleRemoteHarvester {
         }
         const carry = this.creep.store[RESOURCE_ENERGY];
         const dropped = energyOnTile(this.creep.pos);
-        const road = decayingRoadInRange(this.creep, REPAIR_RANGE, PAD_REPAIR_RATIO);
+        // Repairing a road consumes carry, so skip the bounded lookup entirely
+        // when empty. This avoids a findInRange scan on every idle tick.
+        const road = carry ? decayingRoadInRange(this.creep, REPAIR_RANGE, PAD_REPAIR_RATIO) : null;
         const intent = pickPadIdleWork(carry, this.container, road, dropped);
         if (intent === 'repair-container') {
             this.creep.repair(this.container);
@@ -818,19 +820,72 @@ function pickPadIdleWork(carry, container, nearbyRoad, dropped) {
 }
 
 function decayingRoadInRange(creep, range, ratio) {
-    const roads = (creep.room && creep.room.roads) || [];
+    if (!creep || !creep.pos) return null;
     const pos = creep.pos;
-    if (!pos) return null;
+    const r = typeof range === 'number' && isFinite(range) && range >= 0 ? Math.floor(range) : 3;
+    const threshold = typeof ratio === 'number' && isFinite(ratio) ? ratio : 0.75;
+    const roadType = typeof STRUCTURE_ROAD !== 'undefined' ? STRUCTURE_ROAD : 'road';
+    const isRoad = (s) => {
+        if (!s) return false;
+        const t = s.structureType || s.type;
+        return !t || t === roadType || t === 'road';
+    };
+    const normalize = (found) => {
+        if (Array.isArray(found)) return found;
+        if (!found || typeof found !== 'object') return null;
+        if (found.hits !== undefined || found.structureType || found.type) return [found];
+        const out = [];
+        for (const key in found) {
+            const v = found[key];
+            if (Array.isArray(v)) out.push.apply(out, v);
+            else if (v && typeof v === 'object' && (v.hits !== undefined || v.structureType || v.type)) out.push(v);
+        }
+        return out;
+    };
+    let found = null;
+    // findInRange is the single live lookup: one range-bounded native call
+    // avoids the lookForAtArea/per-tile allocations that caused PR #698's CPU
+    // rollback. The area lookup is only a bounded compatibility path for
+    // stubs without findInRange; neither path scans the full room.roads list.
+    if (typeof pos.findInRange === 'function') {
+        const findType = typeof FIND_STRUCTURES !== 'undefined' ? FIND_STRUCTURES : 1;
+        found = pos.findInRange(findType, r, {
+            filter: (s) => isRoad(s) && hitsBelowRatio(s, threshold),
+        });
+    } else if (typeof pos.lookForAtArea === 'function'
+        || (creep.room && typeof creep.room.lookForAtArea === 'function')) {
+        if (typeof pos.x !== 'number' || typeof pos.y !== 'number') return null;
+        const lookType = typeof LOOK_STRUCTURES !== 'undefined' ? LOOK_STRUCTURES : 'structures';
+        const top = Math.max(0, pos.y - r);
+        const bottom = Math.min(49, pos.y + r);
+        const left = Math.max(0, pos.x - r);
+        const right = Math.min(49, pos.x + r);
+        found = typeof pos.lookForAtArea === 'function'
+            ? pos.lookForAtArea(lookType, top, left, bottom, right, true)
+            : creep.room.lookForAtArea(lookType, top, left, bottom, right, true);
+    } else if (creep.room && Array.isArray(creep.room.roads)) {
+        // Last resort for stubbed rooms with no lookup API. Live rooms always
+        // take findInRange above; the per-road range guard below still drops
+        // anything outside the requested square.
+        found = creep.room.roads;
+    } else {
+        return null;
+    }
+    // Normalize array and coordinate-keyed object results before filtering.
+    const candidates = normalize(found);
+    if (!candidates || !candidates.length) return null;
     let best = null;
-    let bestRatio = ratio;
-    for (let i = 0; i < roads.length; i++) {
-        const r = roads[i];
-        if (!hitsBelowRatio(r, ratio)) continue;
-        const target = r.pos || r;
-        if (pos.getRangeTo(target) > range) continue;
-        const rr = r.hits / r.hitsMax;
+    let bestRatio = threshold;
+    for (let i = 0; i < candidates.length; i++) {
+        const road = candidates[i];
+        if (!road || !isRoad(road) || !hitsBelowRatio(road, threshold)) continue;
+        const roadPos = road.pos || road;
+        if (!roadPos || typeof roadPos.x !== 'number' || typeof roadPos.y !== 'number'
+            || typeof pos.x !== 'number' || typeof pos.y !== 'number') continue;
+        if (Math.abs(roadPos.x - pos.x) > r || Math.abs(roadPos.y - pos.y) > r) continue;
+        const rr = road.hits / road.hitsMax;
         if (rr < bestRatio) {
-            best = r;
+            best = road;
             bestRatio = rr;
         }
     }

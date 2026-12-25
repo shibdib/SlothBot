@@ -18,6 +18,60 @@ const {
 } = require('spawnFlow');
 const {readThreat} = require('module.threatDecay');
 
+// Public status speech is for changes, not every tick. A repeat is allowed
+// only after this many ticks.
+const PUBLIC_SAY_REFRESH_TICKS = 20;
+
+// Last public say tick per creep+text and per creep. Memory is the primary
+// store; these module-level mirrors keep the gate working for a creep
+// whose memory object was rebuilt, and are pruned when they grow large.
+const publicSayLastTickByText = {};
+const publicSayLastTickByCreep = {};
+
+function publicStatusSay(creep, text) {
+    if (typeof Memory !== 'undefined' && Memory.sayDebug) {
+        creep.say(text, true);
+        return;
+    }
+    const mem = creep.memory;
+    if (!mem) {
+        creep.say(text, true);
+        return;
+    }
+    const now = Game.time;
+    const creepKey = creep.id || creep.name;
+    // Per-creep, per-tick gate: at most one public say per creep per tick.
+    if (mem.sayTick === now) return;
+    if (creepKey && publicSayLastTickByCreep[creepKey] === now) return;
+    // Per-text refresh: a single last-text slot is defeated when a role
+    // says an idle glyph and then a job glyph in the same tick, alternating
+    // every tick. Remembering each text bounds every public say to once
+    // per refresh interval, while a genuinely new text still says at once.
+    const sayByText = mem.sayByText || (mem.sayByText = {});
+    const lastSaid = sayByText[text];
+    if (lastSaid !== undefined && lastSaid <= now && now - lastSaid < PUBLIC_SAY_REFRESH_TICKS) return;
+    const cacheKey = creepKey ? `${creepKey}|${text}` : null;
+    const moduleLastSaid = cacheKey ? publicSayLastTickByText[cacheKey] : undefined;
+    if (moduleLastSaid !== undefined && moduleLastSaid <= now && now - moduleLastSaid < PUBLIC_SAY_REFRESH_TICKS) return;
+    sayByText[text] = now;
+    mem.sayText = text;
+    mem.sayTick = now;
+    if (cacheKey) {
+        publicSayLastTickByText[cacheKey] = now;
+        publicSayLastTickByCreep[creepKey] = now;
+        if (Object.keys(publicSayLastTickByText).length > 1000) {
+            for (const key in publicSayLastTickByText) {
+                const tick = publicSayLastTickByText[key];
+                if (tick > now || now - tick >= PUBLIC_SAY_REFRESH_TICKS) delete publicSayLastTickByText[key];
+            }
+            for (const key in publicSayLastTickByCreep) {
+                if (publicSayLastTickByCreep[key] !== now) delete publicSayLastTickByCreep[key];
+            }
+        }
+    }
+    creep.say(text, true);
+}
+
 function roomThreat(room) {
     if (!room || typeof INTEL === 'undefined' || !INTEL) return 0;
     return readThreat(INTEL[room.name], Game.time);
@@ -167,12 +221,17 @@ function getWallerTargetIds(roomName) {
     if (wallerTargetTick !== Game.time) {
         wallerTargetTick = Game.time;
         wallerTargetCache = {};
-        for (const name in Game.creeps) {
-            const c = Game.creeps[name];
-            if (!c.my || c.memory.role !== 'waller' || !c.memory.currentTarget) continue;
-            const colony = c.memory.colony;
-            if (!wallerTargetCache[colony]) wallerTargetCache[colony] = new Set();
-            wallerTargetCache[colony].add(c.memory.currentTarget);
+        const rooms = (typeof Game !== 'undefined' && Game.rooms) || {};
+        for (const name in rooms) {
+            const room = rooms[name];
+            const creeps = (room && room.myCreeps) || [];
+            for (let i = 0; i < creeps.length; i++) {
+                const c = creeps[i];
+                if (!c || !c.my || !c.memory || c.memory.role !== 'waller' || !c.memory.currentTarget) continue;
+                const colony = c.memory.colony;
+                if (!wallerTargetCache[colony]) wallerTargetCache[colony] = new Set();
+                wallerTargetCache[colony].add(c.memory.currentTarget);
+            }
         }
     }
     return wallerTargetCache[roomName] || null;
@@ -231,7 +290,7 @@ class RoleWaller {
     }
 
     performRoleActions() {
-        this.creep.say('🤖', true);
+        publicStatusSay(this.creep, '🤖');
         if (this.rebuildRecycle()) return;
         if (this.houseKeeping()) return;
         if (!this.creep.memory.working) {
@@ -406,7 +465,7 @@ class RoleWaller {
             this.creep.memory.targetWallHits = nukeNeed < maxHits ? nukeNeed : maxHits;
         }
 
-        this.creep.say(ICONS.castle, true);
+        publicStatusSay(this.creep, ICONS.castle);
         const result = this.creep.repair(target);
         if (result === OK) {
             if (target.hits >= this.creep.memory.targetWallHits) {
@@ -439,7 +498,7 @@ class RoleWaller {
         if (!this.creep.memory.currentTarget) this.creep.memory.task = undefined;
 
         if (this.creep.memory.energyDestination || this.creep.locateEnergy()) {
-            this.creep.say('Energy!', true);
+            publicStatusSay(this.creep, 'Energy!');
             return this.creep.withdrawResource();
         }
 
@@ -460,7 +519,7 @@ class RoleWaller {
 
         if (this.creep.memory.task === 'haul' || (this.creep.isFull && needsHaul)) {
             this.creep.memory.task = 'haul';
-            this.creep.say('Haul!', true);
+            publicStatusSay(this.creep, 'Haul!');
             if (this.creep.memory.storageDestination || this.creep.haulerDelivery()) {
                 const storageItem = Game.getObjectById(this.creep.memory.storageDestination);
                 if (!storageItem) {

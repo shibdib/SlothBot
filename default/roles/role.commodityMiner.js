@@ -58,14 +58,19 @@ class RoleCommodityMiner {
             return true;
         }
 
-        // Set dropoff
-        this.creep.memory.closestRoom = this.creep.memory.closestRoom || findClosestOwnedRoom(this.room.name, false, 4) || this.creep.memory.colony;
+        // Set dropoff, resolved from the destination so the value does not depend on the current room
+        this.creep.memory.closestRoom = this.creep.memory.closestRoom || findClosestOwnedRoom(this.creep.memory.destination, false, 4) || this.creep.memory.colony;
 
         // Set tick cutoff
         if (!this.creep.memory.tickCutoff) this.creep.memory.tickCutoff = (Game.map.getRoomLinearDistance(this.creep.memory.closestRoom, this.creep.memory.destination) + 3) * 50;
 
-        // Old age and work/carry part check
+        // Old age and work/carry part check. One retire rule: deliver a carried load, otherwise recycle.
         if (this.creep.ticksToLive < this.creep.memory.tickCutoff || !this.creep.hasActiveBodyparts(WORK) || !this.creep.hasActiveBodyparts(CARRY)) {
+            if (this.creep.store.getUsedCapacity() && this.creep.hasActiveBodyparts(CARRY)) {
+                this.creep.memory.deposit = undefined;
+                this.returnResource();
+                return true;
+            }
             this.creep.recycleCreep();
             return true;
         }
@@ -128,28 +133,38 @@ class RoleCommodityMiner {
                 }
                 break;
             case ERR_TIRED:
-                if (this.creep.pos.isNearTo(deposit)) this.creep.idleFor(deposit.cooldown);
+                if (this.creep.pos.isNearTo(deposit)) this.creep.idleFor(Math.min(deposit.cooldown, Math.max(0, this.creep.ticksToLive - this.creep.memory.tickCutoff)));
         }
     }
 
     returnResource() {
         if (this.creep.memory.other) this.creep.memory.other.stationary = undefined;
-        this.creep.memory.closestRoom = this.creep.memory.closestRoom || findClosestOwnedRoom(this.room.name, false, 4) || this.creep.memory.colony;
+        this.creep.memory.closestRoom = this.creep.memory.closestRoom || findClosestOwnedRoom(this.creep.memory.destination, false, 4) || this.creep.memory.colony;
         if (this.room.name !== this.creep.memory.closestRoom) {
             return this.creep.shibMove(new RoomPosition(25, 25, this.creep.memory.closestRoom), {range: 23});
-        } else {
-            let deliver = this.room.terminal || this.room.storage;
-            if (deliver) {
-                for (let resourceType in this.creep.store) {
-                    switch (this.creep.transfer(deliver, resourceType)) {
-                        case OK:
-                            this.creep.memory.hauling = undefined;
-                            break;
-                        case ERR_NOT_IN_RANGE:
-                            this.creep.shibMove(deliver);
-                            break;
-                    }
-                }
+        }
+        const colony = this.creep.memory.colony;
+        const deliver = this.room.terminal || this.room.storage;
+        // No delivery target here: fall back to the colony room's delivery target.
+        if (!deliver) {
+            if (colony && colony !== this.room.name) {
+                this.creep.memory.closestRoom = colony;
+                return this.creep.shibMove(new RoomPosition(25, 25, colony), {range: 23});
+            }
+            return;
+        }
+        for (let resourceType in this.creep.store) {
+            switch (this.creep.transfer(deliver, resourceType)) {
+                case OK:
+                    this.creep.memory.hauling = undefined;
+                    break;
+                case ERR_NOT_IN_RANGE:
+                    this.creep.shibMove(deliver);
+                    break;
+                case ERR_FULL:
+                    // Target is full: retry delivery from the colony room instead.
+                    if (colony && colony !== this.room.name) this.creep.memory.closestRoom = colony;
+                    break;
             }
         }
     }
