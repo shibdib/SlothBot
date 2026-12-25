@@ -1991,13 +1991,13 @@ function isOnPerimeterPlanTile(room, x, y) {
 }
 
 /**
- * An idle, unplanned road site blocking a perimeter hole can be cleared so the
- * barrier can take the tile. Every other construction type (barrier sites,
- * planned work, progressing work, other structures) is kept.
+ * An idle, unplanned road or abandoned link site blocking a perimeter hole can
+ * be cleared so the barrier can take the tile. Every other construction type
+ * (barrier sites, planned work, progressing work, other structures) is kept.
  */
 function isClearableBlockingSite(room, site) {
     if (!site) return false;
-    if (site.structureType !== STRUCTURE_ROAD) return false;
+    if (site.structureType !== STRUCTURE_ROAD && site.structureType !== STRUCTURE_LINK) return false;
     if (site.progress) return false;
     return !isPlannedConstructionSite(room, site);
 }
