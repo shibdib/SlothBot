@@ -140,15 +140,18 @@ function incRemoveContribution(name, dirtyKeys) {
     delete cache.contribByName[name];
 }
 
+// TTLs are kept as absolute expiry ticks (Game.time + ttl), so a key's entry
+// never needs a per-tick decrement. Ordering by expiry equals ordering by ttl
+// within one tick.
 function incRecomputeKey(key) {
     const cache = CREEP_COUNT_CACHE;
     const bucket = cache.keyMembers[key];
     const byName = cache.contribByName;
     let count = 0;
-    let minTTL = Infinity;
+    let minExpiry = Infinity;
     let bodyLen = 0;
     let minOrder = Infinity;
-    let minTTLAtDest = Infinity;
+    let minExpiryAtDest = Infinity;
     let bodyLenAtDest = 0;
     let minOrderAtDest = Infinity;
     if (bucket) {
@@ -156,15 +159,15 @@ function incRecomputeKey(key) {
             const c = byName[name];
             if (!c) continue;
             count += bucket[name];
-            const ttl = c.ttl;
-            if (ttl < minTTL || (ttl === minTTL && ttl !== Infinity && c.order < minOrder)) {
-                minTTL = ttl;
+            const expiry = c.expiry;
+            if (expiry < minExpiry || (expiry === minExpiry && expiry !== Infinity && c.order < minOrder)) {
+                minExpiry = expiry;
                 bodyLen = c.bodyLen;
                 minOrder = c.order;
             }
-            if (c.atDest && (ttl < minTTLAtDest
-                || (ttl === minTTLAtDest && ttl !== Infinity && c.order < minOrderAtDest))) {
-                minTTLAtDest = ttl;
+            if (c.atDest && (expiry < minExpiryAtDest
+                || (expiry === minExpiryAtDest && expiry !== Infinity && c.order < minOrderAtDest))) {
+                minExpiryAtDest = expiry;
                 bodyLenAtDest = c.bodyLen;
                 minOrderAtDest = c.order;
             }
@@ -177,16 +180,15 @@ function incRecomputeKey(key) {
     }
     cache.counts[key] = {
         count: count,
-        minTTL: minTTL,
+        minExpiry: minExpiry,
         bodyLen: bodyLen,
-        minTTLAtDest: minTTLAtDest,
+        minExpiryAtDest: minExpiryAtDest,
         bodyLenAtDest: bodyLenAtDest
     };
 }
 
-// True when the cached counts still hold exactly what the incremental index
-// put there. A same-tick mutation (notePendingSpawn) or a replaced counts
-// object makes this false, which forces a full rebuild.
+// Test-only consistency check: the cached counts still match the incremental
+// index totals. The hot path uses the O(1) incCounts identity check instead.
 function incCountsIntact() {
     const cache = CREEP_COUNT_CACHE;
     if (!cache.contribByName || !cache.keyMembers || !cache.counts
@@ -238,7 +240,7 @@ function fullRebuildCreepCountCache(currentTick, keyCache, gen, t0) {
         if (!creep || !creep.my) return;
         const mem = creep.memory;
         if (mem.recycling || mem.idleMil) return;
-        const contrib = processCreepForCache(null, creep, keyCache, gen, creepOrder);
+        const contrib = processCreepForCache(creep, keyCache, gen, creepOrder);
         if (!contrib) return;
         incAddContribution(name, contrib, fullDirty);
         indexRemoteCreep(remoteScan, creep);
@@ -261,23 +263,18 @@ function updateCreepCountCache() {
     const gen = (CREEP_COUNT_CACHE.keyGen || 0) + 1;
     CREEP_COUNT_CACHE.keyGen = gen;
 
-    // incCountsIntact also catches same-tick mutations such as a pending
-    // spawn, which force a full rebuild on the next tick.
+    // incCounts is the counts object the index last wrote. A replaced object
+    // forces a rebuild. Skipped ticks do not: TTLs are absolute expiries and
+    // the walk reconciles with Game.creeps.
     const canIncrement = creepCountSnapshotValid()
-        && CREEP_COUNT_CACHE.tick === currentTick - 1
-        && incCountsIntact();
+        && CREEP_COUNT_CACHE.incCounts === CREEP_COUNT_CACHE.counts;
     if (!canIncrement) {
         fullRebuildCreepCountCache(currentTick, keyCache, gen, t0);
         cleanupCreepCountKeyCache(keyCache, gen);
         return;
     }
 
-    const counts = CREEP_COUNT_CACHE.counts;
-    for (const key in counts) {
-        const entry = counts[key];
-        if (entry.minTTL !== Infinity) entry.minTTL--;
-        if (entry.minTTLAtDest !== Infinity) entry.minTTLAtDest--;
-    }
+    // No per-tick decrement: TTLs are stored as absolute expiry ticks.
 
     const contribByName = CREEP_COUNT_CACHE.contribByName;
     const dirtyKeys = {};
@@ -294,7 +291,7 @@ function updateCreepCountCache() {
         if (creep && creep.my) {
             const mem = creep.memory;
             if (!mem.recycling && !mem.idleMil) {
-                next = processCreepForCache(null, creep, keyCache, gen, creepOrder);
+                next = processCreepForCache(creep, keyCache, gen, creepOrder);
             }
         }
         const prev = contribByName[name];
@@ -355,114 +352,6 @@ function updateCreepCountCache() {
     CREEP_COUNT_CACHE.tick = currentTick;
     CREEP_COUNT_CACHE.snapshotTick = currentTick;
     if (typeof noteHot === 'function') noteHot('cnt', 'emp', Game.cpu.getUsed() - t0);
-}
-
-// ---- Incremental count-bucket helpers (cntinc1) ----
-// CREEP_COUNT_CACHE.keyMembers[key][name] = how many times the creep's key list
-// contains that key. A bucket's entry is always derived from its members with
-// the same tie-break as incrementCreepCount (strict <, first in creep order
-// wins), so incremental results equal a full rebuild.
-
-function incMarkDirty(dirtyKeys, keys) {
-    for (let i = 0; i < keys.length; i++) dirtyKeys[keys[i]] = true;
-}
-
-function incSameKeys(a, b) {
-    if (a === b) return true;
-    if (!a || !b || a.length !== b.length) return false;
-    for (let i = 0; i < a.length; i++) {
-        if (a[i] !== b[i]) return false;
-    }
-    return true;
-}
-
-function incAddContribution(name, contrib, dirtyKeys) {
-    const cache = CREEP_COUNT_CACHE;
-    const members = cache.keyMembers;
-    const keys = contrib.keys;
-    contrib.expiry = contrib.ttl === Infinity ? Infinity : Game.time + contrib.ttl;
-    cache.contribByName[name] = contrib;
-    for (let i = 0; i < keys.length; i++) {
-        const key = keys[i];
-        let bucket = members[key];
-        if (!bucket) bucket = members[key] = Object.create(null);
-        bucket[name] = (bucket[name] || 0) + 1;
-        dirtyKeys[key] = true;
-    }
-    cache.incTotal += keys.length;
-}
-
-function incRemoveContribution(name, dirtyKeys) {
-    const cache = CREEP_COUNT_CACHE;
-    const contrib = cache.contribByName[name];
-    if (!contrib) return;
-    const members = cache.keyMembers;
-    const keys = contrib.keys;
-    for (let i = 0; i < keys.length; i++) {
-        const key = keys[i];
-        const bucket = members[key];
-        if (bucket) delete bucket[name];
-        dirtyKeys[key] = true;
-    }
-    cache.incTotal -= keys.length;
-    delete cache.contribByName[name];
-}
-
-function incRecomputeKey(key) {
-    const cache = CREEP_COUNT_CACHE;
-    const bucket = cache.keyMembers[key];
-    const byName = cache.contribByName;
-    let count = 0;
-    let minTTL = Infinity;
-    let bodyLen = 0;
-    let minOrder = Infinity;
-    let minTTLAtDest = Infinity;
-    let bodyLenAtDest = 0;
-    let minOrderAtDest = Infinity;
-    if (bucket) {
-        for (const name in bucket) {
-            const c = byName[name];
-            if (!c) continue;
-            count += bucket[name];
-            const ttl = c.ttl;
-            if (ttl < minTTL || (ttl === minTTL && ttl !== Infinity && c.order < minOrder)) {
-                minTTL = ttl;
-                bodyLen = c.bodyLen;
-                minOrder = c.order;
-            }
-            if (c.atDest && (ttl < minTTLAtDest
-                || (ttl === minTTLAtDest && ttl !== Infinity && c.order < minOrderAtDest))) {
-                minTTLAtDest = ttl;
-                bodyLenAtDest = c.bodyLen;
-                minOrderAtDest = c.order;
-            }
-        }
-    }
-    if (!count) {
-        delete cache.keyMembers[key];
-        delete cache.counts[key];
-        return;
-    }
-    cache.counts[key] = {
-        count: count,
-        minTTL: minTTL,
-        bodyLen: bodyLen,
-        minTTLAtDest: minTTLAtDest,
-        bodyLenAtDest: bodyLenAtDest
-    };
-}
-
-// True when the cached counts still hold exactly what the incremental index
-// put there. A same-tick mutation (notePendingSpawn) or a replaced counts
-// object makes this false, which forces a full rebuild.
-function incCountsIntact() {
-    const cache = CREEP_COUNT_CACHE;
-    if (!cache.contribByName || !cache.keyMembers || !cache.counts
-        || cache.incCounts !== cache.counts) return false;
-    let total = 0;
-    const counts = cache.counts;
-    for (const key in counts) total += counts[key].count;
-    return total === cache.incTotal;
 }
 
 function getRemoteHarvesterForSource(sourceId) {
@@ -550,7 +439,7 @@ function buildCountKeys(role, room, colony, destination, operation, assignment, 
     return keys;
 }
 
-function processCreepForCache(counts, creep, keyCache, gen, order) {
+function processCreepForCache(creep, keyCache, gen, order) {
     // One memory read and one room read per creep. The old path built an
     // 8-field string per creep per tick just to check the key cache (hot
     // tag `cnt`, ~5.7 CPU/tick at ~470 creeps); fields are compared instead.
@@ -608,28 +497,7 @@ function processCreepForCache(counts, creep, keyCache, gen, order) {
         waveSize: waveSize,
         loadout: loadout
     };
-    if (counts) {
-        for (let i = 0; i < keys.length; i++) {
-            incrementCreepCount(counts, keys[i], ttl, bodyLen, atDest);
-        }
-    }
     return contribution;
-}
-
-function incrementCreepCount(counts, key, ttl, bodyLen, atDest) {
-    let entry = counts[key];
-    if (!entry) {
-        entry = counts[key] = {count: 0, minTTL: Infinity, bodyLen: 0, minTTLAtDest: Infinity, bodyLenAtDest: 0};
-    }
-    entry.count++;
-    if (ttl < entry.minTTL) {
-        entry.minTTL = ttl;
-        entry.bodyLen = bodyLen;
-    }
-    if (atDest && ttl < entry.minTTLAtDest) {
-        entry.minTTLAtDest = ttl;
-        entry.bodyLenAtDest = bodyLen;
-    }
 }
 
 function countLookupKey(role, room, destination, operation, colony, assignment, waitFor, loadout) {
@@ -730,7 +598,7 @@ function creepExpiringSoon(room = undefined, role, destination = undefined, oper
     if (!key) return false;
 
     const data = CREEP_COUNT_CACHE.counts[key];
-    if (!data || data.count <= 0 || data.minTTL === Infinity) return false;
+    if (!data || data.count <= 0 || data.minExpiry === Infinity) return false;
 
     // A spawning body has no TTL, so minTTL stays on the camped guard.
     // A queued body is not in the count yet. Either one is the replacement.
@@ -740,14 +608,15 @@ function creepExpiringSoon(room = undefined, role, destination = undefined, oper
         } catch (e) { /* keep the TTL check */ }
     }
 
-    let ttl = data.minTTL;
+    // Expiry is absolute, so remaining TTL is expiry minus the current tick.
+    let ttl = data.minExpiry - Game.time;
     let bodyLen = data.bodyLen;
     if (role === 'reserver' || role === 'remoteHarvester' || role === 'reactorClaimer') {
         // Don't stack a second walker while the live one is still in transit.
         // reactorClaimer lives 600; hops*50 lead time is >600 so every
         // fresh body looked "expiring" and a second one queued on the pad.
-        if (data.minTTLAtDest === Infinity) return false;
-        ttl = data.minTTLAtDest;
+        if (data.minExpiryAtDest === Infinity) return false;
+        ttl = data.minExpiryAtDest - Game.time;
         bodyLen = data.bodyLenAtDest || bodyLen;
     }
 
@@ -790,10 +659,16 @@ function notePendingSpawn(name, memory, body, roomName) {
             ticksToLive: undefined,
         };
         // Recycling and idle military are excluded from counts, as in updateCreepCountCache.
+        // Incremental add: the pending body joins the key index so counts stay
+        // exact without a rebuild. Pending bodies have no TTL, so order is moot.
         if (!memory.recycling && !memory.idleMil) {
-            processCreepForCache(CREEP_COUNT_CACHE.counts, fake,
-                CREEP_COUNT_CACHE.keysByName || (CREEP_COUNT_CACHE.keysByName = {}),
-                CREEP_COUNT_CACHE.keyGen || 0);
+            const cache = CREEP_COUNT_CACHE;
+            const contrib = processCreepForCache(fake,
+                cache.keysByName || (cache.keysByName = {}), cache.keyGen || 0, Infinity);
+            const dirty = {};
+            incRemoveContribution(name, dirty);
+            if (contrib) incAddContribution(name, contrib, dirty);
+            for (const key in dirty) incRecomputeKey(key);
         }
         indexRemoteCreep(CREEP_COUNT_CACHE.remoteScan || (CREEP_COUNT_CACHE.remoteScan = {}), fake);
         // Keep the live harvester if one already owns the source.
@@ -827,4 +702,5 @@ module.exports = {
     eachGameCreep,
     // Harness only: the raw count cache.
     _cacheForTest: () => CREEP_COUNT_CACHE,
+    _countsIntactForTest: incCountsIntact,
 };
