@@ -206,6 +206,73 @@ assert(!out.threw, 'no cargo and no carry at cutoff does not throw');
 assert(ctx.creep.recycled === 1, 'no cargo and no carry at cutoff recycles');
 assert(ctx.creep.returned === 0, 'no cargo and no carry at cutoff does not call returnResource');
 
+ // Regression for bug-20261224-011339545 (inv-bug-20261224-011339545-2):
+// the previous ship (8a6cfbf2) kept the cargo-before-recycle behavior in
+// production code but added/changed no regression test, so the done-when
+// gate proof was unproven: no regression harness was listed or changed.
+// The cases below exercise housekeeping's actual decision path (no helper
+// shortcut) at the tickCutoff boundary, for both cargo presence and
+// active CARRY, so the cargo-before-recycle boundary is explicit.
+
+// (l) TTL exactly at cutoff, no cargo + active CARRY: recycle, no return.
+// Boundary converse of (h): the exact cutoff alone must not return cargo
+// when there is none to return.
+reset();
+ctx = makeLifeCtx({ticksToLive: 200, cargo: 0, carry: true});
+out = run(ctx);
+assert(!out.threw, 'no cargo at exact cutoff does not throw');
+assert(ctx.creep.recycled === 1, 'no cargo at exact cutoff recycles');
+assert(ctx.creep.returned === 0, 'no cargo at exact cutoff does not call returnResource');
+assert(ctx.creep.memory.tickCutoff === 200, 'no cargo at exact cutoff sets tickCutoff via housekeeping');
+
+// (m) TTL exactly at cutoff, cargo but no active CARRY: recycle, no return.
+reset();
+ctx = makeLifeCtx({ticksToLive: 200, cargo: 50, carry: false});
+out = run(ctx);
+assert(!out.threw, 'cargo without carry at exact cutoff does not throw');
+assert(ctx.creep.recycled === 1, 'cargo without carry at exact cutoff recycles');
+assert(ctx.creep.returned === 0, 'cargo without carry at exact cutoff does not call returnResource');
+
+// (n) TTL one tick above cutoff, no cargo + active CARRY: neither recycle nor return.
+reset();
+ctx = makeLifeCtx({ticksToLive: 201, cargo: 0, carry: true});
+out = run(ctx);
+assert(!out.threw, 'no cargo one tick above cutoff does not throw');
+assert(ctx.creep.recycled === 0, 'no cargo one tick above cutoff does not recycle');
+assert(ctx.creep.returned === 0, 'no cargo one tick above cutoff does not call returnResource');
+
+// (o) TTL one tick below cutoff, minimal cargo (1) + active CARRY: return, do not recycle.
+reset();
+ctx = makeLifeCtx({ticksToLive: 199, cargo: 1, carry: true});
+out = run(ctx);
+assert(!out.threw, 'minimal cargo one tick below cutoff does not throw');
+assert(ctx.creep.returned === 1, 'minimal cargo one tick below cutoff calls returnResource once');
+assert(ctx.creep.recycled === 0, 'minimal cargo one tick below cutoff does not recycle');
+assert(ctx.creep.memory.tickCutoff === 200, 'minimal cargo one tick below cutoff sets tickCutoff via housekeeping');
+
+// (p) TTL one tick above cutoff, cargo but no active CARRY: neither recycle nor return.
+reset();
+ctx = makeLifeCtx({ticksToLive: 201, cargo: 50, carry: false});
+out = run(ctx);
+assert(!out.threw, 'cargo without carry above cutoff does not throw');
+assert(ctx.creep.recycled === 0, 'cargo without carry above cutoff does not recycle');
+assert(ctx.creep.returned === 0, 'cargo without carry above cutoff does not call returnResource');
+
+// (q) Missing destination takes precedence over cargo handling: recycle
+// before any room math, no returnResource, no tickCutoff. This pins the
+// ordering of housekeeping's actual decision path, not just its outcome
+// for a valid destination.
+reset();
+ctx = makeLifeCtx({ticksToLive: 150, cargo: 50, carry: true});
+delete ctx.creep.memory.destination;
+out = run(ctx);
+assert(!out.threw, 'missing destination with cargo does not throw');
+assert(out.result === true, 'missing destination with cargo returns true');
+assert(ctx.creep.recycled === 1, 'missing destination with cargo recycles');
+assert(ctx.creep.returned === 0, 'missing destination with cargo does not call returnResource');
+assert(linearCalls === 0, 'missing destination with cargo does not call getRoomLinearDistance');
+assert(ctx.creep.memory.tickCutoff === undefined, 'missing destination with cargo leaves tickCutoff unset');
+
 if (failed) {
     console.error(failed + ' failed');
     console.error('commodity-miner-dest-harness: FAIL');
