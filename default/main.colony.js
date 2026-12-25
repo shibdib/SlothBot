@@ -340,10 +340,36 @@ class Colony {
         // outside and sit. Breach, safe-mode, and nuke flee already returned.
         if (lowPower.parkCreep(minion)) return;
 
+        // Idle-reuse preemption must run before the idle fast path. A reused
+        // remote builder already in its assigned work room with any carried
+        // energy stays and spends it there instead of walking to the queued
+        // room. Restore destination before dropping the preserved work-room
+        // marker; that marker may be the only record of the original job.
+        const reuseHere = minion.room && minion.room.name;
+        const reuseSiteRoom = (minion.memory.sitePos && minion.memory.sitePos.roomName) || '';
+        const reuseBuilder = minion.memory.role === 'remoteBuilder' || minion.memory.role === 'roadBuilder';
+        // Marker left by an idle-reuse handoff: this room was the builder's job.
+        const reuseWorkRoom = minion.memory._reuseWorkRoom === reuseHere;
+        const reuseAtWorkEarly = !!minion.memory._reuseTo && reuseHere
+            && minion.store && minion.store.energy > 0
+            && (minion.memory.destination === reuseHere
+                || (minion.memory.other && minion.memory.other.roadRoom === reuseHere)
+                || (minion.memory.constructionSite && reuseSiteRoom === reuseHere)
+                || reuseWorkRoom);
+        if (reuseAtWorkEarly) {
+            delete minion.memory._reuseTo;
+            if (minion.memory.recycling) minion.memory.recycling = undefined;
+            if (reuseBuilder) {
+                minion.memory.working = true;
+                minion.memory.destination = reuseHere;
+            }
+            delete minion.memory._reuseWorkRoom;
+        }
+
         // Parked economy creeps already skip their role via the idle getter.
         // Once they have stepped off the road, skip that getter on most ticks.
         // Combat, claim, and injured creeps are not eligible.
-        if (scheduler.economyIdleSkip(minion)) return;
+        if (!reuseAtWorkEarly && scheduler.economyIdleSkip(minion)) return;
 
         // Disable notifications if not already disabled
         if (minion.ticksToLive < 1499 && !minion.memory.notifyDisabled) {
@@ -357,8 +383,9 @@ class Colony {
 
         if (shouldRecycleUnguardedSkCreep(minion)) return minion.recycleCreep();
 
-        // Return if idle
-        if (minion.idle) return;
+
+        // Return if idle (unless reuse preemption kept this creep on its work-room job)
+        if (minion.idle && !reuseAtWorkEarly) return;
 
         // Track Threat — parked remotes skip; haulers still scan the room.
         if (!parked) DiplomacyControl.trackThreat(minion);
@@ -398,8 +425,27 @@ class Colony {
 
         // Idle reuse hands this creep a job in another room. Walk there before
         // the role hauls whatever room it is standing in.
+        // A reused remote builder already working its room with energy stays
+        // there. Walking it to the queued room dropped its carried energy.
+        // Partial energy counts, and a live site in this room is the job
+        // even if destination was overwritten by the reuse handoff.
         const reuseRoom = minion.memory._reuseTo;
-        if (reuseRoom) {
+        const reuseSiteRoomLater = (minion.memory.sitePos && minion.memory.sitePos.roomName) || '';
+        const reuseAtWork = !!reuseRoom && minion.room
+            && (minion.memory.destination === minion.room.name
+                || (minion.memory.other && minion.memory.other.roadRoom === minion.room.name)
+                || (minion.memory.constructionSite && reuseSiteRoomLater === minion.room.name)
+                || minion.memory._reuseWorkRoom === minion.room.name)
+            && minion.store && minion.store.energy > 0;
+        if (reuseAtWork) {
+            delete minion.memory._reuseTo;
+            delete minion.memory._reuseWorkRoom;
+            if (minion.memory.recycling) minion.memory.recycling = undefined;
+            if ((minion.memory.role === 'remoteBuilder' || minion.memory.role === 'roadBuilder')
+                && minion.memory.destination !== minion.room.name) {
+                minion.memory.destination = minion.room.name;
+            }
+        } else if (reuseRoom) {
             if (minion.room.name !== reuseRoom) {
                 minion.shibMove(new RoomPosition(25, 25, reuseRoom), {range: 23});
                 return;

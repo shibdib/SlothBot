@@ -55,6 +55,31 @@ class RoleRemoteBuilder {
 
     performRoleActions() {
         if (this.creep.memory.other) this.creep.memory.other.stationary = undefined;
+        // Idle-reuse preemption (role level), mirrored from main.colony so a
+        // direct role tick behaves the same: if this builder was handed
+        // a job in another room but is already in its assigned work
+        // room with usable energy, stay and spend the energy here.
+        // Partial energy counts. Colony normally clears _reuseTo first;
+        // doing it here too keeps a direct role tick from walking away
+        // from live work in its assigned room.
+        if (this.creep.memory._reuseTo && this.creep.store
+            && this.creep.store[RESOURCE_ENERGY] > 0) {
+            const hereName = this.creep.room && this.creep.room.name;
+            const siteRoom = this.creep.memory.sitePos && this.creep.memory.sitePos.roomName;
+            if (hereName && (this.creep.memory.destination === hereName
+                || (this.creep.memory.other && this.creep.memory.other.roadRoom === hereName)
+                || (this.creep.memory.constructionSite && siteRoom === hereName)
+                || this.creep.memory._reuseWorkRoom === hereName)) {
+                delete this.creep.memory._reuseTo;
+                delete this.creep.memory._reuseWorkRoom;
+                if (this.creep.memory.recycling) this.creep.memory.recycling = undefined;
+                this.creep.memory.working = true;
+                if ((this.creep.memory.role === 'remoteBuilder' || this.creep.memory.role === 'roadBuilder')
+                    && this.creep.memory.destination !== hereName) {
+                    this.creep.memory.destination = hereName;
+                }
+            }
+        }
         if (civilianShouldFlee(this.creep)) {
             // Only skip the room we are actually fleeing. Calling fleeHome()
             // every tick at home refreshed skRoadSkip forever while damaged.
@@ -115,11 +140,26 @@ class RoleRemoteBuilder {
         const atColony = here.name === colony;
 
         const energy = this.creep.store[RESOURCE_ENERGY];
-        // Any carry is enough to spend on a live pad or to leave home for a job.
-        if (this.creep.isFull || (energy && padSite) || (energy && atColony && this.hasReadyWorkRoom())) {
+        // Partial energy in the assigned work room is spent there, not on a harvest.
+        // Assigned means destination, recorded road room, a live site in
+        // this room, or a work room preserved across an idle-reuse handoff.
+        const siteRoomHere = this.creep.memory.sitePos && this.creep.memory.sitePos.roomName;
+        const preservedWorkHere = here.name !== colony
+            && this.creep.memory._reuseWorkRoom === here.name;
+        const workHere = here.name !== colony
+            && (this.creep.memory.destination === here.name
+                || (this.creep.memory.other && this.creep.memory.other.roadRoom === here.name)
+                || (this.creep.memory.constructionSite && siteRoomHere === here.name)
+                || preservedWorkHere);
+        // Any carry is enough to spend on a live pad, on assigned work, or to leave home for a job.
+        if (this.creep.isFull || (energy && padSite) || (energy && workHere)
+            || (energy && atColony && this.hasReadyWorkRoom())) {
             this.creep.memory.working = true;
+            if (preservedWorkHere) this.creep.memory.destination = here.name;
             delete this.creep.memory.energyDestination;
             delete this.creep.memory.noWorkSince;
+            delete this.creep.memory._reuseTo;
+            delete this.creep.memory._reuseWorkRoom;
             return;
         }
         this.creep.memory.constructionSite = undefined;
@@ -256,6 +296,47 @@ class RoleRemoteBuilder {
 
         const colony = this.creep.memory.colony;
         let destination = this.creep.memory.destination;
+        if (!destination && this.creep.memory.other
+            && this.creep.memory.other.roadRoom === this.creep.room.name) {
+            destination = this.creep.memory.other.roadRoom;
+        }
+        if (!destination && this.creep.memory.constructionSite
+            && this.creep.memory.sitePos
+            && this.creep.memory.sitePos.roomName === this.creep.room.name) {
+            destination = this.creep.room.name;
+        }
+        if (this.creep.memory._reuseWorkRoom === this.creep.room.name
+            && this.creep.room.name !== colony) {
+            destination = this.creep.room.name;
+            this.creep.memory.destination = destination;
+            delete this.creep.memory._reuseTo;
+            delete this.creep.memory._reuseWorkRoom;
+        }
+        // A live site in this room is the job, even if an idle-reuse
+        // handoff overwrote destination with the queued room. Staying
+        // here spends carried energy on work that remains in this room.
+        if (this.creep.memory.constructionSite && this.creep.memory.sitePos
+            && this.creep.memory.sitePos.roomName === this.creep.room.name
+            && this.creep.room.name !== colony) {
+            destination = this.creep.room.name;
+            this.creep.memory.destination = destination;
+            delete this.creep.memory._reuseTo;
+            delete this.creep.memory._reuseWorkRoom;
+        }
+        // Partial energy in a room that still needs road work is spent
+        // here (build or repair) instead of picking another work room.
+        if ((!destination || destination === colony) && this.creep.pos.roomName !== colony
+            && this.creep.store[RESOURCE_ENERGY] > 0) {
+            const hereRoom = this.creep.room;
+            if (hereRoom && (roomHasUnbuiltSourcePad(hereRoom)
+                || countRoadConstructionSites(hereRoom) > 0
+                || nearestDecayingStructure(hereRoom, this.creep.pos))) {
+                destination = this.creep.pos.roomName;
+                this.creep.memory.destination = destination;
+                if (!this.creep.memory.other) this.creep.memory.other = {};
+                this.creep.memory.other.roadRoom = destination;
+            }
+        }
         if (destination && destination !== colony && this.workRoomBlocked(destination)) {
             this.skipWorkRoom(destination);
             this.releaseRoom({name: destination});
@@ -282,19 +363,34 @@ class RoleRemoteBuilder {
 
         // Keep an assigned dest-room site even if a same-room path stepped
         // through an exit. Clearing it here bounced the builder every trip.
+        // A live site in the room the creep is standing in is also the job:
+        // an idle-reuse handoff must not clear it and walk the builder away
+        // from carried energy and remaining work in this room.
         const activeSite = this.getActiveConstructionSite();
         const siteRoom = (activeSite && activeSite.pos && activeSite.pos.roomName)
             || (this.creep.memory.sitePos && this.creep.memory.sitePos.roomName);
-        if (activeSite && siteRoom === destination) {
+        if (activeSite && (siteRoom === destination || siteRoom === this.creep.pos.roomName)) {
+            if (siteRoom === this.creep.pos.roomName && this.creep.pos.roomName !== colony) {
+                destination = siteRoom;
+                this.creep.memory.destination = siteRoom;
+                delete this.creep.memory._reuseTo;
+                delete this.creep.memory._reuseWorkRoom;
+            }
             this.creep.builderFunction();
             return;
         }
 
         if (this.creep.pos.roomName !== destination) {
-            this.creep.memory.constructionSite = undefined;
-            this.creep.say('Roads', true);
-            this.travelTo(destination);
-            return;
+            // Never drop a site in the current room to travel elsewhere.
+            if (siteRoom && siteRoom === this.creep.pos.roomName) {
+                destination = siteRoom;
+                this.creep.memory.destination = siteRoom;
+            } else {
+                this.creep.memory.constructionSite = undefined;
+                this.creep.say('Roads', true);
+                this.travelTo(destination);
+                return;
+            }
         }
 
         const room = this.creep.room;
