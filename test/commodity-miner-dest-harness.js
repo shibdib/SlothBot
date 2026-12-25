@@ -116,6 +116,60 @@ assert(ctx.creep.memory.tickCutoff === 200, 'valid destination sets tickCutoff')
 assert(ctx.creep.recycled === 0, 'valid destination is not recycled for a missing destination');
 assert(out.result !== true, 'valid destination does not early-return true');
 
+// Cargo/CARRY boundary near end-of-life. TTL 150 is at/below tickCutoff 200;
+// TTL 1400 is well above it. WORK is always active so only CARRY/cargo vary.
+function makeLifeCtx(opts) {
+    const o = opts || {};
+    const creep = {
+        memory: {role: 'commodityMiner', colony: 'E44S23', destination: 'E44S24'},
+        ticksToLive: o.ticksToLive,
+        recycled: 0,
+        returned: 0,
+        recycleCreep() { this.recycled++; },
+        returnResource() { this.returned++; return 0; },
+        tryToBoost: () => false,
+        fleeHome() {},
+        skSafety: () => false,
+        idleFor() {},
+        store: {getUsedCapacity: () => o.cargo || 0},
+        hasActiveBodyparts: (part) => part === 'work' || (!!o.carry && part === 'carry'),
+    };
+    const room = {name: 'E44S23', memory: {}};
+    return {creep: creep, room: room};
+}
+
+// (d) cargo + active CARRY at/below cutoff: return cargo, do not recycle.
+reset();
+ctx = makeLifeCtx({ticksToLive: 150, cargo: 50, carry: true});
+out = run(ctx);
+assert(!out.threw, 'cargo+carry at cutoff does not throw');
+assert(ctx.creep.returned === 1, 'cargo+carry at cutoff calls returnResource once');
+assert(ctx.creep.recycled === 0, 'cargo+carry at cutoff does not recycle');
+
+// (e) no cargo + active CARRY at/below cutoff: recycle, no return.
+reset();
+ctx = makeLifeCtx({ticksToLive: 150, cargo: 0, carry: true});
+out = run(ctx);
+assert(!out.threw, 'no cargo at cutoff does not throw');
+assert(ctx.creep.recycled === 1, 'no cargo at cutoff recycles');
+assert(ctx.creep.returned === 0, 'no cargo at cutoff does not call returnResource');
+
+// (f) cargo but no active CARRY at/below cutoff: recycle, no return.
+reset();
+ctx = makeLifeCtx({ticksToLive: 150, cargo: 50, carry: false});
+out = run(ctx);
+assert(!out.threw, 'cargo without carry at cutoff does not throw');
+assert(ctx.creep.recycled === 1, 'cargo without carry at cutoff recycles');
+assert(ctx.creep.returned === 0, 'cargo without carry at cutoff does not call returnResource');
+
+// (g) cargo + active CARRY well above cutoff: no early recycle or return.
+reset();
+ctx = makeLifeCtx({ticksToLive: 1400, cargo: 50, carry: true});
+out = run(ctx);
+assert(!out.threw, 'cargo+carry above cutoff does not throw');
+assert(ctx.creep.recycled === 0, 'cargo+carry above cutoff does not recycle');
+assert(ctx.creep.returned === 0, 'cargo+carry above cutoff does not call returnResource');
+
 if (failed) {
     console.error(failed + ' failed');
     console.error('commodity-miner-dest-harness: FAIL');
