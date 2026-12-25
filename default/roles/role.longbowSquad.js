@@ -191,6 +191,24 @@ class RoleLongbowSquad {
         return this.squad;
     }
 
+    // SB-64 low-tower transit invariant: a released four-creep low-tower squad
+    // that has begun crossing keeps one authoritative transit state until it
+    // arrives or the op is gone. squadEngine owns that state; the role must
+    // not restart or reverse the crossing with a per-creep move.
+    lowTowerTransit() {
+        const creep = this.creep;
+        if (!creep || !creep.memory) return false;
+        const dest = creep.memory.destination;
+        if (!dest) return false;
+        if (!this.lowTowerWave(creep)) return false;
+        if (!this.isSquadCommitted(creep)) return false;
+        const here = creep.pos && creep.pos.roomName;
+        if (here === dest) return false;
+        const colony = (creep.memory.misc && creep.memory.misc.formColony) || creep.memory.colony;
+        if (colony && here === colony && !(creep.memory.sq && creep.memory.sq.cross)) return false;
+        return true;
+    }
+
     // Contest bodies with no destination: park in the idle pool or recycle.
     retireContestOrphan() {
         const creep = this.creep;
@@ -210,6 +228,9 @@ class RoleLongbowSquad {
     unjamSpawnApron() {
         const creep = this.creep;
         if (!creep || creep.spawning || !creep.room || !creep.pos) return false;
+        // SB-64 low-tower transit invariant: a crossing squad is owned by
+        // squadEngine. Unjam must not ask neighbours to step off mid-transit.
+        if (this.lowTowerTransit()) return false;
         // Unreleased low-tower bodies are owned by musterStep; unjam must
         // not ask neighbours (possibly mates) to step off this tick.
         if (this.lowTowerWave(creep) && !this.lowTowerReleased(creep) && !this.isSquadCommitted(creep)) return false;

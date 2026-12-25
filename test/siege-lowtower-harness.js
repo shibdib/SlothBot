@@ -192,10 +192,13 @@ function testAbort() {
 
     const committed = {type: 'roomDenial', lowTower: 1, committed: 1};
     const waved = {type: 'roomDenial', lowTower: 1, waves: 1};
+    const inTransit = {type: 'roomDenial', lowTower: 1, launchTick: Game.time - 10};
     assert(lt.abortReason(waved, mkIntel(2), Game.time) === '', 'waves>0 is committed: tower growth waits one sweep');
     assert(lt.abortReason(waved, mkIntel(2), Game.time) === 'towers', 'waves>0 aborts on the second sweep');
     assert(lt.abortReason(committed, mkIntel(2), Game.time) === '', 'committed tower growth waits one sweep');
     assert(lt.abortReason(committed, mkIntel(2), Game.time) === 'towers', 'committed tower growth aborts on the second sweep');
+    assert(lt.abortReason(inTransit, mkIntel(2), Game.time) === '', 'a wave in transit (launchTick) waits one sweep');
+    assert(lt.abortReason(inTransit, mkIntel(2), Game.time) === 'towers', 'a wave in transit aborts on the second sweep');
     committed.lowTowerStrike = 0;
     delete committed.committed;
     committed.initialFormUp = true;

@@ -136,8 +136,10 @@ function abortReason(op, intel, now) {
     if (!op.lowTower) return '';
     if ((op.waves || 0) >= LOWTOWER_WAVE_LIMIT) return 'waves';
     // A squad with a wave out is committed, whatever flag the dojo set late.
-    // A committed squad is not pulled back on a single re-read.
-    const committed = !!(op.initialFormUp || op.committed || (op.waves || 0) > 0);
+    // A committed squad is not pulled back on a single re-read. A wave in
+    // transit (launchTick set by the role) is committed too: a transient
+    // re-read must not tear down a crossing that is already under way.
+    const committed = !!(op.initialFormUp || op.committed || (op.waves || 0) > 0 || op.launchTick);
     let reason = '';
     if (intel && (intel.towers || 0) > MAX_TOWERS) reason = 'towers';
     else if (intel && !unboostedCovers(intel, op.name || intel.name)) reason = 'cover';
@@ -153,6 +155,7 @@ function abortReason(op, intel, now) {
 
 // Escalation point. Returns the next tier for a stamped op whose abort
 // reason is set; stage 3 plugs in here before falling back to abort.
+// Stages 3 and 4 are not built, so this currently always falls back to abort.
 function handoff(op, intel, reason) {
     if (!op || !reason) return '';
     return 'abort:' + reason;

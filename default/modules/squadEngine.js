@@ -5837,6 +5837,37 @@ function snapshot(role) {
     return members;
 }
 
+// SB-64 low-tower transit invariant. A released four-creep low-tower squad
+// that has begun crossing toward its destination keeps one authoritative
+// transit state until it arrives or the op is gone. Stale phase decisions,
+// per-creep role moves, and conflicting issuers must not restart or reverse
+// the crossing.
+function lowTowerDest(dest) {
+    if (!dest) return '';
+    try {
+        const lt = require('siegeLowTower');
+        if (lt && typeof lt.isLowTowerDest === 'function' && lt.isLowTowerDest(dest)) return dest;
+    } catch (e) { /* module optional in harnesses */ }
+    return '';
+}
+
+function lowTowerTransitState(creep, members, dest, now) {
+    if (!creep || !creep.memory || !dest) return null;
+    if (!lowTowerDest(dest)) return null;
+    const mem = creep.memory;
+    const misc = mem.misc || {};
+    const committed = !!(mem.initialFormUp || misc.sealed);
+    if (!committed) return null;
+    if (!members || members.length !== 4) return null;
+    const colony = misc.formColony || mem.colony;
+    const here = creep.pos && creep.pos.roomName;
+    if (here === dest) return null;
+    const sq = mem.sq || {};
+    const started = !!(sq.transit || sq.cross || (here && colony && here !== colony));
+    if (!started) return null;
+    return {dest: dest, colony: colony || '', since: (sq.transit && sq.transit.since) || now};
+}
+
 function run(role) {
     if (!role || !role.creep || !role.creep.memory) return false;
     const creep = role.creep;
@@ -5850,6 +5881,18 @@ function run(role) {
     if (mem.sq && mem.sq.look) dbg('square', {when: 'next', tiles: relog(mem.sq.look)});
     const misc = mem.misc || {};
     const committed = role.isSquadCommitted ? !!role.isSquadCommitted(creep) : !!misc.sealed;
+    // SB-64 low-tower transit invariant: a released four-creep low-tower squad
+    // that has begun crossing keeps one authoritative transit state until it
+    // arrives or the op is gone. Stale phase decisions, per-creep role moves,
+    // and conflicting issuers must not restart or reverse the crossing.
+    const ltTransit = lowTowerTransitState(creep, members, mem.destination, now);
+    if (ltTransit) {
+        if (misc.intent === 'retreat' || misc.intent === 'pullback') {
+            misc.intent = undefined;
+            misc.pullback = undefined;
+        }
+        if (mem.retreating) mem.retreating = undefined;
+    }
     // misc.intent is the only order. Older saves still use retreating / pullback.
     let intent = misc.intent === 'retreat' || misc.intent === 'pullback' ? misc.intent : '';
     // The issue loop binds its own `intent` to the per-body step. Keep the
@@ -6004,6 +6047,18 @@ function run(role) {
         intent: intent,
         pullback: pullback,
     });
+    // SB-64 low-tower transit invariant: keep the crossing phase. A stale
+    // retreat/pullback/engage must not restart or reverse a transit that is
+    // already under way.
+    if (ltTransit && decided.phase !== 'exit-cross' && decided.phase !== 'travel' && decided.phase !== 'reform') {
+        decided.phase = 'travel';
+        decided.why = 'lowtower-transit';
+        decided.changed = true;
+        if (decided.sq) {
+            decided.sq.phase = 'travel';
+            decided.sq.why = 'lowtower-transit';
+        }
+    }
     // An exit-cross is a retreat move. It cannot start on a pullback tick.
     if (order === 'pullback' && decided.phase === 'exit-cross') {
         decided.phase = 'retreat';
@@ -6054,6 +6109,9 @@ function run(role) {
     if (decided.sq) decided.sq.pullHold = (explicitPull || legacyPull) ? 1 : undefined;
     const prevHub = mem.sq && mem.sq.hubBlock || 0;
     mem.sq = decided.sq;
+    if (ltTransit && mem.sq) {
+        mem.sq.transit = {since: ltTransit.since, dest: ltTransit.dest, colony: ltTransit.colony};
+    }
     if (decided.phase === 'regroup' && decided.sq && decided.sq.squared && mem.retreating) {
         mem.retreating = undefined;
         if (!mem.misc) mem.misc = {};
