@@ -170,6 +170,42 @@ assert(!out.threw, 'cargo+carry above cutoff does not throw');
 assert(ctx.creep.recycled === 0, 'cargo+carry above cutoff does not recycle');
 assert(ctx.creep.returned === 0, 'cargo+carry above cutoff does not call returnResource');
 
+// (h) TTL exactly at the cutoff with cargo + active CARRY: return, do not recycle.
+reset();
+ctx = makeLifeCtx({ticksToLive: 200, cargo: 50, carry: true});
+out = run(ctx);
+assert(!out.threw, 'cargo+carry at exact cutoff does not throw');
+assert(ctx.creep.returned === 1, 'cargo+carry at exact cutoff calls returnResource once');
+assert(ctx.creep.recycled === 0, 'cargo+carry at exact cutoff does not recycle');
+
+// (i) TTL one tick above the cutoff with cargo + active CARRY: neither return nor recycle.
+reset();
+ctx = makeLifeCtx({ticksToLive: 201, cargo: 50, carry: true});
+out = run(ctx);
+assert(!out.threw, 'cargo+carry one tick above cutoff does not throw');
+assert(ctx.creep.returned === 0, 'cargo+carry one tick above cutoff does not call returnResource');
+assert(ctx.creep.recycled === 0, 'cargo+carry one tick above cutoff does not recycle');
+
+// (j) cargo + active CARRY at cutoff: returnResource must run before any recycle,
+// and the decision path must not recycle at all.
+reset();
+ctx = makeLifeCtx({ticksToLive: 150, cargo: 50, carry: true});
+const order = [];
+ctx.creep.returnResource = function () { order.push('return'); this.returned++; return 0; };
+ctx.creep.recycleCreep = function () { order.push('recycle'); this.recycled++; };
+out = run(ctx);
+assert(!out.threw, 'ordered cargo+carry at cutoff does not throw');
+assert(order.length === 1 && order[0] === 'return', 'ordered cargo+carry at cutoff returns cargo only');
+assert(ctx.creep.recycled === 0, 'ordered cargo+carry at cutoff does not recycle');
+
+// (k) no cargo and no active CARRY at cutoff: recycle, no return.
+reset();
+ctx = makeLifeCtx({ticksToLive: 150, cargo: 0, carry: false});
+out = run(ctx);
+assert(!out.threw, 'no cargo and no carry at cutoff does not throw');
+assert(ctx.creep.recycled === 1, 'no cargo and no carry at cutoff recycles');
+assert(ctx.creep.returned === 0, 'no cargo and no carry at cutoff does not call returnResource');
+
 if (failed) {
     console.error(failed + ' failed');
     console.error('commodity-miner-dest-harness: FAIL');
