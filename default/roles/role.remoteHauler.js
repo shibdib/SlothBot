@@ -1189,7 +1189,7 @@ function energyPilesFor(room) {
     }
     let list = pileIndex[room.name];
     if (!list) {
-        list = room.find(FIND_DROPPED_RESOURCES).filter(r => r.resourceType === RESOURCE_ENERGY);
+        list = room.droppedRaw.filter(r => r.resourceType === RESOURCE_ENERGY);
         pileIndex[room.name] = list;
     }
     return list;
