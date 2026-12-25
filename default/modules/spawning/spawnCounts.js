@@ -184,12 +184,20 @@ function incRecomputeKey(key) {
         delete cache.counts[key];
         return;
     }
+    // minTTL / minTTLAtDest are derived on read from the absolute expiry, so
+    // nothing is decremented per tick.
     cache.counts[key] = {
         count: count,
         minExpiry: minExpiry,
         bodyLen: bodyLen,
         minExpiryAtDest: minExpiryAtDest,
-        bodyLenAtDest: bodyLenAtDest
+        bodyLenAtDest: bodyLenAtDest,
+        get minTTL() {
+            return this.minExpiry === Infinity ? Infinity : this.minExpiry - Game.time;
+        },
+        get minTTLAtDest() {
+            return this.minExpiryAtDest === Infinity ? Infinity : this.minExpiryAtDest - Game.time;
+        }
     };
 }
 
