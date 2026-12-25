@@ -46,19 +46,17 @@ const BOOTSTRAP_EXTENSION_COUNT = 5;
 function bootstrapEconomy(room) {
     if (!room || !room.controller || room.controller.my === false) return false;
     const now = (typeof Game !== 'undefined' && Game.time) || 0;
-    const rcl = room.controller.level || 0;
-    const exts = room.extensions || [];
-    // Feed lookups only matter below RCL3, so skip them above it.
-    const feed = rcl < 3 && (!!liveControllerLink(room) || !!liveControllerContainer(room));
-    // The cached value is only reused while every input it was computed from
-    // is unchanged, so a same-tick change to the room cannot be served stale.
-    const key = rcl + ':' + exts.length + ':' + (feed ? 1 : 0);
-    if (room._bootstrapEconomyTick === now && room._bootstrapEconomyKey === key) {
+    if (room._bootstrapEconomyTick === now && room._bootstrapEconomy !== undefined) {
         return room._bootstrapEconomy;
     }
-    const result = rcl < 3 && !(feed && exts.length >= BOOTSTRAP_EXTENSION_COUNT);
+    const rcl = room.controller.level || 0;
+    let result = false;
+    if (rcl < 3) {
+        const feed = !!liveControllerLink(room) || !!liveControllerContainer(room);
+        const exts = room.extensions || [];
+        result = !(feed && exts.length >= BOOTSTRAP_EXTENSION_COUNT);
+    }
     room._bootstrapEconomyTick = now;
-    room._bootstrapEconomyKey = key;
     room._bootstrapEconomy = result;
     return result;
 }
@@ -118,13 +116,8 @@ function ensureBootstrapExtensionSites(room) {
                 const y = center.y + dy;
                 if (x <= 0 || x >= 49 || y <= 0 || y >= 49) continue;
                 if (terrain && terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
+                // An attempt is counted only when a site placement is actually tried.
                 attempts++;
-                // Bounded occupancy check (at most 3 lookups per attempt, 6 attempts per tick).
-                // Without it, attempts are spent on occupied tiles and no site is placed.
-                if (typeof rawRoom.lookForAt === 'function' && (
-                    rawRoom.lookForAt(LOOK_STRUCTURES, x, y).length ||
-                    rawRoom.lookForAt(LOOK_CONSTRUCTION_SITES, x, y).length ||
-                    rawRoom.lookForAt(LOOK_SOURCES, x, y).length)) continue;
                 if (rawRoom.createConstructionSite(x, y, STRUCTURE_EXTENSION) === OK) return true;
             }
         }
@@ -403,11 +396,20 @@ function buildRoadDroneWaller(gen) {
             const energy = gen.energyAmount || capAvail;
             const carry = 2;
             const move = 1;
-            let work = Math.max(2, Math.floor((energy - BODYPART_COST[CARRY] * carry - BODYPART_COST[MOVE] * move) / BODYPART_COST[WORK]) || 2);
+            let work = Math.max(1, Math.floor((energy - BODYPART_COST[CARRY] * carry - BODYPART_COST[MOVE] * move) / BODYPART_COST[WORK]) || 1);
             if (work + carry + move > 50) work = Math.max(1, 50 - carry - move);
             return {work, carry, move};
         }
-        return {work: 2, carry: 1, move: 1};
+        // Size the bootstrap body to the energy budget it was built from.
+        // A fixed 2W1C1M costs 300; when the spawn budget is trimmed below
+        // that (starved room, liquid budget), the body would exceed it and
+        // the spawn would wait forever. One WORK is the floor.
+        const energy = gen.energyAmount || capAvail || 300;
+        const carry = 1;
+        const move = 1;
+        let work = Math.max(1, Math.floor((energy - BODYPART_COST[CARRY] * carry - BODYPART_COST[MOVE] * move) / BODYPART_COST[WORK]) || 1);
+        if (work + carry + move > 50) work = Math.max(1, 50 - carry - move);
+        return {work, carry, move};
     }
     const halfMove = !gen.creepInfo.destination
         && !['remoteBuilder', 'roadBuilder', 'waller'].includes(gen.role)
