@@ -1316,9 +1316,10 @@ function ensurePerimeterSites(room, options = {}) {
             // Clear only a stray idle road or abandoned link site (no progress, not in the
             // plan) so the perimeter hole can take its barrier. Planned work, barrier sites
             // and other types are kept. The barrier is retried on the next tick.
+            // Same predicate as geom.isClearableBlockingSite: idle, unplanned road/link only.
             if ((otherSite.structureType === STRUCTURE_ROAD || otherSite.structureType === STRUCTURE_LINK)
                 && !otherSite.progress
-                && !isPlannedConstructionSite(room, otherSite)) {
+                && room && !isPlannedConstructionSite(room, otherSite)) {
                 try {
                     otherSite.remove();
                     invalidateRoomConstructionSiteCache(room);

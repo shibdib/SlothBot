@@ -1996,7 +1996,7 @@ function isOnPerimeterPlanTile(room, x, y) {
  * (barrier sites, planned work, progressing work, other structures) is kept.
  */
 function isClearableBlockingSite(room, site) {
-    if (!site) return false;
+    if (!room || !site) return false;
     if (site.structureType !== STRUCTURE_ROAD && site.structureType !== STRUCTURE_LINK) return false;
     if (site.progress) return false;
     return !isPlannedConstructionSite(room, site);
