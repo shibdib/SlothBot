@@ -380,7 +380,9 @@ function testWiring() {
 
     const ltSrc = read('default/modules/siegeLowTower.js');
     assert(ltSrc.indexOf('handoff(op, intel, why)') !== -1, 'siegeLowTower sweep escalates through handoff');
-    assert(ltSrc.indexOf("verdict === 'abort:' + why") !== -1, 'siegeLowTower sweep only reports handoff aborts');
+    assert(ltSrc.indexOf("verdict === 'abort:' + why") !== -1, 'siegeLowTower sweep reports handoff aborts');
+    assert(ltSrc.indexOf("verdict.indexOf('escalate:') === 0") !== -1, 'siegeLowTower sweep reports handoff escalations');
+    assert(ltSrc.indexOf('clearLowTowerStamp(op)') !== -1, 'siegeLowTower escalation clears the unboosted stamp');
 
     const boostSrc = read('default/modules/highCommand/hcSiegeBoost.js');
     assert(boostSrc.indexOf("require('siegeLowTower').eligible(intel, intel.name)") !== -1, 'siegeAffordable skips the stock test for an eligible room');
@@ -508,6 +510,28 @@ function testCoverReReadGating() {
     body.damage = 600;
 }
 
+function testEscalationSweep() {
+    reset();
+    global.SIEGE_LOWTOWER_ENABLED = true;
+    const op = {type: 'roomDenial', lowTower: 1, committed: 1, higherTier: 'boostedQuad'};
+    Memory.targetRooms.W0N4 = op;
+    INTEL.W0N4 = mkIntel(2);
+    let out = lt.sweep(Game.time);
+    assert(out.length === 0 && op.lowTower === 1, 'escalation: first committed tower strike is transient, stamp kept');
+    out = lt.sweep(Game.time);
+    assert(out.length === 1 && out[0].why === 'towers' && out[0].verdict === 'escalate:boostedQuad',
+        'escalation: sustained tower growth hands off, got ' + JSON.stringify(out));
+    assert(op.lowTower === undefined && op.boostTier === undefined,
+        'escalation: unboosted stamp cleared so no further unboosted waves launch');
+    const abortOp = {type: 'roomDenial', lowTower: 1, committed: 1};
+    Memory.targetRooms.W0N5 = abortOp;
+    INTEL.W0N5 = mkIntel(2, {name: 'W0N5'});
+    lt.sweep(Game.time);
+    out = lt.sweep(Game.time);
+    assert(out.some((e) => e.key === 'W0N5' && e.verdict === 'abort:towers'),
+        'escalation: no higher tier aborts the low-tower op, got ' + JSON.stringify(out));
+}
+
 testFlagOff();
 testEligibility();
 testLaunchGate();
@@ -522,6 +546,7 @@ testSquadEngineTransit();
 testConfirmedEscalation();
 testCoverCache();
 testCoverReReadGating();
+testEscalationSweep();
 
 Module.prototype.require = origRequire;
 

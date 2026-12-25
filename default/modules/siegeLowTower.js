@@ -203,16 +203,29 @@ function abortReason(op, intel, now) {
 
 // Escalation point. Returns the next tier for a stamped op whose abort
 // reason is set; stage 3 plugs in here before falling back to abort.
-// When a higher-tier (boosted) operation already exists for this dest
+// handoff is only called with a sustained reason: abortReason's
+// two-sweep strike has already filtered transient/stale re-reads, so a
+// committed squad in transit is protected from a single bad read but
+// not from a sustained tower/cover failure. When a higher-tier
+// (boosted) operation already exists for this dest
 // (op.higherTier / op.escalateTo), hand off to it instead of aborting
-// the low-tower op. No such operation is built yet, so stamped ops
-// (boostTier 'none', no higher tier) fall through to abort. Callers
-// must only abort when this returns 'abort:<reason>'.
+// the low-tower op; sweep() clears the unboosted stamp so no further
+// unboosted waves launch. With no higher tier, fall through to abort.
+// Callers must only abort when this returns 'abort:<reason>'.
 function handoff(op, intel, reason) {
     if (!op || !reason) return '';
     const higher = op.higherTier || op.escalateTo || '';
     if (higher) return 'escalate:' + higher;
     return 'abort:' + reason;
+}
+
+function clearLowTowerStamp(op) {
+    if (!op) return;
+    op.lowTower = undefined;
+    op.boostTier = undefined;
+    op.lowTowerLatched = undefined;
+    op.lowTowerStrike = 0;
+    op.lowTowerClean = 0;
 }
 
 // A towerless room stays a roomDenial while it still has spawns or armed
@@ -258,7 +271,18 @@ function sweep(now) {
             const why = abortReason(op, intel, t);
             if (why) {
                 const verdict = handoff(op, intel, why);
-                if (verdict === 'abort:' + why) out.push({key: key, why: why, verdict: verdict});
+                if (verdict === 'abort:' + why) {
+                    out.push({key: key, why: why, verdict: verdict});
+                } else if (verdict.indexOf('escalate:') === 0) {
+                    // Sustained failure (abortReason's two-sweep strike
+                    // already filtered transient re-reads): stop further
+                    // unboosted attacks by clearing the stamp, and hand
+                    // the dest to the higher tier instead of aborting.
+                    // applies() stays false while towers/cover fail, so
+                    // the stamp is not re-applied on the next sweep.
+                    clearLowTowerStamp(op);
+                    out.push({key: key, why: why, verdict: verdict});
+                }
             }
             continue;
         }

@@ -5876,6 +5876,19 @@ function lowTowerTransitState(creep, members, dest, now) {
     const sealed = !!misc.sealed;
     const started = !!(sq.transit || sq.cross || (here && colony && here !== colony));
     if (!started && !sealed) return null;
+    // A stalled transit is not a crossing. plan() counts stall only when
+    // the square has not moved and has not closed on its slots, and it
+    // resets stall on fatigue waits and phase changes, so a dozen
+    // stalled ticks is a blocked door / contended landing, not a
+    // transient re-read. Forcing travel through that door every tick
+    // while run() clears the role's retreat/pullback intent is the
+    // oscillate / phase-flip / squad-still loop in the lowtower dojo
+    // suites. Release the guard for now (sq.transit is not cleared
+    // here) so normal phase logic can retreat, regroup, or re-form;
+    // progress on a later tick re-enters transit via the sealed /
+    // sq.transit / sq.cross check above. An active cross is exempt:
+    // the roll is progressing by room even while a body waits tired.
+    if (!sq.cross && (sq.stall || 0) >= 12) return null;
     return {dest: dest, colony: colony || '', since: (sq.transit && sq.transit.since) || now};
 }
 

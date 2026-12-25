@@ -658,14 +658,22 @@ class RoleLongbowSquad {
 
     // Refuse a direction into a wall, a blocking structure, or a tired creep.
     moveOpen(creep, dir) {
-        if (!dir || !creep || creep.fatigue || typeof creep.move !== 'function') return false;
+        if (!dir || !creep || creep.fatigue || creep.spawning || typeof creep.move !== 'function') return false;
         if (this.tookSquadMove(creep)) return false;
         const next = posAfterMove(creep.pos, dir);
         if (next && next.roomName === creep.pos.roomName) {
             const blocks = this.stepBlocks(creep, next);
             if (!require('siegeSquad').rawDirOpen(blocks)) return false;
         }
-        creep.move(dir);
+        const rc = creep.move(dir);
+        // The wrapped move can refuse this dir (refuseSquadMove) or the
+        // engine can reject it. Marking the body moved on a failed step
+        // blocks the squad engine's one issued step for the rest of the
+        // tick, so the quad holds on the door tile and repeats the same
+        // refused dir next tick (cross-hold / squad-still). Only a
+        // successful step counts as this tick's move. A null/undefined
+        // rc is a legacy mock with no return value and counts as success.
+        if (rc != null && rc !== 0 && rc !== (typeof OK !== 'undefined' ? OK : 0)) return false;
         creep._movedThisTick = Game.time;
         return true;
     }
