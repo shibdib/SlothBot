@@ -298,6 +298,12 @@ class RoleRemoteBuilder {
         } else {
             // Do not clear destination — stay assigned while waiting for energy.
             delete this.creep.memory.harvest;
+            if (!atColony) {
+                // No pile or source here: go home to refill instead of waiting indefinitely.
+                this.creep.say('Home', true);
+                this.travelTo(colony);
+                return;
+            }
             waitOffHub(this.creep, 5);
         }
     }
