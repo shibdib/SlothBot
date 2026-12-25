@@ -4,10 +4,41 @@
 
 const profiler = require("tools.profiler");
 const {harvestStandPos, sourceDumpLink: liveSourceDumpLink} = require('planUtils');
-const {bootstrapEconomy} = require('bodyEconomic');
+const {bootstrapEconomy, bootstrapExtensionSitesQueued} = require('bodyEconomic');
 
 // Bucket for harvesters with no source yet. Source ids never collide with it.
 const UNCLAIMED_KEY = '_unclaimed';
+
+/** Nearest queued extension site within build range, bootstrap only. */
+function extensionSiteInBuildRange(creep, room) {
+    if (!room || !bootstrapExtensionSitesQueued(room)) return null;
+    const sites = room.constructionSites || [];
+    let best = null;
+    let bestRange = Infinity;
+    for (let i = 0; i < sites.length; i++) {
+        const s = sites[i];
+        if (!s || s.structureType !== STRUCTURE_EXTENSION) continue;
+        const r = creep.pos.getRangeTo(s);
+        if (r <= 3 && r < bestRange) {
+            best = s;
+            bestRange = r;
+        }
+    }
+    return best;
+}
+
+/**
+ * Bootstrap only: spend carried energy on a queued extension site instead
+ * of dropping it when the pad is full, or idling through regeneration.
+ * Returns true when a build intent was issued.
+ */
+function tryBuildExtensionSite(creep, room) {
+    if ((creep.store[RESOURCE_ENERGY] || 0) <= 0) return false;
+    const site = extensionSiteInBuildRange(creep, room);
+    if (!site) return false;
+    creep.build(site);
+    return true;
+}
 
 function homeHarvestersBySource(room) {
     if (room._shBySourceTick === Game.time) return room._shBySource;
@@ -186,7 +217,12 @@ class RoleStationaryHarvester {
         const full = !this.creep.store.getFreeCapacity();
         if (energy) {
             const deposited = parkedDeposit(this.creep, source, liveContainer, full);
-            if (full && !deposited && !link) this.creep.drop(RESOURCE_ENERGY);
+            if (full && !deposited && !link) {
+                // Full carry + full pad: build a queued bootstrap extension
+                // in range instead of dropping energy to decay on the pad.
+                if (!tryBuildExtensionSite(this.creep, this.room)) this.creep.drop(RESOURCE_ENERGY);
+                else return true;
+            }
         }
 
         const harvestResult = this.creep.harvest(source);
@@ -427,6 +463,7 @@ class RoleStationaryHarvester {
         if (!this.creep.store.getFreeCapacity() && (container || dump || !site)) {
             deposited = depositEnergy(this.creep, source, container);
             if (!deposited && this.creep.store[RESOURCE_ENERGY] && !dump) {
+                if (tryBuildExtensionSite(this.creep, this.room)) return;
                 this.creep.drop(RESOURCE_ENERGY);
             }
         }
@@ -563,6 +600,13 @@ function onSourceEmpty(creep, source, container) {
             return;
         }
     }
+    // Bootstrap: a queued extension in build range outranks depositing or
+    // idling through regeneration. Full carry + empty source otherwise
+    // idles here while extensions stay unbuilt.
+    if (bootstrapExtensionSitesQueued(creep.room) && creep.store[RESOURCE_ENERGY]
+        && tryBuildExtensionSite(creep, creep.room)) {
+        return;
+    }
     if (creep.store[RESOURCE_ENERGY]) {
         depositEnergy(creep, source, container);
         return;
@@ -576,7 +620,10 @@ function onSourceEmpty(creep, source, container) {
     if (!damaged) {
         if (!creep.memory.onContainer && (!source || creep.pos.getRangeTo(source) > 1)) return;
         const regen = source.ticksToRegeneration || 1;
-        creep.idleFor(Math.max(1, regen));
+        // Bootstrap: recheck soon instead of sleeping through the whole
+        // regen window; the next ticks can deposit/build/pick up drops.
+        const wait = bootstrapEconomy(creep.room) ? Math.min(regen, 10) : regen;
+        creep.idleFor(Math.max(1, wait));
     }
 }
 
@@ -587,7 +634,7 @@ function harvestIfInRange(creep, source, container) {
         const deposited = depositEnergy(creep, source, container);
         if (!deposited && creep.store[RESOURCE_ENERGY]) {
             const dump = cachedParkedLink(creep, source) || liveSourceDumpLink(source, creep.room);
-            if (!dump) creep.drop(RESOURCE_ENERGY);
+            if (!dump && !tryBuildExtensionSite(creep, creep.room)) creep.drop(RESOURCE_ENERGY);
         }
         return true;
     }
