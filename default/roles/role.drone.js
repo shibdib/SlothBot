@@ -66,11 +66,8 @@ class RoleDrone {
                 this.creep.memory.retreating = true;
                 this.creep.say('Retreat!', true);
                 if (rebuildFlee(this.creep, threats)) return true;
-                // Flee blocked: hold still rather than walk back into the work.
-                // Unescorted fallback has no guard to wait for, so go to the hub.
-                if (rebuildEscortFallback(this.room)) return this.creep.goToHub();
-                this.creep.idleFor(1);
-                return true;
+                // Flee blocked: go to the hub rather than walk back into the work.
+                return this.creep.goToHub();
             } else if (this.creep.memory.retreating) {
                 delete this.creep.memory.retreating;
             }
@@ -939,11 +936,6 @@ function rebuildFlee(creep, threats) {
     return creep.move(creep.pos.getDirectionTo(result.path[0])) === OK;
 }
 
-// Set by the spawn planner once the escort wait is spent (see spawnGlobal.js).
-function rebuildEscortFallback(room) {
-    const aux = Memory.auxiliaryTargets && Memory.auxiliaryTargets[room.name];
-    return !!(aux && aux.escortFallback);
-}
 
 function rebuildAux(roomName) {
     const aux = Memory.auxiliaryTargets && Memory.auxiliaryTargets[roomName];

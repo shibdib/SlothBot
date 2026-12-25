@@ -16,7 +16,7 @@ const {
 } = require('harassUtils');
 const {getCreepCount, getBodyAbilityPower} = require('spawnCounts');
 const hcAuxiliaryOps = require('hcAuxiliaryOps');
-const {rebuildIsSafe, rebuildEscortLive} = hcAuxiliaryOps;
+const {rebuildIsSafe} = hcAuxiliaryOps;
 // Mirrors the constant in hcAuxiliaryOps so one value decides both "safe for
 // drones" and "guard size".
 const REBUILD_TRIVIAL_HOSTILE = typeof hcAuxiliaryOps.REBUILD_TRIVIAL_HOSTILE === 'number'
@@ -442,27 +442,8 @@ function queueRebuildSquad(key, priority, plan) {
     });
 }
 
-// Escort gate is bounded. Drones wait this long for a live armed escort, then
-// go out unescorted and rely on the retreat in role.drone.js.
-const REBUILD_ESCORT_WAIT_TICKS = 150;
-
-// True when rebuild drones may be queued. Tracks how long the escort has been
-// missing on this operation; once the bound is spent it flags the operation
-// (escortFallback) so drones fall back to local retreat instead of stalling.
-function rebuildEscortGateOpen(operation, key) {
-    if (rebuildEscortLive(key)) {
-        delete operation.escortWaitSince;
-        delete operation.escortFallback;
-        return true;
-    }
-    if (!operation.escortWaitSince) operation.escortWaitSince = Game.time;
-    if (!operation.escortFallback && Game.time - operation.escortWaitSince >= REBUILD_ESCORT_WAIT_TICKS) {
-        operation.escortFallback = true;
-        logRebuildHold(operation,
-            `Rebuild in ${roomLink(key)} has no escort after ${REBUILD_ESCORT_WAIT_TICKS} ticks; drones go unescorted and retreat locally.`);
-    }
-    return !!operation.escortFallback;
-}
+// Rebuild drones are not gated on a live escort. They dispatch alongside the
+// guard, and the local retreat in role.drone.js covers the gap.
 
 function queueRebuildDrones(key, rebuildPriority) {
     queueCreepIfNeeded({
@@ -731,20 +712,18 @@ function globalCreepQueue() {
                 const safe = rebuildIsSafe(key);
                 if (safe) {
                     if (operation.cannotHold) delete operation.cannotHold;
-                    clearOpQueueRole('longbowSquad', key, 'rebuild');
-                    clearOpQueueRole('longbow', key, 'rebuild');
                     const rebuildIntel = INTEL[key];
                     const hostilePower = (rebuildIntel && rebuildIntel.hostilePower) || 0;
-                    // Escort-gated: with a hostile on the books, drones wait until a guard is in the room.
-                    if (hostilePower <= 0 || rebuildEscortGateOpen(operation, key)) {
-                        queueRebuildDrones(key, rebuildPriority);
-                    } else {
-                        logRebuildHold(operation, `Rebuild in ${roomLink(key)} waiting for an armed escort before drones.`);
-                    }
+                    // Drones dispatch concurrently with the guard; the drone's local retreat
+                    // covers the gap while the escort travels or fails to spawn.
+                    queueRebuildDrones(key, rebuildPriority);
                     if (operation.waitFor) delete operation.waitFor;
                     if (hostilePower > 0 || rebuildNeedsGuard(key) || rebuildLacksDefense(key)) {
                         // With or ahead of the drones: never a worse priority than theirs.
                         queueRebuildSquad(key, Math.min(priority + 1, rebuildPriority), rebuildGuardPlan(key));
+                    } else {
+                        clearOpQueueRole('longbowSquad', key, 'rebuild');
+                        clearOpQueueRole('longbow', key, 'rebuild');
                     }
                 } else {
                     clearOpQueueRole('drone', key);
