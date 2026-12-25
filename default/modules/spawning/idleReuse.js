@@ -406,6 +406,8 @@ function yieldSourceLocked(creep, request) {
     // A full room parked this creep. Low power is the job. Recycling already
     // gave the body up, so that one can still take a spawn elsewhere.
     if (creep.lowPower && !creep.recycling) return true;
+    // A remote builder already working its assigned room with energy is busy.
+    if (creep.workActive && !creep.recycling) return true;
     if (YIELD_SIZED[request.role] && creep.role !== request.role) return true;
     if (!YIELD_SIZED[creep.role]) return false;
     if (creep.recycling) return false;
@@ -508,6 +510,9 @@ function toCandidate(creep, now) {
         squad: !!((misc && (misc.waitFor > 1 || misc.sealed)) || mem.leader || mem.groupLeader
             || mem.squadMembers || mem.initialFormUp),
         lowPower: colonyLowPower(creep),
+        workActive: !!(mem.working && mem.destination
+            && pos && pos.roomName === mem.destination
+            && creep.store && creep.store.energy > 0),
         now,
     };
 }

@@ -398,8 +398,15 @@ class Colony {
 
         // Idle reuse hands this creep a job in another room. Walk there before
         // the role hauls whatever room it is standing in.
+        // A reused remote builder already working its room with energy stays
+        // there. Walking it to the queued room dropped its carried energy.
         const reuseRoom = minion.memory._reuseTo;
-        if (reuseRoom) {
+        const reuseAtWork = !!reuseRoom && !!minion.memory.working
+            && minion.memory.destination === minion.room.name
+            && minion.store && minion.store.energy > 0;
+        if (reuseAtWork) {
+            delete minion.memory._reuseTo;
+        } else if (reuseRoom) {
             if (minion.room.name !== reuseRoom) {
                 minion.shibMove(new RoomPosition(25, 25, reuseRoom), {range: 23});
                 return;

@@ -115,8 +115,11 @@ class RoleRemoteBuilder {
         const atColony = here.name === colony;
 
         const energy = this.creep.store[RESOURCE_ENERGY];
-        // Any carry is enough to spend on a live pad or to leave home for a job.
-        if (this.creep.isFull || (energy && padSite) || (energy && atColony && this.hasReadyWorkRoom())) {
+        // Partial energy in the assigned work room is spent there, not on a harvest.
+        const workHere = here.name !== colony && this.creep.memory.destination === here.name;
+        // Any carry is enough to spend on a live pad, on assigned work, or to leave home for a job.
+        if (this.creep.isFull || (energy && padSite) || (energy && workHere)
+            || (energy && atColony && this.hasReadyWorkRoom())) {
             this.creep.memory.working = true;
             delete this.creep.memory.energyDestination;
             delete this.creep.memory.noWorkSince;
