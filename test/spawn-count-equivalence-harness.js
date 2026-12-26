@@ -422,6 +422,15 @@ assert(Object.keys(MEMS).length > 400, 'the fixture has the live creep set');
     forceFullRebuild(fullMod);
     assertCacheEqual('consecutive tick after regression capture', newMod, fullMod);
 
+    // Count entries must read minTTL/minTTLAtDest from one shared prototype,
+    // not allocate per-entry getter closures on every recompute.
+    const sampleCounts = newMod._cacheForTest().counts;
+    const sampleKey = Object.keys(sampleCounts)[0];
+    const sample = sampleCounts[sampleKey];
+    assert(sample && !Object.prototype.hasOwnProperty.call(sample, 'minTTL')
+        && !Object.prototype.hasOwnProperty.call(sample, 'minTTLAtDest'),
+        'count entries read minTTL from the shared prototype, not per-entry getters');
+
     newMod.invalidateCreepCountCache();
     const beforeInvalidate = newMod._testStatsForTest().fullRebuilds;
     newMod.primeCreepCounts();
