@@ -237,6 +237,47 @@ function roomStructureFingerprint(roomName) {
     return stamp;
 }
 
+/**
+ * Cheap obstacle stamp for the persisted road plan: blockers, containers,
+ * ramparts and the controller level. Roads are excluded on purpose (the
+ * packed-tile check covers them), so placing a road does not invalidate it.
+ */
+function roadObstacleStamp(room) {
+    if (!room) return '0';
+    let blockers = 0;
+    let containers = 0;
+    let ramparts = 0;
+    const count = (list) => {
+        for (let i = 0; i < list.length; i++) {
+            const s = list[i];
+            if (!s) continue;
+            const t = s.structureType;
+            if (t === STRUCTURE_CONTAINER) containers++;
+            else if (t === STRUCTURE_RAMPART) ramparts++;
+            else if (isBlockingRoadStructureType(t)) blockers++;
+        }
+    };
+    count(room.structures || []);
+    count(room.constructionSites || []);
+    const level = room.controller ? (room.controller.level || 0) : 0;
+    return blockers + 'x' + containers + 'x' + ramparts + 'L' + level;
+}
+
+/**
+ * True when the persisted owned road plan is complete and nothing it depends
+ * on has changed: obstacle stamp unchanged, every packed tile still paved and
+ * no off-plan roads. Cheap: no fingerprint, no PathFinder, no exit flood.
+ */
+function roadPlanStillComplete(room) {
+    const layer = getPersistedRoadLayer(room);
+    const extra = layer && layer.extra;
+    if (!extra || !extra.complete || !extra.obstacleSig) return false;
+    if (extra.obstacleSig !== roadObstacleStamp(room)) return false;
+    if (packedOwnedRoadsNeedPlacement(room)) return false;
+    if (!ownedRoadNetIsSpineOnly(room) && hasOffPlanOwnedRoads(room)) return false;
+    return true;
+}
+
 function getHeapEntry(roomName, profile) {
     const store = MATRIX_HEAP[profile];
     if (!store[roomName]) {
@@ -2505,6 +2546,7 @@ function persistOwnedRoadPlan(room, plan, extraMeta) {
             targetCount: plan.targetCount || 0,
             cpuYielded: !!plan.cpuYielded,
             fingerprint: plan.fingerprint,
+            obstacleSig: roadObstacleStamp(room),
             computedTick: plan.computedTick || Game.time,
             planRev: OWNED_ROAD_PLAN_REV,
         }, extraMeta || {});
@@ -3662,9 +3704,13 @@ function needsOwnedRoadWork(room) {
             try {
                 const extra = room.memory && room.memory.plan && room.memory.plan.layers
                     && room.memory.plan.layers.roads && room.memory.plan.layers.roads.extra;
-                if (!extra || extra.fingerprint !== ownedRoadFingerprint(room)) result = true;
+                // Fast path: complete plan, unchanged obstacles, nothing missing.
+                // Skips the fingerprint rebuild entirely.
+                if (roadPlanStillComplete(room)) result = false;
+                else if (!extra || extra.fingerprint !== ownedRoadFingerprint(room)) result = true;
                 else if (packedOwnedRoadsNeedPlacement(room)) result = true;
                 else if (!ownedRoadNetIsSpineOnly(room) && hasOffPlanOwnedRoads(room)) result = true;
+                else if (extra) extra.obstacleSig = roadObstacleStamp(room);
             } catch (e) {
                 result = true;
             }
@@ -3752,6 +3798,7 @@ module.exports = {
     isOwnedHaulSpineEligible,
     ownedRoadNetIsSpineOnly,
     needsOwnedRoadWork,
+    roadPlanStillComplete,
     packedOwnedRoadsNeedPlacement,
     hasOffPlanOwnedRoads,
     getOwnedRoadKeepSet,
