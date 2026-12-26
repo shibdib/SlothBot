@@ -2337,10 +2337,16 @@ function creepRouteEntersDest(creep, dest) {
     if (dest) targets.push(dest);
     if (mem.destination && !targets.includes(mem.destination)) targets.push(mem.destination);
     if (state.targetRoom && !targets.includes(state.targetRoom)) targets.push(state.targetRoom);
-    if (Array.isArray(state.route)) {
-        const idx = state.route.indexOf(creep.pos.roomName);
-        if (idx >= 0 && state.route[idx + 1] && !targets.includes(state.route[idx + 1])) {
-            targets.push(state.route[idx + 1]);
+    if (state.target && state.target.roomName && !targets.includes(state.target.roomName)) {
+        targets.push(state.target.roomName);
+    }
+    // A hop search can keep the mission room only in target/fullRoute. Include
+    // both route forms so the south-exit wrap is checked against the real dest.
+    for (const route of [state.route, state.fullRoute]) {
+        if (!Array.isArray(route)) continue;
+        const idx = route.indexOf(creep.pos.roomName);
+        if (idx >= 0 && route[idx + 1] && !targets.includes(route[idx + 1])) {
+            targets.push(route[idx + 1]);
         }
     }
     if (!targets.length) return false;
@@ -2390,6 +2396,15 @@ Creep.prototype.borderCheck = function () {
     }
     this.attackInRange();
     this.healInRange(true);
+    // Run the route check before noteExitArrival below. That recovery can clear
+    // the path and force the reserver inland before the later route check runs.
+    const routeDest = creepTravelRoom(this) || (this.memory && this.memory.destination);
+    if (this.memory && this.memory.role === 'reserver' && !isQuadCreep(this)
+        && creepRouteEntersDest(this, routeDest)) {
+        this.memory.borderCountDown = undefined;
+        clearBorderHold(this);
+        return false;
+    }
     // Packed 2×2 shares one move in squadMove. A per-body yank leaves the back
     // row on the exit after the leader has already stepped off.
     if (isQuadCreep(this)) {
