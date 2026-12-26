@@ -72,6 +72,9 @@ function policyLowestTowerUnder(room, floor) {
 // so the assignment logic can re-pick a container or source.
 const NO_PAD_LIMIT = 5;
 
+// Minimum energy a container must hold to be used as a fallback pad.
+const FALLBACK_MIN_ENERGY = 100;
+
 class RoleShuttle {
     constructor(creep) {
         this.creep = creep;
@@ -181,7 +184,7 @@ class RoleShuttle {
     }
 
     findFallbackContainer() {
-        const minEnergy = 100;
+        const minEnergy = FALLBACK_MIN_ENERGY;
         const containers = this.room.containers;
         if (Array.isArray(containers) && containers.length) {
             let best;
