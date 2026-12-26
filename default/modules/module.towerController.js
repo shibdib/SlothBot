@@ -222,7 +222,8 @@ function recordTowerAction(tower, code) {
 
 function takeTowerActions(roomName) {
     const n = towerActionCounts[roomName] || 0;
-    if (n) delete towerActionCounts[roomName];
+    // Always clear the slot, including an explicit zero, so reads are read-and-clear.
+    delete towerActionCounts[roomName];
     return n;
 }
 

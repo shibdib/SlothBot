@@ -1256,7 +1256,8 @@ function decorateOwned(rec, name, room, win, roleBag, empireMinerals, prev, empi
         if (hostiles) {
             for (let i = 0; i < hostiles.length; i++) {
                 const h = hostiles[i];
-                const owner = h && h.owner && h.owner.username;
+                if (!h) continue;
+                const owner = h.owner && h.owner.username;
                 if (owner === 'Invader') invaderCreeps++;
                 else if (owner === 'Source Keeper') keeperCreeps++;
                 else if (owner) playerHostiles++;
@@ -1273,7 +1274,8 @@ function decorateOwned(rec, name, room, win, roleBag, empireMinerals, prev, empi
     rec.invaderCreeps = invaderCreeps;
     rec.playerHostiles = playerHostiles;
     rec.keeperCreeps = keeperCreeps;
-    rec.towerActions = takeTowerActions(name);
+    // Keep the segment schema numeric even if the optional controller is unavailable.
+    rec.towerActions = num(takeTowerActions(name));
     const hostileTotals = empireAlerts && empireAlerts.hostiles;
     if (hostileTotals) {
         hostileTotals.invader += invaderCreeps;
@@ -1560,6 +1562,7 @@ function collect() {
     let remoteHostileRooms = 0;
     for (const rName in remotes) {
         const r = remotes[rName];
+        if (!r) continue;
         if (r.parked) remotesParked++;
         if (r.skip) remotesSkipped++;
         if (r.held) remotesHeld++;

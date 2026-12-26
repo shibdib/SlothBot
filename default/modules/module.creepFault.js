@@ -106,10 +106,14 @@ function retireFaultedCreep(creep) {
     } catch (e) { /* already gone */ }
 }
 
+function currentTick() {
+    return (typeof Game !== 'undefined' && Game && typeof Game.time === 'number') ? Game.time : 0;
+}
+
 function handleCreepFault(creep, error) {
     if (!creep) return null;
     faultTotal++;
-    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    const now = currentTick();
     const result = noteCreepError(faults[creep.name], now);
     if (result.state) faults[creep.name] = result.state;
     else delete faults[creep.name];
@@ -142,7 +146,7 @@ function takeFaultCount() {
 function countParked(now) {
     const at = (typeof now === 'number' && isFinite(now))
         ? now
-        : ((typeof Game !== 'undefined' && Game.time) || 0);
+        : currentTick();
     let n = 0;
     for (const name in faults) {
         if (parked(name, at)) n++;

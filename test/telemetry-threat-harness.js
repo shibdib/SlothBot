@@ -31,6 +31,21 @@ const EXISTING_TOP_KEYS = [
     'remotes', 'combat', 'events', 'trade', 'allies', 'requests', 'pixelGen', 'spawnSkips',
 ];
 
+const NEW_ROOM_KEYS = ['invaderCreeps', 'playerHostiles', 'keeperCreeps', 'towerActions'];
+const NEW_EMPIRE_KEYS = [
+    'creepFaults', 'creepFaultsParked', 'remotesParked', 'remotesSkipped',
+    'remotesHeld', 'remoteHostileRooms',
+];
+const NEW_HOSTILE_KEYS = ['invader', 'player', 'keeper', 'roomsWithPlayers'];
+
+function assertNumericKeys(record, keys, label) {
+    assert.ok(record, `${label} missing`);
+    for (const key of keys) {
+        assert.strictEqual(typeof record[key], 'number', `${label}.${key} must be numeric`);
+        assert.ok(isFinite(record[key]), `${label}.${key} must be finite`);
+    }
+}
+
 const util = {
     num: (v) => (typeof v === 'number' && isFinite(v) ? v : 0),
     round1: (v) => Math.round((typeof v === 'number' && isFinite(v) ? v : 0) * 10) / 10,
@@ -316,7 +331,11 @@ function testHostileSplitAndRemoteCounts() {
     assert.strictEqual(w5.towerActions, 0);
     assert.strictEqual(w5.hostileOwner, 0);
 
+    assertNumericKeys(w1, NEW_ROOM_KEYS, 'rooms.W1N1');
+    assertNumericKeys(w5, NEW_ROOM_KEYS, 'rooms.W5N5');
+    assertNumericKeys(stats.empire, NEW_EMPIRE_KEYS, 'empire');
     assert.deepStrictEqual(stats.empire.hostiles, {invader: 2, player: 2, keeper: 1, roomsWithPlayers: 1});
+    assertNumericKeys(stats.empire.hostiles, NEW_HOSTILE_KEYS, 'empire.hostiles');
 
     assert.strictEqual(stats.empire.creepFaults, 0);
     assert.strictEqual(stats.empire.creepFaultsParked, 0);
@@ -408,10 +427,30 @@ function testCreepFaultsAndParkedCount() {
     assert.strictEqual(later.empire.creepFaultsParked, 0);
 }
 
+function testEmptyTelemetryKeys() {
+    const w = buildWorld(2000);
+    global.MY_ROOMS = ['W1N1'];
+    makeRoom('W1N1');
+
+    const stats = w.grafana.collect();
+    assertNumericKeys(stats.rooms.W1N1, NEW_ROOM_KEYS, 'rooms.W1N1');
+    assertNumericKeys(stats.empire, NEW_EMPIRE_KEYS, 'empire');
+    assertNumericKeys(stats.empire.hostiles, NEW_HOSTILE_KEYS, 'empire.hostiles');
+    assert.deepStrictEqual(stats.empire.hostiles, {
+        invader: 0, player: 0, keeper: 0, roomsWithPlayers: 0,
+    });
+    assert.strictEqual(stats.empire.remotesParked, 0);
+    assert.strictEqual(stats.empire.remotesSkipped, 0);
+    assert.strictEqual(stats.empire.remotesHeld, 0);
+    assert.strictEqual(stats.empire.remoteHostileRooms, 0);
+    assert.ok(JSON.stringify(stats).length < 99000);
+}
+
 const cases = [
     ['hostile split, remote counts, and existing keys', testHostileSplitAndRemoteCounts],
     ['tower OK actions only', testTowerOkActionsOnly],
     ['creep faults and parked count', testCreepFaultsAndParkedCount],
+    ['empty telemetry keeps numeric zero keys', testEmptyTelemetryKeys],
 ];
 
 let failures = 0;
