@@ -245,8 +245,8 @@ function testExitTileServedBeforeCrossing() {
     const to = pos(10, 25, 'W2N1');
     const seed = makeCreep('seed3', 45, 25, room);
     pathCache.cachePath(seed, from, to, {path: '3333', pathOptions: {}});
-    const expectedSuffixes = ['3333', '333', '33', '3', ''];
-    for (let x = 45; x <= 49; x++) {
+    const expectedSuffixes = ['3333', '333', '33', '3'];
+    for (let x = 45; x <= 48; x++) {
         const at = makeCreep('at' + x, x, 25, room);
         const gotAt = pathCache.getPath(at, pos(x, 25, 'W1N1'), to, undefined);
         const expected = expectedSuffixes[x - 45];
@@ -256,8 +256,8 @@ function testExitTileServedBeforeCrossing() {
     }
     const edge = makeCreep('edge', 49, 25, room);
     const got = pathCache.getPath(edge, pos(49, 25, 'W1N1'), to, undefined);
-    check(got === '',
-        'the final valid path position is recorded with an empty suffix, got ' + JSON.stringify(got));
+    check(got === null,
+        'the final path position serves no suffix (null, never ""), got ' + JSON.stringify(got));
 }
 
 function testUnusableReverseEntryReplacedShortPath() {
@@ -310,6 +310,23 @@ testUnusableReverseEntryReplaced();
 testExitTileServedBeforeCrossing();
 testUnusableReverseEntryReplacedShortPath();
 testExitTileBeforeCrossingServesSuffix();
+testMidwayEndDoesNotTruncateLongerPath();
+
+function testMidwayEndDoesNotTruncateLongerPath() {
+    resetCache();
+    global.Game.time = 40060;
+    const room = makeRoom('W1N1');
+    global.Game.rooms.W1N1 = room;
+    const A = pos(10, 10, 'W1N1');
+    const B = pos(20, 10, 'W1N1');
+    pathCache.cachePath(makeCreep('longSeed', 10, 10, room), A, B, {path: '3333333333', pathOptions: {}});
+    pathCache.cachePath(makeCreep('shortSeed', 10, 10, room), A, pos(13, 10, 'W1N1'), {path: '333', pathOptions: {}});
+    const mid = makeCreep('mid', 12, 10, room);
+    const got = pathCache.getPath(mid, mid.pos, B, undefined);
+    check(got === '33333333',
+        'a path ending mid-way along a longer cached path leaves its suffix intact, expected "33333333", got ' +
+        JSON.stringify(got));
+}
 
 if (failed) {
     console.error(failed + ' failed');
