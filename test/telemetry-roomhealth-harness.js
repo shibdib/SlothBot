@@ -137,6 +137,50 @@ test('missing room: no sites, droppedEnergy, or cpu', () => {
     assert.strictEqual('cpu' in out, false);
 });
 
+test('droppedEnergy is measured zero when room has no piles', () => {
+    const out = roomExtras(room(), 'E9N9', null, 6, 0, 0);
+    assert.strictEqual(out.droppedEnergy, 0);
+});
+
+test('throwing constructionSites getter omits sites but keeps droppedEnergy', () => {
+    const r = {droppedEnergy: [{amount: 7}]};
+    Object.defineProperty(r, 'constructionSites', {get: () => { throw new Error('no vision'); }});
+    const out = roomExtras(r, 'E1N1', null, 6, 0, 0);
+    assert.strictEqual('sites' in out, false);
+    assert.strictEqual('siteProgress' in out, false);
+    assert.strictEqual(out.droppedEnergy, 7);
+    assert.strictEqual(out.cpu, 20);
+});
+
+test('throwing droppedEnergy getter omits droppedEnergy but keeps sites', () => {
+    const r = {constructionSites: [{my: true, progress: 5}]};
+    Object.defineProperty(r, 'droppedEnergy', {get: () => { throw new Error('no vision'); }});
+    const out = roomExtras(r, 'E9N9', null, 6, 0, 0);
+    assert.strictEqual(out.sites, 1);
+    assert.strictEqual(out.siteProgress, 5);
+    assert.strictEqual('droppedEnergy' in out, false);
+});
+
+test('lastSpawnAgo omitted when tick is in the future', () => {
+    const out = roomExtras(room(), 'E1N1', null, 6, 0, Game.time + 10);
+    assert.strictEqual('lastSpawnAgo' in out, false);
+});
+
+test('ctrlDelta omitted when progress is not finite', () => {
+    const out = roomExtras(room(), 'E1N1', {p: 1000, l: 6}, 6, NaN, 0);
+    assert.strictEqual('ctrlDelta' in out, false);
+});
+
+test('cpu omitted when ROOM_CPU_ARRAY entry is not an array', () => {
+    globalThis.ROOM_CPU_ARRAY.E5N5 = 'abc';
+    try {
+        const out = roomExtras(room(), 'E5N5', null, 6, 0, 0);
+        assert.strictEqual('cpu' in out, false);
+    } finally {
+        delete globalThis.ROOM_CPU_ARRAY.E5N5;
+    }
+});
+
 if (failed) {
     console.log(failed + ' test(s) failed');
     process.exitCode = 1;

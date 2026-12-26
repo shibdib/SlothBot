@@ -1111,7 +1111,8 @@ function collectByModule(win) {
 /** CPU average for a room from the monitor, or null when unknown. Lazy so grafana never loads the monitor at require time. */
 function monitorRoomCpu(name) {
     try {
-        return require('module.monitor').roomCpuAvg(name);
+        const mod = require('module.monitor');
+        return mod && typeof mod.roomCpuAvg === 'function' ? mod.roomCpuAvg(name) : null;
     } catch (e) {
         return null;
     }
@@ -1127,27 +1128,34 @@ function roomExtras(room, name, prevRcl, level, progress, lastSpawnTick) {
     const cpu = monitorRoomCpu(name);
     if (cpu != null) out.cpu = cpu;
     if (room) {
-        const list = room.constructionSites || [];
-        let sites = 0;
-        let siteProgress = 0;
-        for (let i = 0; i < list.length; i++) {
-            const s = list[i];
-            if (!s || s.my === false) continue;
-            sites++;
-            siteProgress += num(s.progress);
-        }
-        out.sites = sites;
-        if (sites > 0) out.siteProgress = Math.round(siteProgress);
-        const piles = room.droppedEnergy || [];
-        let dropped = 0;
-        for (let i = 0; i < piles.length; i++) dropped += num(piles[i] && piles[i].amount);
-        out.droppedEnergy = Math.round(dropped);
+        try {
+            const list = room.constructionSites || [];
+            let sites = 0;
+            let siteProgress = 0;
+            for (let i = 0; i < list.length; i++) {
+                const s = list[i];
+                if (!s || s.my === false) continue;
+                sites++;
+                siteProgress += num(s.progress);
+            }
+            out.sites = sites;
+            if (sites > 0) out.siteProgress = Math.round(siteProgress);
+        } catch (e) { /* unknown: omit sites/siteProgress */ }
+        try {
+            const piles = room.droppedEnergy || [];
+            let dropped = 0;
+            for (let i = 0; i < piles.length; i++) dropped += num(piles[i] && piles[i].amount);
+            out.droppedEnergy = Math.round(dropped);
+        } catch (e) { /* unknown: omit droppedEnergy */ }
     }
     // Omitted at RCL8 and when the level changed or there is no prior sample.
-    if (level > 0 && level < 8 && prevRcl && prevRcl.l === level && prevRcl.p != null) {
+    if (level > 0 && level < 8 && prevRcl && prevRcl.l === level && prevRcl.p != null
+        && isFinite(progress) && isFinite(prevRcl.p)) {
         out.ctrlDelta = progress - prevRcl.p;
     }
-    if (lastSpawnTick > 0) out.lastSpawnAgo = Game.time - lastSpawnTick;
+    if (lastSpawnTick > 0 && typeof Game !== 'undefined' && Game.time >= lastSpawnTick) {
+        out.lastSpawnAgo = Game.time - lastSpawnTick;
+    }
     return out;
 }
 

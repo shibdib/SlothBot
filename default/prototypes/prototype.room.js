@@ -549,8 +549,11 @@ Object.defineProperty(Room.prototype, 'hostileStructures', {
 
 // One FIND_DROPPED_RESOURCES per room per Game.time. droppedResources and
 // droppedEnergy both read this, so mixed energy/mineral reads share one find.
+// An empty array is a valid cache entry, so test for null/undefined explicitly.
+// droppedEnergy (below) excludes piles near hostiles/keepers, so consumers
+// such as grafana droppedEnergy read low during attacks by design.
 function droppedRawForTick(room) {
-    if (!room._droppedRaw || room._droppedRawTick !== Game.time) {
+    if (room._droppedRaw == null || room._droppedRawTick !== Game.time) {
         room._droppedRaw = room.find(FIND_DROPPED_RESOURCES);
         room._droppedRawTick = Game.time;
     }
@@ -732,6 +735,8 @@ Object.defineProperty(Room.prototype, 'alliedCreeps', {
 
 // The find fallback returns every site, not only ours. Consumers that sum our
 // progress (grafana siteProgress) must skip sites with my === false.
+// Sites with my === undefined (neutral / test fixtures) still count as ours
+// here; only an explicit my === false is skipped by grafana roomExtras.
 Object.defineProperty(Room.prototype, 'constructionSites', {
     get: function () {
         if (!this._constructionSites || this._constructionSites_ts !== Game.time) {
