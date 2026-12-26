@@ -987,6 +987,10 @@ function idleOffExitDecide(creep, p) {
         if (exits && ((p.x === 49 && exits[RIGHT] === dest) || (p.x === 0 && exits[LEFT] === dest)
             || (p.y === 0 && exits[TOP] === dest) || (p.y === 49 && exits[BOTTOM] === dest))) return false;
     }
+    // Reserver whose cached route steps out this exit toward its destination:
+    // let the route cross instead of pulling it back inland.
+    if (dest && dest !== creep.room.name && creep.memory && creep.memory.role === 'reserver'
+        && creepRouteEntersDest(creep, dest)) return false;
     return stepInlandOffExit(creep);
 }
 

@@ -1402,10 +1402,25 @@ function stepOffArrivalExit(creep, options) {
     // destination through this exit keeps the step; yanking inland here
     // bounced it back off the south border.
     if (routeCrossingDestExit(creep)) return false;
+    // Parked on the exit that faces the destination room: stepping inland here
+    // is the bounce the reserver hit on the south border.
+    if (exitFacesRoom(creep, creep.memory && creep.memory.destination)) return false;
     const mem = creep.memory;
     if (mem && (mem.military || mem.holdPortal)) return false;
     if (isSquadCreep(creep)) return false;
     return stepInlandOffExit(creep);
+}
+
+// True when the creep stands on the exit tile that leads into roomName.
+// Mirrors the dest-facing exit test borderCheck and idleOffExitDecide use.
+function exitFacesRoom(creep, roomName) {
+    if (!creep || !creep.pos || !roomName || roomName === creep.pos.roomName) return false;
+    const exits = Game.map && Game.map.describeExits(creep.pos.roomName);
+    if (!exits) return false;
+    const x = creep.pos.x;
+    const y = creep.pos.y;
+    return (x === 49 && exits[RIGHT] === roomName) || (x === 0 && exits[LEFT] === roomName)
+        || (y === 0 && exits[TOP] === roomName) || (y === 49 && exits[BOTTOM] === roomName);
 }
 
 // Economy movers only: haulers, remote haulers, pre-haulers and other non-military
@@ -1456,7 +1471,8 @@ function recoverIncompletePath(creep, pathInfo) {
         }
     }
     if (pathInfo) delete pathInfo._incPartial;
-    if (creep.pos && onExitTile(creep.pos) && stepInlandOffExit(creep)) {
+    if (creep.pos && onExitTile(creep.pos) && !exitFacesRoom(creep, pathInfo && pathInfo.targetRoom)
+        && stepInlandOffExit(creep)) {
         markMoveBlocked(creep);
         clearShibMove(creep);
         return true;
