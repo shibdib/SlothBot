@@ -651,6 +651,17 @@ function replacementLeadTime(role, bodyLen, origin, destination) {
     return spawnTime + travel + REPLACEMENT_BUFFER + pull;
 }
 
+// Remaining TTL of a count entry, derived from its absolute expiry. Entries
+// stay plain data (no getters, no shared prototype), so readers go through
+// these helpers instead of a minTTL property.
+function countEntryTTL(entry) {
+    return entry.minExpiry === Infinity ? Infinity : entry.minExpiry - Game.time;
+}
+
+function countEntryTTLAtDest(entry) {
+    return entry.minExpiryAtDest === Infinity ? Infinity : entry.minExpiryAtDest - Game.time;
+}
+
 function creepExpiringSoon(room = undefined, role, destination = undefined, operation = undefined, colony = undefined, assignment = undefined, waitFor = undefined, loadout = undefined) {
     updateCreepCountCache();
     const key = countLookupKey(role, room, destination, operation, colony, assignment, waitFor, loadout);
@@ -668,14 +679,14 @@ function creepExpiringSoon(room = undefined, role, destination = undefined, oper
     }
 
     // Expiry is absolute, so remaining TTL is expiry minus the current tick.
-    let ttl = data.minExpiry - Game.time;
+    let ttl = countEntryTTL(data);
     let bodyLen = data.bodyLen;
     if (role === 'reserver' || role === 'remoteHarvester' || role === 'reactorClaimer') {
         // Don't stack a second walker while the live one is still in transit.
         // reactorClaimer lives 600; hops*50 lead time is >600 so every
         // fresh body looked "expiring" and a second one queued on the pad.
         if (data.minExpiryAtDest === Infinity) return false;
-        ttl = data.minExpiryAtDest - Game.time;
+        ttl = countEntryTTLAtDest(data);
         bodyLen = data.bodyLenAtDest || bodyLen;
     }
 
@@ -757,6 +768,8 @@ module.exports = {
     getColonyRemoteCreepScan,
     primeCreepCounts,
     creepExpiringSoon,
+    countEntryTTL,
+    countEntryTTLAtDest,
     replacementLeadTime,
     getBodyAbilityPower,
     haulerCarryCapacity,
