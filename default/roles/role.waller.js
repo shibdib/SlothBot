@@ -334,6 +334,7 @@ class RoleWaller {
         if (!room || !room.memory || !room.memory.rebuild || !room.memory.rebuild.on) return false;
         if (typeof room.memory.nuke === 'number') return false;
         if (room.hostileCreeps && room.hostileCreeps.length) return false;
+        if (attackedRamparts(room).length) return false;
         this.creep.memory.recycling = true;
         this.creep.recycleCreep();
         return true;
