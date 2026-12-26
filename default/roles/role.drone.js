@@ -290,7 +290,9 @@ class RoleDrone {
         const controller = this.room.controller;
         const upgradeEligible = !!controller && !!controller.my && !controller.upgradeBlocked
             && droneMayUpgrade(controller) && droneMayPraise(this.creep, flags);
-        const hasCheapWork = flags.hasBuilderWork
+        // Fallback after a relinquished upgrade requires affordable work that
+        // is already visible through the cheap, per-room tick flags.
+        const hasCheapWork = energy > 0 && (flags.hasBuilderWork
             || flags.spawnNeedsFill
             || flags.towerUrgent
             || (flags.spawnFeeders && flags.spawnFeeders[this.creep.id])
@@ -300,7 +302,7 @@ class RoleDrone {
             || this.creep.memory.task === 'haul'
             || this.creep.memory.task === 'build'
             || this.creep.memory.task === 'repair'
-            || (upgradeEligible && (flags.leftoverUpgrade || this.creep.memory.destination));
+            || (upgradeEligible && (flags.leftoverUpgrade || this.creep.memory.destination)));
 
         if (!relinquishedUpgrade || hasCheapWork) {
             // Fill spawn/extensions before sites until a live shuttle or hauler exists.
@@ -691,8 +693,10 @@ class RoleDrone {
             delete this.creep.memory.constructionSite;
             delete this.creep.memory.sitePos;
         }
-        if (this._constructionScanTried) return false;
-        this._constructionScanTried = true;
+        // Guard the expensive scan per tick, including when a role instance is
+        // reused, without suppressing scans on subsequent ticks.
+        if (this._constructionScanTick === Game.time) return false;
+        this._constructionScanTick = Game.time;
         return !!(this.creep.constructionWork() && this.creep.builderFunction());
     }
 
