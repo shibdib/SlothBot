@@ -2702,8 +2702,22 @@ function creepHasRequiredSiegeBoosts(c) {
 // every required boost is applied. Fails closed when the check cannot pass.
 function siegeEntryBlocked(creep) {
     if (!isSiegeBoostOp(creep)) return false;
-    if (!requiredSiegeDone(creep)) return true;
-    return !creepHasRequiredSiegeBoosts(creep);
+    // Fail closed: a pending required boost row blocks entry, and a check that
+    // throws counts as blocked so an unboosted squad never crosses.
+    try {
+        const requested = creep.memory && creep.memory.boosts && creep.memory.boosts.requestedBoosts;
+        if (requested) {
+            const keys = Object.keys(requested);
+            for (let i = 0; i < keys.length; i++) {
+                const row = requested[keys[i]];
+                if (row && !isOptionalSiegeBoost(row.type) && !isDemotedPart(creep, row.type)) return true;
+            }
+        }
+        if (!requiredSiegeDone(creep)) return true;
+        return !creepHasRequiredSiegeBoosts(creep);
+    } catch (e) {
+        return true;
+    }
 }
 
 function waitForMayFinishBoosting(creep) {
