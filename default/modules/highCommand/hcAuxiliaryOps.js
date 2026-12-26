@@ -111,18 +111,32 @@ function rebuildIsSafe(roomName) {
     return safe;
 }
 
-// A live ranged escort (longbow/longbowSquad) in the room. Read through the
-// per-tick rebuildIsSafe cache, so this scan runs at most once per room per tick.
+// A live ranged escort (longbow/longbowSquad) in the room. Cached per tick
+// per room: several rebuild predicates ask this on the same tick, and the
+// myCreeps scan was repeated for each one.
+let rebuildEscortTick = -1;
+const rebuildEscortByRoom = Object.create(null);
+
 function rebuildEscortLive(room) {
     if (!room) return false;
+    const cacheable = !!room.name;
+    if (cacheable) {
+        if (rebuildEscortTick !== Game.time) {
+            rebuildEscortTick = Game.time;
+            for (const key in rebuildEscortByRoom) delete rebuildEscortByRoom[key];
+        }
+        if (rebuildEscortByRoom[room.name] !== undefined) return rebuildEscortByRoom[room.name];
+    }
+    let live = false;
     const creeps = room.myCreeps || [];
     for (let i = 0; i < creeps.length; i++) {
         const c = creeps[i];
         if (!c || c.spawning || !c.memory || c.memory.recycling) continue;
         if (c.memory.role !== 'longbow' && c.memory.role !== 'longbowSquad') continue;
-        if (c.hasActiveBodyparts(RANGED_ATTACK)) return true;
+        if (c.hasActiveBodyparts(RANGED_ATTACK)) { live = true; break; }
     }
-    return false;
+    if (cacheable) rebuildEscortByRoom[room.name] = live;
+    return live;
 }
 
 let rebuildLiveTick = -1;
@@ -174,6 +188,19 @@ function roomHasTowerDefense(room) {
     return found;
 }
 
+// Cheap intel-only hostile check (no room scans): hostile power, a threat
+// level, a support request, or a recently armed hostile. Used to hold
+// drone dispatch for rooms we cannot currently see.
+function rebuildIntelHostile(roomName) {
+    const intel = typeof INTEL !== 'undefined' ? INTEL[roomName] : null;
+    if (!intel) return false;
+    if (intel.hostilePower > 0) return true;
+    if (intel.threatLevel > 0) return true;
+    if (intel.requestingSupport) return true;
+    const life = typeof CREEP_LIFE_TIME !== 'undefined' ? CREEP_LIFE_TIME : 1500;
+    return !!(intel.armedHostile && intel.armedHostile + life > Game.time);
+}
+
 // Safe-for-drones is distinct from dispatching a guard: a trivial or
 // physically present harasser still dispatches an escort while drones are
 // withheld until that escort is live (or tower/safe-mode cover exists, or
@@ -181,20 +208,35 @@ function roomHasTowerDefense(room) {
 function rebuildSafeForDrones(roomName) {
     if (!rebuildIsSafe(roomName)) return false;
     const room = Game.rooms[roomName];
-    if (!room) return true;
-    if (rebuildEscortLive(room)) return true;
-    if (roomHasTowerDefense(room)) return true;
-    return rebuildArmedHostileCount(room) === 0;
+    if (room) {
+        if (rebuildEscortLive(room)) return true;
+        if (roomHasTowerDefense(room)) return true;
+        if (rebuildArmedHostileCount(room) > 0) return false;
+    }
+    // No live escort/tower cover in view (or no view at all): hostile intel
+    // alone holds the drones. Blind dispatch was the exposed-arrival race:
+    // drones reached a harasser the intel had already reported unseen.
+    return !rebuildIntelHostile(roomName);
 }
 
 function rebuildNeedsEscortDispatch(roomName) {
     const room = Game.rooms[roomName];
     if (room && rebuildEscortLive(room)) return false;
     if (room && roomHasTowerDefense(room)) return false;
-    const intel = typeof INTEL !== 'undefined' ? INTEL[roomName] : null;
-    if (intel && intel.hostilePower > 0) return true;
+    if (rebuildIntelHostile(roomName)) return true;
     if (room && rebuildArmedHostileCount(room) > 0) return true;
     return false;
+}
+
+// Live escort or tower/safe-mode cover already in the room. All reads go
+// through the per-tick caches above, so this is cheap to ask on every
+// global queue scan; spawnGlobal uses it to hold drone dispatch until
+// cover is actually present instead of queueing drones with the escort.
+function rebuildEscortCovered(roomName) {
+    const room = Game.rooms[roomName];
+    if (!room) return false;
+    if (rebuildEscortLive(room)) return true;
+    return roomHasTowerDefense(room);
 }
 
 function rebuildSafeCompute(roomName) {
@@ -756,6 +798,7 @@ module.exports = {
     rebuildNeedsEscortDispatch,
     rebuildArmedHostileCount,
     rebuildShouldAbandon,
+    rebuildEscortCovered,
     REBUILD_TRIVIAL_HOSTILE,
 
 };

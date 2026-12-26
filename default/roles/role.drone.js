@@ -67,8 +67,10 @@ class RoleDrone {
                 clearRebuildWorkForRetreat(this.creep);
                 this.creep.memory.retreating = true;
                 this.creep.say('Retreat!', true);
-                if (rebuildFlee(this.creep, threats)) return true;
+                // Cheap step first: it avoids a PathFinder search on most ticks
+                // (the per-drone flee searches in the rolled-back PR cost bucket).
                 if (rebuildStepAway(this.creep, threats)) return true;
+                if (rebuildFlee(this.creep, threats)) return true;
                 // Flee blocked: go to the hub rather than walk back into the work.
                 return this.creep.goToHub();
             } else if (this.creep.memory.retreating) {
@@ -908,20 +910,24 @@ function rebuildArmedFriendlies(room) {
     return armed;
 }
 
-// Armed escort within ranged-attack reach of the drone: it can engage a
-// hostile that closes on the work. Same condition gates retreat and resume.
-const REBUILD_ESCORT_RANGE = 5;
+// Armed escort in ranged-attack reach of a threat: it can actually engage
+// that hostile this tick. Range 5 was not cover — ranged attack reaches 3,
+// so a drone resuming work on a range-5 escort was still exposed.
+const REBUILD_ESCORT_RANGE = 3;
 
 function rebuildEscortCovering(creep, threats) {
+    if (!threats || !threats.length) return false;
+    // A hostile already in attack range of the drone can hit it this tick
+    // before any escort shot lands; the drone must move out first.
+    for (let j = 0; j < threats.length; j++) {
+        if (creep.pos.getRangeTo(threats[j].pos) <= REBUILD_ESCORT_RANGE) return false;
+    }
     const armed = rebuildArmedFriendlies(creep.room);
     for (let i = 0; i < armed.length; i++) {
         const c = armed[i];
         if (c.id === creep.id) continue;
-        if (c.pos.getRangeTo(creep.pos) <= REBUILD_ESCORT_RANGE) return true;
-        if (threats) {
-            for (let j = 0; j < threats.length; j++) {
-                if (c.pos.getRangeTo(threats[j].pos) <= REBUILD_ESCORT_RANGE) return true;
-            }
+        for (let j = 0; j < threats.length; j++) {
+            if (c.pos.getRangeTo(threats[j].pos) <= REBUILD_ESCORT_RANGE) return true;
         }
     }
     return false;
@@ -960,6 +966,11 @@ function rebuildFlee(creep, threats) {
 
 function rebuildStepAway(creep, threats) {
     if (!creep || !creep.pos || !threats || !threats.length) return false;
+    let currentMin = 99;
+    for (let i = 0; i < threats.length; i++) {
+        const r = creep.pos.getRangeTo(threats[i].pos);
+        if (r < currentMin) currentMin = r;
+    }
     let bestDir = 0;
     let bestScore = -Infinity;
     for (let dir = 1; dir <= 8; dir++) {
@@ -977,7 +988,9 @@ function rebuildStepAway(creep, threats) {
             bestDir = dir;
         }
     }
-    if (!bestDir) return false;
+    // Only spend the cheap step when it actually gains range; otherwise let
+    // the PathFinder flee (or hub fallback) find a route out.
+    if (!bestDir || bestScore <= currentMin) return false;
     return creep.move(bestDir) === OK;
 }
 

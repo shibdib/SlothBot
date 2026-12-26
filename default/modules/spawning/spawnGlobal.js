@@ -19,6 +19,7 @@ const hcAuxiliaryOps = require('hcAuxiliaryOps');
 const {rebuildIsSafe} = hcAuxiliaryOps;
 const rebuildSafeForDrones = hcAuxiliaryOps.rebuildSafeForDrones || rebuildIsSafe;
 const rebuildNeedsEscortDispatch = hcAuxiliaryOps.rebuildNeedsEscortDispatch || (() => false);
+const rebuildEscortCovered = hcAuxiliaryOps.rebuildEscortCovered || ((roomName) => !rebuildNeedsEscortDispatch(roomName));
 const rebuildArmedHostileCount = hcAuxiliaryOps.rebuildArmedHostileCount || (() => 0);
 // Mirrors the constant in hcAuxiliaryOps so one value decides both "safe for
 // drones" and "guard size".
@@ -738,11 +739,20 @@ function globalCreepQueue() {
                     const needsGuard = hostileInRoom || rebuildNeedsGuard(key) || rebuildLacksDefense(key) || rebuildArmedHostileCount(key) > 0 || rebuildNeedsEscortDispatch(key);
                     if (operation.waitFor) delete operation.waitFor;
                     if (needsGuard) {
-                        // Queue the escort and the drones together. Gating drones on a
-                        // live escort deadlocked dispatch; role.drone.js retreats locally
-                        // when an armed hostile is near, which covers the gap.
                         queueRebuildSquad(key, Math.min(priority + 1, rebuildPriority), rebuildGuardPlan(key));
-                        queueRebuildDrones(key, rebuildPriority);
+                        // Hold drones until the escort is live in the room or a
+                        // tower/safe mode covers them. Queueing both together let
+                        // drones arrive exposed and race the escort to a harasser;
+                        // role.drone retreat remains the backstop for a hostile
+                        // appearing after the escort is in place. The escort is
+                        // always queued above (rebuildGuardPlan has an unboosted
+                        // fallthrough), so holding the drones cannot deadlock on
+                        // a canWin=false plan the way the unsafe branch can.
+                        if (rebuildEscortCovered(key)) {
+                            queueRebuildDrones(key, rebuildPriority);
+                        } else {
+                            clearOpQueueRole('drone', key);
+                        }
                     } else {
                         queueRebuildDrones(key, rebuildPriority);
                         clearOpQueueRole('longbowSquad', key, 'rebuild');
