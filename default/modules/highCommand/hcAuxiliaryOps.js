@@ -133,6 +133,8 @@ function rebuildEscortLive(room) {
         const c = creeps[i];
         if (!c || c.spawning || !c.memory || c.memory.recycling) continue;
         if (c.memory.role !== 'longbow' && c.memory.role !== 'longbowSquad') continue;
+        // A badly damaged escort is not protecting the drones; do not count it as cover.
+        if (c.hits < c.hitsMax * 0.5) continue;
         if (c.hasActiveBodyparts(RANGED_ATTACK)) { live = true; break; }
     }
     if (cacheable) rebuildEscortByRoom[room.name] = live;

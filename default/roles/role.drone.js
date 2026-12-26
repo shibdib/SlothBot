@@ -84,13 +84,19 @@ class RoleDrone {
             } else if (this.creep.memory.retreating) {
                 // Keep retreating until the hold expires AND the drone is at the hub.
                 // Clearing the flag earlier re-enters the room while still exposed.
+                // The retreat is bounded by REBUILD_RETREAT_MAX so one unreachable
+                // hub cannot park the drone forever; on expiry it clears the state
+                // and any stale rebuild work, then rejoins when the room is safe.
+                const held = Game.time - (this.creep.memory.retreatTick || 0);
                 const hub = this.room.spawns && this.room.spawns[0];
                 const awayFromHub = !!hub && this.creep.pos.getRangeTo(hub) > 3;
-                if (Game.time - (this.creep.memory.retreatTick || 0) < REBUILD_RETREAT_HOLD || awayFromHub) {
+                const expired = held >= REBUILD_RETREAT_MAX;
+                if (!expired && (held < REBUILD_RETREAT_HOLD || awayFromHub)) {
                     return this.creep.goToHub();
                 }
                 delete this.creep.memory.retreating;
                 delete this.creep.memory.retreatTick;
+                clearRebuildWorkForRetreat(this.creep);
             }
         }
 
@@ -859,6 +865,10 @@ const REBUILD_FLEE_RANGE = 8;
 // Ticks a retreating drone keeps moving to the hub after the armed threat
 // leaves flee range. Cached armed-hostile reads only; no per-drone room find.
 const REBUILD_RETREAT_HOLD = 20;
+// Hard ceiling on a retreat. A drone that cannot reach the hub (or keeps
+// seeing threats) stops retreating after this many ticks and rejoins the
+// rebuild, instead of holding in limbo indefinitely.
+const REBUILD_RETREAT_MAX = 60;
 const REBUILD_FLEE_MAX_OPS = 800;
 // Flee PathFinder searches allowed per tick across all rebuild drones. Drones
 // over the cap take the hub fallback in houseKeeping instead.
