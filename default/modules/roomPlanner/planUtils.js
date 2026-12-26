@@ -1764,6 +1764,31 @@ function containerCandidatePositions(source) {
     return spots;
 }
 
+let remoteBudgetModule;
+
+/**
+ * True while remoteBudget has the room floor-parked. The module reference is
+ * cached on first use; floorParked itself is memoized per tick in remoteBudget.
+ * @param {string} roomName
+ * @returns {boolean}
+ */
+function isRemoteFloorParked(roomName) {
+    if (!roomName) return false;
+    if (remoteBudgetModule === undefined) {
+        try {
+            remoteBudgetModule = require('remoteBudget');
+        } catch (e) {
+            remoteBudgetModule = null;
+        }
+    }
+    if (!remoteBudgetModule || typeof remoteBudgetModule.floorParked !== 'function') return false;
+    try {
+        return !!remoteBudgetModule.floorParked(roomName);
+    } catch (e) {
+        return false;
+    }
+}
+
 /** Place a source-container site if none exists. Harvester still harvests; builders build. */
 function ensureSourceContainerSite(source, room) {
     if (!source) return null;
@@ -1777,12 +1802,7 @@ function ensureSourceContainerSite(source, room) {
         return null;
     }
     if (room && !isExtraClaimOwnedName(room.name)) {
-        let parked = false;
-        try {
-            parked = require('remoteBudget').floorParked(room.name);
-        } catch (e) { /* budget optional */
-        }
-        if (parked) {
+        if (isRemoteFloorParked(room.name)) {
             source._ensuredSiteTick = Game.time;
             source._ensuredSite = null;
             return null;
@@ -1914,6 +1934,8 @@ module.exports = {
     markFreedSiteSlots,
 
     getPosKey,
+
+    isRemoteFloorParked,
 
     isRoadSatisfied,
 
