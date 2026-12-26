@@ -5936,6 +5936,12 @@ function lowTowerDest(dest) {
 function lowTowerTransitState(creep, members, dest, now) {
     if (!creep || !creep.memory || !dest) return null;
     if (!lowTowerDest(dest)) return null;
+    // A sweep-confirmed abort releases the transit hold (siegeLowTower
+    // noteTransitReleased). A transient reread does not set this stamp.
+    if (typeof Memory !== 'undefined' && Memory && Memory.targetRooms && Memory.targetRooms[dest]
+        && Memory.targetRooms[dest].transitReleased) {
+        return null;
+    }
     const mem = creep.memory;
     const misc = mem.misc || {};
     const committed = !!(mem.initialFormUp || misc.sealed);

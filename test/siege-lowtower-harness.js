@@ -249,6 +249,45 @@ function testAbort() {
     assert(second.delay === 3000 && second.until === 23000, 'a repeat abort doubles the backoff to 3000');
 }
 
+function testEscalation() {
+    reset();
+    global.SIEGE_LOWTOWER_ENABLED = true;
+    const committed = {type: 'roomDenial', lowTower: 1, committed: 1};
+    const uncommitted = {type: 'roomDenial', lowTower: 1};
+    const waved = {type: 'roomDenial', lowTower: 1, committed: 1, waves: 4};
+    INTEL.W0N4 = mkIntel(1);
+    // No stronger tier registered: abort.
+    assert(lt.handoff(committed, INTEL.W0N4, 'cover') === 'abort:cover', 'no tier: committed cover failure aborts');
+    assert(lt.handoff(committed, INTEL.W0N4, 'towers') === 'abort:towers', 'no tier: committed tower growth aborts');
+    // A stronger tier claims the op: escalate.
+    global.SIEGE_ESCALATE = (op, intel, reason) => 'boosted';
+    assert(lt.handoff(committed, INTEL.W0N4, 'cover') === 'escalate:boosted', 'tier exists: committed cover failure escalates');
+    assert(lt.handoff(committed, INTEL.W0N4, 'towers') === 'escalate:boosted', 'tier exists: committed tower growth escalates');
+    // Uncommitted failures abort even when a tier exists.
+    assert(lt.handoff(uncommitted, INTEL.W0N4, 'cover') === 'abort:cover', 'uncommitted cover failure aborts even with a tier');
+    // The wave limit always aborts.
+    assert(lt.handoff(waved, INTEL.W0N4, 'waves') === 'abort:waves', 'wave limit aborts even with a tier');
+    // A handler that declines falls back to abort.
+    global.SIEGE_ESCALATE = () => '';
+    assert(lt.handoff(committed, INTEL.W0N4, 'cover') === 'abort:cover', 'a declining tier falls back to abort');
+    // A handler that throws falls back to abort.
+    global.SIEGE_ESCALATE = () => { throw new Error('tier down'); };
+    assert(lt.handoff(committed, INTEL.W0N4, 'cover') === 'abort:cover', 'a throwing tier falls back to abort');
+    delete global.SIEGE_ESCALATE;
+    // The sweep reports an escalation verdict when a tier claims the op.
+    const op = {type: 'roomDenial', lowTower: 1, committed: 1};
+    Memory.targetRooms.W0N4 = op;
+    INTEL.W0N4 = mkIntel(1);
+    body.damage = 900;
+    global.SIEGE_ESCALATE = () => 'boosted';
+    lt.sweep(Game.time);
+    const out = lt.sweep(Game.time);
+    assert(out.length === 1 && out[0].verdict === 'escalate:boosted',
+        'sweep reports the escalation verdict, got ' + JSON.stringify(out));
+    delete global.SIEGE_ESCALATE;
+    body.damage = 600;
+}
+
 function testCap() {
     reset();
     global.SIEGE_LOWTOWER_ENABLED = true;
@@ -389,7 +428,9 @@ function testWiring() {
 
     const ltSrc = read('default/modules/siegeLowTower.js');
     assert(ltSrc.indexOf('handoff(op, intel, why)') !== -1, 'siegeLowTower sweep escalates through handoff');
-    assert(ltSrc.indexOf("verdict === 'abort:' + why") !== -1, 'siegeLowTower sweep only reports handoff aborts');
+    assert(ltSrc.indexOf("verdict === 'abort:' + why") !== -1, 'siegeLowTower sweep reports handoff aborts and escalations');
+    assert(ltSrc.indexOf('SIEGE_ESCALATE') !== -1, 'siegeLowTower exposes the escalation hook');
+    assert(ltSrc.indexOf("'escalate:' + tier") !== -1, 'siegeLowTower returns an escalation verdict when a tier claims the op');
     assert(ltSrc.indexOf('coverVerdict(intel, name)') !== -1, 'abortReason confirms cover with a fresh (uncached) read so two strikes are independent');
     assert(ltSrc.indexOf('lowTowerLatched === 1') !== -1, 'latchedCover freezes a covered commit snapshot for movement decisions');
     assert(ltSrc.indexOf('towerCount === 0') !== -1, 'coverVerdict defaults the tower count from intel so a fresh towerless read is covered, not failed closed');
@@ -406,7 +447,7 @@ function testWiring() {
     assert(engineSrc.indexOf('fileCross') !== -1, 'a gave-up file crosses in roll mode instead of holding on its staging tiles');
     assert(engineSrc.indexOf('stage-stall') !== -1, 'fileToExit steps forward when the staging count stalls instead of holding at the door forever');
 
-    const roleSrc = read('default/roles/role.longbowSquad.js');
+    const roleSrc = read('default/modules/role.longbowSquad.js');
     assert(roleSrc.indexOf('this.unjamSpawnApron();') !== -1, 'performRoleActions unjams before the muster/boost walk');
     assert(roleSrc.indexOf('if (unjammed) return;') === -1, 'unjam no longer starves the muster/boost walk for a tick');
     assert(roleSrc.indexOf('m.pos.x < 3 || m.pos.y < 3 || m.pos.x > 46 || m.pos.y > 46') !== -1, 'role low-tower transit mirrors the engine safely-inland check instead of ending on the exit ring');
@@ -581,6 +622,7 @@ testEligibility();
 testLaunchGate();
 testSeededAndSweep();
 testAbort();
+testEscalation();
 testCap();
 testPauseLoopAndConversion();
 testSiegeAffordable();

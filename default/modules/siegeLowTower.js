@@ -286,9 +286,26 @@ function abortReason(op, intel, now) {
 
 // Escalation point. Returns the next tier for a stamped op whose abort
 // reason is set; stage 3 plugs in here before falling back to abort.
-// Stages 3 and 4 are not built, so this currently always falls back to abort.
+// A tier is available when a registered handler claims the op. Stages 3
+// and 4 are not built, so with no handler this falls back to abort.
+function nextTier(op, intel, reason) {
+    if (typeof global !== 'undefined' && typeof global.SIEGE_ESCALATE === 'function') {
+        try {
+            const tier = global.SIEGE_ESCALATE(op, intel, reason);
+            if (tier) return String(tier);
+        } catch (e) { /* fall through to abort */ }
+    }
+    return '';
+}
+
 function handoff(op, intel, reason) {
     if (!op || !reason) return '';
+    // Only a sustained (committed) tower-growth or cover failure escalates.
+    // An uncommitted op aborts immediately; the wave limit always aborts.
+    if (isCommitted(op) && (reason === 'towers' || reason === 'cover')) {
+        const tier = nextTier(op, intel, reason);
+        if (tier) return 'escalate:' + tier;
+    }
     return 'abort:' + reason;
 }
 
@@ -335,7 +352,9 @@ function sweep(now) {
             const why = abortReason(op, intel, t);
             if (why) {
                 const verdict = handoff(op, intel, why);
-                if (verdict === 'abort:' + why) out.push({key: key, why: why, verdict: verdict, held: transitHeld(op, key, null)});
+                if (verdict === 'abort:' + why || verdict.indexOf('escalate:') === 0) {
+                    out.push({key: key, why: why, verdict: verdict, held: transitHeld(op, key, null)});
+                }
             }
             continue;
         }
@@ -381,6 +400,7 @@ module.exports = {
     latchCover: latchCover,
     latchedCover: latchedCover,
     handoff: handoff,
+    nextTier: nextTier,
     holdsAsDenial: holdsAsDenial,
     sweep: sweep,
     isLowTowerWave: isLowTowerWave,
