@@ -71,7 +71,14 @@ class RoleDrone {
                 // (the per-drone flee searches in the rolled-back PR cost bucket).
                 if (rebuildStepAway(this.creep, threats)) return true;
                 if (rebuildFlee(this.creep, threats)) return true;
-                // Flee blocked: go to the hub rather than walk back into the work.
+                // Flee blocked: go to the hub only if the hub is clear of the threat.
+                // If a threat is within flee range of the hub, hold instead of
+                // walking the drone into the hostile.
+                const hub = this.room.spawns && this.room.spawns[0];
+                if (hub && threats.some((t) => t.pos.getRangeTo(hub) <= REBUILD_FLEE_RANGE)) {
+                    this.creep.idleFor(1);
+                    return true;
+                }
                 return this.creep.goToHub();
             } else if (this.creep.memory.retreating) {
                 delete this.creep.memory.retreating;

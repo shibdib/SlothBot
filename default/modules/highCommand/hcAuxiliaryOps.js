@@ -239,6 +239,12 @@ function rebuildEscortCovered(roomName) {
     return roomHasTowerDefense(room);
 }
 
+// Confirmed ranged cover in the room right now: a live escort that is not
+// recycling and is armed. Tower or safe-mode cover does not count here.
+function rebuildEscortLiveIn(roomName) {
+    return rebuildEscortLive(Game.rooms[roomName]);
+}
+
 function rebuildSafeCompute(roomName) {
     const room = Game.rooms[roomName];
     if (room && room.controller && room.controller.my && room.controller.safeMode) return true;
@@ -799,6 +805,7 @@ module.exports = {
     rebuildArmedHostileCount,
     rebuildShouldAbandon,
     rebuildEscortCovered,
+    rebuildEscortLiveIn,
     REBUILD_TRIVIAL_HOSTILE,
 
 };

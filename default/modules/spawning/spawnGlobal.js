@@ -20,6 +20,7 @@ const {rebuildIsSafe} = hcAuxiliaryOps;
 const rebuildSafeForDrones = hcAuxiliaryOps.rebuildSafeForDrones || rebuildIsSafe;
 const rebuildNeedsEscortDispatch = hcAuxiliaryOps.rebuildNeedsEscortDispatch || (() => false);
 const rebuildEscortCovered = hcAuxiliaryOps.rebuildEscortCovered || ((roomName) => !rebuildNeedsEscortDispatch(roomName));
+const rebuildEscortLiveIn = hcAuxiliaryOps.rebuildEscortLiveIn || (() => false);
 const rebuildArmedHostileCount = hcAuxiliaryOps.rebuildArmedHostileCount || (() => 0);
 // Mirrors the constant in hcAuxiliaryOps so one value decides both "safe for
 // drones" and "guard size".
@@ -748,7 +749,12 @@ function globalCreepQueue() {
                         // always queued above (rebuildGuardPlan has an unboosted
                         // fallthrough), so holding the drones cannot deadlock on
                         // a canWin=false plan the way the unsafe branch can.
-                        if (rebuildEscortCovered(key)) {
+                        // Drones go in only on confirmed cover: a live escort in the
+                        // room, or tower/safe-mode cover with no armed hostile present.
+                        // The escort request above stays queued while drones are held.
+                        const confirmedCover = rebuildEscortLiveIn(key)
+                            || (rebuildEscortCovered(key) && rebuildArmedHostileCount(key) === 0);
+                        if (confirmedCover) {
                             queueRebuildDrones(key, rebuildPriority);
                         } else {
                             clearOpQueueRole('drone', key);
