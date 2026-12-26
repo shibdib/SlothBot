@@ -609,6 +609,11 @@ Object.defineProperty(Room.prototype, 'creeps', {
         if (!this._creeps) this._creeps = this.find(FIND_CREEPS);
         return this._creeps;
     },
+    // Allow assignment (tests and callers may seed the per-tick cache). A
+    // getter-only accessor throws in strict mode on `room.creeps = [...]`.
+    set: function (value) {
+        this._creeps = value;
+    },
     enumerable: false,
     configurable: true
 });
