@@ -183,6 +183,9 @@ const FORMING_STALL_TICKS = 500;
 // or recycle a siege that never got HEAL/TOUGH.
 const BOOST_WAIT_TICKS = 300;
 const FORM_ABORT_LOG_TICKS = 100;
+// The normal pad-range check remains primary. Once every body has spawned,
+// this short fallback keeps a pad-geometry jam from holding the wave at home.
+const LOW_TOWER_MUSTER_TIMEOUT = 12;
 
 // Top off unassembled bodies on an idle spawn. 25 below cap so a fresh 1500
 // spawn does not walk back for a single tick. Assembled waves boost instead —
@@ -291,9 +294,9 @@ class RoleLongbowSquad {
         // suppression there let a transient forecast flip the squad to
         // pullback/retreat and walk it back out the door it just entered.
         // Once the whole quad is in dest and off the arrival ring
-        // (depth>=2) the crossing is complete: transit ends (latched)
-        // and dest combat governs. A formed square at depth>=3 remains
-        // the reform goal, not a gate on engaging. Sustained failure is
+        // (depth>=2), live dest combat may govern. That does not latch the
+        // full movement release: squadEngine keeps crossing protection
+        // separate until the centralized depth>=3 square check. Sustained failure is
         // confirmed only by the low-tower sweep handoff (the op then
         // goes away and retireOrphan owns the wave). Remnants (<4 live)
         // fall back to normal retreat/remnant handling.
@@ -304,6 +307,11 @@ class RoleLongbowSquad {
             creep.memory.misc.ltTransitReleased = 1;
             return false;
         }
+        // An existing combat order owns the movement. In particular, a
+        // pullback that steps back toward the door must not be cleared by
+        // re-entering transit suppression on the next tick.
+        const misc = creep.memory.misc || {};
+        if (misc.intent || misc.siegeLeave || creep.memory.retreating) return false;
         let allInDest = true;
         let minDepth = 99;
         for (let i = 0; i < wave.length; i++) {
@@ -312,11 +320,10 @@ class RoleLongbowSquad {
             const depth = Math.min(m.pos.x, 49 - m.pos.x, m.pos.y, 49 - m.pos.y);
             if (depth < minDepth) minDepth = depth;
         }
-        if (allInDest && minDepth >= 2) {
-            if (!creep.memory.misc) creep.memory.misc = {};
-            creep.memory.misc.ltTransitReleased = 1;
-            return false;
-        }
+        // Combat cover and transit release are different decisions. Being
+        // across the ring permits live heal/retreat decisions; only the
+        // centralized full-square check above latches movement release.
+        if (allInDest && minDepth >= 2) return false;
         return true;
     }
 
@@ -1240,7 +1247,17 @@ class RoleLongbowSquad {
         if (this.lowTowerReleased(creep)) return false;
         if (this.isSquadCommitted(creep)) return false;
         this.dropLowTowerBoosts(creep);
+        if (creep.room && this.cancelledDestAtHome(creep)) {
+            this.recycleLone(creep);
+            return true;
+        }
         if (creep.spawning || !creep.pos || !creep.room) return true;
+        // Low-tower muster used to bypass every forming abort path, so a
+        // cancelled or unstaffable wave could wait on the pad until TTL.
+        if (this.formingGiveUp(creep)) {
+            this.recycleForming(creep);
+            return true;
+        }
         let pad = null;
         try {
             pad = this.findLowTowerMusterPos(creep);
@@ -1304,7 +1321,7 @@ class RoleLongbowSquad {
             misc.ltAllSpawnedTick = Game.time;
             return false;
         }
-        return Game.time - misc.ltAllSpawnedTick >= 50;
+        return Game.time - misc.ltAllSpawnedTick >= LOW_TOWER_MUSTER_TIMEOUT;
     }
 
     // Bind the muster bodies into one squad: waitFor stay, extras are parked
@@ -2830,6 +2847,15 @@ class RoleLongbowSquad {
             c.memory.misc.sealed = true;
             c.memory.misc.committedSize = waitFor;
             c.memory.misc.boostWaitTick = undefined;
+            if (this.lowTowerWave(c)) {
+                // A new low-tower crossing starts without a stale combat or
+                // release order from an earlier wave on a reused body.
+                c.memory.misc.intent = undefined;
+                c.memory.misc.pullback = undefined;
+                c.memory.misc.siegeLeave = undefined;
+                c.memory.misc.ltTransitReleased = undefined;
+                c.memory.retreating = undefined;
+            }
             c.memory.initialFormUp = true;
             if (c.memory._shibMove !== undefined) delete c.memory._shibMove;
             if (c.memory.idle !== undefined) delete c.memory.idle;

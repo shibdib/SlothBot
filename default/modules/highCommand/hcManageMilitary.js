@@ -91,6 +91,25 @@ function hasCommittedSquad(key) {
     return false;
 }
 
+// Stop the current unboosted bodies through the role's existing recycle
+// path. Merely unstamping the op would otherwise let those same unboosted
+// bodies continue as though they were the stronger replacement wave.
+function retireLowTowerWave(key) {
+    const retire = (c) => {
+        if (!c || !c.my || !c.memory || c.memory.destination !== key || c.memory.operation !== 'roomDenial') return;
+        c.memory.recycleAsk = Game.time;
+        c.memory.recycleDissolve = 1;
+        if (c.memory.misc) c.memory.misc.ltTransitReleased = 1;
+    };
+    const list = typeof global !== 'undefined' && global.world && global.world.allCreeps;
+    if (list) {
+        for (let i = 0; i < list.length; i++) retire(list[i]);
+        return;
+    }
+    if (typeof Game === 'undefined' || !Game.creeps) return;
+    for (const name in Game.creeps) retire(Game.creeps[name]);
+}
+
 function dropSiegeQueue(key) {
     try {
         const queue = require('spawnQueue');
@@ -141,6 +160,7 @@ function abortLowTowerOp(key, why) {
     // A sweep-confirmed abort releases any held low-tower transit. The
     // op is deleted below, so squadEngine/role stop treating the wave
     // as in transit and retireOrphan owns the bodies.
+    retireLowTowerWave(key);
     target.transitReleased = 1;
     stampOperationCooldown(key, target, true);
     dropSiegeQueue(key);
@@ -160,6 +180,7 @@ function abortLowTowerOp(key, why) {
 function escalateLowTowerOp(key, why) {
     const target = Memory.targetRooms && Memory.targetRooms[key];
     if (!target) return;
+    retireLowTowerWave(key);
     // Stronger tier takes over: unstamp the low-tower op and keep it as a
     // boosted roomDenial. No backoff and no delete: the failure was the
     // unboosted tier's, not the target's. Spawn assigns the boost tier.
@@ -186,7 +207,9 @@ function sweepLowTower() {
     try {
         lt = require('siegeLowTower');
         if (!lt.enabled()) return;
-        aborts = lt.sweep(Game.time);
+        aborts = lt.sweep(Game.time, {
+            strongerTierAvailable: siegePause.siegesEnabled(),
+        });
     } catch (e) {
         return;
     }
@@ -197,21 +220,15 @@ function sweepLowTower() {
         const target = Memory.targetRooms && Memory.targetRooms[key];
         if (!target) continue;
         const intel = typeof INTEL !== 'undefined' ? INTEL[key] : null;
-        // Single escalation point: siegeLowTower.sweep already ran
-        // handoff() once and reports its verdict verbatim. Act on it
-        // here without re-deciding: a hold is transient (a committed
-        // wave still in transit is not dismantled), an escalate hands
-        // an auto op to the boosted tier, an abort backs off and drops.
-        // Escalate only while sieges are enabled; while paused the
-        // boosted tier cannot launch and the pause loop would delete
-        // the unstamped op without backoff, so escalate falls back to
-        // the abort path with its backoff.
+        // siegeLowTower.sweep made the single handoff decision with the
+        // current stronger-tier availability. Act on that verdict verbatim;
+        // transient holds and stale reads never reach this loop.
         const verdict = aborts[i].verdict || '';
-        if (verdict === 'escalate:' + why && siegePause.siegesEnabled()) {
+        if (verdict === 'escalate:' + why) {
             escalateLowTowerOp(key, why);
             continue;
         }
-        if (verdict !== 'abort:' + why && verdict !== 'escalate:' + why) continue;
+        if (verdict !== 'abort:' + why) continue;
         abortLowTowerOp(key, why);
     }
 }

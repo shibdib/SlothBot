@@ -20,6 +20,9 @@ const TRANSIT_INLAND_DEPTH = 3;
 // Cover verdicts are cached per room (CPU): the planner and spawn loop ask
 // for the same room many times a tick. A tower-count change invalidates it.
 const COVER_TTL = 100;
+// Active sieges refresh intel about every 100 ticks. An older read without
+// vision is not independent evidence for a second abort strike.
+const INTEL_STALE_TICKS = 150;
 const COVER_CACHE = Object.create(null);
 
 function enabled() {
@@ -41,6 +44,17 @@ function listHas(list, value) {
 function intelFor(name) {
     if (!name || typeof INTEL === 'undefined' || !INTEL) return null;
     return INTEL[name] || null;
+}
+
+function intelFresh(intel, name, now) {
+    if (!intel) return false;
+    try {
+        if (name && typeof Game !== 'undefined' && Game.rooms && Game.rooms[name]) return true;
+    } catch (e) { /* vision is optional in harnesses */ }
+    let stamp = intel.lastObservation || 0;
+    if ((intel.microUpdate || 0) > stamp) stamp = intel.microUpdate;
+    if ((intel.cached || 0) > stamp) stamp = intel.cached;
+    return stamp > 0 && now - stamp <= INTEL_STALE_TICKS;
 }
 
 // An unboosted quad out-heals the room's close-range dump. Pool is four
@@ -256,6 +270,15 @@ function abortReason(op, intel, now) {
     // A wave in transit (launchTick set by the role) is committed too.
     const committed = isCommitted(op);
     const name = op.name || (intel && intel.name);
+    const t = typeof now === 'number' ? now : ((typeof Game !== 'undefined' && Game.time) || 0);
+    // A stale read is neither a strike nor a clean read. Reset the streak so
+    // two failures separated by stale data cannot combine into a false
+    // "sustained" verdict against a committed wave.
+    if (!intelFresh(intel, name, t)) {
+        op.lowTowerStrike = 0;
+        op.lowTowerClean = 0;
+        return '';
+    }
     let reason = '';
     if (intel && (intel.towers || 0) > MAX_TOWERS) reason = 'towers';
     // Fresh live cover for committed ops too: the commit snapshot must not
@@ -297,12 +320,16 @@ function abortReason(op, intel, now) {
  // here, not in a second guard in the caller, and the latched cover
  // snapshot is never consulted: sustained live failure escalates even
  // when the commit snapshot was covered. Stages 3-4 plug in here.
-function handoff(op, intel, reason) {
+function handoff(op, intel, reason, options) {
+    const opts = options || {};
     if (!op || !reason) return '';
+    if (opts.stale) return 'hold:stale';
+    // A transient read never dismantles a committed wave, including one
+    // still in transit. Sustained failures continue to the single tier choice.
     if (reason !== 'waves' && isCommitted(op) && (op.lowTowerStrike || 0) < 2) {
         return 'hold:' + reason;
     }
-    if (!op.manual) {
+    if (!op.manual && opts.strongerTierAvailable !== false) {
         return 'escalate:' + reason;
     }
     return 'abort:' + reason;
@@ -339,8 +366,9 @@ function holdsAsDenial(op, room) {
 
 // Stamps seeded ops that apply. Returns [{key, why}] for stamped ops that must
 // abort; the caller owns the abort actions (queue drop, backoff, delete).
-function sweep(now) {
+function sweep(now, options) {
     const out = [];
+    const opts = options || {};
     if (!enabled() || typeof Memory === 'undefined' || !Memory || !Memory.targetRooms) return out;
     const t = typeof now === 'number' ? now : ((typeof Game !== 'undefined' && Game.time) || 0);
     for (const key in Memory.targetRooms) {
@@ -350,7 +378,9 @@ function sweep(now) {
         if (op.lowTower) {
             const why = abortReason(op, intel, t);
             if (why) {
-                const verdict = handoff(op, intel, why);
+                const verdict = handoff(op, intel, why, {
+                    strongerTierAvailable: opts.strongerTierAvailable,
+                });
                 if (verdict && verdict !== 'hold:' + why) out.push({key: key, why: why, verdict: verdict, held: transitHeld(op, key, null)});
             }
             continue;

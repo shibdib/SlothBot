@@ -858,6 +858,8 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
 
 ## Changelog
 
+- **2026-12-26** — The previous low-tower pass did not meet done-when: `ship-b542` held because `siegeLowTower.js` was still absent from `origin/dev`; a local harness pass could not satisfy that merge target. This follow-up keeps the required stage-2 file and its regression coverage in the change set. `siegeLowTower.handoff` is the single escalation/abort decision: two independent fresh failures are required for a committed wave, stale intel breaks the streak, auto ops escalate only when a stronger tier can launch, and manual or unavailable-tier failures abort. High command acts on that verdict and retires the old unboosted bodies through the existing recycle path. Crossing suppression is separate from live dest combat and from the cover snapshot. Low-tower muster now uses the forming abort path and a 12-tick spawned-wave fallback; stale exit lanes replan after 12 ticks instead of holding a quad immobile. Transit release still requires the centralized inland-square check. Harness expectations require genuine escalation/abort and add stale-intel and tier-availability cases; no dojo assertion was relaxed, and the dojo suites still require a fresh validating run. `test/siege-lowtower-harness.js`.
+
 - **2026-12-26** — Low-tower escalation is a single handoff in `siegeLowTower.handoff`: a not-yet-sustained committed read holds, a sustained tower/cover failure escalates an auto op to the boosted tier (manual ops abort with backoff). `hcManageMilitary` acts on the sweep verdict verbatim; transit protection lives in the handoff, not a second guard. Transit release is latched per wave and ends when the quad is across (all in dest, off the arrival ring), separate from the latched cover snapshot (commit-time only; the sweep re-reads fresh). Muster release falls back after all bodies are spawned so a pad-geometry stall cannot hold the wave at the apron. `test/siege-lowtower-harness.js`.
 - **2026-12-23** — Low-tower abort: uncommitted stamped ops still drop on tower growth or cover fail. A committed wave (`initialFormUp`, `committed`, or `waves > 0`) needs the condition on two consecutive sweeps (`lowTowerStrike`) before abort; `handoff()` is the stage-3 plug. Stamp stays sticky. `test/siege-lowtower-harness.js`.
 
@@ -1819,4 +1821,4 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
 
 ---
 
-**Last updated:** 2026-12-10
+**Last updated:** 2026-12-26

@@ -53,6 +53,10 @@ const FAR_BLOCK_TICKS = 10;
 const STRAGGLER_TICKS = 40;
 const REFORM_TICKS = 15;
 const LATCH_TICKS = 2;
+// A low-tower crossing may replan its lane without dropping transit
+// protection. Twelve ticks is long enough to absorb a fatigue wait, but
+// short enough that a blocked door does not become a 25-tick immobile stall.
+const TRANSIT_STALL_TICKS = 12;
 
 const heap = {
     plans: Object.create(null),
@@ -354,8 +358,11 @@ function stepPhase(sq, facts, time) {
         }
     } else if (f.split || f.onEdge || f.nearExit) {
         const ashore = !f.split && !f.onEdge && (f.edgeDepth || 0) >= 1 && prev === 'exit-cross';
-        const waited = (f.crossAge || 0) >= STRAGGLER_TICKS && (f.majorityAcross || (f.edgeDepth || 0) >= 1);
-        if ((ashore || waited) && !f.onEdge) {
+        const crossWait = f.transit ? TRANSIT_STALL_TICKS : STRAGGLER_TICKS;
+        const waited = (f.crossAge || 0) >= crossWait && (f.majorityAcross || (f.edgeDepth || 0) >= 1);
+        // A transit timeout may reform on the ring. Other crossings retain
+        // the original guard so their door-band behavior does not change.
+        if ((ashore || waited) && (!f.onEdge || f.transit)) {
             next = 'reform';
             why = waited && f.split ? 'straggler' : 'ashore';
         } else {
@@ -4756,6 +4763,10 @@ function plan(input) {
     const split = roomNames.length > 1;
     const nearExit = !!(hop && leader && chebyshev(leader.x, leader.y, hop.x, hop.y) <= 1);
     const crossAge = sq.crossSince != null ? time - sq.crossSince : 0;
+    // Transit protection is sticky, but a blocked lane is not. Drop only the
+    // lane latch after the stall window so catch-up/reform can choose a new
+    // step while the low-tower operation remains in transit.
+    const crossStale = crossAge >= (o.lowTowerTransit ? TRANSIT_STALL_TICKS : STRAGGLER_TICKS * 2);
     let majorityAcross = false;
     if (split && hop) {
         const arrival = roomCoord(goalRoom);
@@ -4912,7 +4923,7 @@ function plan(input) {
     // is already inside it. A roll that is still split has to finish.
     if (everyoneHere && sq.cross && sq.cross.to && sq.cross.to !== here) sq.cross = undefined;
     if (!gap && !duo && members.length === 4 && !facts.pullback && o.intent !== 'pullback') {
-        const latched = !giveUp && sq.cross && sq.cross.from && sq.cross.to && sq.cross.along != null;
+        const latched = !giveUp && !crossStale && sq.cross && sq.cross.from && sq.cross.to && sq.cross.along != null;
         if (latched) {
             cross = scriptedCross(members, sq.cross.dir, sq.cross.along, sq.cross.from, sq.cross.to, costAt, sq.reform, o.costAtFar, !!sq.cross.forced, sq.fatigueHold || 0, travelCost);
             if (cross) {
@@ -6013,14 +6024,18 @@ function lowTowerTransitState(creep, members, dest, now) {
         ltLatchTransitReleased(creep);
         return null;
     }
-    if (allInDest && minDepthAll >= 2) {
-        noteTransitReleasedLocal(dest);
-        ltLatchTransitReleased(creep);
-        return null;
-    }
+    // Depth 2 lets live combat make heal/retreat decisions; it does not latch
+    // the full movement release above. An existing combat order also stays
+    // authoritative if it steps back toward the door.
+    const combatOwned = !!(misc.intent || misc.siegeLeave || mem.retreating);
     const colony = misc.formColony || mem.colony;
     const sq = mem.sq || {};
-    return {dest: dest, colony: colony || '', since: (sq.transit && sq.transit.since) || now};
+    return {
+        dest: dest,
+        colony: colony || '',
+        since: (sq.transit && sq.transit.since) || now,
+        crossing: !combatOwned && !(allInDest && minDepthAll >= 2),
+    };
 }
 
 function run(role) {
@@ -6041,7 +6056,8 @@ function run(role) {
     // arrives or the op is gone. Stale phase decisions, per-creep role moves,
     // and conflicting issuers must not restart or reverse the crossing.
     const ltTransit = lowTowerTransitState(creep, members, mem.destination, now);
-    if (ltTransit) {
+    const ltCrossing = !!(ltTransit && ltTransit.crossing);
+    if (ltCrossing) {
         // One authoritative policy while travelling: no retreat/pullback
         // intent survives into plan(). The role suppresses writing one
         // (shouldRetreat early-returns in transit); this clears any stale
@@ -6210,12 +6226,12 @@ function run(role) {
         choke: mem.sq && mem.sq.shape === 'file',
         intent: intent,
         pullback: pullback,
-        lowTowerTransit: !!ltTransit,
+        lowTowerTransit: !!ltCrossing,
     });
     // SB-64 low-tower transit invariant: keep the crossing phase. A stale
     // retreat/pullback/engage must not restart or reverse a transit that is
     // already under way.
-    if (ltTransit && decided.phase !== 'exit-cross' && decided.phase !== 'travel' && decided.phase !== 'reform') {
+    if (ltCrossing && decided.phase !== 'exit-cross' && decided.phase !== 'travel' && decided.phase !== 'reform') {
         decided.phase = 'travel';
         decided.why = 'lowtower-transit';
         decided.changed = true;
