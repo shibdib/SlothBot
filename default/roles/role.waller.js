@@ -282,6 +282,102 @@ function rampartsNeedBootstrap(room) {
     return getRampartRepairState(room).bootstrap;
 }
 
+let attackTick = -1;
+const attackCache = {};
+
+// Anticipation range: with an active room threat, ramparts this close to an armed hostile
+// are treated as attacked before they take damage.
+const ANTICIPATE_RANGE = 5;
+
+// Per-room rampart hit watch: id -> {hits, hurtTick}. Rebuilt each tick from the
+// room's current ramparts, so destroyed ramparts drop out automatically.
+const hitWatch = {};
+
+/**
+ * Records each rampart's hits this tick and the last tick its hits fell.
+ * Returns the watch map for the room.
+ */
+function noteRampartHurt(room) {
+    const prevAll = hitWatch[room.name] || {};
+    const next = {};
+    const ramparts = room.ramparts || [];
+    for (let i = 0; i < ramparts.length; i++) {
+        const r = ramparts[i];
+        const prev = prevAll[r.id];
+        let hurtTick = prev ? prev.hurtTick : -1;
+        if (prev && r.hits < prev.hits) hurtTick = Game.time;
+        next[r.id] = {hits: r.hits, hurtTick};
+    }
+    hitWatch[room.name] = next;
+    return next;
+}
+
+/**
+ * Ramparts within reach of an armed or dismantling hostile: range 1 for ATTACK or WORK,
+ * range 3 for RANGED_ATTACK. One scan per room per tick. Empty during own safe mode.
+ */
+function attackedRamparts(room) {
+    if (attackTick !== Game.time) {
+        attackTick = Game.time;
+        for (const key in attackCache) delete attackCache[key];
+    }
+    if (attackCache[room.name] !== undefined) return attackCache[room.name];
+
+    const list = [];
+    const ramparts = room.ramparts || [];
+    const hostiles = room.hostileCreeps || [];
+    const safe = room.controller && room.controller.my && room.controller.safeMode;
+    const threatened = !!roomThreat(room);
+    const watch = noteRampartHurt(room);
+    if (!safe && ramparts.length) {
+        const reach = [];
+        for (let h = 0; h < hostiles.length; h++) {
+            const body = hostiles[h].body || [];
+            let melee = false;
+            let ranged = false;
+            for (let p = 0; p < body.length; p++) {
+                if (!(body[p].hits > 0)) continue;
+                if (body[p].type === ATTACK || body[p].type === WORK) melee = true;
+                else if (body[p].type === RANGED_ATTACK) ranged = true;
+            }
+            if (melee) reach.push({pos: hostiles[h].pos, range: 1});
+            if (ranged) reach.push({pos: hostiles[h].pos, range: 3});
+        }
+        for (let r = 0; r < ramparts.length; r++) {
+            const rampart = ramparts[r];
+            for (let e = 0; e < reach.length; e++) {
+                if (reach[e].pos.getRangeTo(rampart) <= reach[e].range) {
+                    list.push(rampart);
+                    break;
+                }
+            }
+        }
+        // Threat state: with an active room threat, ramparts near an armed hostile are
+        // pre-targeted so wallers defend before the first hit lands.
+        if (threatened && reach.length) {
+            for (let r = 0; r < ramparts.length; r++) {
+                const rampart = ramparts[r];
+                if (list.indexOf(rampart) >= 0) continue;
+                for (let e = 0; e < reach.length; e++) {
+                    if (reach[e].pos.getRangeTo(rampart) <= ANTICIPATE_RANGE) {
+                        list.push(rampart);
+                        break;
+                    }
+                }
+            }
+        }
+        // A rampart that lost hits this tick or last tick is under attack, even when
+        // the body-part reach scan misses the attacker.
+        for (let r = 0; r < ramparts.length; r++) {
+            const rampart = ramparts[r];
+            const w = watch[rampart.id];
+            if (w && w.hurtTick >= Game.time - 1 && list.indexOf(rampart) < 0) list.push(rampart);
+        }
+    }
+    attackCache[room.name] = list;
+    return list;
+}
+
 class RoleWaller {
     constructor(creep) {
         this.creep = creep;
@@ -298,6 +394,11 @@ class RoleWaller {
                 this.creep.memory.working = true;
                 return this.jobManager();
             }
+            // Under attack with some energy in hand: defend now instead of topping up first.
+            if (this.creep.store.getUsedCapacity(RESOURCE_ENERGY) > 0 && attackedRamparts(this.room).length) {
+                this.creep.memory.working = true;
+                return this.jobManager();
+            }
             this.energyCollection();
         } else {
             this.jobManager();
@@ -311,6 +412,7 @@ class RoleWaller {
         if (!room || !room.memory || !room.memory.rebuild || !room.memory.rebuild.on) return false;
         if (typeof room.memory.nuke === 'number') return false;
         if (room.hostileCreeps && room.hostileCreeps.length) return false;
+        if (attackedRamparts(room).length) return false;
         this.creep.memory.recycling = true;
         this.creep.recycleCreep();
         return true;
@@ -352,7 +454,53 @@ class RoleWaller {
         return rcl8HungryBarrier(this.room);
     }
 
+    // Attack override: re-target the weakest rampart an armed hostile can reach. Runs before
+    // sticky targets and ignores the claim filter so several wallers can focus one rampart.
+    // Nuke priority is kept: when a nuke is soon, the existing nuke pick decides.
+    // Drops a previous attack-override pick so a stale rampart is not kept as the target.
+    clearAttackOverride() {
+        const mem = this.creep.memory;
+        if (!mem.attackOverride) return;
+        delete mem.attackOverride;
+        delete mem.currentTarget;
+        delete mem.targetWallHits;
+        delete mem.wallMaintenance;
+        if (mem.task === 'waller') delete mem.task;
+    }
+
+    attackOverride() {
+        const mem = this.creep.memory;
+        const list = attackedRamparts(this.room);
+        if (!list.length) {
+            this.clearAttackOverride();
+            return false;
+        }
+        // Wallers without energy refill first (performRoleActions routes them).
+        if (!mem.working && !this.creep.store.getUsedCapacity(RESOURCE_ENERGY)) return false;
+        const nuke = nukeDefenseStatus(this.room);
+        if (nuke.short > 0 && nuke.eta > 0 && nuke.eta <= 30000) {
+            this.clearAttackOverride();
+            return false;
+        }
+
+        // Re-rank the threatened ramparts every tick; no sticky attacked target.
+        let weakest = list[0];
+        for (let i = 1; i < list.length; i++) {
+            if (list[i].hits < weakest.hits) weakest = list[i];
+        }
+        delete mem.constructionSite;
+        delete mem.storageDestination;
+        delete mem.targetWallHits;
+        mem.task = 'waller';
+        mem.wallMaintenance = undefined;
+        mem.currentTarget = weakest.id;
+        mem.attackOverride = 1;
+        noteWallerTarget(this.room.name, weakest.id);
+        return this.continueWall(false);
+    }
+
     jobManager() {
+        if (this.attackOverride()) return;
         this.dropOverlargeHungryTarget();
         if (this.creep.memory.currentTarget) {
             if (this.continueWall(!!this.creep.memory.wallMaintenance)) return;
