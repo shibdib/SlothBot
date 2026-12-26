@@ -1401,7 +1401,7 @@ function stepOffArrivalExit(creep, options) {
     // A reserver/remote mover whose route is deliberately entering its
     // destination through this exit keeps the step; yanking inland here
     // bounced it back off the south border.
-    if (routeCrossingDestExit(creep)) return false;
+    if (routeCrossingDestExit(creep, options)) return false;
     // Parked on the exit that faces the destination room: stepping inland here
     // is the bounce the reserver hit on the south border. A hop search may keep
     // that room only in the move state, so consult both target forms as well.
@@ -1456,11 +1456,45 @@ function cardinalExitRoomName(pos, dir) {
 
 // Economy movers only: haulers, remote haulers, pre-haulers and other non-military
 // walkers. Military, squad and quad movement keeps the existing incomplete tail.
-function routeCrossingDestExit(creep) {
+function routeCrossingDestExit(creep, options) {
     const mem = creep && creep.memory;
     if (!creep || !creep.pos || !mem) return false;
     const state = getShibMove(creep);
-    if (!state || !state.path || !state.path.length) return false;
+    // Rooms beyond the exit tile the creep is standing on. Used when there
+    // is no active path step (an incomplete hop search cleared it): a
+    // stored route whose next hop is beyond this exit is still a deliberate
+    // crossing, e.g. a reserver on E41S27's south exit entering E41S28.
+    // Yanking inland there bounced it back north every tick.
+    const exitRoomsBeyond = () => {
+        const exits = Game.map && Game.map.describeExits ? Game.map.describeExits(creep.pos.roomName) : null;
+        if (!exits) return [];
+        const rooms = [];
+        if (creep.pos.x === 49 && exits[RIGHT]) rooms.push(exits[RIGHT]);
+        if (creep.pos.x === 0 && exits[LEFT]) rooms.push(exits[LEFT]);
+        if (creep.pos.y === 0 && exits[TOP]) rooms.push(exits[TOP]);
+        if (creep.pos.y === 49 && exits[BOTTOM]) rooms.push(exits[BOTTOM]);
+        return rooms;
+    };
+    if (!state || !state.path || !state.path.length) {
+        const beyond = exitRoomsBeyond();
+        if (!beyond.length) return false;
+        const routes = [];
+        if (state) {
+            if (state.route) routes.push(state.route);
+            if (state.fullRoute) routes.push(state.fullRoute);
+        }
+        if (options) {
+            if (options.route) routes.push(options.route);
+            if (options.fullRoute) routes.push(options.fullRoute);
+            if (options.claimRoute) routes.push(options.claimRoute);
+        }
+        for (const route of routes) {
+            if (!Array.isArray(route)) continue;
+            const idx = route.indexOf(creep.pos.roomName);
+            if (idx >= 0 && route[idx + 1] && beyond.includes(route[idx + 1])) return true;
+        }
+        return false;
+    }
     const dir = parseInt(state.path[0], 10);
     if (!dir) return false;
     // stepXY never wraps rooms. An in-room result is not a crossing. For an
@@ -1480,7 +1514,9 @@ function routeCrossingDestExit(creep) {
     }
     // Next hop room: a multi-room route crosses into route[idx+1] first,
     // which is not necessarily the final destination.
-    for (const route of [state.route, state.fullRoute]) {
+    const routeLists = [state.route, state.fullRoute];
+    if (options) routeLists.push(options.route, options.fullRoute, options.claimRoute);
+    for (const route of routeLists) {
         if (!Array.isArray(route)) continue;
         const idx = route.indexOf(creep.pos.roomName);
         if (idx >= 0 && route[idx + 1] && !dests.includes(route[idx + 1])) dests.push(route[idx + 1]);
@@ -1534,7 +1570,7 @@ function recoverIncompletePath(creep, pathInfo) {
     const targetPosRoom = pathInfo && pathInfo.target && pathInfo.target.roomName;
     const hopCrosses = !!(pathInfo && pathInfo.hopExitDir && onExitToward(creep.pos, pathInfo.hopExitDir));
     if (creep.pos && onExitTile(creep.pos)
-        && (hopCrosses || routeCrossingDestExit(creep)
+        && (hopCrosses || routeCrossingDestExit(creep, pathInfo)
             || exitFacesRoom(creep, targetRoom)
             || exitFacesRoom(creep, targetPosRoom)
             || exitFacesRoom(creep, destRoom)

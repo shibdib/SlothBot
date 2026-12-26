@@ -988,6 +988,29 @@ function idleOffExitDecide(creep, p) {
     // travel room is the hop room itself (dest === current room), where
     // the cardinal dest-facing check below cannot fire.
     if (typeof creepRouteEntersDest === 'function' && creepRouteEntersDest(creep, dest)) return false;
+    // No active path step (incomplete hop search cleared it): a stored
+    // route whose next hop lies beyond this exit is still a deliberate
+    // crossing. Defer to it instead of stepping inland - yanking a
+    // reserver off E41S27's south exit bounced it back north instead of
+    // letting it enter E41S28 and walk to the controller.
+    const moveState = typeof getShibMove === 'function' ? getShibMove(creep) : null;
+    if (moveState) {
+        const exits = Game.map && Game.map.describeExits && Game.map.describeExits(creep.room.name);
+        if (exits) {
+            const beyond = [];
+            if (p.x === 49 && exits[RIGHT]) beyond.push(exits[RIGHT]);
+            if (p.x === 0 && exits[LEFT]) beyond.push(exits[LEFT]);
+            if (p.y === 0 && exits[TOP]) beyond.push(exits[TOP]);
+            if (p.y === 49 && exits[BOTTOM]) beyond.push(exits[BOTTOM]);
+            for (const route of [moveState.route, moveState.fullRoute]) {
+                if (!Array.isArray(route)) continue;
+                const idx = route.indexOf(creep.room.name);
+                if (idx >= 0 && route[idx + 1] && beyond.includes(route[idx + 1])) return false;
+            }
+            const targetRoom = moveState.target && moveState.target.roomName;
+            if (targetRoom && beyond.includes(targetRoom)) return false;
+        }
+    }
     const homeDest = mem && mem.destination;
     for (const target of [dest, homeDest]) {
         if (!target || target === creep.room.name) continue;
