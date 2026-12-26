@@ -244,6 +244,7 @@ function roomStructureFingerprint(roomName) {
  */
 function roadObstacleStamp(room) {
     if (!room) return '0';
+    if (room._obstacleStampTick === Game.time && room._obstacleStamp) return room._obstacleStamp;
     let blockers = 0;
     let containers = 0;
     let ramparts = 0;
@@ -260,7 +261,10 @@ function roadObstacleStamp(room) {
     count(room.structures || []);
     count(room.constructionSites || []);
     const level = room.controller ? (room.controller.level || 0) : 0;
-    return blockers + 'x' + containers + 'x' + ramparts + 'L' + level;
+    const stamp = blockers + 'x' + containers + 'x' + ramparts + 'L' + level;
+    room._obstacleStamp = stamp;
+    room._obstacleStampTick = Game.time;
+    return stamp;
 }
 
 /**
@@ -268,7 +272,18 @@ function roadObstacleStamp(room) {
  * on has changed: obstacle stamp unchanged, every packed tile still paved and
  * no off-plan roads. Cheap: no fingerprint, no PathFinder, no exit flood.
  */
+/** Per-tick memo wrapper: the completion check walks the room at most once per tick. */
 function roadPlanStillComplete(room) {
+    if (room && room._roadStillTick === Game.time) return room._roadStillComplete;
+    const result = computeRoadPlanStillComplete(room);
+    if (room) {
+        room._roadStillTick = Game.time;
+        room._roadStillComplete = result;
+    }
+    return result;
+}
+
+function computeRoadPlanStillComplete(room) {
     const layer = getPersistedRoadLayer(room);
     const extra = layer && layer.extra;
     if (!extra || !extra.complete || !extra.obstacleSig) return false;
@@ -2559,6 +2574,8 @@ function persistOwnedRoadPlan(room, plan, extraMeta) {
         room._roadKeepTick = undefined;
         room._roadKeepSet = undefined;
         needsRoadWorkMemo.delete(room.name);
+        room._roadStillTick = undefined;
+        room._obstacleStampTick = undefined;
         return doc;
     } catch (e) {
         return null;
@@ -3710,7 +3727,6 @@ function needsOwnedRoadWork(room) {
                 else if (!extra || extra.fingerprint !== ownedRoadFingerprint(room)) result = true;
                 else if (packedOwnedRoadsNeedPlacement(room)) result = true;
                 else if (!ownedRoadNetIsSpineOnly(room) && hasOffPlanOwnedRoads(room)) result = true;
-                else if (extra) extra.obstacleSig = roadObstacleStamp(room);
             } catch (e) {
                 result = true;
             }
