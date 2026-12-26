@@ -82,7 +82,11 @@ class RoleDrone {
                 }
                 return this.creep.goToHub();
             } else if (this.creep.memory.retreating) {
-                if (Game.time - (this.creep.memory.retreatTick || 0) < REBUILD_RETREAT_HOLD) {
+                // Keep retreating until the hold expires AND the drone is at the hub.
+                // Clearing the flag earlier re-enters the room while still exposed.
+                const hub = this.room.spawns && this.room.spawns[0];
+                const awayFromHub = !!hub && this.creep.pos.getRangeTo(hub) > 3;
+                if (Game.time - (this.creep.memory.retreatTick || 0) < REBUILD_RETREAT_HOLD || awayFromHub) {
                     return this.creep.goToHub();
                 }
                 delete this.creep.memory.retreating;
