@@ -1160,6 +1160,24 @@ function roomExtras(room, name, prevRcl, level, progress, lastSpawnTick) {
     return out;
 }
 
+/** Tower OK actions for this room since the last write. Reads and clears the counter. */
+function takeTowerActions(name) {
+    try {
+        const mod = require('module.towerController');
+        return mod && typeof mod.takeTowerActions === 'function' ? mod.takeTowerActions(name) : 0;
+    } catch (e) {
+        return 0;
+    }
+}
+
+function creepFaultMod() {
+    try {
+        return require('module.creepFault');
+    } catch (e) {
+        return null;
+    }
+}
+
 function decorateOwned(rec, name, room, win, roleBag, empireMinerals, prev, empireAlerts) {
     const n = win.n > 0 ? win.n : 1;
     const slots = win.spawnSlots[name] || 0;
@@ -1221,6 +1239,9 @@ function decorateOwned(rec, name, room, win, roleBag, empireMinerals, prev, empi
 
     let hostileOwner = 0;
     let hostileParts = 0;
+    let invaderCreeps = 0;
+    let playerHostiles = 0;
+    let keeperCreeps = 0;
     let underAttack = room && room.memory && room.memory.dangerousAttack ? 1 : 0;
     try {
         const hostiles = room && room.hostileCreeps;
@@ -1228,6 +1249,9 @@ function decorateOwned(rec, name, room, win, roleBag, empireMinerals, prev, empi
             for (let i = 0; i < hostiles.length; i++) {
                 const h = hostiles[i];
                 const owner = h && h.owner && h.owner.username;
+                if (owner === 'Invader') invaderCreeps++;
+                else if (owner === 'Source Keeper') keeperCreeps++;
+                else if (owner) playerHostiles++;
                 if (owner && owner !== 'Invader' && owner !== 'Source Keeper') hostileOwner = 1;
                 const parts = hostileCombatParts(h);
                 hostileParts += parts;
@@ -1238,6 +1262,17 @@ function decorateOwned(rec, name, room, win, roleBag, empireMinerals, prev, empi
     }
     rec.hostileOwner = hostileOwner;
     rec.hostileParts = hostileParts;
+    rec.invaderCreeps = invaderCreeps;
+    rec.playerHostiles = playerHostiles;
+    rec.keeperCreeps = keeperCreeps;
+    rec.towerActions = takeTowerActions(name);
+    const hostileTotals = empireAlerts && empireAlerts.hostiles;
+    if (hostileTotals) {
+        hostileTotals.invader += invaderCreeps;
+        hostileTotals.player += playerHostiles;
+        hostileTotals.keeper += keeperCreeps;
+        if (playerHostiles > 0) hostileTotals.roomsWithPlayers++;
+    }
 
     const ctrl = room && room.controller;
     const ticksDown = ctrl && ctrl.my ? num(ctrl.ticksToDowngrade) : 0;
@@ -1354,6 +1389,7 @@ function collect() {
     const empireAlerts = {
         underAttack: 0, lowEnergy: 0, spawnIdle: 0, noStorage: 0,
         controllerDowngrade: 0, nukeIncoming: 0, nukes: 0, downgradeRooms: 0,
+        hostiles: {invader: 0, player: 0, keeper: 0, roomsWithPlayers: 0},
     };
 
     processTrades();
@@ -1510,6 +1546,20 @@ function collect() {
     } catch (e) { /* governor optional on the stats tick */
     }
 
+    let remotesParked = 0;
+    let remotesSkipped = 0;
+    let remotesHeld = 0;
+    let remoteHostileRooms = 0;
+    for (const rName in remotes) {
+        const r = remotes[rName];
+        if (r.parked) remotesParked++;
+        if (r.skip) remotesSkipped++;
+        if (r.held) remotesHeld++;
+        if (r.threat > 0) remoteHostileRooms++;
+    }
+    const faultMod = creepFaultMod();
+    const creepFaults = faultMod ? num(faultMod.takeFaultCount()) : 0;
+    const creepFaultsParked = faultMod ? num(faultMod.countParked(Game.time)) : 0;
     const empire = {
         rooms: owned.length,
         creeps,
@@ -1545,6 +1595,13 @@ function collect() {
             controllerDowngrade: empireAlerts.controllerDowngrade,
             nukeIncoming: empireAlerts.nukeIncoming,
         },
+        hostiles: empireAlerts.hostiles,
+        creepFaults,
+        creepFaultsParked,
+        remotesParked,
+        remotesSkipped,
+        remotesHeld,
+        remoteHostileRooms,
         expansion: {
             claimTarget: claimRoom ? 1 : 0,
             claimEta: claimEtaFor(claimRoom),

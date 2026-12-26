@@ -17,6 +17,8 @@ const PARKS_BEFORE_RETIRE = 4;
 const PARK_BASE_TICKS = 16;
 
 const faults = Object.create(null);
+// Thrown ticks handled since the last telemetry read. module.grafana drains it through takeFaultCount().
+let faultTotal = 0;
 
 function blank() {
     return {n: 0, parks: 0, until: 0};
@@ -106,6 +108,7 @@ function retireFaultedCreep(creep) {
 
 function handleCreepFault(creep, error) {
     if (!creep) return null;
+    faultTotal++;
     const now = (typeof Game !== 'undefined' && Game.time) || 0;
     const result = noteCreepError(faults[creep.name], now);
     if (result.state) faults[creep.name] = result.state;
@@ -128,6 +131,22 @@ function handleCreepFault(creep, error) {
     return result;
 }
 
+/** Thrown ticks handled since the last call. The telemetry read clears it. */
+function takeFaultCount() {
+    const n = faultTotal;
+    faultTotal = 0;
+    return n;
+}
+
+/** Creeps still parked at `now`. A read only; it does not change state. */
+function countParked(now) {
+    let n = 0;
+    for (const name in faults) {
+        if (parked(name, now)) n++;
+    }
+    return n;
+}
+
 module.exports = {
     ERRORS_BEFORE_PARK,
     PARKS_BEFORE_RETIRE,
@@ -138,4 +157,6 @@ module.exports = {
     prune,
     handleCreepFault,
     retireFaultedCreep,
+    takeFaultCount,
+    countParked,
 };
