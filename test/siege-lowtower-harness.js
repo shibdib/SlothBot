@@ -429,7 +429,7 @@ function testWiring() {
     assert(branch.indexOf("role: 'longbowSquad'") !== -1, 'the quad is ranged longbowSquad');
     assert(branch.indexOf('militaryBudget.cappedWait(4, 4, ltGateOn)') !== -1 && branch.indexOf('ltCapped < 4') !== -1, 'a cap under four holds instead of shrinking');
     assert(branch.indexOf('lastObservation') !== -1 && branch.indexOf('CREEP_LIFE_TIME') !== -1, 'an unseen destination is scouted, not sieged');
-    assert(branch.indexOf('siegeLaunchPlan(operation, key)') !== -1 && branch.indexOf("siegeWaveReady(key, 'roomDenial', 'ranged', 4)") !== -1, 'the branch keeps the launch plan and the wave check');
+    assert(branch.indexOf('siegeLaunchPlan(operation, key)') !== -1 && branch.indexOf("siegeWaveReady(key, 'roomDenial', 'ranged', 4);") !== -1, 'the branch keeps the launch plan and runs the wave check without gating the unboosted queue on it');
     assert(branch.indexOf("mode: 'lowtower'") !== -1 && branch.indexOf('queueSiegeRemotePressure(key, priority)') !== -1, 'the branch notes the wave and keeps remote pressure');
     assert(branch.indexOf("'lowtower '") !== -1, 'the branch stamps a queue reason');
 }

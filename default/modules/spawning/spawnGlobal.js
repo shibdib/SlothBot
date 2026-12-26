@@ -854,18 +854,22 @@ function globalCreepQueue() {
                         clearOpQueueRole('longbow', key, 'roomDenial');
                         clearOpQueueRole('siegeDuo', key, 'roomDenial');
                         militaryBudget.noteWave('roomDenial', key, {mode: 'lowtower', waitFor: 4});
-                        if (siegeWaveReady(key, 'roomDenial', 'ranged', 4)) {
-                            ltNote('queue quad towers=' + rdTowers);
-                            queueCreepIfNeeded({
-                                role: 'longbowSquad',
-                                priority,
-                                numberNeeded: 4,
-                                destination: key,
-                                misc: {waitFor: 4, boosts: []},
-                                closestRoom: true,
-                                operation: 'roomDenial'
-                            });
-                        }
+                        // Unboosted wave: do not gate the spawn queue on the
+                        // ranged boost reserve. That held the 4th body for
+                        // minerals this wave never uses and stalled muster.
+                        // Still run siegeWaveReady for its tile/stamp side
+                        // effects, but queue regardless of its verdict.
+                        siegeWaveReady(key, 'roomDenial', 'ranged', 4);
+                        ltNote('queue quad towers=' + rdTowers);
+                        queueCreepIfNeeded({
+                            role: 'longbowSquad',
+                            priority,
+                            numberNeeded: 4,
+                            destination: key,
+                            misc: {waitFor: 4, boosts: []},
+                            closestRoom: true,
+                            operation: 'roomDenial'
+                        });
                         queueSiegeRemotePressure(key, priority);
                     }
                 } else if (rdTowers) {
