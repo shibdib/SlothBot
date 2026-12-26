@@ -1275,6 +1275,9 @@ module.exports = {
     progressDelta,
     roomWhy,
     remoteWhy,
+    remoteParked,
+    mergeStaff,
+    gatherRemotes,
     empireFromMemory,
 };
 
