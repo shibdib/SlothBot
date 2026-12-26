@@ -924,7 +924,8 @@ function ensureRoomResourceScan(room) {
     // droppedEnergy and droppedResources) and forced a recompute.
     // A tick marker without a raw snapshot is not a usable cache entry, so
     // that counts as stale too. Every derived view is cleared together so all
-    // consumers share one new find.
+    // consumers share one new find. Any new dropped consumer must read
+    // droppedRawForTick(room) and never call room.find(FIND_DROPPED_RESOURCES).
     if (room._droppedRawTick !== Game.time || !room._droppedRaw) {
         room._droppedRaw = undefined;
         room._droppedRawTick = undefined;
