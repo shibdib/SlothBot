@@ -367,10 +367,14 @@ assert(ordered.order.length === 0, 'ordered cargo+carry above cutoff makes no de
 assert(ordered.ctx.creep.returned === 0, 'ordered cargo+carry above cutoff never returns');
 assert(ordered.ctx.creep.recycled === 0, 'ordered cargo+carry above cutoff never recycles');
 
+// Use exitCode rather than process.exit(): on Windows, piped stdout is
+// asynchronous, and an immediate process.exit() can drop the final result
+// line before the build gate captures it.
 if (failed) {
     console.error(failed + ' failed');
     console.error('commodity-miner-dest-harness: FAIL');
-    process.exit(1);
+    process.exitCode = 1;
+} else {
+    console.log('commodity-miner-dest-harness: PASS');
+    process.exitCode = 0;
 }
-console.log('commodity-miner-dest-harness: PASS');
-process.exit(0);
