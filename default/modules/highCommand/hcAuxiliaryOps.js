@@ -126,19 +126,6 @@ function rebuildSafeCompute(roomName) {
     return true;
 }
 
-// Escort gate: true only when a live, armed guard is in the room and not
-// walking home. An unarmed or recycling creep cannot protect the drones.
-function rebuildEscortLive(roomName) {
-    const room = Game.rooms[roomName];
-    if (!room || !room.myCreeps) return false;
-    for (let i = 0; i < room.myCreeps.length; i++) {
-        const c = room.myCreeps[i];
-        if (!c || c.spawning || !c.memory || c.memory.recycling) continue;
-        if (c.memory.role !== 'longbow' && c.memory.role !== 'longbowSquad') continue;
-        if (c.hasActiveBodyparts(ATTACK) || c.hasActiveBodyparts(RANGED_ATTACK)) return true;
-    }
-    return false;
-}
 
 function rebuildShouldAbandon(room, op) {
     if (!room || !op || op.manual) return false;
@@ -677,7 +664,6 @@ module.exports = {
     auxiliaryOperations,
     powerDebug,
     rebuildIsSafe,
-    rebuildEscortLive,
     rebuildShouldAbandon,
     REBUILD_TRIVIAL_HOSTILE,
 

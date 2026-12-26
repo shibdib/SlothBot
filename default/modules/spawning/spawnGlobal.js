@@ -16,7 +16,7 @@ const {
 } = require('harassUtils');
 const {getCreepCount, getBodyAbilityPower} = require('spawnCounts');
 const hcAuxiliaryOps = require('hcAuxiliaryOps');
-const {rebuildIsSafe, rebuildEscortLive} = hcAuxiliaryOps;
+const {rebuildIsSafe} = hcAuxiliaryOps;
 // Mirrors the constant in hcAuxiliaryOps so one value decides both "safe for
 // drones" and "guard size".
 const REBUILD_TRIVIAL_HOSTILE = typeof hcAuxiliaryOps.REBUILD_TRIVIAL_HOSTILE === 'number'
@@ -719,15 +719,11 @@ function globalCreepQueue() {
                     const needsGuard = hostileInRoom || rebuildNeedsGuard(key) || rebuildLacksDefense(key);
                     if (operation.waitFor) delete operation.waitFor;
                     if (needsGuard) {
-                        // Queue the escort first. In a hostile room, hold drones at
-                        // home until an armed escort is actually present, so they
-                        // never walk in alone while it travels or waits to spawn.
+                        // Queue the escort and the drones together. Gating drones on a
+                        // live escort deadlocked dispatch; role.drone.js retreats locally
+                        // when an armed hostile is near, which covers the gap.
                         queueRebuildSquad(key, Math.min(priority + 1, rebuildPriority), rebuildGuardPlan(key));
-                        if (hostileInRoom && !rebuildEscortLive(key)) {
-                            clearOpQueueRole('drone', key);
-                        } else {
-                            queueRebuildDrones(key, rebuildPriority);
-                        }
+                        queueRebuildDrones(key, rebuildPriority);
                     } else {
                         queueRebuildDrones(key, rebuildPriority);
                         clearOpQueueRole('longbowSquad', key, 'rebuild');

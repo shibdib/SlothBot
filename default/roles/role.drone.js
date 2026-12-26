@@ -55,9 +55,10 @@ class RoleDrone {
         // Rebuild drones step away from an armed hostile, staying in this room.
         // Start at REBUILD_HOSTILE_RANGE and keep going until the larger
         // REBUILD_FLEE_RANGE is clear or an escort is adjacent.
-        if (isRebuildBootstrap(this.creep, this.room)) {
-            // Armed-hostile list is cached per tick; skip the range checks when the room is clear.
-            const armedInRoom = rebuildArmedHostiles(this.room).length > 0;
+        // Armed-hostile list is cached per tick and shared by every drone in the room.
+        // Skip the bootstrap check and range checks entirely when the room is clear.
+        const armedInRoom = rebuildArmedHostiles(this.room).length > 0;
+        if ((armedInRoom || this.creep.memory.retreating) && isRebuildBootstrap(this.creep, this.room)) {
             const near = armedInRoom ? rebuildArmedWithin(this.creep, REBUILD_HOSTILE_RANGE) : [];
             const threats = near.length ? near
                 : (this.creep.memory.retreating ? rebuildArmedWithin(this.creep, REBUILD_FLEE_RANGE) : []);
