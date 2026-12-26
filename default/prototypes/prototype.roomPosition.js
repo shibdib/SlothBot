@@ -403,11 +403,14 @@ RoomPosition.prototype.checkForObstacleStructure = function () {
     }
 
     if (!obstacle) {
-        const sites = this.lookFor(LOOK_CONSTRUCTION_SITES);
-        for (let s of sites) {
-            if (OBSTACLE_OBJECT_TYPES.includes(s.structureType)) {
-                obstacle = true;
-                break;
+        const room = Game.rooms[this.roomName];
+        const sites = room && room.constructionSites;
+        if (sites && sites.length) {
+            for (let s of sites) {
+                if (s.pos.x === this.x && s.pos.y === this.y && OBSTACLE_OBJECT_TYPES.includes(s.structureType)) {
+                    obstacle = true;
+                    break;
+                }
             }
         }
     }

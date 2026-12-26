@@ -212,6 +212,9 @@ function emptyWin() {
         },
         safeRooms: Object.create(null),
         transfers: 0,
+        roles: Object.create(null),
+        roleTicks: 0,
+        overLimitTicks: 0,
         pathing: emptyPathing(),
     };
 }
@@ -241,6 +244,9 @@ function getWin() {
         w.cpuN = 0;
     }
     if (!w.pathing) w.pathing = emptyPathing();
+    if (!w.roles) w.roles = Object.create(null);
+    if (w.roleTicks == null) w.roleTicks = 0;
+    if (w.overLimitTicks == null) w.overLimitTicks = 0;
     return w;
 }
 
@@ -416,6 +422,18 @@ function sample() {
     if (prevCpu > 0 && isFinite(prevCpu)) {
         win.cpuSum = (win.cpuSum || 0) + prevCpu;
         win.cpuN = (win.cpuN || 0) + 1;
+        if (prevCpu > Game.cpu.limit) win.overLimitTicks++;
+    }
+
+    try {
+        const roleSnap = cpuWatchMod.roleSnapshot();
+        for (const role in roleSnap) {
+            const row = win.roles[role] || (win.roles[role] = {cpu: 0, n: 0});
+            row.cpu += roleSnap[role].cpu || 0;
+            row.n += roleSnap[role].n || 0;
+        }
+        win.roleTicks++;
+    } catch (e) { /* boot */
     }
 
     win.n++;
@@ -831,6 +849,45 @@ function heapUsedMb() {
     } catch (e) {
         return null;
     }
+}
+
+// Heap limit and external memory in MB, read at write time. Missing fields are omitted.
+function heapStatsOut() {
+    const out = {};
+    if (!Game.cpu || typeof Game.cpu.getHeapStatistics !== 'function') return out;
+    try {
+        const hs = Game.cpu.getHeapStatistics();
+        if (!hs) return out;
+        if (hs.heap_size_limit != null) out.heapLimit = round1(hs.heap_size_limit / HEAP_MB);
+        if (hs.external_memory != null) out.heapExternal = round1(hs.external_memory / HEAP_MB);
+    } catch (e) {
+        return out;
+    }
+    return out;
+}
+
+const ROLE_CAP = 32;
+
+// Window means per role (cpu and calls per tick). A role absent on a tick counts as zero.
+// Top ROLE_CAP roles by CPU are kept; the rest fold into 'other'. Keys that sanitize to the same name add up.
+function roleStatsOut(win) {
+    const ticks = win.roleTicks > 0 ? win.roleTicks : 1;
+    const rows = [];
+    for (const role in win.roles) {
+        const row = win.roles[role];
+        rows.push({key: keyName(role), cpu: row.cpu / ticks, n: row.n / ticks});
+    }
+    rows.sort((a, b) => b.cpu - a.cpu);
+    const byRole = Object.create(null);
+    const byRoleN = Object.create(null);
+    for (let i = 0; i < rows.length; i++) {
+        const key = i < ROLE_CAP ? rows[i].key : 'other';
+        byRole[key] = (byRole[key] || 0) + rows[i].cpu;
+        byRoleN[key] = (byRoleN[key] || 0) + rows[i].n;
+    }
+    for (const k in byRole) byRole[k] = round1(byRole[k]);
+    for (const k in byRoleN) byRoleN[k] = round1(byRoleN[k]);
+    return {byRole, byRoleN};
 }
 
 // One creep pass per collect() instead of one per remote.
@@ -1335,6 +1392,13 @@ function collect() {
     };
     const heapMb = heapUsedMb();
     if (heapMb != null) cpuOut.heap = heapMb;
+    Object.assign(cpuOut, heapStatsOut(), roleStatsOut(win));
+    cpuOut.overLimitTicks = num(win.overLimitTicks);
+    const intentCensus = watch.intentCensus;
+    if (intentCensus) {
+        cpuOut.intents = num(intentCensus.total);
+        cpuOut.intentDupes = num(intentCensus.dupTotal);
+    }
     const pathing = pathingOut(win);
     if (pathing) cpuOut.pathing = pathing;
     try {
@@ -1733,6 +1797,8 @@ Object.assign(module.exports, {
         memoryGauge,
         resetAge,
         postResetTicks,
+        heapStatsOut,
+        roleStatsOut,
     },
     MAX_SEGMENT,
     BOOK_CAP,
