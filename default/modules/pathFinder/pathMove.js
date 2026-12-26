@@ -1427,12 +1427,30 @@ function exitFacesRoom(creep, roomName) {
 // walkers. Military, squad and quad movement keeps the existing incomplete tail.
 function routeCrossingDestExit(creep) {
     const mem = creep && creep.memory;
-    const dest = mem && mem.destination;
-    if (!dest || !creep.pos || creep.pos.roomName === dest) return false;
+    if (!creep || !creep.pos || !mem) return false;
     const state = getShibMove(creep);
     if (!state || !state.path || !state.path.length) return false;
-    const next = nextPosFromPath(state, creep);
-    return !!(next && next.roomName !== creep.pos.roomName && next.roomName === dest);
+    const dir = parseInt(state.path[0], 10);
+    if (!dir) return false;
+    // stepXY never wraps rooms, so an exit step looked like "no next tile"
+    // and this check could never fire for the crossing it exists to defer
+    // to. Compute the wrap with posAfterMove when the step leaves the room.
+    const next = stepXY(creep.pos, dir) || posAfterMove(creep.pos, dir);
+    if (!next || next.roomName === creep.pos.roomName) return false;
+    const dests = [];
+    if (mem.destination) dests.push(mem.destination);
+    if (state.targetRoom && !dests.includes(state.targetRoom)) dests.push(state.targetRoom);
+    if (state.target && state.target.roomName && !dests.includes(state.target.roomName)) {
+        dests.push(state.target.roomName);
+    }
+    // Next hop room: a multi-room route crosses into route[idx+1] first,
+    // which is not necessarily the final destination.
+    for (const route of [state.route, state.fullRoute]) {
+        if (!Array.isArray(route)) continue;
+        const idx = route.indexOf(creep.pos.roomName);
+        if (idx >= 0 && route[idx + 1] && !dests.includes(route[idx + 1])) dests.push(route[idx + 1]);
+    }
+    return dests.includes(next.roomName);
 }
 
 function isEconomyPathMover(creep) {
@@ -1471,8 +1489,20 @@ function recoverIncompletePath(creep, pathInfo) {
         }
     }
     if (pathInfo) delete pathInfo._incPartial;
-    if (creep.pos && onExitTile(creep.pos) && !exitFacesRoom(creep, pathInfo && pathInfo.targetRoom)
-        && stepInlandOffExit(creep)) {
+    // Defer to an active route step crossing into the destination (or the
+    // next hop room): yanking inland here bounced a reserver off the south
+    // border of E41S27 instead of letting it enter E41S28 and walk to the
+    // controller. The old check only consulted targetRoom, which for a hop
+    // search is the exit tile's own room, so it always yanked.
+    const destRoom = (creep.memory && creep.memory.destination) || (pathInfo && pathInfo.targetRoom);
+    const hopCrosses = !!(pathInfo && pathInfo.hopExitDir && onExitToward(creep.pos, pathInfo.hopExitDir));
+    if (creep.pos && onExitTile(creep.pos)
+        && (hopCrosses || routeCrossingDestExit(creep)
+            || exitFacesRoom(creep, pathInfo && pathInfo.targetRoom)
+            || exitFacesRoom(creep, destRoom))) {
+        return false;
+    }
+    if (creep.pos && onExitTile(creep.pos) && stepInlandOffExit(creep)) {
         markMoveBlocked(creep);
         clearShibMove(creep);
         return true;

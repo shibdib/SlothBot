@@ -981,16 +981,18 @@ function idleOffExitDecide(creep, p) {
     if (mem && (mem.military || mem.holdPortal || mem.grouped)) return false;
     if (isSquadCreep(creep) || isQuadCreep(creep)) return false;
     if (!exitBounceActive(creep) && (pathLeavesForSameRoomTarget(creep) || pathIsSameRoomDetour(creep))) return false;
-    const dest = creepTravelRoom(creep);
+    const dest = creepTravelRoom(creep) || (mem && mem.destination);
+    // Active route step crossing into the destination (or next hop room):
+    // defer to it instead of stepping inland. This covers a reserver
+    // entering its destination through the south exit even when the
+    // travel room is the hop room itself (dest === current room), where
+    // the cardinal dest-facing check below cannot fire.
+    if (creepRouteEntersDest(creep, dest)) return false;
     if (dest && dest !== creep.room.name) {
         const exits = Game.map.describeExits(creep.room.name);
         if (exits && ((p.x === 49 && exits[RIGHT] === dest) || (p.x === 0 && exits[LEFT] === dest)
             || (p.y === 0 && exits[TOP] === dest) || (p.y === 49 && exits[BOTTOM] === dest))) return false;
     }
-    // Reserver whose cached route steps out this exit toward its destination:
-    // let the route cross instead of pulling it back inland.
-    if (dest && dest !== creep.room.name && creep.memory && creep.memory.role === 'reserver'
-        && creepRouteEntersDest(creep, dest)) return false;
     return stepInlandOffExit(creep);
 }
 
@@ -2330,8 +2332,46 @@ function creepRouteEntersDest(creep, dest) {
     if (!state || !state.path || !state.path.length) return false;
     const dir = parseInt(state.path[0], 10);
     if (!dir) return false;
+    const mem = creep.memory || {};
+    const targets = [];
+    if (dest) targets.push(dest);
+    if (mem.destination && !targets.includes(mem.destination)) targets.push(mem.destination);
+    if (state.targetRoom && !targets.includes(state.targetRoom)) targets.push(state.targetRoom);
+    if (Array.isArray(state.route)) {
+        const idx = state.route.indexOf(creep.pos.roomName);
+        if (idx >= 0 && state.route[idx + 1] && !targets.includes(state.route[idx + 1])) {
+            targets.push(state.route[idx + 1]);
+        }
+    }
+    if (!targets.length) return false;
     const next = creep.pos.getAdjacentPosition ? creep.pos.getAdjacentPosition(dir) : null;
-    return !!(next && next.roomName === dest);
+    if (next && next.roomName && next.roomName !== creep.pos.roomName) return targets.includes(next.roomName);
+    // getAdjacentPosition stays in-room (or returns null out of bounds), so
+    // an exit step never looked like a room change and the reserver check
+    // in borderCheck/idleOffExitDecide could never fire on the south
+    // border. Compute the wrap from describeExits here.
+    const dx = [0, 0, 1, 1, 1, 0, -1, -1, -1][dir] || 0;
+    const dy = [0, -1, -1, 0, 1, 1, 1, 0, -1][dir] || 0;
+    const nx = creep.pos.x + dx;
+    const ny = creep.pos.y + dy;
+    if (nx >= 0 && nx <= 49 && ny >= 0 && ny <= 49) return false;
+    const exits = Game.map && Game.map.describeExits && Game.map.describeExits(creep.pos.roomName);
+    if (!exits) return false;
+    let nextRoom = null;
+    if (dx > 0 && dy === 0) nextRoom = exits[RIGHT];
+    else if (dx < 0 && dy === 0) nextRoom = exits[LEFT];
+    else if (dy < 0 && dx === 0) nextRoom = exits[TOP];
+    else if (dy > 0 && dx === 0) nextRoom = exits[BOTTOM];
+    else {
+        const horiz = dx > 0 ? exits[RIGHT] : exits[LEFT];
+        const vert = dy > 0 ? exits[BOTTOM] : exits[TOP];
+        if (horiz && vert) {
+            const h = horiz.match(/^([EW])(\d+)([NS])(\d+)$/);
+            const v = vert.match(/^([EW])(\d+)([NS])(\d+)$/);
+            if (h && v) nextRoom = h[1] + h[2] + v[3] + v[4];
+        }
+    }
+    return !!(nextRoom && targets.includes(nextRoom));
 }
 
 function clearBorderHold(creep) {
