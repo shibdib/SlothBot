@@ -82,9 +82,11 @@ function runShuttle(scenario) {
         droppedEnergy: [], storage: undefined, controller: undefined, memory: {},
     };
     const calls = [];
+    const memory = {role: 'shuttle', colony: 'E2N27'};
+    if (!scenario.unassigned) memory.assignment = 'srcA';
     const creep = {
         name: 'shuttle1',
-        memory: {role: 'shuttle', colony: 'E2N27', assignment: 'srcA'},
+        memory,
         room,
         pos: pos(25, 24),
         store: {energy: 0, getUsedCapacity: () => 0},
@@ -98,7 +100,7 @@ function runShuttle(scenario) {
     };
     const RoleShuttle = loadShuttle(objects);
     new RoleShuttle(creep);
-    return {creep, calls, RoleShuttle};
+    return {creep, calls, RoleShuttle, objects, source, pad, fallback};
 }
 
 let failures = 0;
@@ -153,6 +155,35 @@ test('empty pad with no energy anywhere idles beside the pad and keeps the assig
     assert.strictEqual(r.creep.memory.assignment, 'srcA');
     assert.strictEqual(r.creep.memory.energyDestination, undefined);
     assert.deepStrictEqual(r.calls, ['idle']);
+});
+
+test('unassigned shuttle picks the south container with 654 energy when the north source has no container', () => {
+    const r = runShuttle({unassigned: true, missingPad: true, fallbackEnergy: 654});
+    assert.strictEqual(r.creep.memory.assignment, 'srcA');
+    assert.strictEqual(r.creep.memory.energyDestination, 'padS');
+    assert.deepStrictEqual(r.calls, ['withdrawResource']);
+});
+
+test('a shuttle whose assignment was cleared re-picks the south container with 654 energy', () => {
+    const r = runShuttle({padEnergy: 0, fallbackEnergy: 0});
+    const limit = r.RoleShuttle.NO_PAD_LIMIT;
+    for (let i = 1; i < limit; i++) new r.RoleShuttle(r.creep);
+    new r.RoleShuttle(r.creep);
+    assert.strictEqual(r.creep.memory.assignment, undefined);
+    r.fallback.store.energy = 654;
+    r.calls.length = 0;
+    new r.RoleShuttle(r.creep);
+    assert.strictEqual(r.creep.memory.assignment, 'srcA');
+    assert.strictEqual(r.creep.memory.energyDestination, 'padS');
+    assert.deepStrictEqual(r.calls, ['withdrawResource']);
+});
+
+test('unstaffed-source shuttle is eligible for idle reuse when its container holds energy', () => {
+    // No harvester creeps exist in the room, so the source is unstaffed.
+    const r = runShuttle({missingPad: true, fallbackEnergy: 654});
+    assert.strictEqual(r.creep.memory.assignment, 'srcA');
+    assert.strictEqual(r.creep.memory.energyDestination, 'padS');
+    assert.deepStrictEqual(r.calls, ['withdrawResource']);
 });
 
 if (failures) {
