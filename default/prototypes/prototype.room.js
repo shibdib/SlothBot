@@ -918,11 +918,15 @@ function ensureRoomResourceScan(room) {
     room._resourceScanTick = Game.time;
     room._resourceStore = Object.create(null);
     room._resourceStoreUnused = Object.create(null);
-    room._droppedResources = undefined;
-    room._droppedEnergy = undefined;
+    // Only invalidate the filtered dropped lists when the shared raw find
+    // is stale. Clearing them while _droppedRawTick is current discarded
+    // a list already computed this tick (e.g. store() between
+    // droppedEnergy and droppedResources) and forced a recompute.
     if (room._droppedRawTick !== Game.time) {
         room._droppedRaw = undefined;
         room._droppedRawTick = undefined;
+        room._droppedResources = undefined;
+        room._droppedEnergy = undefined;
     }
 
     const add = (map, resource, amount) => {
