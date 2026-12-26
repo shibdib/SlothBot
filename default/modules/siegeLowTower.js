@@ -132,21 +132,31 @@ function isCommitted(op) {
     return !!(op.initialFormUp || op.committed || (op.waves || 0) > 0 || op.launchTick);
 }
 
-// Cover verdict latched on the op at commit time. Per-tick re-reads of intel
-// do not move a committed wave between phases.
+// Cover snapshot recorded on the op at commit time. This is NOT a freeze:
+// latchedCover() re-reads live intel, and abortReason() confirms a sustained
+// live failure across two sweeps. The snapshot is kept only as the initial
+// verdict and as a fallback when no intel is available.
 function latchCover(op, intel, dest) {
     if (!op || !intel || op.lowTowerLatched !== undefined) return;
     if (!isCommitted(op)) return;
     op.lowTowerLatched = unboostedCovers(intel, dest) ? 1 : 0;
 }
 
- // Latched verdict for a committed op, otherwise the live verdict.
+// Live cover verdict for a committed op. A transient bad re-read returns
+// false here, but callers that move the squad (squadEngine transit state,
+// role shouldRetreat) suppress intent flips while travelling, and
+// abortReason() requires two consecutive bad sweeps before aborting, so a
+// single spike neither reverses a crossing nor tears down the wave. A
+// sustained live failure does confirm and abort/escalate. With no intel,
+// fall back to the commit snapshot.
 function latchedCover(op, dest) {
-    if (op && op.lowTowerLatched !== undefined) return op.lowTowerLatched === 1;
     const intel = intelFor(dest);
-    if (op && intel) latchCover(op, intel, dest);
+    if (intel) {
+        if (op) latchCover(op, intel, dest);
+        return unboostedCovers(intel, dest);
+    }
     if (op && op.lowTowerLatched !== undefined) return op.lowTowerLatched === 1;
-    return unboostedCovers(intel, dest);
+    return false;
 }
 
 // '' while the op may continue. Uncommitted: tower growth or cover fail
@@ -164,7 +174,10 @@ function abortReason(op, intel, now) {
     if (committed) latchCover(op, intel, name);
     let reason = '';
     if (intel && (intel.towers || 0) > MAX_TOWERS) reason = 'towers';
-    else if (intel && !(committed ? latchedCover(op, name) : unboostedCovers(intel, name))) reason = 'cover';
+    // Live cover for committed ops too: the commit snapshot must not hide a
+    // sustained failure, nor condemn a wave for a transient spike at commit.
+    // The two-strike confirmation below is what separates the two.
+    else if (intel && !unboostedCovers(intel, name)) reason = 'cover';
     if (!reason) {
         if (!committed || !(op.lowTowerStrike > 0)) {
             op.lowTowerStrike = 0;

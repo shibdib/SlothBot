@@ -239,11 +239,18 @@ class RoleLongbowSquad {
         if (!dest) return false;
         if (!this.lowTowerWave(creep)) return false;
         if (!this.isSquadCommitted(creep)) return false;
-        const here = creep.pos && creep.pos.roomName;
-        if (here === dest) return false;
-        const colony = (creep.memory.misc && creep.memory.misc.formColony) || creep.memory.colony;
-        if (colony && here === colony && !(creep.memory.sq && creep.memory.sq.cross)) return false;
-        return true;
+        // Authoritative from commit until the full quad is in dest (mirrors
+        // squadEngine.lowTowerTransitState). The leader landing first does
+        // not end transit while mates are still crossing, and being in the
+        // colony on the commit tick does not delay it. Remnants (<4 live)
+        // fall back to normal retreat/remnant handling.
+        const wave = this.squadForWave(creep);
+        if (!wave || wave.length !== 4) return false;
+        for (let i = 0; i < wave.length; i++) {
+            const m = wave[i];
+            if (!m || !m.pos || m.pos.roomName !== dest) return true;
+        }
+        return false;
     }
 
     // Contest bodies with no destination: park in the idle pool or recycle.
@@ -2706,10 +2713,11 @@ class RoleLongbowSquad {
         const dest = creep.memory && creep.memory.destination;
         const live = dest && typeof Memory !== 'undefined' && Memory.targetRooms && Memory.targetRooms[dest];
         if (live && !live.launchTick) live.launchTick = Game.time;
-        // Latch low-tower cover at commit, the verdict that let this wave
-        // out. Later per-tick re-reads must not flip a committed wave
-        // between phases; only the two-strike sweep in siegeLowTower can
-        // confirm a cover failure and escalate to abort.
+        // Snapshot low-tower cover at commit, the verdict that let this
+        // wave out. It does not freeze later reads: only the two-strike
+        // sweep in siegeLowTower can confirm a sustained cover failure
+        // and escalate to abort, and transit suppression in this role /
+        // squadEngine keeps a transient re-read from flipping phases.
         if (live && dest && this.lowTowerWave(creep)) {
             try {
                 const lt = require('siegeLowTower');
@@ -3130,8 +3138,10 @@ class RoleLongbowSquad {
             }
             // Not formed yet. Do not leave the colony into a dump the wave
             // cannot heal. Stay put (or walk home) until the room cools.
-            // Low-tower waves take this decision from the latched cover verdict,
-            // so a per-tick intel re-read cannot flip the commit.
+            // Low-tower waves take this decision from the live cover verdict
+            // (latchedCover re-reads intel; the commit snapshot does not
+            // freeze it). Pre-commit a transient spike only delays commit;
+            // post-commit transit suppression prevents mid-crossing flips.
             const ltOp = typeof Memory !== 'undefined' && Memory.targetRooms
                 ? Memory.targetRooms[creep.memory.destination] : null;
             const dumpHold = this.lowTowerWave(creep)
@@ -5204,6 +5214,15 @@ class RoleLongbowSquad {
     }
 
     shouldRetreat(creep, fullSquad) {
+        // Low-tower transit is authoritative: a committed full quad travelling
+        // to its stamped dest does not flip to pullback/retreat on a transient
+        // forecast or cover re-read. Sustained failure is confirmed by the
+        // op-level two-strike sweep in siegeLowTower and acted on by
+        // retireOrphan, not by reversing the squad mid-transit.
+        if (this.lowTowerTransit(creep)) {
+            this.writeSquadIntent(creep, undefined);
+            return false;
+        }
         // Continuous health + per-creep critical floor. The average alone hides
         // a dying member behind healthier squadmates; tracking both catches both
         // "the whole squad is bleeding" and "one creep is about to die" cases.
@@ -5230,13 +5249,13 @@ class RoleLongbowSquad {
         const homeRecovered = squadHealth >= RETREAT_RECOVERY_THRESHOLD && !criticalMember;
         let incoming = this.incomingExceedsSurvival(creep, fullSquad);
         let damageOverHeal = this.incomingExceedsSurvival(creep, fullSquad, 0);
-        // Low-tower transit: a committed unboosted wave must not flip
-        // engage/pullback on one transient live re-read. Cover latched at
-        // commit is the authority while the op is live; a sustained
-        // failure is confirmed by siegeLowTower's two-strike sweep and
-        // escalated via handoff to abort, after which retireOrphan stops
-        // the wave. Suppressing the transient forecast here keeps
-        // squadEngine in one phase instead of oscillating across the exit.
+        // Low-tower in dest (transit already returned above): a committed
+        // unboosted wave must not flip engage/pullback on one transient
+        // live re-read. Cover is re-read live; a sustained failure is
+        // confirmed by siegeLowTower's two-strike sweep and escalated via
+        // handoff to abort, after which retireOrphan stops the wave.
+        // Suppressing the transient forecast here keeps squadEngine in
+        // one phase instead of oscillating across the exit.
         if (this.lowTowerWave(creep) && this.isSquadCommitted(creep)) {
             try {
                 const ltOp = creep.memory.destination && typeof Memory !== 'undefined'

@@ -204,13 +204,19 @@ function testAbort() {
     assert(lt.abortReason(coverOp, mkIntel(1), Game.time) === '', 'committed cover fail waits one sweep');
     assert(lt.abortReason(coverOp, mkIntel(1), Game.time) === 'cover', 'committed cover fail aborts on the second sweep');
     body.damage = 600;
-    assert(lt.abortReason(coverOp, mkIntel(1), Game.time) === 'cover', 'latched cover fail is not cleared by a later healthy dump');
+    assert(lt.abortReason(coverOp, mkIntel(1), Game.time) === '', 'a healthy live re-read after a latched fail does not abort');
+    assert(lt.abortReason(coverOp, mkIntel(1), Game.time) === '', 'second clean re-read clears the strike');
+    body.damage = 900;
+    assert(lt.abortReason(coverOp, mkIntel(1), Game.time) === '', 'a sustained live fail after recovery waits one sweep again');
+    assert(lt.abortReason(coverOp, mkIntel(1), Game.time) === 'cover', 'a sustained live fail confirms on the second sweep');
 
     const okOp = {type: 'roomDenial', lowTower: 1, committed: 1};
     body.damage = 600;
     assert(lt.abortReason(okOp, mkIntel(1), Game.time) === '', 'committed covered dump does not abort');
     body.damage = 900;
-    assert(lt.abortReason(okOp, mkIntel(1), Game.time) === '', 'latched cover is not flipped by a later hot dump');
+    assert(lt.abortReason(okOp, mkIntel(1), Game.time) === '', 'a single transient hot dump does not abort a committed wave');
+    assert(lt.abortReason(okOp, mkIntel(1), Game.time) === 'cover', 'a sustained hot dump confirms and aborts a committed wave');
+    body.damage = 600;
 
     const strikeOp = {type: 'roomDenial', lowTower: 1, committed: 1};
     body.damage = 600;
@@ -421,15 +427,19 @@ function testConfirmedEscalation() {
         'confirmed escalation: second consecutive cover fail escalates via handoff to abort, got ' + JSON.stringify(out));
     body.damage = 600;
     out = lt.sweep(Game.time);
-    assert(out.length === 1 && out[0].why === 'cover', 'confirmed escalation: latched cover fail stays abort after a healthy re-read, got ' + JSON.stringify(out));
+    assert(out.length === 0, 'confirmed escalation: a healthy live re-read does not keep aborting a latched fail, got ' + JSON.stringify(out));
+    out = lt.sweep(Game.time);
+    assert(out.length === 0, 'confirmed escalation: second clean sweep clears the strike, got ' + JSON.stringify(out));
 
     const latchOp = {type: 'roomDenial', lowTower: 1, committed: 1};
     body.damage = 600;
     INTEL.W0N4 = mkIntel(1);
-    assert(lt.latchedCover(latchOp, 'W0N4') === true, 'latchedCover latches a covered committed op');
-    assert(latchOp.lowTowerLatched === 1, 'latchedCover writes lowTowerLatched on first committed read');
+    assert(lt.latchedCover(latchOp, 'W0N4') === true, 'latchedCover returns the live covered verdict for a committed op');
+    assert(latchOp.lowTowerLatched === 1, 'latchedCover writes the commit snapshot on first committed read');
     body.damage = 900;
-    assert(lt.latchedCover(latchOp, 'W0N4') === true, 'latchedCover does not flip on a later transient bad read');
+    assert(lt.latchedCover(latchOp, 'W0N4') === false, 'latchedCover re-reads live intel instead of freezing the snapshot');
+    assert(latchOp.lowTowerLatched === 1, 'the commit snapshot is kept for diagnostics but does not freeze the verdict');
+    body.damage = 600;
     const openOp = {type: 'roomDenial', lowTower: 1};
     body.damage = 600;
     assert(lt.latchedCover(openOp, 'W0N4') === true, 'latchedCover returns the live verdict before commit');

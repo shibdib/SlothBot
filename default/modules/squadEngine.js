@@ -5859,12 +5859,19 @@ function lowTowerTransitState(creep, members, dest, now) {
     const committed = !!(mem.initialFormUp || misc.sealed);
     if (!committed) return null;
     if (!members || members.length !== 4) return null;
+    // Authoritative from the commit tick until the full quad is in dest.
+    // The leader crossing first does not end transit while mates are still
+    // outside or on the exit ring; a transient sq.cross gap between rooms
+    // does not end it either. Sustained failure is the op-level sweep's
+    // two-strike abort (siegeLowTower), not a mid-transit phase flip.
+    let allInDest = true;
+    for (let i = 0; i < members.length; i++) {
+        const room = members[i] && (members[i].room || (members[i].pos && members[i].pos.roomName));
+        if (room !== dest) { allInDest = false; break; }
+    }
+    if (allInDest) return null;
     const colony = misc.formColony || mem.colony;
-    const here = creep.pos && creep.pos.roomName;
-    if (here === dest) return null;
     const sq = mem.sq || {};
-    const started = !!(sq.transit || sq.cross || (here && colony && here !== colony));
-    if (!started) return null;
     return {dest: dest, colony: colony || '', since: (sq.transit && sq.transit.since) || now};
 }
 
@@ -5887,10 +5894,16 @@ function run(role) {
     // and conflicting issuers must not restart or reverse the crossing.
     const ltTransit = lowTowerTransitState(creep, members, mem.destination, now);
     if (ltTransit) {
+        // One authoritative policy while travelling: no retreat/pullback
+        // intent survives into plan(). The role suppresses writing one
+        // (shouldRetreat early-returns in transit); this clears any stale
+        // flag from before commit so plan() cannot choose a retreat phase.
         if (misc.intent === 'retreat' || misc.intent === 'pullback') {
             misc.intent = undefined;
             misc.pullback = undefined;
         }
+        if (misc.siegeLeave) misc.siegeLeave = undefined;
+        if (misc.mustStep) misc.mustStep = undefined;
         if (mem.retreating) mem.retreating = undefined;
     }
     // misc.intent is the only order. Older saves still use retreating / pullback.
