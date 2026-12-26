@@ -213,9 +213,17 @@ function noteIncomingDamage(roomName) {
     if (cache) cache.peaceIdleUntil = 0;
 }
 
-/** Counts a tower action only when the engine accepted it (OK). */
+/**
+ * True unless the engine rejected the action. Screeps error codes are negative
+ * and OK is 0, so this does not need the OK global.
+ */
+function shotAccepted(code) {
+    return !(code < 0);
+}
+
+/** Counts a tower action only when the engine accepted it. */
 function recordTowerAction(tower, code) {
-    if (code !== OK || !tower || !tower.room) return;
+    if (!shotAccepted(code) || !tower || !tower.room) return;
     const name = tower.room.name;
     towerActionCounts[name] = (towerActionCounts[name] || 0) + 1;
 }
@@ -770,7 +778,7 @@ function fireBait(towers, eligible, split) {
         const idx = split ? (i % eligible.length) : shared;
         const code = tower.attack(eligible[idx]);
         recordTowerAction(tower, code);
-        if (code === OK) fired++;
+        if (shotAccepted(code)) fired++;
     }
     return fired;
 }
@@ -925,7 +933,7 @@ function fireAllShots(towers, target) {
         if ((tower.store[RESOURCE_ENERGY] || 0) < TOWER_ENERGY_COST) continue;
         const code = tower.attack(target);
         recordTowerAction(tower, code);
-        if (code === OK) fired++;
+        if (shotAccepted(code)) fired++;
     }
     return fired;
 }
@@ -949,7 +957,7 @@ function fireKillShots(towers, target, heal, allyRaw) {
         if (fired && appliedTowerDamage(target, raw) >= need) break;
         const code = shots[i].tower.attack(target);
         recordTowerAction(shots[i].tower, code);
-        if (code !== OK) continue;
+        if (!shotAccepted(code)) continue;
         raw += shots[i].dmg;
         fired++;
     }
