@@ -228,8 +228,9 @@ function testUnusableReverseEntryReplaced() {
     const seed = makeCreep('seed2', 10, 10, room);
     pathCache.cachePath(seed, A, B, {path: '3333', pathOptions: {}});
     const entry = CACHE.PATH_CACHE[reverseKey];
-    check(!!entry && entry.path === '7777',
-        'an unusable live reverse entry is replaced by the synthesized reverse, got ' + JSON.stringify(entry));
+    check(!!entry && entry.tick === global.Game.time && entry.path === '7777',
+        'a current-tick but empty reverse entry is replaced by the synthesized reverse, got ' +
+        JSON.stringify(entry));
     const back = pathCache.getPath(makeCreep('back2', 20, 10, room), B, A, undefined);
     check(back === '7777',
         'the synthesized reverse entry is served, not the unusable empty entry, got ' + back);
@@ -244,16 +245,19 @@ function testExitTileServedBeforeCrossing() {
     const to = pos(10, 25, 'W2N1');
     const seed = makeCreep('seed3', 45, 25, room);
     pathCache.cachePath(seed, from, to, {path: '3333', pathOptions: {}});
+    const expectedSuffixes = ['3333', '333', '33', '3', ''];
     for (let x = 45; x <= 49; x++) {
         const at = makeCreep('at' + x, x, 25, room);
         const gotAt = pathCache.getPath(at, pos(x, 25, 'W1N1'), to, undefined);
-        check(gotAt !== null && gotAt !== undefined,
-            'every valid path position including exit tile x=' + x + ' is recorded in the suffix index, got ' + gotAt);
+        const expected = expectedSuffixes[x - 45];
+        check(gotAt === expected,
+            'path position x=' + x + ' serves its exact suffix, expected ' +
+            JSON.stringify(expected) + ', got ' + JSON.stringify(gotAt));
     }
     const edge = makeCreep('edge', 49, 25, room);
     const got = pathCache.getPath(edge, pos(49, 25, 'W1N1'), to, undefined);
-    check(got !== null && got !== undefined,
-        'the exit tile before a room crossing is recorded in the suffix index, got ' + got);
+    check(got === '',
+        'the final valid path position is recorded with an empty suffix, got ' + JSON.stringify(got));
 }
 
 function testUnusableReverseEntryReplacedShortPath() {
@@ -294,8 +298,9 @@ function testExitTileBeforeCrossingServesSuffix() {
     pathCache.cachePath(seed, from, to, {path: '3333', pathOptions: {}});
     const edge = makeCreep('edge2', 49, 25, room);
     const got = pathCache.getPath(edge, pos(49, 25, 'W1N1'), to, undefined);
-    check(got !== null && got !== undefined,
-        'the exit tile before a room crossing serves the remaining suffix, got ' + got);
+    check(got === '333',
+        'the exit tile before a room crossing serves the exact remaining suffix, expected "333", got ' +
+        JSON.stringify(got));
 }
 
 testReverseKeyNotServed();
