@@ -153,17 +153,6 @@ function incRemoveContribution(name, dirtyKeys) {
 
 // TTLs are kept as absolute expiry ticks (Game.time + ttl), so a key's entry
 // never needs a per-tick decrement. Ordering by expiry equals ordering by ttl
-// Shared prototype for count entries. The TTL getters are defined once here
-// instead of as per-entry closures, so recomputing a key allocates only data.
-const COUNT_ENTRY_PROTO = {
-    get minTTL() {
-        return this.minExpiry === Infinity ? Infinity : this.minExpiry - Game.time;
-    },
-    get minTTLAtDest() {
-        return this.minExpiryAtDest === Infinity ? Infinity : this.minExpiryAtDest - Game.time;
-    }
-};
-
 // within one tick.
 function incRecomputeKey(key) {
     const cache = CREEP_COUNT_CACHE;
@@ -200,15 +189,16 @@ function incRecomputeKey(key) {
         delete cache.counts[key];
         return;
     }
-    // minTTL / minTTLAtDest are derived on read from the absolute expiry, so
-    // nothing is decremented per tick.
-    const entry = Object.create(COUNT_ENTRY_PROTO);
-    entry.count = count;
-    entry.minExpiry = minExpiry;
-    entry.bodyLen = bodyLen;
-    entry.minExpiryAtDest = minExpiryAtDest;
-    entry.bodyLenAtDest = bodyLenAtDest;
-    cache.counts[key] = entry;
+    // Entries are plain data. Remaining TTL is derived by readers from the
+    // absolute expiry (minExpiry - Game.time), so no getter closures are
+    // allocated per recompute and no per-tick decrement is needed.
+    cache.counts[key] = {
+        count: count,
+        minExpiry: minExpiry,
+        bodyLen: bodyLen,
+        minExpiryAtDest: minExpiryAtDest,
+        bodyLenAtDest: bodyLenAtDest
+    };
 }
 
 // Test-only consistency check: the cached counts still match the incremental
