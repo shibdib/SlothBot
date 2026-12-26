@@ -16,7 +16,7 @@ const {
 } = require('harassUtils');
 const {getCreepCount, getBodyAbilityPower} = require('spawnCounts');
 const hcAuxiliaryOps = require('hcAuxiliaryOps');
-const {rebuildIsSafe} = hcAuxiliaryOps;
+const {rebuildIsSafe, rebuildEscortLive} = hcAuxiliaryOps;
 // Mirrors the constant in hcAuxiliaryOps so one value decides both "safe for
 // drones" and "guard size".
 const REBUILD_TRIVIAL_HOSTILE = typeof hcAuxiliaryOps.REBUILD_TRIVIAL_HOSTILE === 'number'
@@ -398,25 +398,6 @@ function rebuildBoostedSquadLive(key) {
     return false;
 }
 
-// An armed rebuild escort (longbow or longbowSquad) alive in the room. Drones
-// are held at home until one is actually present, so they never walk into a
-// hostile room alone while the escort is still traveling or waiting to spawn.
-function rebuildEscortLive(key) {
-    const room = Game.rooms[key];
-    const creeps = room && room.myCreeps || [];
-    for (let i = 0; i < creeps.length; i++) {
-        const c = creeps[i];
-        if (!c.memory || c.spawning) continue;
-        const role = c.memory.role;
-        if (role !== 'longbow' && role !== 'longbowSquad') continue;
-        const body = c.body || [];
-        for (let j = 0; j < body.length; j++) {
-            const p = body[j];
-            if (p.hits > 0 && (p.type === ATTACK || p.type === RANGED_ATTACK)) return true;
-        }
-    }
-    return false;
-}
 
 // Drops only unboosted rebuild squad entries. Boosted entries stay queued.
 function clearUnboostedRebuildSquad(key) {

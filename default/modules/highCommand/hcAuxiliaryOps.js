@@ -118,7 +118,7 @@ function rebuildSafeCompute(roomName) {
     if (!intel) return true;
     const hostile = intel.hostilePower || 0;
     const friendly = intel.friendlyPower || 0;
-    if (hostile > friendly) {
+    if (hostile > friendly && hostile > REBUILD_TRIVIAL_HOSTILE) {
         if (intel.requestingSupport) return false;
         if ((intel.threatLevel || 0) >= 2) return false;
         if (room && room.memory && room.memory.dangerousAttack) return false;

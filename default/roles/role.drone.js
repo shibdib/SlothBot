@@ -833,6 +833,11 @@ function isRebuildBootstrap(creep, room) {
 const REBUILD_HOSTILE_RANGE = 5;
 const REBUILD_FLEE_RANGE = 8;
 const REBUILD_FLEE_MAX_OPS = 200;
+// Flee PathFinder searches allowed per tick across all rebuild drones. Drones
+// over the cap take the hub fallback in houseKeeping instead.
+const REBUILD_FLEE_MAX_SEARCHES = 3;
+let rebuildFleeTick = -1;
+let rebuildFleeSearches = 0;
 
 let rebuildHostileTick = -1;
 const rebuildHostileByRoom = {};
@@ -923,6 +928,12 @@ function clearRebuildWorkForRetreat(creep) {
 
 // Step away from the threats, limited to the current room.
 function rebuildFlee(creep, threats) {
+    if (rebuildFleeTick !== Game.time) {
+        rebuildFleeTick = Game.time;
+        rebuildFleeSearches = 0;
+    }
+    if (rebuildFleeSearches >= REBUILD_FLEE_MAX_SEARCHES) return false;
+    rebuildFleeSearches++;
     const goals = [];
     for (let i = 0; i < threats.length; i++) {
         goals.push({pos: threats[i].pos, range: REBUILD_FLEE_RANGE});
