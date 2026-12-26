@@ -1108,6 +1108,49 @@ function collectByModule(win) {
     return byModule;
 }
 
+/** CPU average for a room from the monitor, or null when unknown. Lazy so grafana never loads the monitor at require time. */
+function monitorRoomCpu(name) {
+    try {
+        return require('module.monitor').roomCpuAvg(name);
+    } catch (e) {
+        return null;
+    }
+}
+
+/**
+ * Per-room keys added to each owned room record. A missing key means unknown
+ * or not applicable; 0 means a measured zero. lastSpawnAgo means "last seen
+ * spawning", not "last started a spawn".
+ */
+function roomExtras(room, name, prevRcl, level, progress, lastSpawnTick) {
+    const out = {};
+    const cpu = monitorRoomCpu(name);
+    if (cpu != null) out.cpu = cpu;
+    if (room) {
+        const list = room.constructionSites || [];
+        let sites = 0;
+        let siteProgress = 0;
+        for (let i = 0; i < list.length; i++) {
+            const s = list[i];
+            if (!s || s.my === false) continue;
+            sites++;
+            siteProgress += num(s.progress);
+        }
+        out.sites = sites;
+        if (sites > 0) out.siteProgress = Math.round(siteProgress);
+        const piles = room.droppedEnergy || [];
+        let dropped = 0;
+        for (let i = 0; i < piles.length; i++) dropped += num(piles[i] && piles[i].amount);
+        out.droppedEnergy = Math.round(dropped);
+    }
+    // Omitted at RCL8 and when the level changed or there is no prior sample.
+    if (level > 0 && level < 8 && prevRcl && prevRcl.l === level && prevRcl.p != null) {
+        out.ctrlDelta = progress - prevRcl.p;
+    }
+    if (lastSpawnTick > 0) out.lastSpawnAgo = Game.time - lastSpawnTick;
+    return out;
+}
+
 function decorateOwned(rec, name, room, win, roleBag, empireMinerals, prev, empireAlerts) {
     const n = win.n > 0 ? win.n : 1;
     const slots = win.spawnSlots[name] || 0;
@@ -1124,6 +1167,7 @@ function decorateOwned(rec, name, room, win, roleBag, empireMinerals, prev, empi
     const remain = total - rec.controllerProgress;
     rec.rclEta = (rec.rclPct > 0 && rate > 0 && remain > 0) ? Math.round(remain / rate) : 0;
     if (rec.gclSink) rec.gclSinkEnergy = round1(rate);
+    Object.assign(rec, roomExtras(room, name, prevRcl, level, rec.controllerProgress, lastSpawnMap()[name]));
 
     if (roleBag && countKeys(roleBag)) rec.roles = roleBag;
 
@@ -1799,6 +1843,7 @@ Object.assign(module.exports, {
         postResetTicks,
         heapStatsOut,
         roleStatsOut,
+        roomExtras,
     },
     MAX_SEGMENT,
     BOOK_CAP,

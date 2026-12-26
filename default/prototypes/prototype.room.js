@@ -730,6 +730,8 @@ Object.defineProperty(Room.prototype, 'alliedCreeps', {
     configurable: true
 });
 
+// The find fallback returns every site, not only ours. Consumers that sum our
+// progress (grafana siteProgress) must skip sites with my === false.
 Object.defineProperty(Room.prototype, 'constructionSites', {
     get: function () {
         if (!this._constructionSites || this._constructionSites_ts !== Game.time) {
