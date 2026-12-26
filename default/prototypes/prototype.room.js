@@ -926,7 +926,13 @@ function ensureRoomResourceScan(room) {
     // that counts as stale too. Every derived view is cleared together so all
     // consumers share one new find. Any new dropped consumer must read
     // droppedRawForTick(room) and never call room.find(FIND_DROPPED_RESOURCES).
-    if (room._droppedRawTick !== Game.time || !room._droppedRaw) {
+    // Regression test: test/dropped-resources-shared-find-prototype-harness.js
+    // (mixed energy+mineral piles, both getter orders, and store() before /
+    // between the getters must share exactly one FIND_DROPPED_RESOURCES).
+    // An empty raw snapshot is a valid cache entry, so test for undefined
+    // explicitly instead of truthiness.
+    const droppedRawCurrent = room._droppedRawTick === Game.time && room._droppedRaw !== undefined;
+    if (!droppedRawCurrent) {
         room._droppedRaw = undefined;
         room._droppedRawTick = undefined;
         room._droppedResources = undefined;
