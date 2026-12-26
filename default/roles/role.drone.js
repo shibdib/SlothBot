@@ -261,13 +261,9 @@ class RoleDrone {
 
         if (this.creep.memory.task) {
             if (this.taskedOut()) return;
-            // Relinquished upgrade: drop the task and end this tick. Falling through
-            // ran the full hauling/build/wall/upgrade chain (room scans and pathing)
-            // every tick for drones that were not eligible to praise.
-            if (this.creep.memory.task === 'upgrade') {
-                delete this.creep.memory.task;
-                return;
-            }
+            // The task was relinquished (ineligible upgrade or stale work).
+            // Clear it and fall through to normal selection this tick instead of idling.
+            if (this.creep.memory.task === 'upgrade') delete this.creep.memory.task;
         }
 
         // Fill spawn/extensions before sites until a live shuttle or hauler exists.
