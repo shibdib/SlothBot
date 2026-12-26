@@ -692,10 +692,8 @@ function placeOwnedRoads(room, options) {
     const forceRebuild = !!opts.forceRebuild;
     const verify = !!opts.verify;
 
-    siteBudget.setRoomPolicy(room, {layoutPending});
-
     // Completed spine, unchanged obstacles, nothing missing: skip the fingerprint
-    // rebuild. Force and verify runs still take the full path.
+    // rebuild and the policy setup. Force and verify runs still take the full path.
     if (!forceRebuild && !verify && !isPlannerShadow(room)
         && isOwnedHaulSpineEligible(room) && roadPlanStillComplete(room)) {
         return reportFrom(room, {
@@ -708,6 +706,8 @@ function placeOwnedRoads(room, options) {
             reason: 'roads_built',
         });
     }
+
+    siteBudget.setRoomPolicy(room, {layoutPending});
 
     const fingerprint = ownedRoadFingerprint(room);
     // Extension fill yielded on the tick CPU budget: the fingerprint and avoid set

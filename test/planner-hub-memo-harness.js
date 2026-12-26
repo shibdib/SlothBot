@@ -61,7 +61,7 @@ const STUBS = {
     planUtils: {listVisibleOwnedRooms() { return roomList.slice(); }},
     planLayout: {computeLayoutPending() { return 0; }},
     planAnchors: anchorsStub,
-    planGeomRoads: {needsOwnedRoadWork() { return false; }},
+    planGeomRoads: {needsOwnedRoadWork() { return false; }, roadPlanStillComplete() { return false; }},
     planGeomExtensions: {
         getExtensionDeficit() { return 0; },
         wantsPlannedSpecials() { return false; },
