@@ -441,6 +441,16 @@ function shrinkStalledBody(room, queue, energyLeft, energyCapacity, spawned) {
     return null;
 }
 
+// Per-room, per-tick memo for the stationary harvester count. The shuttle gate
+// runs once per queue pass per spawn; recounting creeps each time is wasted CPU.
+function harvesterCountCached(room) {
+    if (room._hvCountTick !== Game.time) {
+        room._hvCountTick = Game.time;
+        room._hvCount = getCreepCount(room, 'stationaryHarvester');
+    }
+    return room._hvCount;
+}
+
 function pickQueueItem(queue, energyLeft, energyCapacity, opts) {
     const {only, excludeKey, spawned, fallbackRoles, failed} = opts;
     let waitingOnEnergy = false;
@@ -459,14 +469,15 @@ function pickQueueItem(queue, energyLeft, energyCapacity, opts) {
         }
         // Stale shuttle queue entries outlive dead harvesters, and a cheap
         // shuttle body wins the energy skip over a 5W harvester.
-        // Confirmed for the E2N27 assignment bug: this gate is per-source
-        // harvester coverage, not the pad lookup. A shuttle whose pad is
-        // missing or empty is re-pointed in role.shuttle.js pickup(); it must
-        // not be spawned ahead of the harvesters that fill those pads.
+        // Re-checked for the E2N27 assignment bug and kept: this gate is
+        // per-source harvester coverage, not the pad lookup. A shuttle whose
+        // pad is missing or empty is re-pointed in role.shuttle.js pickup()
+        // (findFallbackContainer); it must not be spawned ahead of the
+        // harvesters that fill those pads.
         if (item.role === 'shuttle' && opts.room) {
             const sources = opts.room.sources || [];
             const needed = sources.length;
-            if (!needed || getCreepCount(opts.room, 'stationaryHarvester') < needed) continue;
+            if (!needed || harvesterCountCached(opts.room) < needed) continue;
         }
         const left = (item.remaining || 1) - (spawned[item.cacheKey] || 0);
         if (left <= 0) continue;
@@ -832,6 +843,7 @@ function processBuildQueue(room) {
 module.exports = {
     processBuildQueue,
     // Harness hooks.
+    pickQueueItem,
     spawnHeldByRenewer,
     noteRenewIntent,
     installRenewIntentHook,
