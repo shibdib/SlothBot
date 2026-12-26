@@ -82,6 +82,17 @@ class RolePowerHauler {
                 case ERR_NOT_IN_RANGE:
                     this.creep.shibMove(deliver);
                     break;
+                case ERR_FULL: {
+                    const fallback = pickPowerDropTarget(this.room, carriedPower, deliver);
+                    if (fallback) {
+                        if (this.creep.pos.isNearTo(fallback)) {
+                            this.creep.transfer(fallback, RESOURCE_POWER);
+                        } else {
+                            this.creep.shibMove(fallback);
+                        }
+                    }
+                    break;
+                }
             }
         }
     }
@@ -95,15 +106,15 @@ class RolePowerHauler {
  * @param {number} carried power units currently carried
  * @returns {Structure|null}
  */
-function pickPowerDropTarget(room, carried) {
+function pickPowerDropTarget(room, carried, exclude) {
     if (!room) return null;
     const load = carried > 0 ? carried : 1;
     const freePower = (s) => (s && s.store ? s.store.getFreeCapacity(RESOURCE_POWER) : 0);
     const fits = (s) => !!s && freePower(s) >= load;
     const spawns = _.filter(room.impassibleStructures || [], (s) =>
-        s.structureType === STRUCTURE_POWER_SPAWN && freePower(s) > 0
+        s.structureType === STRUCTURE_POWER_SPAWN && freePower(s) > 0 && s !== exclude
     );
-    const hubs = [room.terminal, room.storage];
+    const hubs = [room.terminal, room.storage].filter((s) => s !== exclude);
     const ordered = [
         ...spawns.filter(fits),
         ...hubs.filter(fits),
