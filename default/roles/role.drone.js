@@ -261,12 +261,12 @@ class RoleDrone {
 
         if (this.creep.memory.task) {
             if (this.taskedOut()) return;
-            // Relinquished upgrade: drop the task and end this tick. Falling through
-            // ran the full hauling/build/wall/upgrade chain (room scans and pathing)
-            // every tick for drones that were not eligible to praise.
+            // A relinquished upgrade is cleared, then the drone falls through to
+            // normal selection so it keeps doing useful work this tick. Room
+            // lookups used by selection are cached per tick (droneRoomFlags,
+            // droneCensus), so falling through does not repeat scans per call.
             if (this.creep.memory.task === 'upgrade') {
                 delete this.creep.memory.task;
-                return;
             }
         }
 
