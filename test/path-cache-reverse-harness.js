@@ -209,9 +209,59 @@ function testSourceHasNoReverseFallback() {
         'pathPathCache.js has no reverse-key fallback in getPath');
 }
 
+// A suffix taken from a creep standing on an exit tile must start at the
+// next step, and a suffix indexed by a path that was later replaced must
+// not be served.
+function testSuffixAtExitTile() {
+    resetCache();
+    global.Game.time = 40031;
+    const roomA = makeRoom('W1N1');
+    const roomB = makeRoom('W2N1');
+    global.Game.rooms.W1N1 = roomA;
+    global.Game.rooms.W2N1 = roomB;
+    const A = pos(47, 25, 'W1N1');
+    const B = pos(3, 25, 'W2N1');
+    const seed = makeCreep('seed', 47, 25, roomA);
+    pathCache.cachePath(seed, A, B, {path: '333333', pathOptions: {}});
+    const onExit = makeCreep('exit', 49, 25, roomA);
+    const got = pathCache.getPath(onExit, onExit.pos, B, undefined);
+    check(got === '3333', 'suffix from an exit tile starts at the next step, got ' + got);
+
+    pathCache.cachePath(seed, A, B, {path: '433332', pathOptions: {}});
+    const stale = pathCache.getPath(onExit, onExit.pos, B, undefined);
+    check(stale === null, 'a suffix from a replaced path is not served, got ' + stale);
+}
+
+// A live reverse entry that does not match the newly computed reverse path
+// must be replaced, not kept.
+function testLiveBadReverseReplaced() {
+    resetCache();
+    global.Game.time = 40023;
+    const room = makeRoom('W1N1');
+    global.Game.rooms.W1N1 = room;
+    const A = pos(10, 10, 'W1N1');
+    const B = pos(20, 10, 'W1N1');
+    const reverseKey = getPathKey(B, A, 3);
+    CACHE.PATH_CACHE[reverseKey] = {
+        path: '1111111111',
+        key: reverseKey,
+        tick: global.Game.time,
+        uses: 1,
+        fromRoom: 'W1N1',
+        rv: {},
+    };
+    const seed = makeCreep('seed', 10, 10, room);
+    pathCache.cachePath(seed, A, B, {path: '3333333333', pathOptions: {}});
+    const c20 = makeCreep('c20', 20, 10, room);
+    const back = pathCache.getPath(c20, c20.pos, A, undefined);
+    check(back === '7777777777', 'a live bad reverse entry is replaced by the new reverse path, got ' + back);
+}
+
 testReverseKeyNotServed();
 testSameRoomReversedEntry();
 testSourceHasNoReverseFallback();
+testSuffixAtExitTile();
+testLiveBadReverseReplaced();
 
 if (failed) {
     console.error(failed + ' failed');

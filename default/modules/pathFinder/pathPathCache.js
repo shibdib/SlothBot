@@ -230,6 +230,10 @@ function entryLive(e) {
     return Game.time < lastSeen(e) + PATH_CACHE_TTL;
 }
 
+// Bumped on every cachePath write. Suffix refs carry the serial they were
+// indexed under, so a ref into a replaced path never resolves.
+let entrySerial = 0;
+
 // Index every in-room tile of a cached path so a creep standing anywhere on
 // it can reuse the rest. Bucketed per target tile and weight.
 function indexSuffixes(entry, from, to, weight) {
@@ -243,7 +247,7 @@ function indexSuffixes(entry, from, to, weight) {
         // Border tiles are indexed too. The bucket key includes the room name,
         // so a creep on an edge still finds the rest of the path after a room transition.
         if (pos.x >= 0 && pos.x <= 49 && pos.y >= 0 && pos.y <= 49) {
-            bucket[pos.roomName + ':' + (pos.x * 50 + pos.y)] = {k: entry.key, i: i, t: entry.tick};
+            bucket[pos.roomName + ':' + (pos.x * 50 + pos.y)] = {k: entry.key, i: i, t: entry.tick, s: entry.serial};
         }
         pos = posAfterMove(pos, parseInt(entry.path[i], 10));
         if (!pos) break;
@@ -260,6 +264,7 @@ function cachePath(creep, from, to, pathInfo) {
     const entry = CACHE.PATH_CACHE[key] || {};
     entry.path = pathInfo.path;
     entry.key = key;
+    entry.serial = ++entrySerial;
     entry.tick = tick;
     entry.incomplete = pathInfo.incomplete ? true : undefined;
     entry.rv = stampVersions(from, pathInfo.path);
@@ -270,14 +275,19 @@ function cachePath(creep, from, to, pathInfo) {
     let reverseEntry = null;
     if (from.roomName === to.roomName && !pathInfo.sameRoomDetour && !entry.incomplete) {
         const reverseKey = getPathKey(to, from, weight);
+        const synthesized = pathInfo.path.split('').reverse().map(reverseDirection).join('');
         const existingReverse = CACHE.PATH_CACHE[reverseKey];
-        if (!existingReverse || !entryLive(existingReverse) || existingReverse.incomplete) {
+        // Keep the stored reverse only when it is demonstrably the same path.
+        const equivalent = !!existingReverse && entryLive(existingReverse) &&
+            !existingReverse.incomplete && existingReverse.path === synthesized;
+        if (!equivalent) {
             reverseEntry = {
                 ...entry,
                 rv: Object.assign({}, entry.rv),
-                path: pathInfo.path.split('').reverse().map(reverseDirection).join(''),
+                path: synthesized,
                 key: reverseKey,
-                fromRoom: to.roomName
+                fromRoom: to.roomName,
+                serial: ++entrySerial
             };
             CACHE.PATH_CACHE[reverseKey] = reverseEntry;
         }
@@ -294,7 +304,7 @@ function suffixPath(creep, to, weight) {
     const bucket = CACHE.PATH_SUFFIX && CACHE.PATH_SUFFIX[to.x + ',' + to.y + ',' + to.roomName + '_' + weight];
     const ref = bucket && bucket[creep.pos.roomName + ':' + (creep.pos.x * 50 + creep.pos.y)];
     const entry = ref && CACHE.PATH_CACHE[ref.k];
-    if (!entry || entry.tick !== ref.t || !entry.key || !entry.path) return null;
+    if (!entry || entry.tick !== ref.t || entry.serial !== ref.s || !entry.key || !entry.path) return null;
     if (ref.i >= entry.path.length) return null;
     const otherRoom = entry.fromRoom !== creep.pos.roomName;
     if (!entryLive(entry)) return null;
