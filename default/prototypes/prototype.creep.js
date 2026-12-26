@@ -988,10 +988,12 @@ function idleOffExitDecide(creep, p) {
     // travel room is the hop room itself (dest === current room), where
     // the cardinal dest-facing check below cannot fire.
     if (typeof creepRouteEntersDest === 'function' && creepRouteEntersDest(creep, dest)) return false;
-    if (dest && dest !== creep.room.name) {
+    const homeDest = mem && mem.destination;
+    for (const target of [dest, homeDest]) {
+        if (!target || target === creep.room.name) continue;
         const exits = Game.map.describeExits(creep.room.name);
-        if (exits && ((p.x === 49 && exits[RIGHT] === dest) || (p.x === 0 && exits[LEFT] === dest)
-            || (p.y === 0 && exits[TOP] === dest) || (p.y === 49 && exits[BOTTOM] === dest))) return false;
+        if (exits && ((p.x === 49 && exits[RIGHT] === target) || (p.x === 0 && exits[LEFT] === target)
+            || (p.y === 0 && exits[TOP] === target) || (p.y === 49 && exits[BOTTOM] === target))) return false;
     }
     return stepInlandOffExit(creep);
 }

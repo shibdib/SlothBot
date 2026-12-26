@@ -16,7 +16,7 @@ const {
     normalizePos, clearTrailerTowState,
     tryPullSwapThrough, isPullSwapBlocker, isImmobileBlocker, isParkedWorkTile,
     getShibMove, setShibMove, ensureShibMove, clearShibMove,
-    roomNeedsMazeOps, getMoveWeight, inRangeSameRoom,
+    roomNeedsMazeOps, getMoveWeight, inRangeSameRoom, creepTravelRoom,
 } = require('pathUtils');
 
 const {requestTow, needsTow} = require('pathTow');
@@ -1537,7 +1537,8 @@ function recoverIncompletePath(creep, pathInfo) {
         && (hopCrosses || routeCrossingDestExit(creep)
             || exitFacesRoom(creep, targetRoom)
             || exitFacesRoom(creep, targetPosRoom)
-            || exitFacesRoom(creep, destRoom))) {
+            || exitFacesRoom(creep, destRoom)
+            || exitFacesRoom(creep, creepTravelRoom(creep)))) {
         return false;
     }
     if (creep.pos && onExitTile(creep.pos) && stepInlandOffExit(creep)) {
@@ -1749,6 +1750,7 @@ module.exports = {
     handleBarrier,
     shibPath,
     creepBumping,
+    recoverIncompletePath,
     searchHeuristic,
     shouldTravelerRepath,
     networkEligibleMove,
