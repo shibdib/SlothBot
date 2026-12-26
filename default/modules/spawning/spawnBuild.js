@@ -441,14 +441,22 @@ function shrinkStalledBody(room, queue, energyLeft, energyCapacity, spawned) {
     return null;
 }
 
-// Per-room, per-tick memo for the stationary harvester count. The shuttle gate
-// runs once per queue pass per spawn; recounting creeps each time is wasted CPU.
+// Per-tick memo for the stationary harvester count, keyed by room name. The
+// shuttle gate runs once per queue pass per spawn. The memo lives in module
+// scope so Room objects are not given extra properties. No CPU comparison has
+// been recorded for this change, so it is not claimed as the rollback cause.
+const hvCountMemo = {tick: -1, counts: Object.create(null)};
+
 function harvesterCountCached(room) {
-    if (room._hvCountTick !== Game.time) {
-        room._hvCountTick = Game.time;
-        room._hvCount = getCreepCount(room, 'stationaryHarvester');
+    if (hvCountMemo.tick !== Game.time) {
+        hvCountMemo.tick = Game.time;
+        hvCountMemo.counts = Object.create(null);
     }
-    return room._hvCount;
+    const memo = hvCountMemo.counts;
+    if (memo[room.name] === undefined) {
+        memo[room.name] = getCreepCount(room, 'stationaryHarvester');
+    }
+    return memo[room.name];
 }
 
 function pickQueueItem(queue, energyLeft, energyCapacity, opts) {
