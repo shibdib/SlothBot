@@ -4480,6 +4480,22 @@ function fileToExit(members, leader, hop, costAt, along, stall, savedAssign) {
             }
         }
     }
+    // Seated on the staging tiles is not the crossing. Once every body is
+    // on its staging tile, or the seated count has stalled (a body that
+    // cannot reach its tile must not hold the file at the door forever),
+    // step the file forward together: the front body onto the exit, the
+    // rest into the vacated staging tiles. plan() carries this as a
+    // roll cross so the form-mode exit hold does not cancel the step.
+    const allSeated = list.length > 0 && seated >= list.length;
+    if ((allSeated || stall > 8) && hop.dir) {
+        for (let i = 0; i < list.length; i++) {
+            packed[list[i].name] = {
+                dir: hop.dir, source: 'file', action: 'cross',
+                reason: allSeated ? 'stage-cross' : 'stage-stall',
+            };
+        }
+        return {intents: packed, incomplete: false, dir: hop.dir, assign: assign, seated: seated};
+    }
     const lead = packed[leader.name];
     return {intents: packed, incomplete: false, dir: lead && lead.dir || 0, assign: assign, seated: seated};
 }
@@ -4840,6 +4856,7 @@ function plan(input) {
     let stageAssign = sq.stageAssign;
     if (sq.phase === 'reform' && reformAge >= REFORM_TICKS && !square) gaveUp = true;
     let cross = null;
+    let fileCross = null;
     let narrow = false;
     const gap = !duo ? findGap(members, costAt, goal) : null;
     let routeX = leader ? leader.x : 0;
@@ -5036,6 +5053,18 @@ function plan(input) {
         const filed = crossing
             ? fileToExit(members, leader, hop, costAt, exitAlong, sq.stageStall || 0, sq.stageAssign)
             : fileIntents(members, leader, goal, costAt);
+        if (crossing) {
+            // A gave-up file crosses in roll mode, not form mode: form
+            // holds a step onto the exit, which strands the file on its
+            // staging tiles. This cross is for squadStep only and is not
+            // latched into sq.cross (see below), so the next tick
+            // re-decides from live positions instead of a stale lane.
+            fileCross = {
+                dir: hop.dir, from: here, to: neighborRoom(here, hop.dir),
+                along: exitAlong != null ? exitAlong : (hop.dir === 1 || hop.dir === 5 ? leader.x : leader.y),
+                sub: 'cross',
+            };
+        }
         if (crossing && filed.assign) stageAssign = filed.assign;
         if (crossing) {
             const got = filed.seated || 0;
@@ -5284,7 +5313,7 @@ function plan(input) {
         }
     }
     const moveFacts = {
-        cross: cross && !cross.done ? cross : null,
+        cross: cross && !cross.done ? cross : fileCross,
         goalRoom: goalRoom,
         dest: o.dest,
         exitDir: leaveDir,
@@ -5303,6 +5332,10 @@ function plan(input) {
     const rollHold = moveFacts.rollHold;
     const stepped = squadStep(intents, members, moveFacts);
     if (stepped) cross = stepped;
+    // The synthetic file cross above is per-tick only: do not latch it
+    // into sq.cross, where scriptedCross would try to pack a 2x2 at a
+    // door the squad is filing through.
+    if (fileCross && cross === fileCross) cross = null;
     // The staging row is the goal of a cross-room file. Log the door edge.
     if (gaveUp && hop && goalRoom !== here && !isSquare(sameRoom) && (!cross || cross.done)) {
         const edge = exitEdgeTiles(costAt, hop.dir);
@@ -5914,6 +5947,7 @@ function run(role) {
         if (misc.siegeLeave) misc.siegeLeave = undefined;
         if (misc.mustStep) misc.mustStep = undefined;
         if (misc.pullCycle) misc.pullCycle = undefined;
+        if (misc.pullFrom != null) misc.pullFrom = undefined;
         if (misc.retreatWhy) misc.retreatWhy = undefined;
         if (mem.retreating) mem.retreating = undefined;
     }

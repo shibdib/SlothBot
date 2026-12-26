@@ -249,6 +249,11 @@ class RoleLongbowSquad {
         for (let i = 0; i < wave.length; i++) {
             const m = wave[i];
             if (!m || !m.pos || m.pos.roomName !== dest) return true;
+            // Mirror squadEngine: the whole quad on the arrival exit ring
+            // is still in transit. Ending suppression there let a stale
+            // forecast flip the squad to pullback on the ring and walk
+            // it back out the door it just entered.
+            if (m.pos.x <= 1 || m.pos.y <= 1 || m.pos.x >= 48 || m.pos.y >= 48) return true;
         }
         return false;
     }
@@ -1236,6 +1241,18 @@ class RoleLongbowSquad {
             const hold = require('siegeSquad').musterHoldRange();
             if (typeof hold === 'number' && hold >= 0) maxRange = hold;
         } catch (e) { /* default 2 */ }
+        // Extra same-wave bodies must not block release forever: bind
+        // parks them, but only after release. Judge readiness on the
+        // closest waitFor bodies; a farther extra is parked at bind.
+        if (waitFor > 0 && ranges.length > waitFor) {
+            ranges.sort(function (a, b) {
+                if (a == null && b == null) return 0;
+                if (a == null) return 1;
+                if (b == null) return -1;
+                return a - b;
+            });
+            ranges.length = waitFor;
+        }
         return require('siegeSquad').musterReleaseReady(waitFor, ranges, maxRange);
     }
 
@@ -5228,6 +5245,13 @@ class RoleLongbowSquad {
         // retireOrphan, not by reversing the squad mid-transit.
         if (this.lowTowerTransit(creep)) {
             this.writeSquadIntent(creep, undefined);
+            if (creep.memory.misc) {
+                creep.memory.misc.pullCycle = undefined;
+                creep.memory.misc.pullFrom = undefined;
+                creep.memory.misc.mustStep = undefined;
+                creep.memory.misc.retreatWhy = undefined;
+                creep.memory.misc.siegeLeave = undefined;
+            }
             return false;
         }
         // Continuous health + per-creep critical floor. The average alone hides
@@ -5257,21 +5281,20 @@ class RoleLongbowSquad {
         let incoming = this.incomingExceedsSurvival(creep, fullSquad);
         let damageOverHeal = this.incomingExceedsSurvival(creep, fullSquad, 0);
         // Low-tower in dest (transit already returned above): a committed
-        // unboosted wave must not flip engage/pullback on one transient
-        // live re-read. Cover is re-read live; a sustained failure is
-        // confirmed by siegeLowTower's two-strike sweep and escalated via
-        // handoff to abort, after which retireOrphan stops the wave.
-        // Suppressing the transient forecast here keeps squadEngine in
-        // one phase instead of oscillating across the exit.
-        if (this.lowTowerWave(creep) && this.isSquadCommitted(creep)) {
-            try {
-                const ltOp = creep.memory.destination && typeof Memory !== 'undefined'
-                    && Memory.targetRooms && Memory.targetRooms[creep.memory.destination];
-                if (ltOp && require('siegeLowTower').latchedCover(ltOp, creep.memory.destination)) {
-                    incoming = false;
-                    damageOverHeal = false;
-                }
-            } catch (e) { /* live forecast stands */ }
+        // unboosted quad must not flip engage/pullback on a transient
+        // live forecast or cover re-read. The commit snapshot is frozen
+        // for movement (siegeLowTower.latchedCover), and a sustained
+        // failure is confirmed only by siegeLowTower's two-strike sweep
+        // and escalated via handoff to abort, after which retireOrphan
+        // stops the wave. Suppressing the forecast for the whole
+        // committed quad, not only when the snapshot happens to be
+        // covered, keeps squadEngine in one phase instead of
+        // oscillating across the exit on alternating live reads.
+        // Remnants (<4) keep the normal retreat logic below.
+        if (this.lowTowerWave(creep) && this.isSquadCommitted(creep)
+            && fullSquad && fullSquad.length === 4) {
+            incoming = false;
+            damageOverHeal = false;
         }
         const inFire = inDestNow && this.squadInTowerFire(creep, fullSquad);
         let lowest = 1;

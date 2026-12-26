@@ -68,7 +68,10 @@ function coverVerdict(intel, name, towers) {
     }
     const known = typeof damage === 'number' && isFinite(damage) && damage > 0;
     // No modeled damage: a towerless room is covered, a towered one fails closed.
-    if (!known) return towers === 0;
+    // Callers that omit the count (the fresh abort read) still get the
+    // towerless verdict from intel instead of failing closed on undefined.
+    const towerCount = towers != null ? towers : ((intel && intel.towers) || 0);
+    if (!known) return towerCount === 0;
     let healParts = 20;
     try {
         const hp = require('bodySiegeBoosts').getMaxSiegeHealParts(0, 5, 1);
@@ -134,36 +137,41 @@ function isCommitted(op) {
 
 // Cover snapshot recorded on the op at commit time. Policy (explicit):
 // movement/retreat decisions for a committed wave use this snapshot, not
-// a live re-read. A covered snapshot (1) is frozen for those decisions:
-// a transient live spike must not flip the squad mid-transit or in dest.
-// An uncovered snapshot (0) is NOT frozen against recovery: a live
-// covered re-read re-latches it to 1, so a transient spike at commit
-// cannot condemn the wave. The op-level sweep is the sole live re-read
-// for committed ops: abortReason() confirms a sustained failure across
-// two consecutive fresh sweeps and escalates through handoff() (abort
-// until stages 3-4 exist). With no intel, fall back to the snapshot.
+// a live re-read. Both verdicts are frozen for those decisions: a
+// transient live spike or recovery must not flip the squad between
+// engage and pullback mid-transit or in dest. Recovery from an
+// uncovered snapshot is handled by the op-level sweep clearing its
+// strikes on clean reads, not by flipping the movement verdict. The
+// sweep is the sole live re-read for committed ops: abortReason()
+// confirms a sustained failure across two consecutive fresh sweeps and
+// escalates through handoff() (abort until stages 3-4 exist). With no
+// intel, fall back to the snapshot. The snapshot is taken with a fresh
+// verdict, never the cached planner verdict, so a stale cached cover
+// cannot commit a wave the live room would refuse.
 function latchCover(op, intel, dest) {
     if (!op || !intel || op.lowTowerLatched !== undefined) return;
     if (!isCommitted(op)) return;
-    op.lowTowerLatched = unboostedCovers(intel, dest) ? 1 : 0;
+    op.lowTowerLatched = coverVerdict(intel, dest) ? 1 : 0;
 }
 
-// Stable cover verdict for movement/retreat decisions. Committed and
-// covered at commit: return the frozen snapshot without re-reading live
-// intel, so a transient spike cannot reverse a crossing or oscillate
-// engage/pullback in dest. Committed and uncovered at commit: re-read
-// live and re-latch on recovery (see latchCover). Uncommitted: live
-// verdict (pre-commit decisions such as the form-up dump hold must see
-// current intel). Sustained live failure is confirmed only by
-// abortReason()'s two-strike sweep, never by this function alone.
+// Stable cover verdict for movement/retreat decisions. Committed: return
+// the frozen snapshot without re-reading live intel, so a transient spike
+// or recovery cannot reverse a crossing or oscillate engage/pullback in
+// dest. Uncommitted: live verdict (pre-commit decisions such as the
+// form-up dump hold must see current intel). Sustained live failure is
+// confirmed only by abortReason()'s two-strike sweep, never by this
+// function alone; the sweep clears its own strikes on clean reads.
 function latchedCover(op, dest) {
     const intel = intelFor(dest);
     if (intel) {
-        if (op && op.lowTowerLatched === 1 && isCommitted(op)) return true;
+        if (op && op.lowTowerLatched !== undefined && isCommitted(op)) {
+            return op.lowTowerLatched === 1;
+        }
         if (op) latchCover(op, intel, dest);
-        const live = unboostedCovers(intel, dest);
-        if (op && live && op.lowTowerLatched === 0 && isCommitted(op)) op.lowTowerLatched = 1;
-        return live;
+        if (op && op.lowTowerLatched !== undefined && isCommitted(op)) {
+            return op.lowTowerLatched === 1;
+        }
+        return unboostedCovers(intel, dest);
     }
     if (op && op.lowTowerLatched !== undefined) return op.lowTowerLatched === 1;
     return false;

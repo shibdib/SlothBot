@@ -146,6 +146,11 @@ function testEligibility() {
     assert(lt.eligible(mkIntel(1)) === false, 'zero damage with one tower fails closed');
     assert(lt.eligible(mkIntel(0)) === true, 'zero damage with no towers counts as covered');
     assert(lt.unboostedCovers(null, 'W0N4') === false, 'missing intel is not covered');
+    body.damage = null;
+    const towerlessOp = {type: 'roomDenial', lowTower: 1, committed: 1};
+    assert(lt.abortReason(towerlessOp, mkIntel(0), Game.time) === '', 'fresh abort read: a towerless room with no modeled damage is covered, not a cover abort');
+    assert(lt.abortReason(towerlessOp, mkIntel(0), Game.time) === '', 'fresh abort read: a second towerless read still does not abort');
+    body.damage = 600;
 }
 
 function testSeededAndSweep() {
@@ -385,14 +390,20 @@ function testWiring() {
     assert(ltSrc.indexOf("verdict === 'abort:' + why") !== -1, 'siegeLowTower sweep only reports handoff aborts');
     assert(ltSrc.indexOf('coverVerdict(intel, name)') !== -1, 'abortReason confirms cover with a fresh (uncached) read so two strikes are independent');
     assert(ltSrc.indexOf('lowTowerLatched === 1') !== -1, 'latchedCover freezes a covered commit snapshot for movement decisions');
+    assert(ltSrc.indexOf('towerCount === 0') !== -1, 'coverVerdict defaults the tower count from intel so a fresh towerless read is covered, not failed closed');
+    assert(ltSrc.indexOf('coverVerdict(intel, dest)') !== -1, 'latchCover takes a fresh snapshot at commit, never the cached planner verdict');
 
     const engineSrc = read('default/modules/squadEngine.js');
     assert(engineSrc.indexOf('x <= 1 || y <= 1 || x >= 48 || y >= 48') !== -1, 'low-tower transit continues until the quad is inland off the arrival exit ring');
     assert(engineSrc.indexOf('lowTowerTransitState') !== -1, 'squadEngine keeps the low-tower transit state');
+    assert(engineSrc.indexOf('fileCross') !== -1, 'a gave-up file crosses in roll mode instead of holding on its staging tiles');
+    assert(engineSrc.indexOf('stage-stall') !== -1, 'fileToExit steps forward when the staging count stalls instead of holding at the door forever');
 
     const roleSrc = read('default/roles/role.longbowSquad.js');
     assert(roleSrc.indexOf('this.unjamSpawnApron();') !== -1, 'performRoleActions unjams before the muster/boost walk');
     assert(roleSrc.indexOf('if (unjammed) return;') === -1, 'unjam no longer starves the muster/boost walk for a tick');
+    assert(roleSrc.indexOf('m.pos.x <= 1 || m.pos.y <= 1 || m.pos.x >= 48 || m.pos.y >= 48') !== -1, 'role low-tower transit mirrors the engine inland check instead of ending on the exit ring');
+    assert(roleSrc.indexOf('fullSquad.length === 4') !== -1, 'a committed low-tower quad does not flip on a transient forecast; only the two-strike sweep escalates');
 
     const boostSrc = read('default/modules/highCommand/hcSiegeBoost.js');
     assert(boostSrc.indexOf("require('siegeLowTower').eligible(intel, intel.name)") !== -1, 'siegeAffordable skips the stock test for an eligible room');
@@ -454,11 +465,12 @@ function testConfirmedEscalation() {
     body.damage = 600;
     const recOp = {type: 'roomDenial', lowTower: 1, committed: 1};
     body.damage = 900;
-    assert(lt.latchedCover(recOp, 'W0N4') === false && recOp.lowTowerLatched === 0, 'an uncovered commit snapshot is not frozen against recovery');
+    assert(lt.latchedCover(recOp, 'W0N4') === false && recOp.lowTowerLatched === 0, 'an uncovered commit snapshot is frozen for movement decisions');
     body.damage = 600;
-    assert(lt.latchedCover(recOp, 'W0N4') === true && recOp.lowTowerLatched === 1, 'live recovery re-latches an uncovered snapshot to covered');
+    assert(lt.latchedCover(recOp, 'W0N4') === false && recOp.lowTowerLatched === 0, 'live recovery does not flip the movement verdict; the abort sweep clears its own strikes instead');
+    assert(lt.abortReason(recOp, INTEL.W0N4, Game.time) === '', 'abort sweep: live recovery does not abort an uncovered snapshot');
     body.damage = 900;
-    assert(lt.latchedCover(recOp, 'W0N4') === true, 'a recovered covered snapshot then freezes for movement decisions');
+    assert(lt.latchedCover(recOp, 'W0N4') === false, 'a sustained live fail still does not flip the movement verdict; only the sweep escalates');
     body.damage = 600;
     const openOp = {type: 'roomDenial', lowTower: 1};
     body.damage = 600;
