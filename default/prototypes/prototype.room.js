@@ -609,6 +609,11 @@ Object.defineProperty(Room.prototype, 'creeps', {
         if (!this._creeps) this._creeps = this.find(FIND_CREEPS);
         return this._creeps;
     },
+    // Allow assignment (tests and callers may seed the per-tick cache). A
+    // getter-only accessor throws in strict mode on `room.creeps = [...]`.
+    set: function (value) {
+        this._creeps = value;
+    },
     enumerable: false,
     configurable: true
 });
@@ -918,10 +923,25 @@ function ensureRoomResourceScan(room) {
     room._resourceScanTick = Game.time;
     room._resourceStore = Object.create(null);
     room._resourceStoreUnused = Object.create(null);
-    room._droppedResources = undefined;
-    if (room._droppedRawTick !== Game.time) {
-        room._droppedRaw = undefined;
-        room._droppedRawTick = undefined;
+    // Only invalidate the filtered dropped lists when the shared raw find
+    // is stale. Clearing them while _droppedRawTick is current discarded
+    // a list already computed this tick (e.g. store() between
+    // droppedEnergy and droppedResources) and forced a recompute.
+    // A tick marker without a raw snapshot is not a usable cache entry, so
+    // that counts as stale too. Every derived view is cleared together so all
+    // consumers share one new find. Any new dropped consumer must read
+    // droppedRawForTick(room) and never call room.find(FIND_DROPPED_RESOURCES).
+    // Regression test: test/dropped-resources-shared-find-prototype-harness.js
+    // (mixed energy+mineral piles, both getter orders, and store() before /
+    // between the getters must share exactly one FIND_DROPPED_RESOURCES).
+    // An empty raw snapshot is a valid cache entry, so test for undefined
+    // explicitly instead of truthiness.
+    const droppedRawCurrent = room._droppedRawTick === Game.time && room._droppedRaw !== undefined;
+    if (!droppedRawCurrent) {
+        // Let droppedRawForTick refresh the shared snapshot. Derived views
+        // must be cleared only when that snapshot is stale, not on every store().
+        room._droppedResources = undefined;
+        room._droppedEnergy = undefined;
     }
 
     const add = (map, resource, amount) => {
