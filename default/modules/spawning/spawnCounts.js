@@ -208,6 +208,27 @@ function incRecomputeKey(key) {
     // Entries are plain data. Remaining TTL is derived by readers from the
     // absolute expiry (minExpiry - Game.time), so no getter closures are
     // allocated per recompute and no per-tick decrement is needed.
+    // Reuse the existing entry in place when present: PR #759's
+    // Object.create(COUNT_ENTRY_PROTO) + prototype getters allocated a new
+    // prototype-chained object on every recompute and regressed the CPU
+    // bucket below its steady floor, and a fresh literal per recompute
+    // still costs an allocation. Mutating the stable-shaped plain object
+    // avoids both; unchanged values are a no-op.
+    const existing = cache.counts[key];
+    if (existing) {
+        if (existing.count === count && existing.minExpiry === minExpiry
+            && existing.bodyLen === bodyLen
+            && existing.minExpiryAtDest === minExpiryAtDest
+            && existing.bodyLenAtDest === bodyLenAtDest) {
+            return;
+        }
+        existing.count = count;
+        existing.minExpiry = minExpiry;
+        existing.bodyLen = bodyLen;
+        existing.minExpiryAtDest = minExpiryAtDest;
+        existing.bodyLenAtDest = bodyLenAtDest;
+        return;
+    }
     cache.counts[key] = makeCountEntry(count, minExpiry, bodyLen, minExpiryAtDest, bodyLenAtDest);
 }
 
