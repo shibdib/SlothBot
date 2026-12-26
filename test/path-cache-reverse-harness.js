@@ -209,9 +209,107 @@ function testSourceHasNoReverseFallback() {
         'pathPathCache.js has no reverse-key fallback in getPath');
 }
 
+function testUnusableReverseEntryReplaced() {
+    resetCache();
+    global.Game.time = 40020;
+    const room = makeRoom('W1N1');
+    global.Game.rooms.W1N1 = room;
+    const A = pos(10, 10, 'W1N1');
+    const B = pos(20, 10, 'W1N1');
+    const reverseKey = getPathKey(B, A, 3);
+    CACHE.PATH_CACHE[reverseKey] = {
+        path: '',
+        key: reverseKey,
+        tick: global.Game.time,
+        uses: 0,
+        fromRoom: 'W1N1',
+        rv: {},
+    };
+    const seed = makeCreep('seed2', 10, 10, room);
+    pathCache.cachePath(seed, A, B, {path: '3333', pathOptions: {}});
+    const entry = CACHE.PATH_CACHE[reverseKey];
+    check(!!entry && entry.tick === global.Game.time && entry.path === '7777',
+        'a current-tick but empty reverse entry is replaced by the synthesized reverse, got ' +
+        JSON.stringify(entry));
+    const back = pathCache.getPath(makeCreep('back2', 20, 10, room), B, A, undefined);
+    check(back === '7777',
+        'the synthesized reverse entry is served, not the unusable empty entry, got ' + back);
+}
+
+function testExitTileServedBeforeCrossing() {
+    resetCache();
+    global.Game.time = 40030;
+    const room = makeRoom('W1N1');
+    global.Game.rooms.W1N1 = room;
+    const from = pos(45, 25, 'W1N1');
+    const to = pos(10, 25, 'W2N1');
+    const seed = makeCreep('seed3', 45, 25, room);
+    pathCache.cachePath(seed, from, to, {path: '3333', pathOptions: {}});
+    const expectedSuffixes = ['3333', '333', '33', '3', ''];
+    for (let x = 45; x <= 49; x++) {
+        const at = makeCreep('at' + x, x, 25, room);
+        const gotAt = pathCache.getPath(at, pos(x, 25, 'W1N1'), to, undefined);
+        const expected = expectedSuffixes[x - 45];
+        check(gotAt === expected,
+            'path position x=' + x + ' serves its exact suffix, expected ' +
+            JSON.stringify(expected) + ', got ' + JSON.stringify(gotAt));
+    }
+    const edge = makeCreep('edge', 49, 25, room);
+    const got = pathCache.getPath(edge, pos(49, 25, 'W1N1'), to, undefined);
+    check(got === '',
+        'the final valid path position is recorded with an empty suffix, got ' + JSON.stringify(got));
+}
+
+function testUnusableReverseEntryReplacedShortPath() {
+    resetCache();
+    global.Game.time = 40040;
+    const room = makeRoom('W1N1');
+    global.Game.rooms.W1N1 = room;
+    const A = pos(10, 10, 'W1N1');
+    const B = pos(13, 10, 'W1N1');
+    const reverseKey = getPathKey(B, A, 3);
+    CACHE.PATH_CACHE[reverseKey] = {
+        path: '',
+        key: reverseKey,
+        tick: global.Game.time,
+        uses: 0,
+        fromRoom: 'W1N1',
+        rv: {},
+    };
+    const seed = makeCreep('seed5', 10, 10, room);
+    pathCache.cachePath(seed, A, B, {path: '333', pathOptions: {}});
+    const entry = CACHE.PATH_CACHE[reverseKey];
+    check(!!entry && entry.path === '777',
+        'a short unusable live reverse entry is replaced by the synthesized reverse, got ' + JSON.stringify(entry));
+    const back = pathCache.getPath(makeCreep('back3', 13, 10, room), B, A, undefined);
+    check(back === '777',
+        'the synthesized short reverse entry is served, got ' + back);
+}
+
+function testExitTileBeforeCrossingServesSuffix() {
+    resetCache();
+    global.Game.time = 40050;
+    const room = makeRoom('W1N1');
+    global.Game.rooms.W1N1 = room;
+    const from = pos(48, 25, 'W1N1');
+    const to = pos(2, 25, 'W2N1');
+    const seed = makeCreep('seed4', 48, 25, room);
+    // 48 -> 49 (W1N1) -> 0 -> 1 -> 2 (W2N1)
+    pathCache.cachePath(seed, from, to, {path: '3333', pathOptions: {}});
+    const edge = makeCreep('edge2', 49, 25, room);
+    const got = pathCache.getPath(edge, pos(49, 25, 'W1N1'), to, undefined);
+    check(got === '333',
+        'the exit tile before a room crossing serves the exact remaining suffix, expected "333", got ' +
+        JSON.stringify(got));
+}
+
 testReverseKeyNotServed();
 testSameRoomReversedEntry();
 testSourceHasNoReverseFallback();
+testUnusableReverseEntryReplaced();
+testExitTileServedBeforeCrossing();
+testUnusableReverseEntryReplacedShortPath();
+testExitTileBeforeCrossingServesSuffix();
 
 if (failed) {
     console.error(failed + ' failed');

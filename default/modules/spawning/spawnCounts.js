@@ -8,6 +8,10 @@ const {launchPull, decayLevel} = require('hcCombatAdapt');
 // Full rebuilds are reserved for the first prime and explicit invalidation.
 const CREEP_COUNT_CACHE = {counts: {}, tick: 0, harvesterBySource: {}, needsFullRebuild: true};
 const SQUAD_STAT_CACHE = {tick: 0, stats: {}};
+// Test-only counters: how often a full rebuild ran and how often the count
+// buckets were enumerated by an integrity scan. The per-tick path must not
+// move either counter on a consecutive tick.
+const CACHE_TEST_STATS = {fullRebuilds: 0, countsScans: 0};
 
 function getWaitForSquadStats(creep) {
     if (SQUAD_STAT_CACHE.tick !== Game.time) {
@@ -205,6 +209,7 @@ function incRecomputeKey(key) {
 // Test-only consistency check: the cached counts still match the incremental
 // index totals. The hot path uses the O(1) incCounts identity check instead.
 function incCountsIntact() {
+    CACHE_TEST_STATS.countsScans++;
     const cache = CREEP_COUNT_CACHE;
     if (!cache.contribByName || !cache.keyMembers || !cache.counts
         || cache.incCounts !== cache.counts) return false;
@@ -242,6 +247,7 @@ function cleanupCreepCountKeyCache(keyCache, gen) {
 }
 
 function fullRebuildCreepCountCache(currentTick, keyCache, gen, t0) {
+    CACHE_TEST_STATS.fullRebuilds++;
     // Fresh state for a full rebuild: counts, per-creep contributions and the
     // per-key member index are all rebuilt together so they cannot drift.
     CREEP_COUNT_CACHE.counts = {};
@@ -739,4 +745,5 @@ module.exports = {
     // Harness only: the raw count cache.
     _cacheForTest: () => CREEP_COUNT_CACHE,
     _countsIntactForTest: incCountsIntact,
+    _testStatsForTest: () => CACHE_TEST_STATS,
 };

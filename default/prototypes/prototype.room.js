@@ -547,10 +547,28 @@ Object.defineProperty(Room.prototype, 'hostileStructures', {
     configurable: true
 });
 
+// One FIND_DROPPED_RESOURCES per room per Game.time. droppedResources and
+// droppedEnergy both read this, so mixed energy/mineral reads share one find.
+function droppedRawForTick(room) {
+    if (!room._droppedRaw || room._droppedRawTick !== Game.time) {
+        room._droppedRaw = room.find(FIND_DROPPED_RESOURCES);
+        room._droppedRawTick = Game.time;
+    }
+    return room._droppedRaw;
+}
+
+Object.defineProperty(Room.prototype, 'droppedRaw', {
+    get: function () {
+        return droppedRawForTick(this);
+    },
+    enumerable: false,
+    configurable: true
+});
+
 Object.defineProperty(Room.prototype, 'droppedResources', {
     get: function () {
         if (!this._droppedResources) {
-            const raw = this.find(FIND_DROPPED_RESOURCES);
+            const raw = droppedRawForTick(this);
             const out = [];
             for (let i = 0; i < raw.length; i++) {
                 if (raw[i].resourceType !== RESOURCE_ENERGY) out.push(raw[i]);
@@ -569,7 +587,7 @@ Object.defineProperty(Room.prototype, 'droppedEnergy', {
             const hostiles = this.hostileCreeps;
             if (this._skCreepsTick !== Game.time) classifyRoomCreeps(this);
             const keepers = this._skCreeps || [];
-            const raw = this.find(FIND_DROPPED_RESOURCES);
+            const raw = droppedRawForTick(this);
             const out = [];
             const avoid = hostiles.length || keepers.length;
             for (let i = 0; i < raw.length; i++) {
@@ -901,6 +919,10 @@ function ensureRoomResourceScan(room) {
     room._resourceStore = Object.create(null);
     room._resourceStoreUnused = Object.create(null);
     room._droppedResources = undefined;
+    if (room._droppedRawTick !== Game.time) {
+        room._droppedRaw = undefined;
+        room._droppedRawTick = undefined;
+    }
 
     const add = (map, resource, amount) => {
         map[resource] = (map[resource] || 0) + amount;
@@ -934,7 +956,10 @@ function ensureRoomResourceScan(room) {
         }
     }
 
-    for (const r of room.droppedResources) {
+    const dropped = droppedRawForTick(room);
+    for (let i = 0; i < dropped.length; i++) {
+        const r = dropped[i];
+        if (r.resourceType === RESOURCE_ENERGY) continue;
         add(room._resourceStore, r.resourceType, r.amount);
         add(room._resourceStoreUnused, r.resourceType, r.amount);
     }
