@@ -384,6 +384,8 @@ function testWiring() {
     assert(manage.indexOf('lt.handoff(target, intel, why)') !== -1, 'manageMilitary escalates a confirmed low-tower abort through handoff');
     assert(manage.indexOf("verdict !== 'abort:' + why") !== -1, 'manageMilitary only aborts when handoff returns abort:<why>');
     assert(manage.indexOf("why !== 'waves' && hasCommittedSquad(key)") === -1, 'manageMilitary does not skip a confirmed committed abort');
+    assert(manage.indexOf('transitHeld') !== -1, 'manageMilitary keeps a held low-tower transit until the sweep confirms sustained failure');
+    assert(manage.indexOf('lowTowerStrike >= 2') !== -1, 'manageMilitary only aborts a held transit on a confirmed two-strike sweep');
 
     const ltSrc = read('default/modules/siegeLowTower.js');
     assert(ltSrc.indexOf('handoff(op, intel, why)') !== -1, 'siegeLowTower sweep escalates through handoff');
@@ -392,9 +394,14 @@ function testWiring() {
     assert(ltSrc.indexOf('lowTowerLatched === 1') !== -1, 'latchedCover freezes a covered commit snapshot for movement decisions');
     assert(ltSrc.indexOf('towerCount === 0') !== -1, 'coverVerdict defaults the tower count from intel so a fresh towerless read is covered, not failed closed');
     assert(ltSrc.indexOf('coverVerdict(intel, dest)') !== -1, 'latchCover takes a fresh snapshot at commit, never the cached planner verdict');
+    assert(ltSrc.indexOf('transitReleaseReady(members, dest)') !== -1, 'siegeLowTower owns the transit release definition');
+    assert(ltSrc.indexOf('TRANSIT_INLAND_DEPTH') !== -1, 'siegeLowTower defines the safely-inland depth for transit release');
 
     const engineSrc = read('default/modules/squadEngine.js');
-    assert(engineSrc.indexOf('x <= 1 || y <= 1 || x >= 48 || y >= 48') !== -1, 'low-tower transit continues until the quad is inland off the arrival exit ring');
+    assert(engineSrc.indexOf('x < 3 || y < 3 || x > 46 || y > 46') !== -1, 'low-tower transit continues until the quad is safely inland (depth>=3), not just off the exit ring');
+    assert(engineSrc.indexOf('transitReleaseReady') !== -1, 'squadEngine releases low-tower transit only through the centralized release check');
+    assert(engineSrc.indexOf('lowTowerTransit: !!ltTransit') !== -1, 'squadEngine passes the explicit transit state into plan()');
+    assert(engineSrc.indexOf("why = 'lowtower-transit'") !== -1, 'stepPhase cannot flip a held transit to retreat/pullback');
     assert(engineSrc.indexOf('lowTowerTransitState') !== -1, 'squadEngine keeps the low-tower transit state');
     assert(engineSrc.indexOf('fileCross') !== -1, 'a gave-up file crosses in roll mode instead of holding on its staging tiles');
     assert(engineSrc.indexOf('stage-stall') !== -1, 'fileToExit steps forward when the staging count stalls instead of holding at the door forever');
@@ -402,7 +409,9 @@ function testWiring() {
     const roleSrc = read('default/roles/role.longbowSquad.js');
     assert(roleSrc.indexOf('this.unjamSpawnApron();') !== -1, 'performRoleActions unjams before the muster/boost walk');
     assert(roleSrc.indexOf('if (unjammed) return;') === -1, 'unjam no longer starves the muster/boost walk for a tick');
-    assert(roleSrc.indexOf('m.pos.x <= 1 || m.pos.y <= 1 || m.pos.x >= 48 || m.pos.y >= 48') !== -1, 'role low-tower transit mirrors the engine inland check instead of ending on the exit ring');
+    assert(roleSrc.indexOf('m.pos.x < 3 || m.pos.y < 3 || m.pos.x > 46 || m.pos.y > 46') !== -1, 'role low-tower transit mirrors the engine safely-inland check instead of ending on the exit ring');
+    assert(roleSrc.indexOf('lowTowerTransitReleaseReady') !== -1, 'role releases low-tower transit only when the full quad is together inland');
+    assert(roleSrc.indexOf('transitReleaseReady') !== -1, 'role uses the centralized siegeLowTower transit release check');
     assert(roleSrc.indexOf('fullSquad.length === 4') !== -1, 'a committed low-tower quad does not flip on a transient forecast; only the two-strike sweep escalates');
 
     const boostSrc = read('default/modules/highCommand/hcSiegeBoost.js');
@@ -494,6 +503,52 @@ function testConfirmedEscalation() {
 
 // CPU: the cover verdict is cached per room for COVER_TTL ticks; a tower-count
 // change or the TTL refreshes it, so repeated planner/spawn asks cost one model call.
+function testTransitHeld() {
+    reset();
+    global.SIEGE_LOWTOWER_ENABLED = true;
+    const op = {type: 'roomDenial', lowTower: 1, committed: 1};
+    const split = [
+        {room: 'W0N4', x: 24, y: 49}, {room: 'W0N4', x: 25, y: 49},
+        {room: 'W0N1', x: 24, y: 0}, {room: 'W0N1', x: 25, y: 0},
+    ];
+    assert(lt.transitReleaseReady(split, 'W0N4') === false, 'transit: a split quad at the exit is not released');
+    assert(lt.transitHeld(op, 'W0N4', split) === true, 'transit: a committed split quad is held through the crossing');
+    const ringSquare = [
+        {room: 'W0N4', x: 24, y: 48}, {room: 'W0N4', x: 25, y: 48},
+        {room: 'W0N4', x: 24, y: 47}, {room: 'W0N4', x: 25, y: 47},
+    ];
+    assert(lt.transitReleaseReady(ringSquare, 'W0N4') === false, 'transit: a square on the arrival ring (depth 1-2) is not released');
+    assert(lt.transitHeld(op, 'W0N4', ringSquare) === true, 'transit: the reform window on the ring stays held');
+    const lineInland = [
+        {room: 'W0N4', x: 23, y: 46}, {room: 'W0N4', x: 24, y: 46},
+        {room: 'W0N4', x: 25, y: 46}, {room: 'W0N4', x: 26, y: 46},
+    ];
+    assert(lt.transitReleaseReady(lineInland, 'W0N4') === false, 'transit: an inland line is not together, so it is not released');
+    const squareInland = [
+        {room: 'W0N4', x: 24, y: 46}, {room: 'W0N4', x: 25, y: 46},
+        {room: 'W0N4', x: 24, y: 45}, {room: 'W0N4', x: 25, y: 45},
+    ];
+    assert(lt.transitReleaseReady(squareInland, 'W0N4') === true, 'transit: a full square safely inland releases transit');
+    assert(lt.transitHeld(op, 'W0N4', squareInland) === false, 'transit: a released quad is no longer held');
+    assert(lt.transitHeld(op, 'W0N4', squareInland.slice(0, 3)) === false, 'transit: a remnant (<4) falls back to normal handling');
+    assert(lt.transitHeld({type: 'roomDenial', lowTower: 1}, 'W0N4', split) === false, 'transit: an uncommitted op is not held');
+    assert(lt.transitHeld(op, 'W0N4') === true, 'transit: without members the committed op stays held until noteTransitReleased');
+    lt.noteTransitReleased(op);
+    assert(lt.transitHeld(op, 'W0N4') === false, 'transit: noteTransitReleased clears the hold for the sweep');
+    // Sticky cover snapshot (restored expectation): a transient live
+    // recovery must not flip a committed uncovered snapshot, and a
+    // transient spike must not flip a covered one. Only the two-strike
+    // sweep escalates.
+    const sticky = {type: 'roomDenial', lowTower: 1, committed: 1};
+    body.damage = 900;
+    INTEL.W0N4 = mkIntel(1);
+    assert(lt.latchedCover(sticky, 'W0N4') === false, 'sticky: an uncovered commit snapshot is frozen');
+    body.damage = 600;
+    assert(lt.latchedCover(sticky, 'W0N4') === false, 'sticky: live recovery does not flip the frozen snapshot');
+    body.damage = 600;
+    delete global.SIEGE_LOWTOWER_ENABLED;
+}
+
 function testCoverCache() {
     global.SIEGE_LOWTOWER_ENABLED = true;
     lt._resetCacheForTest();
@@ -532,6 +587,7 @@ testSiegeAffordable();
 testTargets();
 testWiring();
 testConfirmedEscalation();
+testTransitHeld();
 testCoverCache();
 
 Module.prototype.require = origRequire;

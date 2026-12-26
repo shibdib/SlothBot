@@ -138,6 +138,10 @@ function abortLowTowerOp(key, why) {
     }
     if (!Memory._denial) Memory._denial = {};
     Memory._denial[key] = {u: outcome.until, l: outcome.losses, w: outcome.waves, s: outcome.delay};
+    // A sweep-confirmed abort releases any held low-tower transit. The
+    // op is deleted below, so squadEngine/role stop treating the wave
+    // as in transit and retireOrphan owns the bodies.
+    target.transitReleased = 1;
     stampOperationCooldown(key, target, true);
     dropSiegeQueue(key);
     try {
@@ -181,6 +185,14 @@ function sweepLowTower() {
             verdict = 'abort:' + why;
         }
         if (verdict !== 'abort:' + why) continue;
+        // Transit is sticky until release or a confirmed sweep failure.
+        // abortReason already requires two consecutive strikes for a
+        // committed wave; make that gate explicit here so a transient
+        // cover/tower reread can never abort a quad mid-crossing or
+        // mid-reform. A wave-limit abort is not a cover failure and
+        // still proceeds.
+        const held = typeof lt.transitHeld === 'function' ? lt.transitHeld(target, key) : false;
+        if (held && why !== 'waves' && !(target.lowTowerStrike >= 2)) continue;
         abortLowTowerOp(key, why);
     }
 }

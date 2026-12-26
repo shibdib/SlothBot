@@ -384,6 +384,16 @@ function stepPhase(sq, facts, time) {
 
     if (f.choke && (next === 'travel' || next === 'reform')) why = 'choke';
     if (f.duo) shape = 'file';
+    // Low-tower transit is explicit and sticky inside plan(), not just a
+    // post-hoc phase rewrite in run(): while held, a transient cover or
+    // tower reread must not flip the quad to retreat/pullback or park it
+    // in regroup/engage on the door band. It stays on the crossing route
+    // (exit-cross), travelling as a square, or reforming inland until
+    // siegeLowTower releases it or the sweep confirms sustained failure.
+    if (f.transit && (next === 'retreat' || next === 'regroup' || next === 'engage' || next === 'assemble')) {
+        next = (f.split || f.onEdge || f.nearExit) ? 'exit-cross' : (f.square ? 'travel' : 'reform');
+        why = 'lowtower-transit';
+    }
 
     const changed = next !== prev;
     return {
@@ -2146,7 +2156,7 @@ function tiredSquareIntents(members, facts) {
         if (!m) continue;
         const dest = destBodyIntent(m, geom);
         if (dest) intents[m.name] = dest;
-        else if (onEdge(m.x, m.y) && (m.fatigue || 0) === 0) {
+        else if ((!geom.info || !geom.info.to || m.room === geom.info.to) && onEdge(m.x, m.y) && (m.fatigue || 0) === 0) {
             intents[m.name] = inlandIntent(m, 'roll-in');
         } else {
             intents[m.name] = holdIntent('tired', m.fatigue);
@@ -2256,7 +2266,11 @@ function deriveRoll(members, facts) {
         if (tired) {
             const dest = destBodyIntent(m, geom);
             if (dest) intents[m.name] = dest;
-            else if (onEdge(m.x, m.y) && (m.fatigue || 0) === 0) {
+            // Only a dest-room body on the arrival edge steps inland. A
+            // non-dest body standing on the old room's exit tile must hold:
+            // stepping "inland" there walks it back out of the crossing,
+            // which oscillated the roll at the door and stalled the quad.
+            else if (destRoom && m.room === destRoom && onEdge(m.x, m.y) && (m.fatigue || 0) === 0) {
                 intents[m.name] = inlandIntent(m, 'roll-in');
             } else {
                 intents[m.name] = holdIntent('tired', m.fatigue);
@@ -4754,6 +4768,7 @@ function plan(input) {
         committed: !!o.committed,
         retreating: !!o.retreating,
         latch: !!o.latch,
+        transit: !!o.lowTowerTransit,
         duo: duo,
         inDest: !!(o.dest && here === o.dest),
         anyInsideDest: inside > 0 && !!o.dest,
@@ -5872,9 +5887,43 @@ function snapshot(role) {
 
 // SB-64 low-tower transit invariant. A released four-creep low-tower squad
 // that has begun crossing toward its destination keeps one authoritative
-// transit state until it arrives or the op is gone. Stale phase decisions,
-// per-creep role moves, and conflicting issuers must not restart or reverse
-// the crossing.
+// transit state through the whole crossing AND the formation-reform window
+// until the full quad is together and safely inland, or the op is gone.
+// Stale phase decisions, per-creep role moves, a transient tower/cover
+// reread, and a temporary split at the exit must not restart or reverse
+// the crossing. Release is centralized in siegeLowTower.transitReleaseReady
+// (full quad, in dest, depth>=3, formed square); sustained failure is
+// confirmed only by the op-level two-strike sweep in siegeLowTower /
+// hcManageMilitary, never by a mid-transit phase flip.
+function transitReleaseReadyLocal(members, dest) {
+    try {
+        const lt = require('siegeLowTower');
+        if (lt && typeof lt.transitReleaseReady === 'function') {
+            return lt.transitReleaseReady(members, dest);
+        }
+    } catch (e) { /* local fallback */ }
+    if (!members || members.length !== 4 || !isSquare(members)) return false;
+    for (let i = 0; i < members.length; i++) {
+        const m = members[i];
+        const room = m && (m.room || (m.pos && m.pos.roomName));
+        if (room !== dest) return false;
+        const x = m && (m.x != null ? m.x : (m.pos && m.pos.x));
+        const y = m && (m.y != null ? m.y : (m.pos && m.pos.y));
+        if (x == null || y == null || x < 3 || y < 3 || x > 46 || y > 46) return false;
+    }
+    return true;
+}
+
+function noteTransitReleasedLocal(dest) {
+    try {
+        const lt = require('siegeLowTower');
+        if (lt && typeof lt.noteTransitReleased === 'function'
+            && typeof Memory !== 'undefined' && Memory && Memory.targetRooms && Memory.targetRooms[dest]) {
+            lt.noteTransitReleased(Memory.targetRooms[dest]);
+        }
+    } catch (e) { /* the op flag is advisory for the sweep guard */ }
+}
+
 function lowTowerDest(dest) {
     if (!dest) return '';
     try {
@@ -5911,7 +5960,16 @@ function lowTowerTransitState(creep, members, dest, now) {
         const y = m && (m.y != null ? m.y : (m.pos && m.pos.y));
         if (x == null || y == null || x <= 1 || y <= 1 || x >= 48 || y >= 48) { allInDest = false; break; }
     }
-    if (allInDest) return null;
+    // Release only once the full quad is together and safely inland
+    // (depth>=3 and a formed square). Depth 2 on the arrival ring, a
+    // temporary split at the exit, and the reform window after the
+    // crossing all stay held: releasing there let a transient forecast
+    // flip the squad to retreat/pullback and walk it back out the door
+    // it just entered (enter/reform/retreat oscillate, squad-still).
+    if (allInDest && transitReleaseReadyLocal(members, dest)) {
+        noteTransitReleasedLocal(dest);
+        return null;
+    }
     const colony = misc.formColony || mem.colony;
     const sq = mem.sq || {};
     return {dest: dest, colony: colony || '', since: (sq.transit && sq.transit.since) || now};
@@ -6104,6 +6162,7 @@ function run(role) {
         choke: mem.sq && mem.sq.shape === 'file',
         intent: intent,
         pullback: pullback,
+        lowTowerTransit: !!ltTransit,
     });
     // SB-64 low-tower transit invariant: keep the crossing phase. A stale
     // retreat/pullback/engage must not restart or reverse a transit that is
@@ -6723,6 +6782,8 @@ module.exports = {
     pullbackPark: pullbackPark,
     guardCombatExit: guardCombatExit,
     intentDisagrees: intentDisagrees,
+    lowTowerTransitState: lowTowerTransitState,
+    transitReleaseReadyLocal: transitReleaseReadyLocal,
     openCost: openCost,
     defenseIntents: defenseIntents,
     run: run,

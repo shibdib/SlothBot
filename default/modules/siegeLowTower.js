@@ -14,6 +14,9 @@ const LOWTOWER_CAP = 1;
 const LOWTOWER_WAVE_LIMIT = 4;
 const MAX_TOWERS = 1;
 const QUAD = 4;
+// Safely inland for transit release: every body at least this many tiles
+// off every exit. Depth 2 is still the reform window on the door band.
+const TRANSIT_INLAND_DEPTH = 3;
 // Cover verdicts are cached per room (CPU): the planner and spawn loop ask
 // for the same room many times a tick. A tower-count change invalidates it.
 const COVER_TTL = 100;
@@ -133,6 +136,63 @@ function capOk(exceptKey) {
 
 function isCommitted(op) {
     return !!(op.initialFormUp || op.committed || (op.waves || 0) > 0 || op.launchTick);
+}
+
+function transitMemberPos(m) {
+    if (!m) return null;
+    if (m.pos && m.pos.roomName) return {room: m.pos.roomName, x: m.pos.x, y: m.pos.y};
+    if (m.room != null || m.x != null) return {room: m.room, x: m.x, y: m.y};
+    return null;
+}
+
+// The one release definition for committed low-tower transit, shared by
+// squadEngine and role.longbowSquad: the full quad is in dest, every body
+// is safely inland (depth>=TRANSIT_INLAND_DEPTH), and the four tiles form
+// a 2x2. A split at the exit, a square on the arrival ring, and an inland
+// line are all still transit. Pure over plain {room,x,y} or creep shapes.
+function transitReleaseReady(members, dest) {
+    if (!dest || !members || members.length !== QUAD) return false;
+    let minX = 99;
+    let minY = 99;
+    let maxX = -1;
+    let maxY = -1;
+    const seen = Object.create(null);
+    for (let i = 0; i < members.length; i++) {
+        const p = transitMemberPos(members[i]);
+        if (!p || p.room !== dest) return false;
+        if (p.x == null || p.y == null) return false;
+        if (p.x < TRANSIT_INLAND_DEPTH || p.y < TRANSIT_INLAND_DEPTH
+            || p.x > 49 - TRANSIT_INLAND_DEPTH || p.y > 49 - TRANSIT_INLAND_DEPTH) return false;
+        const key = p.x + ',' + p.y;
+        if (seen[key]) return false;
+        seen[key] = 1;
+        if (p.x < minX) minX = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.x > maxX) maxX = p.x;
+        if (p.y > maxY) maxY = p.y;
+    }
+    return (maxX - minX) === 1 && (maxY - minY) === 1;
+}
+
+// True while a committed low-tower op must keep its transit protection.
+// With members, a remnant (<4 live) is not held: it falls back to normal
+// retreat/remnant handling. Without members, the op-level transitReleased
+// stamp (written on release, or on a sweep-confirmed abort) decides.
+function transitHeld(op, dest, members) {
+    if (!op || op.type !== 'roomDenial' || !op.lowTower) return false;
+    if (!isCommitted(op)) return false;
+    if (op.transitReleased) return false;
+    if (members) {
+        if (members.length !== QUAD) return false;
+        return !transitReleaseReady(members, dest);
+    }
+    return true;
+}
+
+function noteTransitReleased(op) {
+    if (!op) return false;
+    op.transitReleased = 1;
+    return true;
 }
 
 // Cover snapshot recorded on the op at commit time. Policy (explicit):
@@ -275,7 +335,7 @@ function sweep(now) {
             const why = abortReason(op, intel, t);
             if (why) {
                 const verdict = handoff(op, intel, why);
-                if (verdict === 'abort:' + why) out.push({key: key, why: why, verdict: verdict});
+                if (verdict === 'abort:' + why) out.push({key: key, why: why, verdict: verdict, held: transitHeld(op, key, null)});
             }
             continue;
         }
@@ -326,4 +386,8 @@ module.exports = {
     isLowTowerWave: isLowTowerWave,
     isLowTowerDest: isLowTowerDest,
     isLowTowerCreep: isLowTowerCreep,
+    TRANSIT_INLAND_DEPTH: TRANSIT_INLAND_DEPTH,
+    transitReleaseReady: transitReleaseReady,
+    transitHeld: transitHeld,
+    noteTransitReleased: noteTransitReleased,
 };

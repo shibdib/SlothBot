@@ -232,6 +232,42 @@ class RoleLongbowSquad {
     // that has begun crossing keeps one authoritative transit state until it
     // arrives or the op is gone. squadEngine owns that state; the role must
     // not restart or reverse the crossing with a per-creep move.
+    // Centralized release check (siegeLowTower.transitReleaseReady):
+    // full quad, all in dest, safely inland (depth>=3), formed square.
+    lowTowerTransitReleaseReady(wave, dest) {
+        if (!dest || !wave || wave.length !== 4) return false;
+        try {
+            const lt = require('siegeLowTower');
+            if (lt && typeof lt.transitReleaseReady === 'function') {
+                const plain = [];
+                for (let i = 0; i < wave.length; i++) {
+                    const m = wave[i];
+                    if (!m || !m.pos) return false;
+                    plain.push({room: m.pos.roomName, x: m.pos.x, y: m.pos.y});
+                }
+                return lt.transitReleaseReady(plain, dest);
+            }
+        } catch (e) { /* local fallback */ }
+        let minX = 99;
+        let minY = 99;
+        let maxX = -1;
+        let maxY = -1;
+        const seen = Object.create(null);
+        for (let i = 0; i < wave.length; i++) {
+            const m = wave[i];
+            if (!m || !m.pos || m.pos.roomName !== dest) return false;
+            if (m.pos.x < 3 || m.pos.y < 3 || m.pos.x > 46 || m.pos.y > 46) return false;
+            const key = m.pos.x + ',' + m.pos.y;
+            if (seen[key]) return false;
+            seen[key] = 1;
+            if (m.pos.x < minX) minX = m.pos.x;
+            if (m.pos.y < minY) minY = m.pos.y;
+            if (m.pos.x > maxX) maxX = m.pos.x;
+            if (m.pos.y > maxY) maxY = m.pos.y;
+        }
+        return (maxX - minX) === 1 && (maxY - minY) === 1;
+    }
+
     lowTowerTransit() {
         const creep = this.creep;
         if (!creep || !creep.memory) return false;
@@ -239,23 +275,22 @@ class RoleLongbowSquad {
         if (!dest) return false;
         if (!this.lowTowerWave(creep)) return false;
         if (!this.isSquadCommitted(creep)) return false;
-        // Authoritative from commit until the full quad is in dest (mirrors
+        // Explicit sticky transit from commit through the crossing AND
+        // the formation-reform window (mirrors
         // squadEngine.lowTowerTransitState). The leader landing first does
-        // not end transit while mates are still crossing, and being in the
-        // colony on the commit tick does not delay it. Remnants (<4 live)
-        // fall back to normal retreat/remnant handling.
+        // not end transit while mates are still crossing, a temporary
+        // split at the exit does not end it, and the whole quad on the
+        // arrival ring (depth 0-2) or inland but unformed does not end
+        // it either: ending suppression there let a transient forecast
+        // flip the squad to pullback/retreat and walk it back out the
+        // door it just entered. Release only when the full quad is
+        // together and safely inland, or when the low-tower sweep
+        // confirms sustained failure (the op then goes away and
+        // retireOrphan owns the wave). Remnants (<4 live) fall back to
+        // normal retreat/remnant handling.
         const wave = this.squadForWave(creep);
         if (!wave || wave.length !== 4) return false;
-        for (let i = 0; i < wave.length; i++) {
-            const m = wave[i];
-            if (!m || !m.pos || m.pos.roomName !== dest) return true;
-            // Mirror squadEngine: the whole quad on the arrival exit ring
-            // is still in transit. Ending suppression there let a stale
-            // forecast flip the squad to pullback on the ring and walk
-            // it back out the door it just entered.
-            if (m.pos.x <= 1 || m.pos.y <= 1 || m.pos.x >= 48 || m.pos.y >= 48) return true;
-        }
-        return false;
+        return !this.lowTowerTransitReleaseReady(wave, dest);
     }
 
     // Contest bodies with no destination: park in the idle pool or recycle.
