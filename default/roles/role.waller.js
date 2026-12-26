@@ -398,23 +398,31 @@ class RoleWaller {
     // Attack override: re-target the weakest rampart an armed hostile can reach. Runs before
     // sticky targets and ignores the claim filter so several wallers can focus one rampart.
     // Nuke priority is kept: when a nuke is soon, the existing nuke pick decides.
+    // Drops a previous attack-override pick so a stale rampart is not kept as the target.
+    clearAttackOverride() {
+        const mem = this.creep.memory;
+        if (!mem.attackOverride) return;
+        delete mem.attackOverride;
+        delete mem.currentTarget;
+        delete mem.targetWallHits;
+        delete mem.wallMaintenance;
+        if (mem.task === 'waller') delete mem.task;
+    }
+
     attackOverride() {
         const mem = this.creep.memory;
         const list = attackedRamparts(this.room);
         if (!list.length) {
-            if (mem.attackOverride) {
-                delete mem.attackOverride;
-                delete mem.currentTarget;
-                delete mem.targetWallHits;
-                delete mem.wallMaintenance;
-                if (mem.task === 'waller') delete mem.task;
-            }
+            this.clearAttackOverride();
             return false;
         }
         // Wallers without energy refill first (performRoleActions routes them).
         if (!mem.working && !this.creep.store.getUsedCapacity(RESOURCE_ENERGY)) return false;
         const nuke = nukeDefenseStatus(this.room);
-        if (nuke.short > 0 && nuke.eta > 0 && nuke.eta <= 30000) return false;
+        if (nuke.short > 0 && nuke.eta > 0 && nuke.eta <= 30000) {
+            this.clearAttackOverride();
+            return false;
+        }
 
         // Re-rank the threatened ramparts every tick; no sticky attacked target.
         let weakest = list[0];
