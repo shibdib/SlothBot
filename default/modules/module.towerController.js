@@ -426,10 +426,33 @@ function nearAnchors(hostile, room, range) {
         }
     }
     if (!hit) {
+        hit = structuresNearPos(structurePosMap(room.extensions || [], room, '_extensionPosMap'), pos, range).length > 0;
+    }
+    if (!hit) {
         hostile._anchorMissTick = Game.time;
         hostile._anchorMiss = range;
     }
     return hit;
+}
+
+/**
+ * Our own structures worth defending: everything we own in the room, extensions
+ * included. Cached per tick like the other position maps.
+ */
+function ownedStructureMap(room) {
+    const tickKey = '_ownedPosMapTick';
+    if (room[tickKey] === Game.time && room._ownedPosMap) return room._ownedPosMap;
+    const list = [];
+    const all = room.structures || [];
+    for (let i = 0; i < all.length; i++) {
+        const s = all[i];
+        if (s && s.my) list.push(s);
+    }
+    const extensions = room.extensions || [];
+    for (let i = 0; i < extensions.length; i++) {
+        if (extensions[i] && extensions[i].my) list.push(extensions[i]);
+    }
+    return structurePosMap(list, room, '_ownedPosMap');
 }
 
 /** WORK/ATTACK/RANGED/CLAIM about to hit the base. Idle border kites are not this. */
@@ -437,6 +460,7 @@ function isStructureThreat(hostile, room, profile) {
     if (!profile.offensive) return false;
     if (profile.claim && room.controller && hostile.pos.getRangeTo(room.controller) <= 1) return true;
     if (nearAnchors(hostile, room, STRUCTURE_THREAT_RANGE)) return true;
+    if (structuresNearPos(ownedStructureMap(room), hostile.pos, STRUCTURE_THREAT_RANGE).length > 0) return true;
     const barrierMap = structurePosMap(room.barriers || [], room, '_barrierPosMap');
     return structuresNearPos(barrierMap, hostile.pos, STRUCTURE_THREAT_RANGE).length > 0;
 }
