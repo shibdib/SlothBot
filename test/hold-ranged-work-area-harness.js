@@ -24,7 +24,7 @@ function isRoad(x, y) {
 }
 
 function extractParkSegment(src) {
-    const start = src.indexOf('function isHaulTrafficTile(');
+    const start = src.indexOf('function rangedWorkArea(');
     const end = src.indexOf('// Access tiles around bunker obstacles.');
     if (start < 0 || end < start) throw new Error('park segment markers not found in prototype.creep.js');
     return src.slice(start, end);
@@ -102,7 +102,22 @@ function runHoldRangedWork() {
         ERR_TIRED: -11,
         STRUCTURE_ROAD: 'road',
         OBSTACLE_OBJECT_TYPES: ['spawn', 'extension', 'wall', 'constructedWall', 'tower', 'storage', 'terminal'],
-        isTileWalkable: () => true,
+        isTileWalkable: (pos, ignoreId) => {
+            const creeps = pos.lookFor ? (pos.lookFor('creep') || []) : [];
+            for (let i = 0; i < creeps.length; i++) {
+                const c = creeps[i];
+                if (c && c.id !== ignoreId && !c._leaving) return false;
+            }
+            const structures = pos.lookFor ? (pos.lookFor('structure') || []) : [];
+            for (let i = 0; i < structures.length; i++) {
+                if (structures[i] && OBSTACLE_OBJECT_TYPES.includes(structures[i].structureType)) return false;
+            }
+            const sites = pos.lookFor ? (pos.lookFor('constructionSite') || []) : [];
+            for (let i = 0; i < sites.length; i++) {
+                if (sites[i] && OBSTACLE_OBJECT_TYPES.includes(sites[i].structureType)) return false;
+            }
+            return true;
+        },
         clearShibMove() {},
         markMoveBlocked() {},
         spawnApronRange: () => 99,

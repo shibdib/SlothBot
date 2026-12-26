@@ -704,13 +704,40 @@ function rangedWorkArea(room, pos) {
     for (let i = 0; i < looks.length; i++) {
         const look = looks[i];
         const key = look.x + ',' + look.y;
-        const cell = area[key] || (area[key] = {wall: false, road: false, obstacle: false});
+        const cell = area[key] || (area[key] = {
+            x: look.x, y: look.y,
+            wall: false, road: false, obstacle: false, obstacleStructure: null,
+            terrain: null, creeps: [], powerCreeps: [], structures: [], sites: [], sources: [], minerals: [],
+        });
         if (look.type === 'terrain') {
+            cell.terrain = look.terrain;
             if (look.terrain === 'wall') cell.wall = true;
         } else if (look.type === 'structure' && look.structure) {
+            cell.structures.push(look.structure);
             const type = look.structure.structureType;
             if (type === STRUCTURE_ROAD) cell.road = true;
-            else if (OBSTACLE_OBJECT_TYPES.includes(type)) cell.obstacle = true;
+            else if (OBSTACLE_OBJECT_TYPES.includes(type)) {
+                cell.obstacle = true;
+                if (!cell.obstacleStructure) cell.obstacleStructure = look.structure;
+            }
+        } else if (look.type === 'creep') {
+            const creep = look.creep || look.object || look;
+            if (creep) cell.creeps.push(creep);
+        } else if (look.type === 'powerCreep') {
+            const powerCreep = look.powerCreep || look.creep || look.object || look;
+            if (powerCreep) {
+                cell.powerCreeps.push(powerCreep);
+                cell.creeps.push(powerCreep);
+            }
+        } else if (look.type === 'constructionSite') {
+            const site = look.constructionSite || look.object || look;
+            if (site) cell.sites.push(site);
+        } else if (look.type === 'source') {
+            const source = look.source || look.object || look;
+            if (source) cell.sources.push(source);
+        } else if (look.type === 'mineral') {
+            const mineral = look.mineral || look.object || look;
+            if (mineral) cell.minerals.push(mineral);
         }
     }
     return area;
@@ -736,13 +763,101 @@ function rangedWorkParkScore(pos, target, room, ignoreId, area) {
     if (cell) {
         if (cell.wall || cell.obstacle) return -Infinity;
         if (pos.x <= 0 || pos.x >= 49 || pos.y <= 0 || pos.y >= 49) return -Infinity;
+        if (typeof isTileWalkable === 'function') {
+            const view = Object.create(pos);
+            const creeps = cell.creeps || [];
+            const powerCreeps = cell.powerCreeps || [];
+            const structures = cell.structures || [];
+            const sites = cell.sites || [];
+            view.lookFor = function (type) {
+                const t = String(type);
+                if (t === 'powerCreep') return powerCreeps.slice();
+                if (t.indexOf('creep') !== -1) return creeps.slice();
+                if (t === 'structure') return structures.slice();
+                if (t.indexOf('constructionSite') !== -1) return sites.slice();
+                if (t === 'terrain') return cell.terrain ? [cell.terrain] : [];
+                if (t === 'source') return (cell.sources || []).slice();
+                if (t === 'mineral') return (cell.minerals || []).slice();
+                return pos.lookFor ? pos.lookFor(type) : [];
+            };
+            view.lookForNearby = function (type, asArray, range) {
+                const t = String(type);
+                const r = typeof range === 'number' ? range : 1;
+                const cells = Object.values(area);
+                const out = [];
+                for (let i = 0; i < cells.length; i++) {
+                    const c = cells[i];
+                    if (c.x != null && c.y != null && Math.max(Math.abs(c.x - pos.x), Math.abs(c.y - pos.y)) > r) continue;
+                    const objs = t === 'powerCreep' ? (c.powerCreeps || [])
+                        : t.indexOf('creep') !== -1 ? (c.creeps || [])
+                        : t === 'structure' ? (c.structures || [])
+                        : t.indexOf('constructionSite') !== -1 ? (c.sites || [])
+                        : t === 'source' ? (c.sources || [])
+                        : t === 'mineral' ? (c.minerals || [])
+                        : [];
+                    for (let j = 0; j < objs.length; j++) {
+                        if (asArray) {
+                            const entry = {x: c.x != null ? c.x : pos.x, y: c.y != null ? c.y : pos.y, type: t};
+                            entry[t] = objs[j];
+                            out.push(entry);
+                        } else {
+                            out.push(objs[j]);
+                        }
+                    }
+                }
+                return out;
+            };
+            view.checkForWall = function () { return cell.wall; };
+            view.checkForRoad = function () { return cell.road; };
+            view.checkForObstacleStructure = function () { return cell.obstacleStructure || null; };
+            view.checkForCreep = function () { return creeps[0] || null; };
+            view.checkForPowerCreep = function () { return powerCreeps[0] || null; };
+            view.checkForRampart = function () {
+                for (let i = 0; i < structures.length; i++) {
+                    if (structures[i].structureType === 'rampart') return structures[i];
+                }
+                return null;
+            };
+            view.checkForContainer = function () {
+                for (let i = 0; i < structures.length; i++) {
+                    if (structures[i].structureType === 'container') return structures[i];
+                }
+                return null;
+            };
+            view.checkForSource = function () { return (cell.sources || [])[0] || null; };
+            view.checkForMineral = function () { return (cell.minerals || [])[0] || null; };
+            let walkable;
+            try {
+                walkable = isTileWalkable(view, ignoreId);
+            } catch (e) {
+                walkable = true;
+                for (let i = 0; i < creeps.length; i++) {
+                    if (!creeps[i] || creeps[i].id !== ignoreId) { walkable = false; break; }
+                }
+                if (walkable) {
+                    for (let i = 0; i < sites.length; i++) {
+                        if (sites[i] && OBSTACLE_OBJECT_TYPES.includes(sites[i].structureType)) { walkable = false; break; }
+                    }
+                }
+            }
+            if (!walkable) return -Infinity;
+        } else {
+            for (let i = 0; i < (cell.creeps || []).length; i++) {
+                const occupant = cell.creeps[i];
+                if (!occupant || occupant.id !== ignoreId) return -Infinity;
+            }
+            for (let i = 0; i < (cell.sites || []).length; i++) {
+                const site = cell.sites[i];
+                if (site && OBSTACLE_OBJECT_TYPES.includes(site.structureType)) return -Infinity;
+            }
+        }
     } else {
         if (pos.checkForWall && pos.checkForWall()) return -Infinity;
         if (pos.checkForObstacleStructure && pos.checkForObstacleStructure()) return -Infinity;
         if (pos.isExit && pos.isExit()) return -Infinity;
         if (pos.checkIfOutOfBounds && pos.checkIfOutOfBounds()) return -Infinity;
+        if (!isTileWalkable(pos, ignoreId)) return -Infinity;
     }
-    if (!isTileWalkable(pos, ignoreId)) return -Infinity;
     let score = 0;
     score -= pos.getRangeTo(target) * 3;
     if (roadAt(pos, area)) score -= 8;
