@@ -3022,8 +3022,23 @@ function claimBoostLab(creep, boostNeeded, amountNeeded, excludeIds) {
     const lab = pickBoostLab(creep.room, boostNeeded, excludeIds, {combat: combat, wave: wave, amount: need});
     if (!lab) return null;
 
-    const mem = lab.memory;
+    // Same memory bag pick/release use (structure memory first). Writing the
+    // claim to lab.memory alone can leave labTech reading a different object,
+    // so the lab never fills and this creep parks on it indefinitely.
+    const structMem = lab.room && lab.room.memory && lab.room.memory._structureMemory;
+    const mem = (structMem && structMem[lab.id]) || lab.memory;
     const already = !!(mem.preReservedFor && mem.preReservedFor.indexOf(creep.name) >= 0);
+    // Timeout: our claim still has no mineral after 300 ticks (the solo
+    // boost wait). Release our share instead of parking on the lab forever;
+    // the caller can reclaim a fresh lab next tick or proceed unboosted,
+    // and a normal (non-abandon) release keeps the pooled amount for mates.
+    if (already && mem.requested && Game.time - mem.requested > 300) {
+        const have = (lab.store && lab.store[boostNeeded]) || 0;
+        if (have < need) {
+            releaseBoostLab(creep, lab, amountNeeded, false);
+            return null;
+        }
+    }
     // Pooled waitFor total — never add a per-creep share on top, and never
     // drop squadmates from preReservedFor. A timed-out civilian lab can be
     // taken; a live wave fill cannot.

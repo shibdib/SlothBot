@@ -404,13 +404,17 @@ function logRebuildHold(operation, message) {
     log.a(message, 'HIGH COMMAND: ');
 }
 
-// A boosted rebuild squad member alive in the room keeps the boosted wave in place.
+ // A boosted rebuild squad member alive in the room keeps the boosted wave in place.
+// Only rebuild squad members for this room count: a boosted creep for another
+// op/dest passing through must not block the solo escort or keep a stale wave.
 function rebuildBoostedSquadLive(key) {
     const room = Game.rooms[key];
     const creeps = room && room.myCreeps || [];
     for (let i = 0; i < creeps.length; i++) {
         const c = creeps[i];
         if (!c.memory || c.memory.role !== 'longbowSquad') continue;
+        if (c.memory.operation && c.memory.operation !== 'rebuild') continue;
+        if (c.memory.destination && c.memory.destination !== key) continue;
         const body = c.body || [];
         for (let j = 0; j < body.length; j++) {
             if (body[j].boost) return true;
@@ -437,21 +441,34 @@ function clearUnboostedRebuildSquad(key) {
 
 function queueRebuildSquad(key, priority, plan) {
     if (plan.waitFor === 1) {
-        // Single escort only replaces unboosted squad entries. A boosted wave
-        // that is already alive or queued is left alone (sticky decision).
-        if (!rebuildBoostedSquadLive(key)) clearUnboostedRebuildSquad(key);
+        // Single-hostile escort: one unboosted longbow, never mixed with a
+        // boosted waitFor wave for the same dest/op. A boosted squad already
+        // live in the room keeps covering (sticky), so queue no solo beside
+        // it; otherwise drop every queued squad entry so the solo is the
+        // only rebuild escort in the queue. boosts: [] keeps tryToBoost
+        // from holding the solo at a lab for opportunistic boosts.
+        if (rebuildBoostedSquadLive(key)) {
+            clearOpQueueRole('longbow', key, 'rebuild');
+            return;
+        }
+        clearOpQueueRole('longbowSquad', key, 'rebuild');
         queueCreepIfNeeded({
             role: 'longbow',
             priority,
             numberNeeded: 1,
             destination: key,
             closestRoom: true,
-            operation: 'rebuild'
+            operation: 'rebuild',
+            misc: {boosts: []}
         });
         return;
     }
+    // A waitFor wave replaces any queued solo escort for this dest/op so
+    // the pack never mixes a waitFor 1 longbow (outside wave boost
+    // accounting) with boosted/unboosted squad members.
+    clearOpQueueRole('longbow', key, 'rebuild');
     const misc = {waitFor: plan.waitFor};
-    if (plan.boosted) misc.boosts = [RANGED_ATTACK, HEAL, MOVE];
+    misc.boosts = plan.boosted ? [RANGED_ATTACK, HEAL, MOVE] : [];
     queueCreepIfNeeded({
         role: 'longbowSquad',
         priority,
