@@ -447,7 +447,7 @@ function testWiring() {
     assert(engineSrc.indexOf('fileCross') !== -1, 'a gave-up file crosses in roll mode instead of holding on its staging tiles');
     assert(engineSrc.indexOf('stage-stall') !== -1, 'fileToExit steps forward when the staging count stalls instead of holding at the door forever');
 
-    const roleSrc = read('default/modules/role.longbowSquad.js');
+    const roleSrc = read('default/roles/role.longbowSquad.js');
     assert(roleSrc.indexOf('this.unjamSpawnApron();') !== -1, 'performRoleActions unjams before the muster/boost walk');
     assert(roleSrc.indexOf('if (unjammed) return;') === -1, 'unjam no longer starves the muster/boost walk for a tick');
     assert(roleSrc.indexOf('m.pos.x < 3 || m.pos.y < 3 || m.pos.x > 46 || m.pos.y > 46') !== -1, 'role low-tower transit mirrors the engine safely-inland check instead of ending on the exit ring');
