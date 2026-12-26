@@ -633,11 +633,19 @@ function rampFromRoom(room) {
 }
 
 function roomCpuAvg(name) {
-    const arr = typeof ROOM_CPU_ARRAY !== 'undefined' ? ROOM_CPU_ARRAY[name] : null;
-    if (!arr || !arr.length) return null;
+    const samples = typeof ROOM_CPU_ARRAY !== 'undefined' && ROOM_CPU_ARRAY ? ROOM_CPU_ARRAY : null;
+    const arr = samples ? samples[name] : null;
+    if (!Array.isArray(arr) || !arr.length) return null;
     let sum = 0;
-    for (let i = 0; i < arr.length; i++) sum += arr[i] || 0;
-    return round1(sum / arr.length);
+    let n = 0;
+    for (let i = 0; i < arr.length; i++) {
+        const v = arr[i];
+        if (typeof v === 'number' && isFinite(v)) {
+            sum += v;
+            n++;
+        }
+    }
+    return n ? round1(sum / n) : null;
 }
 
 function spawnPct(win, name) {
@@ -1276,6 +1284,7 @@ module.exports = {
     roomWhy,
     remoteWhy,
     empireFromMemory,
+    roomCpuAvg,
 };
 
 if (typeof Game === 'undefined' && typeof require !== 'undefined' && require.main === module) {
