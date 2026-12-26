@@ -933,8 +933,8 @@ function ensureRoomResourceScan(room) {
     // explicitly instead of truthiness.
     const droppedRawCurrent = room._droppedRawTick === Game.time && room._droppedRaw !== undefined;
     if (!droppedRawCurrent) {
-        room._droppedRaw = undefined;
-        room._droppedRawTick = undefined;
+        // Let droppedRawForTick refresh the shared snapshot. Derived views
+        // must be cleared only when that snapshot is stale, not on every store().
         room._droppedResources = undefined;
         room._droppedEnergy = undefined;
     }
