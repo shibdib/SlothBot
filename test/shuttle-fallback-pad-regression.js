@@ -1,0 +1,149 @@
+/*
+ * Regression: an E2N27-style shuttle whose assigned pad is empty must
+ * re-point to a room container that holds energy, and must only clear its
+ * assignment when no such container exists.
+ *
+ * Run: node test/shuttle-fallback-pad-regression.js
+ */
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const assert = require('assert');
+
+const SHUTTLE_FILE = path.join(__dirname, '..', 'default', 'roles', 'role.shuttle.js');
+const code = fs.readFileSync(SHUTTLE_FILE, 'utf8');
+
+function pos(x, y) {
+    return {
+        x, y,
+        getRangeTo(o) { return Math.max(Math.abs(this.x - o.x), Math.abs(this.y - o.y)); },
+        isNearTo(o) { return this.getRangeTo(o) <= 1; },
+        lookFor() { return []; },
+    };
+}
+
+function container(id, x, y, energy) {
+    return {id, structureType: 'container', pos: pos(x, y), store: {energy}};
+}
+
+function loadShuttle(objects) {
+    const stubs = {
+        'tools.profiler': {registerClass() {}, registerFN: (fn) => fn},
+        'module.lowPower': {workerShouldIdle: () => false, isOn: () => false},
+        pathMove: {settleWaiter() {}},
+        spawnFlow: {
+            towerFillFloor: () => 0,
+            closestTowerUnder: () => null,
+            lowestTowerUnder: () => null,
+            TOWER_FILL_URGENT: 0,
+            roomTowerThreat: () => false,
+            colonyControllerPadDump: () => null,
+            resolveColonyWarehouse: () => null,
+            shouldPreferControllerPad: () => false,
+            spawnEnergyHungry: () => false,
+        },
+    };
+    const sandbox = {
+        module: {exports: {}},
+        require(name) {
+            if (!(name in stubs)) throw new Error('unexpected require: ' + name);
+            return stubs[name];
+        },
+        Game: {time: 100, cpu: {getUsed: () => 0}, getObjectById: (id) => objects[id] || null},
+        FIND_STRUCTURES: 1,
+        STRUCTURE_CONTAINER: 'container',
+        RESOURCE_ENERGY: 'energy',
+        LOOK_RESOURCES: 'resources',
+        ICONS: {haul: 'haul'},
+        CREEP_LIFE_TIME: 1500,
+        resolveSourceContainer: (source) => objects[source.padId] || undefined,
+    };
+    sandbox.global = sandbox;
+    vm.runInNewContext(code, sandbox, {filename: SHUTTLE_FILE});
+    return sandbox.module.exports;
+}
+
+// Assigned pad (north, range 2 from the source) is empty.
+// Fallback container (south, range 1 from the source) holds fallbackEnergy.
+function runShuttle(scenario) {
+    const objects = {};
+    const source = {id: 'srcA', memory: {}, pos: pos(25, 25), padId: 'padN'};
+    const pad = container('padN', 25, 23, scenario.padEnergy);
+    const fallback = container('padS', 24, 26, scenario.fallbackEnergy);
+    objects[source.id] = source;
+    objects[pad.id] = pad;
+    objects[fallback.id] = fallback;
+
+    const room = {
+        name: 'E2N27', level: 8,
+        sources: [source], containers: [pad, fallback],
+        droppedEnergy: [], storage: undefined, controller: undefined, memory: {},
+    };
+    const calls = [];
+    const creep = {
+        name: 'shuttle1',
+        memory: {role: 'shuttle', colony: 'E2N27', assignment: 'srcA'},
+        room,
+        pos: pos(25, 24),
+        store: {energy: 0, getUsedCapacity: () => 0},
+        say() {},
+        opportunisticFill() {},
+        withdrawResource() { calls.push('withdrawResource'); return true; },
+        withdraw() { return -9; },
+        transfer() { return -9; },
+        shibMove() { calls.push('move'); },
+        idleFor() { calls.push('idle'); },
+    };
+    const RoleShuttle = loadShuttle(objects);
+    new RoleShuttle(creep);
+    return {creep, calls, RoleShuttle};
+}
+
+let failures = 0;
+function test(name, fn) {
+    try {
+        fn();
+        console.log('ok - ' + name);
+    } catch (e) {
+        failures++;
+        console.log('not ok - ' + name + '\n  ' + e.message);
+    }
+}
+
+test('empty assigned pad re-points to a room container with energy', () => {
+    const r = runShuttle({padEnergy: 0, fallbackEnergy: 500});
+    assert.strictEqual(r.creep.memory.assignment, 'srcA');
+    assert.strictEqual(r.creep.memory.energyDestination, 'padS');
+    assert.strictEqual(r.creep.memory.noPadTicks, 0);
+    assert.deepStrictEqual(r.calls, ['withdrawResource']);
+});
+
+test('fallback container below the minimum energy is not used', () => {
+    const r = runShuttle({padEnergy: 0, fallbackEnergy: 50});
+    assert.strictEqual(r.creep.memory.assignment, 'srcA');
+    assert.strictEqual(r.creep.memory.noPadTicks, 1);
+    assert.ok(!r.calls.includes('withdrawResource'));
+});
+
+test('assignment is cleared only after NO_PAD_LIMIT ticks with no energy anywhere', () => {
+    const r = runShuttle({padEnergy: 0, fallbackEnergy: 0});
+    const limit = r.RoleShuttle.NO_PAD_LIMIT;
+    assert.strictEqual(typeof limit, 'number');
+    for (let i = 1; i < limit; i++) {
+        new r.RoleShuttle(r.creep);
+        assert.strictEqual(r.creep.memory.assignment, 'srcA', 'cleared early on tick ' + i);
+    }
+    new r.RoleShuttle(r.creep);
+    assert.strictEqual(r.creep.memory.assignment, undefined);
+    assert.strictEqual(r.creep.memory.noPadTicks, 0);
+    assert.ok(!r.calls.includes('withdrawResource'));
+});
+
+if (failures) {
+    console.log(failures + ' failing');
+    process.exitCode = 1;
+} else {
+    console.log('all passed');
+}

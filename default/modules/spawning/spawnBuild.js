@@ -833,6 +833,7 @@ function processBuildQueue(room) {
 module.exports = {
     processBuildQueue,
     // Harness hooks.
+    pickQueueItem,
     spawnHeldByRenewer,
     noteRenewIntent,
     installRenewIntentHook,

@@ -345,4 +345,7 @@ function shuttleShouldRefillTowers(room) {
 }
 
 profiler.registerClass(RoleShuttle, 'Shuttle');
+// Harness hooks: constants the regression test asserts against.
+RoleShuttle.NO_PAD_LIMIT = NO_PAD_LIMIT;
+RoleShuttle.FALLBACK_MIN_ENERGY = FALLBACK_MIN_ENERGY;
 module.exports = RoleShuttle;
