@@ -330,10 +330,11 @@ function rebuildLacksDefense(roomName) {
 // it can win, otherwise an unboosted duo.
 function rebuildGuardPlan(roomName) {
     const intel = typeof INTEL !== 'undefined' ? INTEL[roomName] : null;
-    // Trivial harasser: one cheap longbow escorts the drones instead of a duo,
-    // whatever the threat level says.
+    // Trivial harasser: one cheap longbow escorts the drones instead of a duo.
+    // Only below threat level 2; higher-threat rooms get the planned guard.
     const hostile = (intel && intel.hostilePower) || 0;
-    if (hostile > 0 && hostile <= REBUILD_TRIVIAL_HOSTILE) return {waitFor: 1, canWin: true, boosted: false};
+    const threat = (intel && intel.threatLevel) || 0;
+    if (hostile > 0 && hostile <= REBUILD_TRIVIAL_HOSTILE && threat < 2) return {waitFor: 1, canWin: true, boosted: false};
     if (rebuildArmedHostileCount(roomName) === 1 && !(intel && intel.threatLevel >= 2)) return {waitFor: 1, canWin: true, boosted: false};
     if (intel && intel.threatLevel) {
         const plan = planRebuildForce(roomName);
@@ -373,8 +374,8 @@ function planRebuildForce(roomName) {
     const threat = intel.threatLevel || 0;
     const hostile = intel.hostilePower || 0;
     const friendly = intel.friendlyPower || 0;
-    // Trivial harasser: one unboosted longbow, no lab wait.
-    if (hostile > 0 && hostile <= REBUILD_TRIVIAL_HOSTILE) return {waitFor: 1, canWin: true, boosted: false};
+    // Trivial harasser: one unboosted longbow, no lab wait, below threat level 2.
+    if (hostile > 0 && hostile <= REBUILD_TRIVIAL_HOSTILE && threat < 2) return {waitFor: 1, canWin: true, boosted: false};
     if (threat < 2 && rebuildArmedHostileCount(roomName) === 1) return {waitFor: 1, canWin: true, boosted: false};
     const need = Math.max(0, hostile * REBUILD_WIN_MARGIN - friendly);
     const one = estimateLongbowSquadPower();

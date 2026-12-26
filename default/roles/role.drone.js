@@ -66,6 +66,7 @@ class RoleDrone {
             if (threats.length && !rebuildEscortCovering(this.creep, threats)) {
                 clearRebuildWorkForRetreat(this.creep);
                 this.creep.memory.retreating = true;
+                this.creep.memory.retreatTick = Game.time;
                 this.creep.say('Retreat!', true);
                 // Cheap step first: it avoids a PathFinder search on most ticks
                 // (the per-drone flee searches in the rolled-back PR cost bucket).
@@ -81,7 +82,11 @@ class RoleDrone {
                 }
                 return this.creep.goToHub();
             } else if (this.creep.memory.retreating) {
+                if (Game.time - (this.creep.memory.retreatTick || 0) < REBUILD_RETREAT_HOLD) {
+                    return this.creep.goToHub();
+                }
                 delete this.creep.memory.retreating;
+                delete this.creep.memory.retreatTick;
             }
         }
 
@@ -847,6 +852,9 @@ function isRebuildBootstrap(creep, room) {
 
 const REBUILD_HOSTILE_RANGE = 5;
 const REBUILD_FLEE_RANGE = 8;
+// Ticks a retreating drone keeps moving to the hub after the armed threat
+// leaves flee range. Cached armed-hostile reads only; no per-drone room find.
+const REBUILD_RETREAT_HOLD = 20;
 const REBUILD_FLEE_MAX_OPS = 800;
 // Flee PathFinder searches allowed per tick across all rebuild drones. Drones
 // over the cap take the hub fallback in houseKeeping instead.

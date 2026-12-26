@@ -254,6 +254,8 @@ function rebuildSafeCompute(roomName) {
     const friendly = intel.friendlyPower || 0;
     if (hostile > friendly) {
         // A trivial harasser still needs an escort in the room before drones go in.
+        // Any visible armed hostile without a live escort is unsafe, regardless of size.
+        if (room && rebuildArmedHostileCount(room) > 0 && !rebuildEscortLive(room)) return false;
         if (hostile <= REBUILD_TRIVIAL_HOSTILE) return rebuildEscortLive(room);
         if (intel.requestingSupport) return false;
         if ((intel.threatLevel || 0) >= 2) return false;
