@@ -981,7 +981,39 @@ function idleOffExitDecide(creep, p) {
     if (mem && (mem.military || mem.holdPortal || mem.grouped)) return false;
     if (isSquadCreep(creep) || isQuadCreep(creep)) return false;
     if (!exitBounceActive(creep) && (pathLeavesForSameRoomTarget(creep) || pathIsSameRoomDetour(creep))) return false;
-    const dest = creepTravelRoom(creep);
+    const dest = creepTravelRoom(creep) || (mem && mem.destination);
+    // Active route step crossing into the destination (or next hop room):
+    // defer to it instead of stepping inland. This covers a reserver
+    // entering its destination through the south exit even when the
+    // travel room is the hop room itself (dest === current room), where
+    // the cardinal dest-facing check below cannot fire.
+    if (typeof creepRouteEntersDest === 'function' && creepRouteEntersDest(creep, dest)) return false;
+    // No active path step (incomplete hop search cleared it): a stored
+    // route whose next hop lies beyond this exit is still a deliberate
+    // crossing. Defer to it instead of stepping inland - yanking a
+    // reserver off E41S27's south exit bounced it back north instead of
+    // letting it enter E41S28 and walk to the controller.
+    const moveState = typeof getShibMove === 'function' ? getShibMove(creep) : null;
+    if (moveState) {
+        const exits = Game.map && Game.map.describeExits && Game.map.describeExits(creep.room.name);
+        if (exits) {
+            const beyond = [];
+            if (p.x === 49 && exits[RIGHT]) beyond.push(exits[RIGHT]);
+            if (p.x === 0 && exits[LEFT]) beyond.push(exits[LEFT]);
+            if (p.y === 0 && exits[TOP]) beyond.push(exits[TOP]);
+            if (p.y === 49 && exits[BOTTOM]) beyond.push(exits[BOTTOM]);
+            for (const route of [moveState.route, moveState.fullRoute]) {
+                if (!Array.isArray(route)) continue;
+                const idx = route.indexOf(creep.room.name);
+                if (idx >= 0 && route[idx + 1] && beyond.includes(route[idx + 1])) return false;
+            }
+            const targetRoom = moveState.target && moveState.target.roomName;
+            if (targetRoom && beyond.includes(targetRoom)) return false;
+        }
+    }
+    // Travel room only. memory.destination is not a crossing: an empty
+    // preHauler walks home with its child room as destination, and a creep
+    // whose route does not cross must still leave the exit.
     if (dest && dest !== creep.room.name) {
         const exits = Game.map.describeExits(creep.room.name);
         if (exits && ((p.x === 49 && exits[RIGHT] === dest) || (p.x === 0 && exits[LEFT] === dest)
@@ -2326,8 +2358,52 @@ function creepRouteEntersDest(creep, dest) {
     if (!state || !state.path || !state.path.length) return false;
     const dir = parseInt(state.path[0], 10);
     if (!dir) return false;
+    const mem = creep.memory || {};
+    const targets = [];
+    if (dest) targets.push(dest);
+    if (mem.destination && !targets.includes(mem.destination)) targets.push(mem.destination);
+    if (state.targetRoom && !targets.includes(state.targetRoom)) targets.push(state.targetRoom);
+    if (state.target && state.target.roomName && !targets.includes(state.target.roomName)) {
+        targets.push(state.target.roomName);
+    }
+    // A hop search can keep the mission room only in target/fullRoute. Include
+    // both route forms so the south-exit wrap is checked against the real dest.
+    for (const route of [state.route, state.fullRoute]) {
+        if (!Array.isArray(route)) continue;
+        const idx = route.indexOf(creep.pos.roomName);
+        if (idx >= 0 && route[idx + 1] && !targets.includes(route[idx + 1])) {
+            targets.push(route[idx + 1]);
+        }
+    }
+    if (!targets.length) return false;
     const next = creep.pos.getAdjacentPosition ? creep.pos.getAdjacentPosition(dir) : null;
-    return !!(next && next.roomName === dest);
+    if (next && next.roomName && next.roomName !== creep.pos.roomName) return targets.includes(next.roomName);
+    // getAdjacentPosition stays in-room (or returns null out of bounds), so
+    // an exit step never looked like a room change and the reserver check
+    // in borderCheck/idleOffExitDecide could never fire on the south
+    // border. Compute the wrap from describeExits here.
+    const dx = [0, 0, 1, 1, 1, 0, -1, -1, -1][dir] || 0;
+    const dy = [0, -1, -1, 0, 1, 1, 1, 0, -1][dir] || 0;
+    const nx = creep.pos.x + dx;
+    const ny = creep.pos.y + dy;
+    if (nx >= 0 && nx <= 49 && ny >= 0 && ny <= 49) return false;
+    const exits = Game.map && Game.map.describeExits && Game.map.describeExits(creep.pos.roomName);
+    if (!exits) return false;
+    let nextRoom = null;
+    if (dx > 0 && dy === 0) nextRoom = exits[RIGHT];
+    else if (dx < 0 && dy === 0) nextRoom = exits[LEFT];
+    else if (dy < 0 && dx === 0) nextRoom = exits[TOP];
+    else if (dy > 0 && dx === 0) nextRoom = exits[BOTTOM];
+    else {
+        const horiz = dx > 0 ? exits[RIGHT] : exits[LEFT];
+        const vert = dy > 0 ? exits[BOTTOM] : exits[TOP];
+        if (horiz && vert) {
+            const h = horiz.match(/^([EW])(\d+)([NS])(\d+)$/);
+            const v = vert.match(/^([EW])(\d+)([NS])(\d+)$/);
+            if (h && v) nextRoom = h[1] + h[2] + v[3] + v[4];
+        }
+    }
+    return !!(nextRoom && targets.includes(nextRoom));
 }
 
 function clearBorderHold(creep) {
@@ -2346,6 +2422,15 @@ Creep.prototype.borderCheck = function () {
     }
     this.attackInRange();
     this.healInRange(true);
+    // Run the route check before noteExitArrival below. That recovery can clear
+    // the path and force the reserver inland before the later route check runs.
+    const routeDest = creepTravelRoom(this) || (this.memory && this.memory.destination);
+    if (this.memory && this.memory.role === 'reserver' && !isQuadCreep(this)
+        && creepRouteEntersDest(this, routeDest)) {
+        this.memory.borderCountDown = undefined;
+        clearBorderHold(this);
+        return false;
+    }
     // Packed 2×2 shares one move in squadMove. A per-body yank leaves the back
     // row on the exit after the leader has already stepped off.
     if (isQuadCreep(this)) {
