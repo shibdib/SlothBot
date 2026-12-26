@@ -2698,11 +2698,23 @@ function creepHasRequiredSiegeBoosts(c) {
     return boostMemoMod.boostComplete(c, boostClaimMod);
 }
 
+// Hard entry invariant: a siege body may not cross into the target room until
+// every required boost is applied. Fails closed when the check cannot pass.
+function siegeEntryBlocked(creep) {
+    if (!isSiegeBoostOp(creep)) return false;
+    if (!requiredSiegeDone(creep)) return true;
+    return !creepHasRequiredSiegeBoosts(creep);
+}
+
 function waitForMayFinishBoosting(creep) {
     if (!creepHasPinnedMoveBoost(creep)) return false;
-    if (isSiegeBoostOp(creep) && !creepHasRequiredSiegeBoosts(creep)) return false;
+    if (siegeEntryBlocked(creep)) return false;
     return true;
 }
+
+Creep.prototype.siegeEntryBlocked = function () {
+    return siegeEntryBlocked(this);
+};
 
 Creep.prototype.hasRequiredSiegeBoosts = function hasRequiredSiegeBoosts() {
     return creepHasRequiredSiegeBoosts(this);
