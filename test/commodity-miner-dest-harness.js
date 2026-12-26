@@ -25,7 +25,11 @@ global.CARRY = 'carry';
 global.INTEL = {};
 global.Memory = {};
 global.Game = {time: 1000, map: {}};
-global.findClosestOwnedRoom = () => 'E44S23';
+let closestRoomCalls = [];
+global.findClosestOwnedRoom = function () {
+    closestRoomCalls.push(Array.prototype.slice.call(arguments));
+    return 'E44S23';
+};
 global.RoomPosition = function () {};
 
 // Mirror the live failure: throws when a room name is missing.
@@ -72,6 +76,7 @@ function reset() {
     global.INTEL = {};
     linearCalls = 0;
     linearArgs = null;
+    closestRoomCalls = [];
 }
 
 function run(ctx) {
@@ -119,6 +124,12 @@ assert(!out.threw, 'valid destination does not throw');
 assert(linearCalls >= 1, 'valid destination calls getRoomLinearDistance');
 assert(linearArgs && linearArgs[0] === 'E44S23' && linearArgs[1] === 'E44S24',
     'getRoomLinearDistance receives closestRoom and destination');
+assert(closestRoomCalls.length >= 1,
+    'valid destination resolves closestRoom via findClosestOwnedRoom');
+assert(linearArgs && linearArgs[0] === 'E44S23',
+    'getRoomLinearDistance first argument is the findClosestOwnedRoom result');
+assert(linearArgs && linearArgs[1] === ctx.creep.memory.destination,
+    'getRoomLinearDistance second argument is memory.destination');
 assert(ctx.creep.memory.tickCutoff === 200, 'valid destination sets tickCutoff');
 assert(ctx.creep.recycled === 0, 'valid destination is not recycled for a missing destination');
 assert(out.result !== true, 'valid destination does not early-return true');
