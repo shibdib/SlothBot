@@ -103,11 +103,21 @@ function setGame(tick, world) {
     global.Memory = {targetRooms: {}};
 }
 
+// Current entries are plain data holding absolute expiries; the pre-change
+// fixture still exposes minTTL getters. Both reduce to the same remaining TTL.
+function entryTTL(e, expiryField, ttlField) {
+    if (expiryField in e) {
+        return e[expiryField] === Infinity ? Infinity : e[expiryField] - Game.time;
+    }
+    return e[ttlField];
+}
+
 function normCounts(counts) {
     const out = {};
     for (const k of Object.keys(counts).sort()) {
         const e = counts[k];
-        out[k] = [e.count, e.minTTL, e.bodyLen, e.minTTLAtDest, e.bodyLenAtDest];
+        out[k] = [e.count, entryTTL(e, 'minExpiry', 'minTTL'), e.bodyLen,
+            entryTTL(e, 'minExpiryAtDest', 'minTTLAtDest'), e.bodyLenAtDest];
     }
     return JSON.stringify(out);
 }

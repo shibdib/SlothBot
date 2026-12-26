@@ -153,18 +153,9 @@ function incRemoveContribution(name, dirtyKeys) {
 
 // TTLs are kept as absolute expiry ticks (Game.time + ttl), so a key's entry
 // never needs a per-tick decrement. Ordering by expiry equals ordering by ttl
-// Shared prototype for count entries. The TTL getters are defined once here
-// instead of as per-entry closures, so recomputing a key allocates only data.
-const COUNT_ENTRY_PROTO = {
-    get minTTL() {
-        return this.minExpiry === Infinity ? Infinity : this.minExpiry - Game.time;
-    },
-    get minTTLAtDest() {
-        return this.minExpiryAtDest === Infinity ? Infinity : this.minExpiryAtDest - Game.time;
-    }
-};
-
 // within one tick.
+// Count entries are plain data objects with no shared prototype and no getters.
+// Readers derive remaining TTL as minExpiry - Game.time (see creepExpiringSoon).
 function incRecomputeKey(key) {
     const cache = CREEP_COUNT_CACHE;
     const bucket = cache.keyMembers[key];
@@ -200,15 +191,25 @@ function incRecomputeKey(key) {
         delete cache.counts[key];
         return;
     }
-    // minTTL / minTTLAtDest are derived on read from the absolute expiry, so
-    // nothing is decremented per tick.
-    const entry = Object.create(COUNT_ENTRY_PROTO);
-    entry.count = count;
-    entry.minExpiry = minExpiry;
-    entry.bodyLen = bodyLen;
-    entry.minExpiryAtDest = minExpiryAtDest;
-    entry.bodyLenAtDest = bodyLenAtDest;
-    cache.counts[key] = entry;
+    // Reuse the existing plain entry in place so recomputing a key does not
+    // allocate. Object.create with a prototype of getters (PR #759) regressed
+    // the CPU bucket and was rolled back; do not reintroduce it.
+    const existing = cache.counts[key];
+    if (existing) {
+        existing.count = count;
+        existing.minExpiry = minExpiry;
+        existing.bodyLen = bodyLen;
+        existing.minExpiryAtDest = minExpiryAtDest;
+        existing.bodyLenAtDest = bodyLenAtDest;
+        return;
+    }
+    cache.counts[key] = {
+        count: count,
+        minExpiry: minExpiry,
+        bodyLen: bodyLen,
+        minExpiryAtDest: minExpiryAtDest,
+        bodyLenAtDest: bodyLenAtDest
+    };
 }
 
 // Test-only consistency check: the cached counts still match the incremental
