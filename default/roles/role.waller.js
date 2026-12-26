@@ -226,6 +226,10 @@ function rampartsNeedBootstrap(room) {
 let attackTick = -1;
 const attackCache = {};
 
+// Anticipation range: with an active room threat, ramparts this close to an armed hostile
+// are treated as attacked before they take damage.
+const ANTICIPATE_RANGE = 5;
+
 // Per-room rampart hit watch: id -> {hits, hurtTick}. Rebuilt each tick from the
 // room's current ramparts, so destroyed ramparts drop out automatically.
 const hitWatch = {};
@@ -264,6 +268,7 @@ function attackedRamparts(room) {
     const ramparts = room.ramparts || [];
     const hostiles = room.hostileCreeps || [];
     const safe = room.controller && room.controller.my && room.controller.safeMode;
+    const threatened = !!roomThreat(room);
     const watch = noteRampartHurt(room);
     if (!safe && ramparts.length && hostiles.length) {
         const reach = [];
@@ -285,6 +290,20 @@ function attackedRamparts(room) {
                 if (reach[e].pos.getRangeTo(rampart) <= reach[e].range) {
                     list.push(rampart);
                     break;
+                }
+            }
+        }
+        // Threat state: with an active room threat, ramparts near an armed hostile are
+        // pre-targeted so wallers defend before the first hit lands.
+        if (threatened && reach.length) {
+            for (let r = 0; r < ramparts.length; r++) {
+                const rampart = ramparts[r];
+                if (list.indexOf(rampart) >= 0) continue;
+                for (let e = 0; e < reach.length; e++) {
+                    if (reach[e].pos.getRangeTo(rampart) <= ANTICIPATE_RANGE) {
+                        list.push(rampart);
+                        break;
+                    }
                 }
             }
         }
