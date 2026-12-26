@@ -2714,6 +2714,13 @@ function siegeEntryBlocked(creep) {
             }
         }
         if (!requiredSiegeDone(creep)) return true;
+        // Any required part still unboosted blocks entry, even with no claim row left.
+        const expected = expectedBoostParts(creep);
+        for (let i = 0; i < expected.length; i++) {
+            for (let b = 0; b < creep.body.length; b++) {
+                if (creep.body[b].type === expected[i] && !creep.body[b].boost) return true;
+            }
+        }
         return !creepHasRequiredSiegeBoosts(creep);
     } catch (e) {
         return true;
