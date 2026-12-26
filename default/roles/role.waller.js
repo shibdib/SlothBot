@@ -228,9 +228,9 @@ function getWallerTargetIds(roomName) {
             for (let i = 0; i < creeps.length; i++) {
                 const c = creeps[i];
                 if (!c || !c.my || !c.memory || c.memory.role !== 'waller' || !c.memory.currentTarget) continue;
-                const colony = c.memory.colony;
-                if (!wallerTargetCache[colony]) wallerTargetCache[colony] = new Set();
-                wallerTargetCache[colony].add(c.memory.currentTarget);
+                // Key by the room the waller stands in, matching the lookup in walling().
+                if (!wallerTargetCache[name]) wallerTargetCache[name] = new Set();
+                wallerTargetCache[name].add(c.memory.currentTarget);
             }
         }
     }
@@ -678,4 +678,5 @@ RoleWaller.minRampartHitsOf = minRampartHitsOf;
 RoleWaller.barrierSitesOf = barrierSitesOf;
 RoleWaller.lowestRampartHits = lowestRampartHits;
 RoleWaller.rampartRepairState = getRampartRepairState;
+RoleWaller.getWallerTargetIds = getWallerTargetIds;
 module.exports = RoleWaller;
