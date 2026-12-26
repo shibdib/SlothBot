@@ -111,6 +111,20 @@ function rebuildIsSafe(roomName) {
     return safe;
 }
 
+// A live ranged escort (longbow/longbowSquad) in the room. Read through the
+// per-tick rebuildIsSafe cache, so this scan runs at most once per room per tick.
+function rebuildEscortLive(room) {
+    if (!room) return false;
+    const creeps = room.myCreeps || [];
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        if (!c || c.spawning || !c.memory || c.memory.recycling) continue;
+        if (c.memory.role !== 'longbow' && c.memory.role !== 'longbowSquad') continue;
+        if (c.hasActiveBodyparts(RANGED_ATTACK)) return true;
+    }
+    return false;
+}
+
 function rebuildSafeCompute(roomName) {
     const room = Game.rooms[roomName];
     if (room && room.controller && room.controller.my && room.controller.safeMode) return true;
@@ -118,7 +132,9 @@ function rebuildSafeCompute(roomName) {
     if (!intel) return true;
     const hostile = intel.hostilePower || 0;
     const friendly = intel.friendlyPower || 0;
-    if (hostile > friendly && hostile > REBUILD_TRIVIAL_HOSTILE) {
+    if (hostile > friendly) {
+        // A trivial harasser still needs an escort in the room before drones go in.
+        if (hostile <= REBUILD_TRIVIAL_HOSTILE) return rebuildEscortLive(room);
         if (intel.requestingSupport) return false;
         if ((intel.threatLevel || 0) >= 2) return false;
         if (room && room.memory && room.memory.dangerousAttack) return false;

@@ -115,7 +115,10 @@ class RoleDrone {
             this.creep.shibMove(destination, {range: 20});
             return true;
         }
-        if (this.creep.memory.destination === this.room.name && rebuildDronesShouldFlee(this.room.name)) {
+        // Drones already inside a rebuild room withdraw when it is no longer safe
+        // to work (flee flag, or an unescorted armed threat).
+        if (this.creep.memory.destination === this.room.name
+            && (rebuildDronesShouldFlee(this.room.name) || rebuildDronesBlocked(this.room.name))) {
             this.creep.memory.destination = undefined;
             return this.creep.goToHub();
         }

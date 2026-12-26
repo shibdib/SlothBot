@@ -316,7 +316,6 @@ function rebuildGuardPlan(roomName) {
     // whatever the threat level says.
     const hostile = (intel && intel.hostilePower) || 0;
     if (hostile > 0 && hostile <= REBUILD_TRIVIAL_HOSTILE) return {waitFor: 1, canWin: true, boosted: false};
-    if ((intel && intel.threatLevel || 0) <= 1) return {waitFor: 1, canWin: true, boosted: false};
     if (intel && intel.threatLevel) {
         const plan = planRebuildForce(roomName);
         if (plan.canWin) return plan;
