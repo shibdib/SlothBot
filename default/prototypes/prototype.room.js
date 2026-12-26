@@ -922,7 +922,9 @@ function ensureRoomResourceScan(room) {
     // is stale. Clearing them while _droppedRawTick is current discarded
     // a list already computed this tick (e.g. store() between
     // droppedEnergy and droppedResources) and forced a recompute.
-    if (room._droppedRawTick !== Game.time) {
+    // A tick marker without a raw snapshot is not a usable cache entry.
+    // Clear every derived view together so all consumers share one new find.
+    if (room._droppedRawTick !== Game.time || !room._droppedRaw) {
         room._droppedRaw = undefined;
         room._droppedRawTick = undefined;
         room._droppedResources = undefined;
