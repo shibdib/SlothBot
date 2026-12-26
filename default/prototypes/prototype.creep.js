@@ -691,24 +691,61 @@ Creep.prototype.parkOffBunkerTraffic = function (allowPath) {
     return true;
 };
 
-function isHaulTrafficTile(pos, room) {
+// One look over the 3x3 around the creep. Walls, roads and blocking structures
+// come from this single lookAtArea instead of per-tile checkFor* calls.
+function rangedWorkArea(room, pos) {
+    const area = Object.create(null);
+    if (!room || !pos || !room.lookAtArea) return area;
+    const top = Math.max(0, pos.y - 1);
+    const bottom = Math.min(49, pos.y + 1);
+    const left = Math.max(0, pos.x - 1);
+    const right = Math.min(49, pos.x + 1);
+    const looks = room.lookAtArea(top, left, bottom, right, true) || [];
+    for (let i = 0; i < looks.length; i++) {
+        const look = looks[i];
+        const key = look.x + ',' + look.y;
+        const cell = area[key] || (area[key] = {wall: false, road: false, obstacle: false});
+        if (look.type === 'terrain') {
+            if (look.terrain === 'wall') cell.wall = true;
+        } else if (look.type === 'structure' && look.structure) {
+            const type = look.structure.structureType;
+            if (type === STRUCTURE_ROAD) cell.road = true;
+            else if (OBSTACLE_OBJECT_TYPES.includes(type)) cell.obstacle = true;
+        }
+    }
+    return area;
+}
+
+function roadAt(pos, area) {
+    const cell = area && area[pos.x + ',' + pos.y];
+    if (cell) return cell.road;
+    return !!(pos.checkForRoad && pos.checkForRoad());
+}
+
+function isHaulTrafficTile(pos, room, area) {
     if (!pos || !room) return false;
-    if (pos.checkForRoad && pos.checkForRoad()) return true;
+    if (roadAt(pos, area)) return true;
     if (spawnApronRange(room, pos.x, pos.y) <= 2) return true;
     const hub = ownedHubPos(room);
     return !!(hub && pos.getRangeTo(hub) <= 1);
 }
 
-function rangedWorkParkScore(pos, target, room, ignoreId) {
+function rangedWorkParkScore(pos, target, room, ignoreId, area) {
     if (!pos) return -Infinity;
-    if (pos.checkForWall && pos.checkForWall()) return -Infinity;
-    if (pos.checkForObstacleStructure && pos.checkForObstacleStructure()) return -Infinity;
-    if (pos.isExit && pos.isExit()) return -Infinity;
-    if (pos.checkIfOutOfBounds && pos.checkIfOutOfBounds()) return -Infinity;
+    const cell = area && area[pos.x + ',' + pos.y];
+    if (cell) {
+        if (cell.wall || cell.obstacle) return -Infinity;
+        if (pos.x <= 0 || pos.x >= 49 || pos.y <= 0 || pos.y >= 49) return -Infinity;
+    } else {
+        if (pos.checkForWall && pos.checkForWall()) return -Infinity;
+        if (pos.checkForObstacleStructure && pos.checkForObstacleStructure()) return -Infinity;
+        if (pos.isExit && pos.isExit()) return -Infinity;
+        if (pos.checkIfOutOfBounds && pos.checkIfOutOfBounds()) return -Infinity;
+    }
     if (!isTileWalkable(pos, ignoreId)) return -Infinity;
     let score = 0;
     score -= pos.getRangeTo(target) * 3;
-    if (pos.checkForRoad && pos.checkForRoad()) score -= 8;
+    if (roadAt(pos, area)) score -= 8;
     else score += 6;
     if (spawnApronRange(room, pos.x, pos.y) <= 2) score -= 10;
     const hub = ownedHubPos(room);
@@ -727,14 +764,15 @@ Creep.prototype.holdRangedWork = function (target, range = 3) {
     if (this.memory && this.memory.moveBlocked === Game.time) return false;
     if (this.pos.getRangeTo(target) > range) return false;
     const room = this.room;
-    if (!isHaulTrafficTile(this.pos, room)) return false;
+    const area = rangedWorkArea(room, this.pos);
+    if (!isHaulTrafficTile(this.pos, room, area)) return false;
 
     let bestDir = 0;
-    let bestScore = rangedWorkParkScore(this.pos, target, room, this.id);
+    let bestScore = rangedWorkParkScore(this.pos, target, room, this.id, area);
     for (let dir = 1; dir <= 8; dir++) {
         const pos = this.pos.getAdjacentPosition(dir);
         if (!pos || pos.getRangeTo(target) > range) continue;
-        const score = rangedWorkParkScore(pos, target, room, this.id);
+        const score = rangedWorkParkScore(pos, target, room, this.id, area);
         if (score > bestScore) {
             bestScore = score;
             bestDir = dir;
