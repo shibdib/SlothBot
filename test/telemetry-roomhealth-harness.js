@@ -23,6 +23,11 @@ function stub() {
 const cache = {};
 const real = {
     'module.monitor': () => cache.monitor || (cache.monitor = loadFile(MONITOR)),
+    // Preserve num()'s numeric behavior; the generic stub would coerce every
+    // construction-progress and dropped-energy sum to zero.
+    'module.grafanaUtil': () => ({
+        num: value => typeof value === 'number' && isFinite(value) ? value : 0,
+    }),
 };
 
 function req(name) {
@@ -178,6 +183,16 @@ test('cpu omitted when ROOM_CPU_ARRAY entry is not an array', () => {
         assert.strictEqual('cpu' in out, false);
     } finally {
         delete globalThis.ROOM_CPU_ARRAY.E5N5;
+    }
+});
+
+test('cpu averages only finite numeric samples', () => {
+    globalThis.ROOM_CPU_ARRAY.E6N6 = [10, NaN, Infinity, 20, '30'];
+    try {
+        const out = roomExtras(room(), 'E6N6', null, 6, 0, 0);
+        assert.strictEqual(out.cpu, 15);
+    } finally {
+        delete globalThis.ROOM_CPU_ARRAY.E6N6;
     }
 });
 

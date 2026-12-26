@@ -586,7 +586,7 @@ Object.defineProperty(Room.prototype, 'droppedResources', {
 
 Object.defineProperty(Room.prototype, 'droppedEnergy', {
     get: function () {
-        if (!this._droppedEnergy) {
+        if (this._droppedEnergy == null) {
             const hostiles = this.hostileCreeps;
             if (this._skCreepsTick !== Game.time) classifyRoomCreeps(this);
             const keepers = this._skCreeps || [];
@@ -739,7 +739,7 @@ Object.defineProperty(Room.prototype, 'alliedCreeps', {
 // here; only an explicit my === false is skipped by grafana roomExtras.
 Object.defineProperty(Room.prototype, 'constructionSites', {
     get: function () {
-        if (!this._constructionSites || this._constructionSites_ts !== Game.time) {
+        if (this._constructionSites == null || this._constructionSites_ts !== Game.time) {
             this._constructionSites = global.roomConstructionSitesFromGame
                 ? global.roomConstructionSitesFromGame(this)
                 : this.find(FIND_CONSTRUCTION_SITES);

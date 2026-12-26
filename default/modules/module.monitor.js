@@ -633,7 +633,8 @@ function rampFromRoom(room) {
 }
 
 function roomCpuAvg(name) {
-    const arr = typeof ROOM_CPU_ARRAY !== 'undefined' ? ROOM_CPU_ARRAY[name] : null;
+    const samples = typeof ROOM_CPU_ARRAY !== 'undefined' && ROOM_CPU_ARRAY ? ROOM_CPU_ARRAY : null;
+    const arr = samples ? samples[name] : null;
     if (!Array.isArray(arr) || !arr.length) return null;
     let sum = 0;
     let n = 0;

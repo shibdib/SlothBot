@@ -1112,7 +1112,8 @@ function collectByModule(win) {
 function monitorRoomCpu(name) {
     try {
         const mod = require('module.monitor');
-        return mod && typeof mod.roomCpuAvg === 'function' ? mod.roomCpuAvg(name) : null;
+        const cpu = mod && typeof mod.roomCpuAvg === 'function' ? mod.roomCpuAvg(name) : null;
+        return typeof cpu === 'number' && isFinite(cpu) ? cpu : null;
     } catch (e) {
         return null;
     }
