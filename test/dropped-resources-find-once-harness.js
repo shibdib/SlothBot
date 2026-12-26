@@ -146,7 +146,7 @@ test('droppedEnergy then droppedResources: one FIND_DROPPED_RESOURCES', () => {
     const all = room.droppedResources;
     assert.strictEqual(counter.dropped, 1);
     assert.deepStrictEqual(amounts(energy), [800]);
-    assert.deepStrictEqual(types(all), ['U', 'U']);
+    assert.deepStrictEqual(types(all), ['U']);
 });
 
 test('droppedResources then droppedEnergy: one FIND_DROPPED_RESOURCES', () => {
