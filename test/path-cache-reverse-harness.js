@@ -230,6 +230,9 @@ function testUnusableReverseEntryReplaced() {
     const entry = CACHE.PATH_CACHE[reverseKey];
     check(!!entry && entry.path === '7777',
         'an unusable live reverse entry is replaced by the synthesized reverse, got ' + JSON.stringify(entry));
+    const back = pathCache.getPath(makeCreep('back2', 20, 10, room), B, A, undefined);
+    check(back === '7777',
+        'the synthesized reverse entry is served, not the unusable empty entry, got ' + back);
 }
 
 function testExitTileServedBeforeCrossing() {
@@ -241,10 +244,58 @@ function testExitTileServedBeforeCrossing() {
     const to = pos(10, 25, 'W2N1');
     const seed = makeCreep('seed3', 45, 25, room);
     pathCache.cachePath(seed, from, to, {path: '3333', pathOptions: {}});
+    for (let x = 45; x <= 49; x++) {
+        const at = makeCreep('at' + x, x, 25, room);
+        const gotAt = pathCache.getPath(at, pos(x, 25, 'W1N1'), to, undefined);
+        check(gotAt !== null && gotAt !== undefined,
+            'every valid path position including exit tile x=' + x + ' is recorded in the suffix index, got ' + gotAt);
+    }
     const edge = makeCreep('edge', 49, 25, room);
     const got = pathCache.getPath(edge, pos(49, 25, 'W1N1'), to, undefined);
     check(got !== null && got !== undefined,
         'the exit tile before a room crossing is recorded in the suffix index, got ' + got);
+}
+
+function testUnusableReverseEntryReplacedShortPath() {
+    resetCache();
+    global.Game.time = 40040;
+    const room = makeRoom('W1N1');
+    global.Game.rooms.W1N1 = room;
+    const A = pos(10, 10, 'W1N1');
+    const B = pos(13, 10, 'W1N1');
+    const reverseKey = getPathKey(B, A, 3);
+    CACHE.PATH_CACHE[reverseKey] = {
+        path: '',
+        key: reverseKey,
+        tick: global.Game.time,
+        uses: 0,
+        fromRoom: 'W1N1',
+        rv: {},
+    };
+    const seed = makeCreep('seed5', 10, 10, room);
+    pathCache.cachePath(seed, A, B, {path: '333', pathOptions: {}});
+    const entry = CACHE.PATH_CACHE[reverseKey];
+    check(!!entry && entry.path === '777',
+        'a short unusable live reverse entry is replaced by the synthesized reverse, got ' + JSON.stringify(entry));
+    const back = pathCache.getPath(makeCreep('back3', 13, 10, room), B, A, undefined);
+    check(back === '777',
+        'the synthesized short reverse entry is served, got ' + back);
+}
+
+function testExitTileBeforeCrossingServesSuffix() {
+    resetCache();
+    global.Game.time = 40050;
+    const room = makeRoom('W1N1');
+    global.Game.rooms.W1N1 = room;
+    const from = pos(48, 25, 'W1N1');
+    const to = pos(2, 25, 'W2N1');
+    const seed = makeCreep('seed4', 48, 25, room);
+    // 48 -> 49 (W1N1) -> 0 -> 1 -> 2 (W2N1)
+    pathCache.cachePath(seed, from, to, {path: '3333', pathOptions: {}});
+    const edge = makeCreep('edge2', 49, 25, room);
+    const got = pathCache.getPath(edge, pos(49, 25, 'W1N1'), to, undefined);
+    check(got !== null && got !== undefined,
+        'the exit tile before a room crossing serves the remaining suffix, got ' + got);
 }
 
 testReverseKeyNotServed();
@@ -252,6 +303,8 @@ testSameRoomReversedEntry();
 testSourceHasNoReverseFallback();
 testUnusableReverseEntryReplaced();
 testExitTileServedBeforeCrossing();
+testUnusableReverseEntryReplacedShortPath();
+testExitTileBeforeCrossingServesSuffix();
 
 if (failed) {
     console.error(failed + ' failed');
