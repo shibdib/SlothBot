@@ -151,21 +151,10 @@ function incRemoveContribution(name, dirtyKeys) {
 }
 
 
-// Count entries are plain data objects. Do NOT move minTTL/minTTLAtDest onto a
-// shared prototype (or per-entry getters): the hot path never reads them (it
-// derives remaining TTL from minExpiry - Game.time), and the prototype-getter
-// variant (PR #759) regressed the CPU bucket below the steady floor and was
-// rolled back. Object.create + prototype getters also cost more than a plain
-// literal on every recompute.
-function makeCountEntry(count, minExpiry, bodyLen, minExpiryAtDest, bodyLenAtDest) {
-    return {
-        count: count,
-        minExpiry: minExpiry,
-        bodyLen: bodyLen,
-        minExpiryAtDest: minExpiryAtDest,
-        bodyLenAtDest: bodyLenAtDest
-    };
-}
+// Count entries are plain, stable-shaped data objects. Do not reintroduce PR
+// #759's Object.create/shared-prototype getters: that layout regressed the CPU
+// bucket and was rolled back. Hot readers derive TTL from minExpiry - Game.time;
+// existing entries are mutated in place and new entries use one plain literal.
 
 // TTLs are kept as absolute expiry ticks (Game.time + ttl), so a key's entry
 // never needs a per-tick decrement. Ordering by expiry equals ordering by ttl
@@ -229,7 +218,13 @@ function incRecomputeKey(key) {
         existing.bodyLenAtDest = bodyLenAtDest;
         return;
     }
-    cache.counts[key] = makeCountEntry(count, minExpiry, bodyLen, minExpiryAtDest, bodyLenAtDest);
+    cache.counts[key] = {
+        count: count,
+        minExpiry: minExpiry,
+        bodyLen: bodyLen,
+        minExpiryAtDest: minExpiryAtDest,
+        bodyLenAtDest: bodyLenAtDest
+    };
 }
 
 // Test-only consistency check: the cached counts still match the incremental
