@@ -1226,6 +1226,25 @@ function ensurePerimeterSites(room, options = {}) {
         return 0;
     }
 
+    // Handle blockers on missing tiles before the placeable filter, so a blocked
+    // candidate cannot hide its blocker from the clear/escalate path. Same safety
+    // rules as the placement loop: only clearable sites are removed; anything else
+    // is kept and, on a critical seal hole, recorded as a conflict.
+    for (let i = 0; i < buildPositions.length; i++) {
+        const pos = buildPositions[i];
+        const blocker = pos.lookFor(LOOK_CONSTRUCTION_SITES).find(s =>
+            s.structureType !== STRUCTURE_RAMPART && s.structureType !== STRUCTURE_WALL);
+        if (!blocker) continue;
+        if (isClearableBlockingSite(room, blocker)) {
+            try {
+                if (blocker.remove() === OK) invalidateRoomConstructionSiteCache(room);
+            } catch (e) { /* ignore */
+            }
+        } else if (isCriticalSealHole(room, pos)) {
+            escalateSealConflict(room, pos, blocker);
+        }
+    }
+
     // Do not cannibalize other plan layers when no hole can take a site this tick
     // (unbuildable, denylisted, or another construction site already on the tile).
     const placeable = [];
