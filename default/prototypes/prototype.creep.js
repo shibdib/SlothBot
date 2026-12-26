@@ -1011,12 +1011,13 @@ function idleOffExitDecide(creep, p) {
             if (targetRoom && beyond.includes(targetRoom)) return false;
         }
     }
-    const homeDest = mem && mem.destination;
-    for (const target of [dest, homeDest]) {
-        if (!target || target === creep.room.name) continue;
+    // Travel room only. memory.destination is not a crossing: an empty
+    // preHauler walks home with its child room as destination, and a creep
+    // whose route does not cross must still leave the exit.
+    if (dest && dest !== creep.room.name) {
         const exits = Game.map.describeExits(creep.room.name);
-        if (exits && ((p.x === 49 && exits[RIGHT] === target) || (p.x === 0 && exits[LEFT] === target)
-            || (p.y === 0 && exits[TOP] === target) || (p.y === 49 && exits[BOTTOM] === target))) return false;
+        if (exits && ((p.x === 49 && exits[RIGHT] === dest) || (p.x === 0 && exits[LEFT] === dest)
+            || (p.y === 0 && exits[TOP] === dest) || (p.y === 49 && exits[BOTTOM] === dest))) return false;
     }
     return stepInlandOffExit(creep);
 }

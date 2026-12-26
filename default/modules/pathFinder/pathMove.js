@@ -1401,7 +1401,7 @@ function stepOffArrivalExit(creep, options) {
     // A reserver/remote mover whose route is deliberately entering its
     // destination through this exit keeps the step; yanking inland here
     // bounced it back off the south border.
-    if (routeCrossingDestExit(creep, options)) return false;
+    if (routeCrossingDestExitFor(creep, options)) return false;
     // Parked on the exit that faces the destination room: stepping inland here
     // is the bounce the reserver hit on the south border. A hop search may keep
     // that room only in the move state, so consult both target forms as well.
@@ -1410,10 +1410,7 @@ function stepOffArrivalExit(creep, options) {
     const stateTargetPosRoom = moveState && moveState.target && moveState.target.roomName;
     // Travel room, not raw destination: an empty preHauler walking home has the
     // child room as destination but its colony as the room it is crossing into.
-    const pathUtilsMod = require('pathUtils');
-    const travelRoom = typeof pathUtilsMod.creepTravelRoom === 'function'
-        ? pathUtilsMod.creepTravelRoom(creep)
-        : null;
+    const travelRoom = typeof creepTravelRoom === 'function' ? creepTravelRoom(creep) : null;
     if (exitFacesRoom(creep, travelRoom || (creep.memory && creep.memory.destination))
         || exitFacesRoom(creep, stateTargetRoom)
         || exitFacesRoom(creep, stateTargetPosRoom)) return false;
@@ -1456,7 +1453,11 @@ function cardinalExitRoomName(pos, dir) {
 
 // Economy movers only: haulers, remote haulers, pre-haulers and other non-military
 // walkers. Military, squad and quad movement keeps the existing incomplete tail.
-function routeCrossingDestExit(creep, options, routeState) {
+function routeCrossingDestExit(creep) {
+    return routeCrossingDestExitFor(creep, null, null);
+}
+
+function routeCrossingDestExitFor(creep, options, routeState) {
     const mem = creep && creep.memory;
     if (!creep || !creep.pos || !mem) return false;
     // Recovery can still hold the active state after its heap entry was cleared.
@@ -1571,11 +1572,11 @@ function recoverIncompletePath(creep, pathInfo) {
     const targetPosRoom = pathInfo && pathInfo.target && pathInfo.target.roomName;
     const hopCrosses = !!(pathInfo && pathInfo.hopExitDir && onExitToward(creep.pos, pathInfo.hopExitDir));
     if (creep.pos && onExitTile(creep.pos)
-        && (hopCrosses || routeCrossingDestExit(creep, pathInfo, pathInfo)
+        && (hopCrosses || routeCrossingDestExitFor(creep, pathInfo, pathInfo)
             || exitFacesRoom(creep, targetRoom)
             || exitFacesRoom(creep, targetPosRoom)
             || exitFacesRoom(creep, destRoom)
-            || exitFacesRoom(creep, creepTravelRoom(creep)))) {
+            || exitFacesRoom(creep, typeof creepTravelRoom === 'function' ? creepTravelRoom(creep) : null))) {
         return false;
     }
     if (creep.pos && onExitTile(creep.pos) && stepInlandOffExit(creep)) {

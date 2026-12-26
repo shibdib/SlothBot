@@ -363,6 +363,14 @@ run('routeCrossingDestExit diagonal', () => {
     check(routeCrossingDestExit(c) === true,
         'routeCrossingDestExit: diagonal corner step crosses into E42S28');
 });
+run('routeCrossingDestExit stored route without path', () => {
+    // An incomplete hop search cleared the path; the stored route still
+    // enters E41S28 through this south exit, so recovery must not yank inland.
+    const c = makeCreep('res13', 25, 49, 'E41S27', {role: 'reserver', destination: 'E41S28'}, 'E41S27',
+        {route: ['E41S27', 'E41S28']});
+    check(routeCrossingDestExit(c) === true,
+        'routeCrossingDestExit: stored route crossing south exit is recognised without an active path step');
+});
 run('recoverIncompletePath defers', () => {
     const c = makeCreep('res10', 25, 49, 'E41S27', {role: 'reserver', destination: 'E41S28'}, 'E41S28', {path: '5'});
     const pathInfo = {targetRoom: 'E41S27', target: {x: 25, y: 49, roomName: 'E41S27'}};
