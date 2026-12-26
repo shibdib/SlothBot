@@ -275,9 +275,13 @@ class RoleLongbowSquad {
         // SB-64 low-tower transit invariant: a crossing squad is owned by
         // squadEngine. Unjam must not ask neighbours to step off mid-transit.
         if (this.lowTowerTransit()) return false;
-        // Unreleased low-tower bodies are owned by musterStep; unjam must
-        // not ask neighbours (possibly mates) to step off this tick.
-        if (this.lowTowerWave(creep) && !this.lowTowerReleased(creep) && !this.isSquadCommitted(creep)) return false;
+        // Unreleased low-tower bodies are owned by musterStep for their own
+        // move, but unjam may still ask NON-mate neighbours (mates, the
+        // group leader and labTech are skipped below) to step off a jammed
+        // spawn apron. Without this a muster body boxed in at spawn never
+        // reaches the pad and the whole wave holds there for hundreds of
+        // ticks; unjam issues no move for this creep, so musterStep below
+        // still owns this creep's one move intent.
         const shape = require('siegeSquad');
         const n = shape.trackJam(creep.memory, creep.pos.x, creep.pos.y, creep.room.name, Game.time);
         if (!shape.jamDue(n) || creep.fatigue > 0) return false;
@@ -330,17 +334,20 @@ class RoleLongbowSquad {
         }
         // Last tick's freeze must not count again if this tick shoots or moves.
         this.creep._siegeIdle = undefined;
-        // One owner before release: an unreleased low-tower wave is owned
-        // by lowTowerMusterStep alone, including hold ticks. It runs before
-        // spawn-unjam so unjam cannot shove a mate into a second move
-        // intent this tick. After release the latch makes musterStep
-        // return false forever and the engine owns the move.
-        if (this.lowTowerMusterStep(this.creep)) return;
-        // Spawn-unjam (range 1 for low-tower waves) and the low-tower muster
-        // walk each issue this tick's move/request, then stop. Falling
-        // through let form-up/engine add a second move intent.
-        const unjammed = this.unjamSpawnApron();
-        if (unjammed) return;
+        // Spawn-unjam first, then the muster/boost walk. Unjam issues no
+        // move for this creep (it asks non-mate neighbours to step off),
+        // so falling through still gives this creep exactly one move
+        // intent: musterStep (unreleased low-tower) or tryToBoost below
+        // returns true when it issues/holds that move, and form-up/engine
+        // never runs after it. Returning on unjam alone starved the
+        // primary walk: the neighbour stepped off, this creep stood still
+        // for the tick, and a neighbour whose job takes it back to the
+        // apron/lab tile blocked it again next tick (muster bodies held
+        // at spawn for hundreds of ticks; boosted bodies slow to boost,
+        // then cross with a tired body and hold at the door band).
+        // After release the latch makes musterStep return false forever
+        // and the engine owns the move.
+        this.unjamSpawnApron();
         if (this.lowTowerMusterStep(this.creep)) return;
         if (this.creep.memory.idleMil) {
             idleMilitary.run(this.creep);

@@ -383,6 +383,16 @@ function testWiring() {
     const ltSrc = read('default/modules/siegeLowTower.js');
     assert(ltSrc.indexOf('handoff(op, intel, why)') !== -1, 'siegeLowTower sweep escalates through handoff');
     assert(ltSrc.indexOf("verdict === 'abort:' + why") !== -1, 'siegeLowTower sweep only reports handoff aborts');
+    assert(ltSrc.indexOf('coverVerdict(intel, name)') !== -1, 'abortReason confirms cover with a fresh (uncached) read so two strikes are independent');
+    assert(ltSrc.indexOf('lowTowerLatched === 1') !== -1, 'latchedCover freezes a covered commit snapshot for movement decisions');
+
+    const engineSrc = read('default/modules/squadEngine.js');
+    assert(engineSrc.indexOf('x <= 1 || y <= 1 || x >= 48 || y >= 48') !== -1, 'low-tower transit continues until the quad is inland off the arrival exit ring');
+    assert(engineSrc.indexOf('lowTowerTransitState') !== -1, 'squadEngine keeps the low-tower transit state');
+
+    const roleSrc = read('default/roles/role.longbowSquad.js');
+    assert(roleSrc.indexOf('this.unjamSpawnApron();') !== -1, 'performRoleActions unjams before the muster/boost walk');
+    assert(roleSrc.indexOf('if (unjammed) return;') === -1, 'unjam no longer starves the muster/boost walk for a tick');
 
     const boostSrc = read('default/modules/highCommand/hcSiegeBoost.js');
     assert(boostSrc.indexOf("require('siegeLowTower').eligible(intel, intel.name)") !== -1, 'siegeAffordable skips the stock test for an eligible room');
@@ -434,16 +444,40 @@ function testConfirmedEscalation() {
     const latchOp = {type: 'roomDenial', lowTower: 1, committed: 1};
     body.damage = 600;
     INTEL.W0N4 = mkIntel(1);
-    assert(lt.latchedCover(latchOp, 'W0N4') === true, 'latchedCover returns the live covered verdict for a committed op');
+    assert(lt.latchedCover(latchOp, 'W0N4') === true, 'latchedCover returns the covered verdict for a committed op');
     assert(latchOp.lowTowerLatched === 1, 'latchedCover writes the commit snapshot on first committed read');
     body.damage = 900;
-    assert(lt.latchedCover(latchOp, 'W0N4') === false, 'latchedCover re-reads live intel instead of freezing the snapshot');
-    assert(latchOp.lowTowerLatched === 1, 'the commit snapshot is kept for diagnostics but does not freeze the verdict');
+    assert(lt.latchedCover(latchOp, 'W0N4') === true, 'latchedCover freezes a covered commit snapshot: a transient live spike does not flip movement/retreat decisions');
+    assert(latchOp.lowTowerLatched === 1, 'the covered commit snapshot is stable for movement decisions');
+    assert(lt.abortReason(latchOp, INTEL.W0N4, Game.time) === '', 'abort sweep: first fresh cover fail waits (one strike)');
+    assert(lt.abortReason(latchOp, INTEL.W0N4, Game.time) === 'cover', 'abort sweep: second consecutive fresh cover fail confirms and reaches handoff');
+    body.damage = 600;
+    const recOp = {type: 'roomDenial', lowTower: 1, committed: 1};
+    body.damage = 900;
+    assert(lt.latchedCover(recOp, 'W0N4') === false && recOp.lowTowerLatched === 0, 'an uncovered commit snapshot is not frozen against recovery');
+    body.damage = 600;
+    assert(lt.latchedCover(recOp, 'W0N4') === true && recOp.lowTowerLatched === 1, 'live recovery re-latches an uncovered snapshot to covered');
+    body.damage = 900;
+    assert(lt.latchedCover(recOp, 'W0N4') === true, 'a recovered covered snapshot then freezes for movement decisions');
     body.damage = 600;
     const openOp = {type: 'roomDenial', lowTower: 1};
     body.damage = 600;
     assert(lt.latchedCover(openOp, 'W0N4') === true, 'latchedCover returns the live verdict before commit');
     assert(openOp.lowTowerLatched === undefined, 'latchedCover does not latch an uncommitted op');
+
+    // Fresh abort reads: a cached covered verdict must not hide a sustained
+    // live failure from the sweep, and a cached spike must not count twice.
+    const freshOp = {type: 'roomDenial', lowTower: 1, committed: 1};
+    body.damage = 600;
+    lt._resetCacheForTest();
+    assert(lt.unboostedCovers(INTEL.W0N4, 'W0N4') === true, 'fresh-read setup: cover verdict caches covered');
+    bodyRaw.damage = 900;
+    assert(lt.unboostedCovers(INTEL.W0N4, 'W0N4') === true, 'fresh-read setup: cached verdict still holds inside the TTL');
+    assert(lt.abortReason(freshOp, INTEL.W0N4, Game.time) === '', 'fresh abort read: first live fail waits despite the cached covered verdict');
+    assert(lt.abortReason(freshOp, INTEL.W0N4, Game.time) === 'cover', 'fresh abort read: second consecutive live fail confirms');
+    bodyRaw.damage = 600;
+    lt._resetCacheForTest();
+    body.damage = 600;
 }
 
 // CPU: the cover verdict is cached per room for COVER_TTL ticks; a tower-count

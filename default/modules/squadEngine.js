@@ -5859,15 +5859,24 @@ function lowTowerTransitState(creep, members, dest, now) {
     const committed = !!(mem.initialFormUp || misc.sealed);
     if (!committed) return null;
     if (!members || members.length !== 4) return null;
-    // Authoritative from the commit tick until the full quad is in dest.
-    // The leader crossing first does not end transit while mates are still
-    // outside or on the exit ring; a transient sq.cross gap between rooms
-    // does not end it either. Sustained failure is the op-level sweep's
-    // two-strike abort (siegeLowTower), not a mid-transit phase flip.
+    // Authoritative from the commit tick until the full quad is in dest
+    // AND inland off the arrival exit ring. The leader crossing first does
+    // not end transit while mates are still outside, and the whole quad
+    // landing on the exit ring (depth 0-1) does not end it either: that
+    // is the most vulnerable moment, and a retreat/pullback flip there
+    // walks the square back out the door it just entered (enter/reform/
+    // retreat oscillate, squad-still on the ring). A transient sq.cross
+    // gap between rooms does not end it either. Sustained failure is the
+    // op-level sweep's two-strike abort (siegeLowTower), not a
+    // mid-transit phase flip.
     let allInDest = true;
     for (let i = 0; i < members.length; i++) {
-        const room = members[i] && (members[i].room || (members[i].pos && members[i].pos.roomName));
+        const m = members[i];
+        const room = m && (m.room || (m.pos && m.pos.roomName));
         if (room !== dest) { allInDest = false; break; }
+        const x = m && (m.x != null ? m.x : (m.pos && m.pos.x));
+        const y = m && (m.y != null ? m.y : (m.pos && m.pos.y));
+        if (x == null || y == null || x <= 1 || y <= 1 || x >= 48 || y >= 48) { allInDest = false; break; }
     }
     if (allInDest) return null;
     const colony = misc.formColony || mem.colony;
@@ -5904,6 +5913,8 @@ function run(role) {
         }
         if (misc.siegeLeave) misc.siegeLeave = undefined;
         if (misc.mustStep) misc.mustStep = undefined;
+        if (misc.pullCycle) misc.pullCycle = undefined;
+        if (misc.retreatWhy) misc.retreatWhy = undefined;
         if (mem.retreating) mem.retreating = undefined;
     }
     // misc.intent is the only order. Older saves still use retreating / pullback.

@@ -132,28 +132,38 @@ function isCommitted(op) {
     return !!(op.initialFormUp || op.committed || (op.waves || 0) > 0 || op.launchTick);
 }
 
-// Cover snapshot recorded on the op at commit time. This is NOT a freeze:
-// latchedCover() re-reads live intel, and abortReason() confirms a sustained
-// live failure across two sweeps. The snapshot is kept only as the initial
-// verdict and as a fallback when no intel is available.
+// Cover snapshot recorded on the op at commit time. Policy (explicit):
+// movement/retreat decisions for a committed wave use this snapshot, not
+// a live re-read. A covered snapshot (1) is frozen for those decisions:
+// a transient live spike must not flip the squad mid-transit or in dest.
+// An uncovered snapshot (0) is NOT frozen against recovery: a live
+// covered re-read re-latches it to 1, so a transient spike at commit
+// cannot condemn the wave. The op-level sweep is the sole live re-read
+// for committed ops: abortReason() confirms a sustained failure across
+// two consecutive fresh sweeps and escalates through handoff() (abort
+// until stages 3-4 exist). With no intel, fall back to the snapshot.
 function latchCover(op, intel, dest) {
     if (!op || !intel || op.lowTowerLatched !== undefined) return;
     if (!isCommitted(op)) return;
     op.lowTowerLatched = unboostedCovers(intel, dest) ? 1 : 0;
 }
 
-// Live cover verdict for a committed op. A transient bad re-read returns
-// false here, but callers that move the squad (squadEngine transit state,
-// role shouldRetreat) suppress intent flips while travelling, and
-// abortReason() requires two consecutive bad sweeps before aborting, so a
-// single spike neither reverses a crossing nor tears down the wave. A
-// sustained live failure does confirm and abort/escalate. With no intel,
-// fall back to the commit snapshot.
+// Stable cover verdict for movement/retreat decisions. Committed and
+// covered at commit: return the frozen snapshot without re-reading live
+// intel, so a transient spike cannot reverse a crossing or oscillate
+// engage/pullback in dest. Committed and uncovered at commit: re-read
+// live and re-latch on recovery (see latchCover). Uncommitted: live
+// verdict (pre-commit decisions such as the form-up dump hold must see
+// current intel). Sustained live failure is confirmed only by
+// abortReason()'s two-strike sweep, never by this function alone.
 function latchedCover(op, dest) {
     const intel = intelFor(dest);
     if (intel) {
+        if (op && op.lowTowerLatched === 1 && isCommitted(op)) return true;
         if (op) latchCover(op, intel, dest);
-        return unboostedCovers(intel, dest);
+        const live = unboostedCovers(intel, dest);
+        if (op && live && op.lowTowerLatched === 0 && isCommitted(op)) op.lowTowerLatched = 1;
+        return live;
     }
     if (op && op.lowTowerLatched !== undefined) return op.lowTowerLatched === 1;
     return false;
@@ -162,7 +172,12 @@ function latchedCover(op, dest) {
 // '' while the op may continue. Uncommitted: tower growth or cover fail
 // aborts immediately. Committed (wave out): the condition must hold across
 // two consecutive sweeps (lowTowerStrike), and a clean read must persist
-// across two sweeps before the strike clears. 'waves' = wave limit spent.
+// across two sweeps before the strike clears. This sweep is the sole live
+// re-read for committed ops (movement decisions use the frozen covered
+// snapshot in latchedCover), and its cover reads are fresh (see below),
+// so two strikes are two independent reads, not one cached spike counted
+// twice. A confirmed failure reaches handoff(), which aborts until
+// stages 3-4 exist. 'waves' = wave limit spent.
 function abortReason(op, intel, now) {
     if (!enabled() || !op || op.type !== 'roomDenial') return '';
     if (!op.lowTower) return '';
@@ -174,10 +189,14 @@ function abortReason(op, intel, now) {
     if (committed) latchCover(op, intel, name);
     let reason = '';
     if (intel && (intel.towers || 0) > MAX_TOWERS) reason = 'towers';
-    // Live cover for committed ops too: the commit snapshot must not hide a
-    // sustained failure, nor condemn a wave for a transient spike at commit.
-    // The two-strike confirmation below is what separates the two.
-    else if (intel && !unboostedCovers(intel, name)) reason = 'cover';
+    // Fresh live cover for committed ops too: the commit snapshot must not
+    // hide a sustained failure, nor condemn a wave for a transient spike.
+    // Bypass the per-room cover cache here: a cached verdict would count
+    // one spike as two consecutive strikes (and hide a sustained failure
+    // behind a cached covered verdict for the rest of the TTL). The
+    // two-strike confirmation below is what separates transient from
+    // sustained, and it only works on independent reads.
+    else if (intel && !coverVerdict(intel, name)) reason = 'cover';
     if (!reason) {
         if (!committed || !(op.lowTowerStrike > 0)) {
             op.lowTowerStrike = 0;
