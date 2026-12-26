@@ -90,9 +90,13 @@ function makeQuadMoveWrapper(name) {
         const shape = require('siegeSquad');
         const issuedDir = typeof target === 'number' ? target : 0;
         const nextRank = shape.movePriority(!!this._engineIssue, this._moveIssuer || this._quadPath || '', issuedDir);
-        const decision = engine
+        // A rank-0 move after an engine move this tick is a second intent. Drop it.
+        const dropped = this._quadMoveDoneTick === Game.time && nextRank === 0
+            && (name === 'move' || name === 'shibMove');
+        let decision = engine
             ? shape.squadMoveDecision(this._moveRank || 0, nextRank)
             : {apply: true, later: false, rank: this._moveRank || 0};
+        if (dropped) decision = {apply: false, later: false, rank: this._moveRank || 0};
         if (!decision.apply) {
             if (!direct) this._moveDepth--;
             this._moveLater = !!decision.later;
@@ -111,6 +115,9 @@ function makeQuadMoveWrapper(name) {
             throw err;
         }
         if (!direct) this._moveDepth--;
+        if (rc === (typeof OK !== 'undefined' ? OK : 0) || rc === true || rc === null) {
+            this._quadMoveDoneTick = Game.time;
+        }
         role.recordQuadMove(this, name, target, rc, nested);
         return rc;
     };
@@ -221,6 +228,71 @@ class RoleLongbowSquad {
         return this.squad;
     }
 
+    // SB-64 low-tower transit invariant: a released four-creep low-tower squad
+    // that has begun crossing keeps one authoritative transit state until it
+    // arrives or the op is gone. squadEngine owns that state; the role must
+    // not restart or reverse the crossing with a per-creep move.
+    // Centralized release check (siegeLowTower.transitReleaseReady):
+    // full quad, all in dest, safely inland (depth>=3), formed square.
+    lowTowerTransitReleaseReady(wave, dest) {
+        if (!dest || !wave || wave.length !== 4) return false;
+        try {
+            const lt = require('siegeLowTower');
+            if (lt && typeof lt.transitReleaseReady === 'function') {
+                const plain = [];
+                for (let i = 0; i < wave.length; i++) {
+                    const m = wave[i];
+                    if (!m || !m.pos) return false;
+                    plain.push({room: m.pos.roomName, x: m.pos.x, y: m.pos.y});
+                }
+                return lt.transitReleaseReady(plain, dest);
+            }
+        } catch (e) { /* local fallback */ }
+        let minX = 99;
+        let minY = 99;
+        let maxX = -1;
+        let maxY = -1;
+        const seen = Object.create(null);
+        for (let i = 0; i < wave.length; i++) {
+            const m = wave[i];
+            if (!m || !m.pos || m.pos.roomName !== dest) return false;
+            if (m.pos.x < 3 || m.pos.y < 3 || m.pos.x > 46 || m.pos.y > 46) return false;
+            const key = m.pos.x + ',' + m.pos.y;
+            if (seen[key]) return false;
+            seen[key] = 1;
+            if (m.pos.x < minX) minX = m.pos.x;
+            if (m.pos.y < minY) minY = m.pos.y;
+            if (m.pos.x > maxX) maxX = m.pos.x;
+            if (m.pos.y > maxY) maxY = m.pos.y;
+        }
+        return (maxX - minX) === 1 && (maxY - minY) === 1;
+    }
+
+    lowTowerTransit() {
+        const creep = this.creep;
+        if (!creep || !creep.memory) return false;
+        const dest = creep.memory.destination;
+        if (!dest) return false;
+        if (!this.lowTowerWave(creep)) return false;
+        if (!this.isSquadCommitted(creep)) return false;
+        // Explicit sticky transit from commit through the crossing AND
+        // the formation-reform window (mirrors
+        // squadEngine.lowTowerTransitState). The leader landing first does
+        // not end transit while mates are still crossing, a temporary
+        // split at the exit does not end it, and the whole quad on the
+        // arrival ring (depth 0-2) or inland but unformed does not end
+        // it either: ending suppression there let a transient forecast
+        // flip the squad to pullback/retreat and walk it back out the
+        // door it just entered. Release only when the full quad is
+        // together and safely inland, or when the low-tower sweep
+        // confirms sustained failure (the op then goes away and
+        // retireOrphan owns the wave). Remnants (<4 live) fall back to
+        // normal retreat/remnant handling.
+        const wave = this.squadForWave(creep);
+        if (!wave || wave.length !== 4) return false;
+        return !this.lowTowerTransitReleaseReady(wave, dest);
+    }
+
     // Contest bodies with no destination: park in the idle pool or recycle.
     retireContestOrphan() {
         const creep = this.creep;
@@ -240,13 +312,27 @@ class RoleLongbowSquad {
     unjamSpawnApron() {
         const creep = this.creep;
         if (!creep || creep.spawning || !creep.room || !creep.pos) return false;
+        // SB-64 low-tower transit invariant: a crossing squad is owned by
+        // squadEngine. Unjam must not ask neighbours to step off mid-transit.
+        if (this.lowTowerTransit()) return false;
+        // Unreleased low-tower bodies are owned by musterStep for their own
+        // move, but unjam may still ask NON-mate neighbours (mates, the
+        // group leader and labTech are skipped below) to step off a jammed
+        // spawn apron. Without this a muster body boxed in at spawn never
+        // reaches the pad and the whole wave holds there for hundreds of
+        // ticks; unjam issues no move for this creep, so musterStep below
+        // still owns this creep's one move intent.
         const shape = require('siegeSquad');
         const n = shape.trackJam(creep.memory, creep.pos.x, creep.pos.y, creep.room.name, Game.time);
         if (!shape.jamDue(n) || creep.fatigue > 0) return false;
         const spawns = creep.room.spawns || [];
+        // Low-tower waves only unjam while still on the apron (range 1).
+        const lowTower = this.lowTowerWave(creep);
+        const apronRange = lowTower ? 1 : 2;
         let near = this.isSquadCommitted(creep);
+        if (lowTower) near = false;
         for (let i = 0; !near && i < spawns.length; i++) {
-            if (spawns[i] && spawns[i].my !== false && creep.pos.getRangeTo(spawns[i]) <= 2) { near = true; break; }
+            if (spawns[i] && spawns[i].my !== false && creep.pos.getRangeTo(spawns[i]) <= apronRange) { near = true; break; }
         }
         if (!near) return false;
         const mates = creep.pos.findInRange(FIND_MY_CREEPS, 1);
@@ -255,7 +341,12 @@ class RoleLongbowSquad {
             const other = mates[i];
             if (!other || other.id === creep.id) continue;
             const role = other.memory && other.memory.role;
+            if (role === 'longbow') continue;
             if (role === 'longbowSquad') continue;
+            if (other.memory && creep.memory && other.memory.groupLeader && other.memory.groupLeader === creep.id) continue;
+            if (other.memory && creep.memory && creep.memory.groupLeader && creep.memory.groupLeader === other.id) continue;
+            if (this.lowTowerWave(other) && this.lowTowerWave(creep)
+                && (other.memory.destination || '') === (creep.memory.destination || '')) continue;
             // Dojo SB-24 seed 5: a body waiting on a lab shoved the labTech that
             // carried its XZHO2 off the lab every time it came close, so the move
             // boost never landed and the body was recycled. The labTech is the
@@ -274,12 +365,30 @@ class RoleLongbowSquad {
         this.rememberSiegePos();
         // Arm before boost-park. A return to the lab pad used to move on the
         // raw prototype, then the role returned and the squad step never ran.
-        if (this.creep.memory.grouped || this.creep.memory.leader || this.isSquadCommitted(this.creep)) {
+        // Low-tower / forming bodies arm too: their muster move must be
+        // tracked so a later rank-0 move this tick is dropped, not doubled.
+        if (this.creep.memory.grouped || this.creep.memory.leader || this.isSquadCommitted(this.creep)
+            || this.lowTowerWave(this.creep)
+            || (((this.creep.memory.misc && this.creep.memory.misc.waitFor) || 0) > 1)) {
             this.armQuadTrace(this.creep);
         }
         // Last tick's freeze must not count again if this tick shoots or moves.
         this.creep._siegeIdle = undefined;
+        // Spawn-unjam first, then the muster/boost walk. Unjam issues no
+        // move for this creep (it asks non-mate neighbours to step off),
+        // so falling through still gives this creep exactly one move
+        // intent: musterStep (unreleased low-tower) or tryToBoost below
+        // returns true when it issues/holds that move, and form-up/engine
+        // never runs after it. Returning on unjam alone starved the
+        // primary walk: the neighbour stepped off, this creep stood still
+        // for the tick, and a neighbour whose job takes it back to the
+        // apron/lab tile blocked it again next tick (muster bodies held
+        // at spawn for hundreds of ticks; boosted bodies slow to boost,
+        // then cross with a tired body and hold at the door band).
+        // After release the latch makes musterStep return false forever
+        // and the engine owns the move.
         this.unjamSpawnApron();
+        if (this.lowTowerMusterStep(this.creep)) return;
         if (this.creep.memory.idleMil) {
             idleMilitary.run(this.creep);
             return;
@@ -615,7 +724,6 @@ class RoleLongbowSquad {
         return true;
     }
 
-
     noteBoostLoss(creep) {
         if (!creep || !creep.memory) return;
         const boosted = creep.memory.hasBoosted && creep.memory.hasBoosted.length;
@@ -795,7 +903,11 @@ class RoleLongbowSquad {
         const pulling = this.creep.memory.misc && this.creep.memory.misc.intent === 'pullback';
         if (!pulling && !(waitFor > 1) && this.creep.fightFromRampart()) return true;
         this.creep.formSquad();
-        if (this.creep.reserveWaveBoosts) this.creep.reserveWaveBoosts();
+        if (this.lowTowerWave(this.creep)) {
+            this.dropLowTowerBoosts(this.creep);
+        } else if (this.creep.reserveWaveBoosts) {
+            this.creep.reserveWaveBoosts();
+        }
         if (this.shouldAttemptBoost() && this.creep.tryToBoost()) {
             // Solos stay in boost. Uncommitted waitFor still has to run
             // holdForWave so bind/commit/abort can fire while bodies sit at labs.
@@ -1040,6 +1152,10 @@ class RoleLongbowSquad {
     // boostAttempt and committed used to return false while labs.XZH2O was
     // still set, so the creep finished the tick on the muster path.
     creepBoostOpen(creep) {
+        if (this.lowTowerWave(creep)) {
+            this.dropLowTowerBoosts(creep);
+            return false;
+        }
         // Live body counts let a leftover row for a part this body lacks
         // (healer, XZH2O) close instead of holding the wave open.
         let counts;
@@ -1056,6 +1172,211 @@ class RoleLongbowSquad {
             }
         }
         return require('module.boostClaim').boostStillOpen(creep && creep.memory, counts, boostedParts);
+    }
+
+    // Low-tower waves are unboosted by design.
+    lowTowerWave(creep) {
+        if (!creep || !creep.memory) return false;
+        try {
+            const lt = require('siegeLowTower');
+            if (typeof lt.isLowTowerCreep === 'function') return lt.isLowTowerCreep(creep);
+            return lt.isLowTowerWave(creep.memory.destination);
+        } catch (e) {
+            return false;
+        }
+    }
+
+    dropLowTowerBoosts(creep) {
+        if (!creep || !creep.memory) return;
+        creep.memory.boosts = undefined;
+        creep.memory.neededBoosts = undefined;
+    }
+
+    // Released latch: top-level memory, survives misc clearing and a dead
+    // mate. Once set, musterStep returns false forever for this body.
+    lowTowerReleased(creep) {
+        if (!creep || !creep.memory) return false;
+        return !!creep.memory.lowTowerReleased;
+    }
+
+    // An unreleased low-tower body is owned by this step. It walks to the
+    // muster pad or holds there, and always returns true so no other path
+    // issues a move this tick, including spawning and hold ticks. Once
+    // every waitFor body is alive, spawned and within muster range, the
+    // whole wave is bound and marked released/committed in this same
+    // tick and this step holds for the rest of the tick; next tick the
+    // latch makes it return false for good, so a dead member never
+    // reopens the muster.
+    lowTowerMusterStep(creep) {
+        if (!creep || !creep.memory) return false;
+        if (!this.lowTowerWave(creep)) return false;
+        if (this.lowTowerReleased(creep)) return false;
+        if (this.isSquadCommitted(creep)) return false;
+        this.dropLowTowerBoosts(creep);
+        if (creep.spawning || !creep.pos || !creep.room) return true;
+        let pad = null;
+        try {
+            pad = this.findLowTowerMusterPos(creep);
+        } catch (e) {
+            pad = null;
+        }
+        if (!pad) return true;
+        const mates = this.sameWaveLiveInRoom(creep);
+        if (this.lowTowerReleaseReady(creep, pad, mates)) {
+            const keep = this.bindLowTowerWave(creep, mates);
+            const releaseMates = (keep && keep.length) ? keep.slice()
+                : (mates && mates.length ? mates.slice() : [creep]);
+            try { require('siegeSquad').markWaveReleased(releaseMates); } catch (e) { /* marked below */ }
+            try { this.commitSquad(creep); } catch (e) { /* marked above */ }
+            try { require('siegeSquad').markWaveReleased(releaseMates); } catch (e) { /* already marked */ }
+            return true;
+        }
+        const range = 2;
+        if (creep.pos.getRangeTo(pad) <= range) return true;
+        if (typeof creep.shibMove !== 'function') return true;
+        creep._lowTowerMusterTick = Game.time;
+        creep._moveIssuer = 'lowtower-muster';
+        creep.shibMove(pad, {range: range, forceSolo: true});
+        return true;
+    }
+
+    // Bind the muster bodies into one squad: waitFor stay, extras are parked
+    // or recycled. Unboosted wave, so none of the boost-wait logic applies.
+    bindLowTowerWave(creep, mates) {
+        const waitFor = (creep.memory.misc && creep.memory.misc.waitFor) || 0;
+        const list = mates && mates.length ? mates : [creep];
+        if (list.length < 2) return list;
+        const split = require('siegeSquad').splitWave(list, waitFor);
+        this.forceWaveGroup(split.keep);
+        for (let i = 0; i < split.extras.length; i++) {
+            const extra = split.extras[i];
+            if (!extra) continue;
+            if (!idleMilitary.park(extra)) {
+                if (extra.ungroupFromSquad) extra.ungroupFromSquad();
+                if (extra.recycleCreep) extra.recycleCreep();
+            }
+        }
+        return split.keep;
+    }
+
+    // Every waitFor body is alive and within muster range of the pad.
+    // Spawning bodies count as not ready. Pure check lives in siegeSquad.
+    lowTowerReleaseReady(creep, pad, mates) {
+        const waitFor = (creep.memory.misc && creep.memory.misc.waitFor) || 0;
+        const list = mates && mates.length ? mates : this.sameWaveLiveInRoom(creep);
+        const ranges = [];
+        for (let i = 0; i < list.length; i++) {
+            const m = list[i];
+            if (!m || !m.pos) continue;
+            const range = (!m.spawning && pad) ? m.pos.getRangeTo(pad) : null;
+            ranges.push(range);
+        }
+        let maxRange = 2;
+        try {
+            const hold = require('siegeSquad').musterHoldRange();
+            if (typeof hold === 'number' && hold >= 0) maxRange = hold;
+        } catch (e) { /* default 2 */ }
+        // Extra same-wave bodies must not block release forever: bind
+        // parks them, but only after release. Judge readiness on the
+        // closest waitFor bodies; a farther extra is parked at bind.
+        if (waitFor > 0 && ranges.length > waitFor) {
+            ranges.sort(function (a, b) {
+                if (a == null && b == null) return 0;
+                if (a == null) return 1;
+                if (b == null) return -1;
+                return a - b;
+            });
+            ranges.length = waitFor;
+        }
+        return require('siegeSquad').musterReleaseReady(waitFor, ranges, maxRange);
+    }
+
+    // Reachable muster area for low-tower waves: a walkable pad away from
+    // spawns (and labs), with a full 3x3 open so range-2 holds four bodies
+    // without squeezing onto one tile. Creeps are ignored when testing
+    // tiles, so bodies standing on the pad do not flip it tick to tick.
+    findLowTowerMusterPos(creep) {
+        if (!creep || !creep.room) return null;
+        const room = creep.room;
+        const cacheKey = room.name + ':lt';
+        const cached = musterCache[cacheKey];
+        if (cached && cached.tick + MUSTER_CACHE_TTL > Game.time) {
+            const pos = new RoomPosition(cached.x, cached.y, room.name);
+            if (!pos.checkForImpassible(false, true)) return pos;
+        }
+        const spawns = [];
+        const roomSpawns = room.spawns || [];
+        for (let i = 0; i < roomSpawns.length; i++) {
+            try {
+                if (roomSpawns[i].my) spawns.push(roomSpawns[i]);
+            } catch (e) { /* ignore */ }
+        }
+        let origin = null;
+        if (spawns.length) {
+            let x = 0;
+            let y = 0;
+            for (let i = 0; i < spawns.length; i++) {
+                x += spawns[i].pos.x;
+                y += spawns[i].pos.y;
+            }
+            origin = {x: Math.round(x / spawns.length), y: Math.round(y / spawns.length)};
+        } else if (room.storage) {
+            origin = {x: room.storage.pos.x, y: room.storage.pos.y};
+        } else if (creep.pos) {
+            origin = {x: creep.pos.x, y: creep.pos.y};
+        } else {
+            origin = {x: 25, y: 25};
+        }
+        const terrain = room.getTerrain();
+        const seen = Object.create(null);
+        const blocked = (x, y) => {
+            const key = x + ',' + y;
+            if (key in seen) return seen[key];
+            let v = true;
+            if (x >= 1 && x <= 48 && y >= 1 && y <= 48
+                && terrain.get(x, y) !== TERRAIN_MASK_WALL
+                && !new RoomPosition(x, y, room.name).checkForImpassible(false, true)) {
+                v = false;
+            }
+            seen[key] = v;
+            return v;
+        };
+        const cheby = (ax, ay, bx, by) => Math.max(Math.abs(ax - bx), Math.abs(ay - by));
+        const spawnDist = (x, y) => {
+            let best = 99;
+            for (let i = 0; i < spawns.length; i++) {
+                const d = cheby(x, y, spawns[i].pos.x, spawns[i].pos.y);
+                if (d < best) best = d;
+            }
+            return best;
+        };
+        const labs = room.labs || [];
+        const labDist = (x, y) => {
+            let best = 99;
+            for (let i = 0; i < labs.length; i++) {
+                if (!labs[i] || !labs[i].pos) continue;
+                const d = cheby(x, y, labs[i].pos.x, labs[i].pos.y);
+                if (d < best) best = d;
+            }
+            return best;
+        };
+        let pad = null;
+        try {
+            pad = require('siegeSquad').pickLowTowerPad(origin, blocked, spawnDist, labDist);
+        } catch (e) {
+            pad = null;
+        }
+        if (!pad) {
+            try {
+                pad = this.findBoostWaitPos(creep);
+            } catch (e) {
+                pad = null;
+            }
+            if (pad) musterCache[cacheKey] = {x: pad.x, y: pad.y, tick: Game.time};
+            return pad;
+        }
+        musterCache[cacheKey] = {x: pad.x, y: pad.y, tick: Game.time};
+        return new RoomPosition(pad.x, pad.y, room.name);
     }
 
     pendingBoostWalk(creep) {
@@ -1083,6 +1404,10 @@ class RoleLongbowSquad {
 
     shouldAttemptBoost() {
         const creep = this.creep;
+        if (this.lowTowerWave(creep)) {
+            this.dropLowTowerBoosts(creep);
+            return false;
+        }
         const waitFor = creep.memory.misc && creep.memory.misc.waitFor;
         if (!(waitFor > 1)) return true;
         if (this.isSquadCommitted(creep) && !this.creepBoostOpen(creep)) return false;
@@ -1096,6 +1421,10 @@ class RoleLongbowSquad {
 
     handleLeader() {
         const creep = this.creep;
+        if (this.lowTowerWave(creep) && !this.lowTowerReleased(creep) && !this.isSquadCommitted(creep)) {
+            this.lowTowerMusterStep(creep);
+            return;
+        }
 
         // Snake trail for duo followers: every tick we publish where we currently
         // are, so the follower can step into the tile we're about to vacate.
@@ -1222,6 +1551,10 @@ class RoleLongbowSquad {
     }
 
     handleFollower() {
+        if (this.lowTowerWave(this.creep) && !this.lowTowerReleased(this.creep) && !this.isSquadCommitted(this.creep)) {
+            this.lowTowerMusterStep(this.creep);
+            return;
+        }
         const leader = Game.getObjectById(this.creep.memory.groupLeader);
         if (!leader) {
             if (this.creep.ungroupFromSquad) this.creep.ungroupFromSquad();
@@ -1276,6 +1609,10 @@ class RoleLongbowSquad {
 
     handleSolo() {
         const creep = this.creep;
+        if (this.lowTowerWave(creep) && !this.lowTowerReleased(creep) && !this.isSquadCommitted(creep)) {
+            this.lowTowerMusterStep(creep);
+            return;
+        }
         const waitFor = (creep.memory.misc && creep.memory.misc.waitFor) || 0;
         const committed = this.isSquadCommitted(creep);
 
@@ -1925,6 +2262,10 @@ class RoleLongbowSquad {
 
     waveMemberBoostSettled(c) {
         if (!c) return false;
+        if (this.lowTowerWave(c)) {
+            this.dropLowTowerBoosts(c);
+            return true;
+        }
         const pending = c.memory.boosts && c.memory.boosts.requestedBoosts;
         if (pending && Object.keys(pending).length) return false;
         if (!this.memberHasPinnedMoveBoost(c)) return false;
@@ -1972,6 +2313,10 @@ class RoleLongbowSquad {
     // methods, and a leftover neededBoosts pin is not "still missing".
     memberHasRequiredSiegeBoosts(c) {
         if (!c || !c.memory) return false;
+        if (this.lowTowerWave(c)) {
+            this.dropLowTowerBoosts(c);
+            return true;
+        }
         return require('module.boostClaim').requiredComplete(c.memory, this.partCounts(c), this.boostedParts(c));
     }
 
@@ -1987,6 +2332,7 @@ class RoleLongbowSquad {
     // How long the wave's hasBoosted set has sat unchanged. A lab that never
     // refills used to hold form-up until TTL.
     waveHasOpenBoost(creep) {
+        if (this.lowTowerWave(creep)) return false;
         const wave = this.squadForWave(creep);
         const open = require('module.boostClaim').boostStillOpen;
         for (let i = 0; i < wave.length; i++) {
@@ -2017,6 +2363,10 @@ class RoleLongbowSquad {
 
     waveBoostReport(creep) {
         const wave = this.squadForWave(creep);
+        if (this.lowTowerWave(creep)) {
+            for (let i = 0; i < wave.length; i++) this.dropLowTowerBoosts(wave[i]);
+            return {complete: wave.length > 0, gaps: []};
+        }
         const gaps = [];
         for (let i = 0; i < wave.length; i++) {
             const member = wave[i];
@@ -2383,6 +2733,17 @@ class RoleLongbowSquad {
     goToMusterPad(creep) {
         const pad = this.findBoostWaitPos(creep);
         if (!pad) return false;
+        // Low-tower waves walk straight to the muster tile, one move per tick.
+        if (this.lowTowerWave(creep)) {
+            this.dropLowTowerBoosts(creep);
+            const range = creep.memory.leader ? 0 : 1;
+            if (creep.pos.getRangeTo(pad) > range) {
+                creep._lowTowerMusterTick = Game.time;
+                creep._moveIssuer = 'lowtower-muster';
+                creep.shibMove(pad, {range: range, forceSolo: true});
+            }
+            return true;
+        }
         // Leader sits on the pad; everyone else fills the ring. Range 1 of a
         // range-3 pad can still be range 2 of a spawn, which is off the apron.
         const range = creep.memory.leader ? 0 : 1;
@@ -2411,6 +2772,19 @@ class RoleLongbowSquad {
         const dest = creep.memory && creep.memory.destination;
         const live = dest && typeof Memory !== 'undefined' && Memory.targetRooms && Memory.targetRooms[dest];
         if (live && !live.launchTick) live.launchTick = Game.time;
+        // Snapshot low-tower cover at commit, the verdict that let this
+        // wave out. It does not freeze later reads: only the two-strike
+        // sweep in siegeLowTower can confirm a sustained cover failure
+        // and escalate to abort, and transit suppression in this role /
+        // squadEngine keeps a transient re-read from flipping phases.
+        if (live && dest && this.lowTowerWave(creep)) {
+            try {
+                const lt = require('siegeLowTower');
+                if (typeof lt.latchCover === 'function') {
+                    lt.latchCover(live, typeof INTEL !== 'undefined' ? INTEL[dest] : null, dest);
+                }
+            } catch (e) { /* first committed sweep latches instead */ }
+        }
         this.noteSiegeFormed(creep, members);
         this.noteSquad(creep, 'committed', 'seal');
     }
@@ -2444,6 +2818,7 @@ class RoleLongbowSquad {
     }
 
     waveBoostStalled(creep) {
+        if (this.lowTowerWave(creep)) return false;
         if (!this.waveAssembled(creep) || this.isSquadCommitted(creep)) return false;
         if (!creep.memory.misc) creep.memory.misc = {};
         if (!creep.memory.misc.boostWaitTick) creep.memory.misc.boostWaitTick = Game.time;
@@ -2523,6 +2898,10 @@ class RoleLongbowSquad {
         const shape = require('siegeSquad');
         // Committed squads do not walk back to the pad at all.
         if (shape.squadCommitted(creep.memory)) return false;
+        if (this.lowTowerWave(creep)) {
+            this.dropLowTowerBoosts(creep);
+            return false;
+        }
         // Still owed a boost: this body's lab walk owns the tile.
         if (shape.boostsPending(creep.memory)) return false;
         // boostsPending is false once every mapped compound is in
@@ -2818,7 +3197,16 @@ class RoleLongbowSquad {
             }
             // Not formed yet. Do not leave the colony into a dump the wave
             // cannot heal. Stay put (or walk home) until the room cools.
-            if (this.incomingExceedsSurvival(creep, this.squadForWave(creep))) {
+            // Low-tower waves take this decision from the live cover verdict
+            // (latchedCover re-reads intel; the commit snapshot does not
+            // freeze it). Pre-commit a transient spike only delays commit;
+            // post-commit transit suppression prevents mid-crossing flips.
+            const ltOp = typeof Memory !== 'undefined' && Memory.targetRooms
+                ? Memory.targetRooms[creep.memory.destination] : null;
+            const dumpHold = this.lowTowerWave(creep)
+                ? require('siegeLowTower').latchedCover(ltOp, creep.memory.destination) === false
+                : this.incomingExceedsSurvival(creep, this.squadForWave(creep));
+            if (dumpHold) {
                 if (ttlFailed || this.waveBoostStalled(creep)) {
                     this.recycleWave(creep);
                     return true;
@@ -4494,6 +4882,7 @@ class RoleLongbowSquad {
     }
 
     firstWaveTierBlocked(creep) {
+        if (this.lowTowerWave(creep)) return false;
         const dest = creep.memory && creep.memory.destination;
         const op = creep.memory && creep.memory.operation;
         if ((op !== 'roomDenial' && op !== 'stronghold') || !dest) return false;
@@ -4884,6 +5273,22 @@ class RoleLongbowSquad {
     }
 
     shouldRetreat(creep, fullSquad) {
+        // Low-tower transit is authoritative: a committed full quad travelling
+        // to its stamped dest does not flip to pullback/retreat on a transient
+        // forecast or cover re-read. Sustained failure is confirmed by the
+        // op-level two-strike sweep in siegeLowTower and acted on by
+        // retireOrphan, not by reversing the squad mid-transit.
+        if (this.lowTowerTransit(creep)) {
+            this.writeSquadIntent(creep, undefined);
+            if (creep.memory.misc) {
+                creep.memory.misc.pullCycle = undefined;
+                creep.memory.misc.pullFrom = undefined;
+                creep.memory.misc.mustStep = undefined;
+                creep.memory.misc.retreatWhy = undefined;
+                creep.memory.misc.siegeLeave = undefined;
+            }
+            return false;
+        }
         // Continuous health + per-creep critical floor. The average alone hides
         // a dying member behind healthier squadmates; tracking both catches both
         // "the whole squad is bleeding" and "one creep is about to die" cases.
@@ -4908,8 +5313,24 @@ class RoleLongbowSquad {
         if (!creep.memory.misc) creep.memory.misc = {};
         const misc = creep.memory.misc;
         const homeRecovered = squadHealth >= RETREAT_RECOVERY_THRESHOLD && !criticalMember;
-        const incoming = this.incomingExceedsSurvival(creep, fullSquad);
-        const damageOverHeal = this.incomingExceedsSurvival(creep, fullSquad, 0);
+        let incoming = this.incomingExceedsSurvival(creep, fullSquad);
+        let damageOverHeal = this.incomingExceedsSurvival(creep, fullSquad, 0);
+        // Low-tower in dest (transit already returned above): a committed
+        // unboosted quad must not flip engage/pullback on a transient
+        // live forecast or cover re-read. The commit snapshot is frozen
+        // for movement (siegeLowTower.latchedCover), and a sustained
+        // failure is confirmed only by siegeLowTower's two-strike sweep
+        // and escalated via handoff to abort, after which retireOrphan
+        // stops the wave. Suppressing the forecast for the whole
+        // committed quad, not only when the snapshot happens to be
+        // covered, keeps squadEngine in one phase instead of
+        // oscillating across the exit on alternating live reads.
+        // Remnants (<4) keep the normal retreat logic below.
+        if (this.lowTowerWave(creep) && this.isSquadCommitted(creep)
+            && fullSquad && fullSquad.length === 4) {
+            incoming = false;
+            damageOverHeal = false;
+        }
         const inFire = inDestNow && this.squadInTowerFire(creep, fullSquad);
         let lowest = 1;
         for (let i = 0; i < fullSquad.length; i++) {

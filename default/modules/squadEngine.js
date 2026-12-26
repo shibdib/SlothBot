@@ -384,6 +384,16 @@ function stepPhase(sq, facts, time) {
 
     if (f.choke && (next === 'travel' || next === 'reform')) why = 'choke';
     if (f.duo) shape = 'file';
+    // Low-tower transit is explicit and sticky inside plan(), not just a
+    // post-hoc phase rewrite in run(): while held, a transient cover or
+    // tower reread must not flip the quad to retreat/pullback or park it
+    // in regroup/engage on the door band. It stays on the crossing route
+    // (exit-cross), travelling as a square, or reforming inland until
+    // siegeLowTower releases it or the sweep confirms sustained failure.
+    if (f.transit && (next === 'retreat' || next === 'regroup' || next === 'engage' || next === 'assemble')) {
+        next = (f.split || f.onEdge || f.nearExit) ? 'exit-cross' : (f.square ? 'travel' : 'reform');
+        why = 'lowtower-transit';
+    }
 
     const changed = next !== prev;
     return {
@@ -2146,7 +2156,7 @@ function tiredSquareIntents(members, facts) {
         if (!m) continue;
         const dest = destBodyIntent(m, geom);
         if (dest) intents[m.name] = dest;
-        else if (onEdge(m.x, m.y) && (m.fatigue || 0) === 0) {
+        else if ((!geom.info || !geom.info.to || m.room === geom.info.to) && onEdge(m.x, m.y) && (m.fatigue || 0) === 0) {
             intents[m.name] = inlandIntent(m, 'roll-in');
         } else {
             intents[m.name] = holdIntent('tired', m.fatigue);
@@ -2256,7 +2266,11 @@ function deriveRoll(members, facts) {
         if (tired) {
             const dest = destBodyIntent(m, geom);
             if (dest) intents[m.name] = dest;
-            else if (onEdge(m.x, m.y) && (m.fatigue || 0) === 0) {
+            // Only a dest-room body on the arrival edge steps inland. A
+            // non-dest body standing on the old room's exit tile must hold:
+            // stepping "inland" there walks it back out of the crossing,
+            // which oscillated the roll at the door and stalled the quad.
+            else if (destRoom && m.room === destRoom && onEdge(m.x, m.y) && (m.fatigue || 0) === 0) {
                 intents[m.name] = inlandIntent(m, 'roll-in');
             } else {
                 intents[m.name] = holdIntent('tired', m.fatigue);
@@ -4480,6 +4494,22 @@ function fileToExit(members, leader, hop, costAt, along, stall, savedAssign) {
             }
         }
     }
+    // Seated on the staging tiles is not the crossing. Once every body is
+    // on its staging tile, or the seated count has stalled (a body that
+    // cannot reach its tile must not hold the file at the door forever),
+    // step the file forward together: the front body onto the exit, the
+    // rest into the vacated staging tiles. plan() carries this as a
+    // roll cross so the form-mode exit hold does not cancel the step.
+    const allSeated = list.length > 0 && seated >= list.length;
+    if ((allSeated || stall > 8) && hop.dir) {
+        for (let i = 0; i < list.length; i++) {
+            packed[list[i].name] = {
+                dir: hop.dir, source: 'file', action: 'cross',
+                reason: allSeated ? 'stage-cross' : 'stage-stall',
+            };
+        }
+        return {intents: packed, incomplete: false, dir: hop.dir, assign: assign, seated: seated};
+    }
     const lead = packed[leader.name];
     return {intents: packed, incomplete: false, dir: lead && lead.dir || 0, assign: assign, seated: seated};
 }
@@ -4738,6 +4768,7 @@ function plan(input) {
         committed: !!o.committed,
         retreating: !!o.retreating,
         latch: !!o.latch,
+        transit: !!o.lowTowerTransit,
         duo: duo,
         inDest: !!(o.dest && here === o.dest),
         anyInsideDest: inside > 0 && !!o.dest,
@@ -4840,6 +4871,7 @@ function plan(input) {
     let stageAssign = sq.stageAssign;
     if (sq.phase === 'reform' && reformAge >= REFORM_TICKS && !square) gaveUp = true;
     let cross = null;
+    let fileCross = null;
     let narrow = false;
     const gap = !duo ? findGap(members, costAt, goal) : null;
     let routeX = leader ? leader.x : 0;
@@ -5036,6 +5068,18 @@ function plan(input) {
         const filed = crossing
             ? fileToExit(members, leader, hop, costAt, exitAlong, sq.stageStall || 0, sq.stageAssign)
             : fileIntents(members, leader, goal, costAt);
+        if (crossing) {
+            // A gave-up file crosses in roll mode, not form mode: form
+            // holds a step onto the exit, which strands the file on its
+            // staging tiles. This cross is for squadStep only and is not
+            // latched into sq.cross (see below), so the next tick
+            // re-decides from live positions instead of a stale lane.
+            fileCross = {
+                dir: hop.dir, from: here, to: neighborRoom(here, hop.dir),
+                along: exitAlong != null ? exitAlong : (hop.dir === 1 || hop.dir === 5 ? leader.x : leader.y),
+                sub: 'cross',
+            };
+        }
         if (crossing && filed.assign) stageAssign = filed.assign;
         if (crossing) {
             const got = filed.seated || 0;
@@ -5284,7 +5328,7 @@ function plan(input) {
         }
     }
     const moveFacts = {
-        cross: cross && !cross.done ? cross : null,
+        cross: cross && !cross.done ? cross : fileCross,
         goalRoom: goalRoom,
         dest: o.dest,
         exitDir: leaveDir,
@@ -5303,6 +5347,10 @@ function plan(input) {
     const rollHold = moveFacts.rollHold;
     const stepped = squadStep(intents, members, moveFacts);
     if (stepped) cross = stepped;
+    // The synthetic file cross above is per-tick only: do not latch it
+    // into sq.cross, where scriptedCross would try to pack a 2x2 at a
+    // door the squad is filing through.
+    if (fileCross && cross === fileCross) cross = null;
     // The staging row is the goal of a cross-room file. Log the door edge.
     if (gaveUp && hop && goalRoom !== here && !isSquare(sameRoom) && (!cross || cross.done)) {
         const edge = exitEdgeTiles(costAt, hop.dir);
@@ -5837,6 +5885,102 @@ function snapshot(role) {
     return members;
 }
 
+// SB-64 low-tower transit invariant. A released four-creep low-tower squad
+// that has begun crossing toward its destination keeps one authoritative
+// transit state through the whole crossing AND the formation-reform window
+// until the full quad is together and safely inland, or the op is gone.
+// Stale phase decisions, per-creep role moves, a transient tower/cover
+// reread, and a temporary split at the exit must not restart or reverse
+// the crossing. Release is centralized in siegeLowTower.transitReleaseReady
+// (full quad, in dest, depth>=3, formed square); sustained failure is
+// confirmed only by the op-level two-strike sweep in siegeLowTower /
+// hcManageMilitary, never by a mid-transit phase flip.
+function transitReleaseReadyLocal(members, dest) {
+    try {
+        const lt = require('siegeLowTower');
+        if (lt && typeof lt.transitReleaseReady === 'function') {
+            return lt.transitReleaseReady(members, dest);
+        }
+    } catch (e) { /* local fallback */ }
+    if (!members || members.length !== 4 || !isSquare(members)) return false;
+    for (let i = 0; i < members.length; i++) {
+        const m = members[i];
+        const room = m && (m.room || (m.pos && m.pos.roomName));
+        if (room !== dest) return false;
+        const x = m && (m.x != null ? m.x : (m.pos && m.pos.x));
+        const y = m && (m.y != null ? m.y : (m.pos && m.pos.y));
+        if (x == null || y == null || x < 3 || y < 3 || x > 46 || y > 46) return false;
+    }
+    return true;
+}
+
+function noteTransitReleasedLocal(dest) {
+    try {
+        const lt = require('siegeLowTower');
+        if (lt && typeof lt.noteTransitReleased === 'function'
+            && typeof Memory !== 'undefined' && Memory && Memory.targetRooms && Memory.targetRooms[dest]) {
+            lt.noteTransitReleased(Memory.targetRooms[dest]);
+        }
+    } catch (e) { /* the op flag is advisory for the sweep guard */ }
+}
+
+function lowTowerDest(dest) {
+    if (!dest) return '';
+    try {
+        const lt = require('siegeLowTower');
+        if (lt && typeof lt.isLowTowerDest === 'function' && lt.isLowTowerDest(dest)) return dest;
+    } catch (e) { /* module optional in harnesses */ }
+    return '';
+}
+
+function lowTowerTransitState(creep, members, dest, now) {
+    if (!creep || !creep.memory || !dest) return null;
+    if (!lowTowerDest(dest)) return null;
+    // A sweep-confirmed abort releases the transit hold (siegeLowTower
+    // noteTransitReleased). A transient reread does not set this stamp.
+    if (typeof Memory !== 'undefined' && Memory && Memory.targetRooms && Memory.targetRooms[dest]
+        && Memory.targetRooms[dest].transitReleased) {
+        return null;
+    }
+    const mem = creep.memory;
+    const misc = mem.misc || {};
+    const committed = !!(mem.initialFormUp || misc.sealed);
+    if (!committed) return null;
+    if (!members || members.length !== 4) return null;
+    // Authoritative from the commit tick until the full quad is in dest
+    // AND inland off the arrival exit ring. The leader crossing first does
+    // not end transit while mates are still outside, and the whole quad
+    // landing on the exit ring (depth 0-1) does not end it either: that
+    // is the most vulnerable moment, and a retreat/pullback flip there
+    // walks the square back out the door it just entered (enter/reform/
+    // retreat oscillate, squad-still on the ring). A transient sq.cross
+    // gap between rooms does not end it either. Sustained failure is the
+    // op-level sweep's two-strike abort (siegeLowTower), not a
+    // mid-transit phase flip.
+    let allInDest = true;
+    for (let i = 0; i < members.length; i++) {
+        const m = members[i];
+        const room = m && (m.room || (m.pos && m.pos.roomName));
+        if (room !== dest) { allInDest = false; break; }
+        const x = m && (m.x != null ? m.x : (m.pos && m.pos.x));
+        const y = m && (m.y != null ? m.y : (m.pos && m.pos.y));
+        if (x == null || y == null || x <= 1 || y <= 1 || x >= 48 || y >= 48) { allInDest = false; break; }
+    }
+    // Release only once the full quad is together and safely inland
+    // (depth>=3 and a formed square). Depth 2 on the arrival ring, a
+    // temporary split at the exit, and the reform window after the
+    // crossing all stay held: releasing there let a transient forecast
+    // flip the squad to retreat/pullback and walk it back out the door
+    // it just entered (enter/reform/retreat oscillate, squad-still).
+    if (allInDest && transitReleaseReadyLocal(members, dest)) {
+        noteTransitReleasedLocal(dest);
+        return null;
+    }
+    const colony = misc.formColony || mem.colony;
+    const sq = mem.sq || {};
+    return {dest: dest, colony: colony || '', since: (sq.transit && sq.transit.since) || now};
+}
+
 function run(role) {
     if (!role || !role.creep || !role.creep.memory) return false;
     const creep = role.creep;
@@ -5850,6 +5994,27 @@ function run(role) {
     if (mem.sq && mem.sq.look) dbg('square', {when: 'next', tiles: relog(mem.sq.look)});
     const misc = mem.misc || {};
     const committed = role.isSquadCommitted ? !!role.isSquadCommitted(creep) : !!misc.sealed;
+    // SB-64 low-tower transit invariant: a released four-creep low-tower squad
+    // that has begun crossing keeps one authoritative transit state until it
+    // arrives or the op is gone. Stale phase decisions, per-creep role moves,
+    // and conflicting issuers must not restart or reverse the crossing.
+    const ltTransit = lowTowerTransitState(creep, members, mem.destination, now);
+    if (ltTransit) {
+        // One authoritative policy while travelling: no retreat/pullback
+        // intent survives into plan(). The role suppresses writing one
+        // (shouldRetreat early-returns in transit); this clears any stale
+        // flag from before commit so plan() cannot choose a retreat phase.
+        if (misc.intent === 'retreat' || misc.intent === 'pullback') {
+            misc.intent = undefined;
+            misc.pullback = undefined;
+        }
+        if (misc.siegeLeave) misc.siegeLeave = undefined;
+        if (misc.mustStep) misc.mustStep = undefined;
+        if (misc.pullCycle) misc.pullCycle = undefined;
+        if (misc.pullFrom != null) misc.pullFrom = undefined;
+        if (misc.retreatWhy) misc.retreatWhy = undefined;
+        if (mem.retreating) mem.retreating = undefined;
+    }
     // misc.intent is the only order. Older saves still use retreating / pullback.
     let intent = misc.intent === 'retreat' || misc.intent === 'pullback' ? misc.intent : '';
     // The issue loop binds its own `intent` to the per-body step. Keep the
@@ -6003,7 +6168,20 @@ function run(role) {
         choke: mem.sq && mem.sq.shape === 'file',
         intent: intent,
         pullback: pullback,
+        lowTowerTransit: !!ltTransit,
     });
+    // SB-64 low-tower transit invariant: keep the crossing phase. A stale
+    // retreat/pullback/engage must not restart or reverse a transit that is
+    // already under way.
+    if (ltTransit && decided.phase !== 'exit-cross' && decided.phase !== 'travel' && decided.phase !== 'reform') {
+        decided.phase = 'travel';
+        decided.why = 'lowtower-transit';
+        decided.changed = true;
+        if (decided.sq) {
+            decided.sq.phase = 'travel';
+            decided.sq.why = 'lowtower-transit';
+        }
+    }
     // An exit-cross is a retreat move. It cannot start on a pullback tick.
     if (order === 'pullback' && decided.phase === 'exit-cross') {
         decided.phase = 'retreat';
@@ -6054,6 +6232,9 @@ function run(role) {
     if (decided.sq) decided.sq.pullHold = (explicitPull || legacyPull) ? 1 : undefined;
     const prevHub = mem.sq && mem.sq.hubBlock || 0;
     mem.sq = decided.sq;
+    if (ltTransit && mem.sq) {
+        mem.sq.transit = {since: ltTransit.since, dest: ltTransit.dest, colony: ltTransit.colony};
+    }
     if (decided.phase === 'regroup' && decided.sq && decided.sq.squared && mem.retreating) {
         mem.retreating = undefined;
         if (!mem.misc) mem.misc = {};
@@ -6607,6 +6788,8 @@ module.exports = {
     pullbackPark: pullbackPark,
     guardCombatExit: guardCombatExit,
     intentDisagrees: intentDisagrees,
+    lowTowerTransitState: lowTowerTransitState,
+    transitReleaseReadyLocal: transitReleaseReadyLocal,
     openCost: openCost,
     defenseIntents: defenseIntents,
     run: run,

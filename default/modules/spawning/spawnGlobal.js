@@ -803,7 +803,76 @@ function globalCreepQueue() {
                     }
                     break;
                 }
-                if (rdTowers) {
+                let rdLow = false;
+                try {
+                    rdLow = require('siegeLowTower').applies(operation, rdIntel, key);
+                } catch (e) {
+                    rdLow = false;
+                }
+                if (rdLow) {
+                    // Low-tower stage 2 (SB-64): unboosted ranged quad. Never goes
+                    // through the boost-tier model (it plans one body).
+                    operation.boostTier = 'none';
+                    operation.boosts = undefined;
+                    operation.optionalBoosts = undefined;
+                    const ltNote = (reason) => {
+                        try { require('siegeReserve').stampQueueWhy(key, 'lowtower ' + reason); } catch (e) { /* stamp optional */ }
+                    };
+                    if (!Game.rooms[key]) {
+                        queueCreepIfNeeded({
+                            role: 'scout',
+                            priority: PRIORITIES.high,
+                            numberNeeded: 1,
+                            destination: key,
+                            closestRoom: true
+                        });
+                    }
+                    // The tower count may be stale; look before committing a quad.
+                    const ltSeen = !!(rdIntel.lastObservation
+                        && Game.time - rdIntel.lastObservation < CREEP_LIFE_TIME);
+                    const ltGateOn = militaryBudget.blocked();
+                    const ltForming = militaryBudget.opCounts(key, 'roomDenial').forming;
+                    const ltHold = militaryBudget.holdFreshWave(ltGateOn, ltForming);
+                    const ltCapped = militaryBudget.cappedWait(4, 4, ltGateOn);
+                    const ltLaunch = siegeLaunchPlan(operation, key);
+                    if (!ltSeen) {
+                        ltNote('unseen towers=' + rdTowers);
+                        clearRoomDenialCombatQueue(key);
+                    } else if (ltLaunch !== 't3') {
+                        ltNote('launch=' + ltLaunch + ' towers=' + rdTowers);
+                        operation.holdSafe = 1;
+                        if (ltLaunch === 'wait' && rdIntel.safemode > Game.time) operation.t3At = rdIntel.safemode;
+                        clearRoomDenialCombatQueue(key);
+                    } else if (ltHold || ltCapped < 4) {
+                        ltNote('held cap=' + ltCapped + ' towers=' + rdTowers);
+                        operation.holdSafe = undefined;
+                        operation.t3At = undefined;
+                        clearRoomDenialCombatQueue(key);
+                        militaryBudget.noteWave('roomDenial', key, {mode: 'held', reason: 'squadCap'});
+                    } else {
+                        operation.holdSafe = undefined;
+                        clearOpQueueRole('longbow', key, 'roomDenial');
+                        clearOpQueueRole('siegeDuo', key, 'roomDenial');
+                        militaryBudget.noteWave('roomDenial', key, {mode: 'lowtower', waitFor: 4});
+                        // Unboosted wave: do not gate the spawn queue on the
+                        // ranged boost reserve. That held the 4th body for
+                        // minerals this wave never uses and stalled muster.
+                        // Still run siegeWaveReady for its tile/stamp side
+                        // effects, but queue regardless of its verdict.
+                        siegeWaveReady(key, 'roomDenial', 'ranged', 4);
+                        ltNote('queue quad towers=' + rdTowers);
+                        queueCreepIfNeeded({
+                            role: 'longbowSquad',
+                            priority,
+                            numberNeeded: 4,
+                            destination: key,
+                            misc: {waitFor: 4, boosts: []},
+                            closestRoom: true,
+                            operation: 'roomDenial'
+                        });
+                        queueSiegeRemotePressure(key, priority);
+                    }
+                } else if (rdTowers) {
                     // Minimal boost tier from the tower/heal model. Unboosted
                     // when plain heal out-sustains the towers.
                     assignBoostTier(operation, rdIntel, key);

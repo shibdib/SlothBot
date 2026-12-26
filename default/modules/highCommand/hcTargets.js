@@ -42,6 +42,18 @@ function assignTierBoosts(op, intel, roomName) {
     }
 }
 
+// Stage 2 (SB-64): a hostile room with 0-1 towers that an unboosted quad can
+// out-heal may be sieged while the general pause is on. Flag off: always false.
+function lowTowerEligible(room, operation) {
+    if (operation !== 'roomDenial') return false;
+    try {
+        const intel = typeof INTEL !== 'undefined' ? INTEL[room] : null;
+        return !!require('siegeLowTower').eligible(intel, room);
+    } catch (e) {
+        return false;
+    }
+}
+
 function inheritEscalation(entry, room) {
     if (!entry || !room) return;
     const intel = typeof INTEL !== 'undefined' ? INTEL[room] : null;
@@ -79,19 +91,28 @@ function applyRoomDenialState(entry, roomName, intel, opts) {
     entry.priority = getPriority(roomName, 'roomDenial');
     entry.tick = Game.time;
     if (o.sectorCrush) entry.sectorCrush = true;
-    if (intel.towers) {
-        assignTierBoosts(entry, intel, roomName);
-    } else {
-        entry.boostTier = undefined;
-        entry.boosts = undefined;
-        entry.optionalBoosts = undefined;
+    let stamped = false;
+    try {
+        stamped = !!require('siegeLowTower').stamp(entry, intel, roomName);
+    } catch (e) {
+        stamped = false;
+    }
+    if (!stamped) {
+        if (intel.towers) {
+            assignTierBoosts(entry, intel, roomName);
+        } else {
+            entry.boostTier = undefined;
+            entry.boosts = undefined;
+            entry.optionalBoosts = undefined;
+        }
     }
     inheritEscalation(entry, roomName);
 }
 
 function setTarget(room, operation, level = 1, military = true, flags) {
     if (operation === 'stronghold' && !strongholdAttacksEnabled()) { noteStrongholdBlocked(room); return; }
-    if (operation === 'roomDenial' && !siegePause.siegesEnabled()) { siegePause.notePaused(room, 'new roomDenial'); return; }
+    const lowTowerOk = lowTowerEligible(room, operation);
+    if (operation === 'roomDenial' && !siegePause.siegesEnabled() && !lowTowerOk) { siegePause.notePaused(room, 'new roomDenial'); return; }
     let cache = Memory.targetRooms || {};
     if (!military) cache = Memory.auxiliaryTargets || {};
     const entry = {
@@ -136,7 +157,8 @@ function setTarget(room, operation, level = 1, military = true, flags) {
  * assignedRoom / userList. Resets tick so siege stale uses a full lifetime.
  */
 function promoteToRoomDenial(roomName) {
-    if (!siegePause.siegesEnabled()) { siegePause.notePaused(roomName, 'roomDenial promotion'); return; }
+    const lowTowerOk = lowTowerEligible(roomName, 'roomDenial');
+    if (!siegePause.siegesEnabled() && !lowTowerOk) { siegePause.notePaused(roomName, 'roomDenial promotion'); return; }
     const intel = INTEL[roomName] || {};
     const existing = Memory.targetRooms && Memory.targetRooms[roomName];
     const sectorCrush = !!(existing && existing.sectorCrush)

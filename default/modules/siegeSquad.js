@@ -1000,6 +1000,116 @@ function labPad(lab, from, blocked) {
     return best;
 }
 
+// Low-tower release: the wave is released only when at least waitFor bodies
+// are alive and every one is within maxRange of the muster pad. A null range
+// (spawning, or no pad) is not ready.
+function musterReleaseReady(waitFor, ranges, maxRange) {
+    const need = waitFor > 1 ? waitFor : 1;
+    const list = ranges || [];
+    if (list.length < need) return false;
+    const max = maxRange >= 0 ? maxRange : 2;
+    for (let i = 0; i < list.length; i++) {
+        const r = list[i];
+        if (r == null || r > max) return false;
+    }
+    return true;
+}
+
+// Range at which low-tower bodies hold on the muster pad. Range 2 around
+// an open pad holds four bodies without squeezing onto the pad tile.
+function musterHoldRange() {
+    return 2;
+}
+
+// Split live wave bodies into the waitFor that stay and the extras. Lowest
+// name first so every body picks the same set this tick. No waitFor keeps all.
+function splitWave(mates, waitFor) {
+    const list = (mates || []).filter(Boolean).slice().sort((a, b) => {
+        const an = a.name || '';
+        const bn = b.name || '';
+        return an < bn ? -1 : an > bn ? 1 : 0;
+    });
+    const cap = waitFor > 1 ? waitFor : list.length;
+    return {keep: list.slice(0, cap), extras: list.slice(cap)};
+}
+
+// Mark every mate released/committed in the same tick. The top-level
+// lowTowerReleased latch survives misc clearing, so a dead mate or a
+// cleared sealed flag never reopens the muster for a survivor.
+function markWaveReleased(mates) {
+    const list = mates || [];
+    let marked = 0;
+    for (let i = 0; i < list.length; i++) {
+        const c = list[i];
+        if (!c) continue;
+        const mem = c.memory && typeof c.memory === 'object' ? c.memory : c;
+        if (!mem || typeof mem !== 'object') continue;
+        if (!mem.misc) mem.misc = {};
+        mem.misc.sealed = true;
+        mem.misc.lowTowerReleased = true;
+        mem.initialFormUp = true;
+        mem.lowTowerReleased = true;
+        marked++;
+    }
+    return marked;
+}
+
+// Pure pad picker for low-tower muster. Spiral from origin; strictest
+// level first: full 3x3 open, far from spawns and labs. Relaxes only
+// when no strict pad exists in range. blocked/spawnDist/labDist are
+// supplied by the caller (creeps ignored by the caller).
+function pickLowTowerPad(origin, blocked, spawnDist, labDist) {
+    if (!origin || typeof blocked !== 'function') return null;
+    const ox = origin.x || 0;
+    const oy = origin.y || 0;
+    const sd = typeof spawnDist === 'function' ? spawnDist : function () { return 99; };
+    const ld = typeof labDist === 'function' ? labDist : function () { return 99; };
+    const open3x3 = function (x, y) {
+        for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                if (blocked(x + dx, y + dy)) return false;
+            }
+        }
+        return true;
+    };
+    const ringWalkable = function (x, y) {
+        let n = 0;
+        for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                if (!blocked(x + dx, y + dy)) n++;
+            }
+        }
+        return n;
+    };
+    const levels = [
+        {spawn: 5, lab: 4, open: true, minRing: 9, maxR: 14},
+        {spawn: 4, lab: 3, open: true, minRing: 9, maxR: 14},
+        {spawn: 3, lab: 2, open: true, minRing: 9, maxR: 16},
+        {spawn: 3, lab: 0, open: false, minRing: 4, maxR: 16},
+    ];
+    for (let li = 0; li < levels.length; li++) {
+        const level = levels[li];
+        for (let r = 0; r <= level.maxR; r++) {
+            for (let dx = -r; dx <= r; dx++) {
+                for (let dy = -r; dy <= r; dy++) {
+                    if (r && Math.abs(dx) !== r && Math.abs(dy) !== r) continue;
+                    const x = ox + dx;
+                    const y = oy + dy;
+                    if (sd(x, y) < level.spawn) continue;
+                    if (ld(x, y) < level.lab) continue;
+                    if (level.open) {
+                        if (!open3x3(x, y)) continue;
+                    } else if (ringWalkable(x, y) < level.minRing) {
+                        continue;
+                    }
+                    return {x: x, y: y};
+                }
+            }
+        }
+    }
+    return null;
+}
+
 // A dropped later=1 call is not the move that stuck.
 function winningMove(later) {
     return !later;
@@ -1405,6 +1515,11 @@ module.exports = {
     onBoostPad: onBoostPad,
     labClearTile: labClearTile,
     winningMove: winningMove,
+    musterReleaseReady: musterReleaseReady,
+    musterHoldRange: musterHoldRange,
+    splitWave: splitWave,
+    markWaveReleased: markWaveReleased,
+    pickLowTowerPad: pickLowTowerPad,
     retreatLatch: retreatLatch,
     survivorRecycle: survivorRecycle,
     dojoFault: dojoFault,
