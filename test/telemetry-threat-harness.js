@@ -362,6 +362,10 @@ function testTowerOkActionsOnly() {
 
     assert.strictEqual(okTower.attackCalls, 1);
     assert.strictEqual(failTower.attackCalls, 1);
+    // A failed shot must not mark the room engaged: fireKillShots only
+    // counts shots the engine accepted (OK), matching towerActions.
+    assert.strictEqual(global.Game.rooms.W1N1._towersEngaged, true);
+    assert.strictEqual(global.Game.rooms.W5N5._towersEngaged, undefined);
 
     const stats = w.grafana.collect();
     assert.strictEqual(stats.rooms.W1N1.towerActions, 1);
@@ -396,6 +400,8 @@ function testCreepFaultsAndParkedCount() {
     const second = w.grafana.collect();
     assert.strictEqual(second.empire.creepFaults, 0);
     assert.strictEqual(second.empire.creepFaultsParked, 1);
+    // countParked() with no tick defaults to Game.time (still 100 here).
+    assert.strictEqual(faults.countParked(), 1);
 
     global.Game.time = 200;
     const later = w.grafana.collect();

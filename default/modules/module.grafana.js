@@ -1160,20 +1160,28 @@ function roomExtras(room, name, prevRcl, level, progress, lastSpawnTick) {
     return out;
 }
 
+let towerControllerMod = null;
+
 /** Tower OK actions for this room since the last write. Reads and clears the counter. */
 function takeTowerActions(name) {
     try {
-        const mod = require('module.towerController');
+        if (!towerControllerMod) towerControllerMod = require('module.towerController');
+        const mod = towerControllerMod;
         return mod && typeof mod.takeTowerActions === 'function' ? mod.takeTowerActions(name) : 0;
     } catch (e) {
+        towerControllerMod = null;
         return 0;
     }
 }
 
+let creepFaultModule = null;
+
 function creepFaultMod() {
     try {
-        return require('module.creepFault');
+        if (!creepFaultModule) creepFaultModule = require('module.creepFault');
+        return creepFaultModule;
     } catch (e) {
+        creepFaultModule = null;
         return null;
     }
 }

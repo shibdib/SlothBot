@@ -767,8 +767,9 @@ function fireBait(towers, eligible, split) {
         const tower = towers[i];
         if ((tower.store[RESOURCE_ENERGY] || 0) <= BAIT_ENERGY) continue;
         const idx = split ? (i % eligible.length) : shared;
-        recordTowerAction(tower, tower.attack(eligible[idx]));
-        fired++;
+        const code = tower.attack(eligible[idx]);
+        recordTowerAction(tower, code);
+        if (code === OK) fired++;
     }
     return fired;
 }
@@ -921,8 +922,9 @@ function fireAllShots(towers, target) {
     for (let i = 0; i < towers.length; i++) {
         const tower = towers[i];
         if ((tower.store[RESOURCE_ENERGY] || 0) < TOWER_ENERGY_COST) continue;
-        recordTowerAction(tower, tower.attack(target));
-        fired++;
+        const code = tower.attack(target);
+        recordTowerAction(tower, code);
+        if (code === OK) fired++;
     }
     return fired;
 }
@@ -944,7 +946,9 @@ function fireKillShots(towers, target, heal, allyRaw) {
     let fired = 0;
     for (let i = 0; i < shots.length; i++) {
         if (fired && appliedTowerDamage(target, raw) >= need) break;
-        recordTowerAction(shots[i].tower, shots[i].tower.attack(target));
+        const code = shots[i].tower.attack(target);
+        recordTowerAction(shots[i].tower, code);
+        if (code !== OK) continue;
         raw += shots[i].dmg;
         fired++;
     }

@@ -140,9 +140,12 @@ function takeFaultCount() {
 
 /** Creeps still parked at `now`. A read only; it does not change state. */
 function countParked(now) {
+    const at = (typeof now === 'number' && isFinite(now))
+        ? now
+        : ((typeof Game !== 'undefined' && Game.time) || 0);
     let n = 0;
     for (const name in faults) {
-        if (parked(name, now)) n++;
+        if (parked(name, at)) n++;
     }
     return n;
 }
