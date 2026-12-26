@@ -987,7 +987,7 @@ function idleOffExitDecide(creep, p) {
     // entering its destination through the south exit even when the
     // travel room is the hop room itself (dest === current room), where
     // the cardinal dest-facing check below cannot fire.
-    if (creepRouteEntersDest(creep, dest)) return false;
+    if (typeof creepRouteEntersDest === 'function' && creepRouteEntersDest(creep, dest)) return false;
     if (dest && dest !== creep.room.name) {
         const exits = Game.map.describeExits(creep.room.name);
         if (exits && ((p.x === 49 && exits[RIGHT] === dest) || (p.x === 0 && exits[LEFT] === dest)

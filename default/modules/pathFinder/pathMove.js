@@ -1408,7 +1408,13 @@ function stepOffArrivalExit(creep, options) {
     const moveState = getShibMove(creep);
     const stateTargetRoom = moveState && moveState.targetRoom;
     const stateTargetPosRoom = moveState && moveState.target && moveState.target.roomName;
-    if (exitFacesRoom(creep, creep.memory && creep.memory.destination)
+    // Travel room, not raw destination: an empty preHauler walking home has the
+    // child room as destination but its colony as the room it is crossing into.
+    const pathUtilsMod = require('pathUtils');
+    const travelRoom = typeof pathUtilsMod.creepTravelRoom === 'function'
+        ? pathUtilsMod.creepTravelRoom(creep)
+        : null;
+    if (exitFacesRoom(creep, travelRoom || (creep.memory && creep.memory.destination))
         || exitFacesRoom(creep, stateTargetRoom)
         || exitFacesRoom(creep, stateTargetPosRoom)) return false;
     const mem = creep.memory;
