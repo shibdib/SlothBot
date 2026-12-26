@@ -919,6 +919,7 @@ function ensureRoomResourceScan(room) {
     room._resourceStore = Object.create(null);
     room._resourceStoreUnused = Object.create(null);
     room._droppedResources = undefined;
+    room._droppedEnergy = undefined;
     if (room._droppedRawTick !== Game.time) {
         room._droppedRaw = undefined;
         room._droppedRawTick = undefined;
