@@ -270,7 +270,7 @@ function attackedRamparts(room) {
     const safe = room.controller && room.controller.my && room.controller.safeMode;
     const threatened = !!roomThreat(room);
     const watch = noteRampartHurt(room);
-    if (!safe && ramparts.length && hostiles.length) {
+    if (!safe && ramparts.length) {
         const reach = [];
         for (let h = 0; h < hostiles.length; h++) {
             const body = hostiles[h].body || [];
@@ -416,11 +416,7 @@ class RoleWaller {
         const nuke = nukeDefenseStatus(this.room);
         if (nuke.short > 0 && nuke.eta > 0 && nuke.eta <= 30000) return false;
 
-        if (mem.currentTarget && list.some((s) => s.id === mem.currentTarget)) {
-            mem.attackOverride = 1;
-            return this.continueWall(!!mem.wallMaintenance);
-        }
-
+        // Re-rank the threatened ramparts every tick; no sticky attacked target.
         let weakest = list[0];
         for (let i = 1; i < list.length; i++) {
             if (list[i].hits < weakest.hits) weakest = list[i];
