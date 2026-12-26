@@ -73,12 +73,12 @@ function runShuttle(scenario) {
     const pad = container('padN', 25, 23, scenario.padEnergy);
     const fallback = container('padS', 24, 26, scenario.fallbackEnergy);
     objects[source.id] = source;
-    objects[pad.id] = pad;
+    if (!scenario.missingPad) objects[pad.id] = pad;
     objects[fallback.id] = fallback;
 
     const room = {
         name: 'E2N27', level: 8,
-        sources: [source], containers: [pad, fallback],
+        sources: [source], containers: scenario.missingPad ? [fallback] : [pad, fallback],
         droppedEnergy: [], storage: undefined, controller: undefined, memory: {},
     };
     const calls = [];
@@ -139,6 +139,20 @@ test('assignment is cleared only after NO_PAD_LIMIT ticks with no energy anywher
     assert.strictEqual(r.creep.memory.assignment, undefined);
     assert.strictEqual(r.creep.memory.noPadTicks, 0);
     assert.ok(!r.calls.includes('withdrawResource'));
+});
+
+test('missing assigned pad re-points to a room container with energy', () => {
+    const r = runShuttle({missingPad: true, fallbackEnergy: 500});
+    assert.strictEqual(r.creep.memory.assignment, 'srcA');
+    assert.strictEqual(r.creep.memory.energyDestination, 'padS');
+    assert.deepStrictEqual(r.calls, ['withdrawResource']);
+});
+
+test('empty pad with no energy anywhere idles beside the pad and keeps the assignment', () => {
+    const r = runShuttle({padEnergy: 0, fallbackEnergy: 0});
+    assert.strictEqual(r.creep.memory.assignment, 'srcA');
+    assert.strictEqual(r.creep.memory.energyDestination, undefined);
+    assert.deepStrictEqual(r.calls, ['idle']);
 });
 
 if (failures) {
