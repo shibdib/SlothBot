@@ -255,30 +255,64 @@ class RoleDrone {
             }
         }
 
+        // Separate "clear an ineligible upgrade" from "stop this tick".
+        // A relinquished upgrade (praise cap at RCL2, upgradeBlocked, or
+        // droneMayUpgrade) must fall through to productive work below --
+        // building, hauling to spawn/extensions, or walling -- instead of
+        // idling with a full store. PR #717 stopped the tick here; that
+        // saved one tick of scans at most (the next tick ran the full
+        // chain anyway, and praiseIdleFull re-assigned 'upgrade', looping
+        // relinquish -> scan -> re-assign every tick) and left full RCL2
+        // drones sitting idle instead of spending energy.
+        // Fall through, but gate the expensive scans on the cheap,
+        // per-tick-cached flags (droneRoomFlags/droneCensus are computed
+        // once per room per tick): if none of them signal work, hauling()
+        // (tower/spawn scans) and building() (constructionWork scan)
+        // would only return false after scanning, so skip straight to
+        // the cheap praise/deposit/idle handling. This preserves the
+        // productive fallback when work exists while controlling CPU
+        // when it does not -- the bucket regression behind the rollback.
+        let relinquishedUpgrade = false;
         if (this.creep.memory.task === 'upgrade' && !droneMayPraise(this.creep, flags)) {
             delete this.creep.memory.task;
+            relinquishedUpgrade = true;
         }
 
         if (this.creep.memory.task) {
+            const hadTask = this.creep.memory.task;
             if (this.taskedOut()) return;
-            // A relinquished upgrade is cleared, then the drone falls through to
-            // normal selection so it keeps doing useful work this tick. Room
-            // lookups used by selection are cached per tick (droneRoomFlags,
-            // droneCensus), so falling through does not repeat scans per call.
-            if (this.creep.memory.task === 'upgrade') {
+            if (hadTask === 'upgrade') {
+                relinquishedUpgrade = true;
                 delete this.creep.memory.task;
             }
         }
 
-        // Fill spawn/extensions before sites until a live shuttle or hauler exists.
-        if (this.hauling()) return;
+        const controller = this.room.controller;
+        const upgradeEligible = !!controller && !!controller.my && !controller.upgradeBlocked
+            && droneMayUpgrade(controller) && droneMayPraise(this.creep, flags);
+        const hasCheapWork = flags.hasBuilderWork
+            || flags.spawnNeedsFill
+            || flags.towerUrgent
+            || (flags.spawnFeeders && flags.spawnFeeders[this.creep.id])
+            || flags.threatLevel
+            || this.creep.memory.currentTarget
+            || this.creep.memory.constructionSite
+            || this.creep.memory.task === 'haul'
+            || this.creep.memory.task === 'build'
+            || this.creep.memory.task === 'repair'
+            || (upgradeEligible && (flags.leftoverUpgrade || this.creep.memory.destination));
 
-        if (flags.hasBuilderWork && energy > 0 && this.building()) return;
+        if (!relinquishedUpgrade || hasCheapWork) {
+            // Fill spawn/extensions before sites until a live shuttle or hauler exists.
+            if (this.hauling()) return;
 
-        if ((flags.threatLevel || this.creep.memory.currentTarget) && (!this.room.controller || !this.room.controller.safeMode) && this.walling()) return;
-        if (this.building()) return;
-        if (this.upgrading()) return;
-        if ((flags.leftoverUpgrade || this.creep.memory.destination) && this.upgrading(true)) return;
+            if (flags.hasBuilderWork && energy > 0 && this.building()) return;
+
+            if ((flags.threatLevel || this.creep.memory.currentTarget) && (!this.room.controller || !this.room.controller.safeMode) && this.walling()) return;
+            if (this.building()) return;
+            if (this.upgrading()) return;
+            if ((flags.leftoverUpgrade || this.creep.memory.destination) && this.upgrading(true)) return;
+        }
         // A full drone with no storage or terminal upgrades before it parks.
         // This runs after the spawn-fill and build branches and skips the praise cap.
         this.creep.memory.task = undefined;
