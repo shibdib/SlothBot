@@ -230,7 +230,12 @@ function testAbort() {
     assert(lt.abortReason(strikeOp, mkIntel(1), Game.time) === '', 'two clean reads clear the strike');
     assert(lt.abortReason(strikeOp, mkIntel(2), Game.time) === '', 'after clear, tower growth waits one sweep again');
 
-    assert(lt.handoff(committed, INTEL.W0N4, 'cover') === 'abort:cover', 'handoff falls back to abort until stage 3');
+    assert(lt.handoff(committed, INTEL.W0N4, 'cover') === 'hold:cover', 'handoff holds a committed wave on a not-yet-sustained read');
+    committed.lowTowerStrike = 2;
+    assert(lt.handoff(committed, INTEL.W0N4, 'cover') === 'escalate:cover', 'handoff escalates a sustained auto failure to the boosted tier');
+    const manualCommitted = {type: 'roomDenial', lowTower: 1, committed: 1, manual: true, lowTowerStrike: 2};
+    assert(lt.handoff(manualCommitted, INTEL.W0N4, 'cover') === 'abort:cover', 'handoff aborts a sustained manual failure');
+    committed.lowTowerStrike = 0;
     assert(lt.handoff(committed, INTEL.W0N4, '') === '', 'handoff with no reason is empty');
     op.waves = 3;
     assert(lt.abortReason(op, INTEL.W0N4, Game.time) === '', 'three waves is still allowed');
@@ -381,15 +386,18 @@ function testWiring() {
     assert(manage.indexOf('lt.sweep(Game.time)') !== -1, 'manageMilitary runs the sweep');
     assert(manage.indexOf('offensiveGate.applyDenialBackoff') !== -1 && manage.indexOf('stampOperationCooldown(key, target, true)') !== -1, 'a low-tower abort backs off and stamps the cooldown');
     assert(manage.indexOf("require('siegeReserve').clearHold(key)") !== -1, 'a low-tower abort clears the boost hold');
-    assert(manage.indexOf('lt.handoff(target, intel, why)') !== -1, 'manageMilitary escalates a confirmed low-tower abort through handoff');
-    assert(manage.indexOf("verdict !== 'abort:' + why") !== -1, 'manageMilitary only aborts when handoff returns abort:<why>');
+    assert(manage.indexOf('lt.handoff(target, intel, why)') === -1, 'manageMilitary does not re-decide handoff (single point in siegeLowTower.sweep)');
+    assert(manage.indexOf('aborts[i].verdict') !== -1, 'manageMilitary acts on the sweep verdict verbatim');
+    assert(manage.indexOf('escalateLowTowerOp(key, why)') !== -1, 'manageMilitary escalates a sustained low-tower failure to the boosted tier');
+    assert(manage.indexOf("verdict !== 'abort:' + why") !== -1, 'manageMilitary only aborts on an abort verdict');
     assert(manage.indexOf("why !== 'waves' && hasCommittedSquad(key)") === -1, 'manageMilitary does not skip a confirmed committed abort');
-    assert(manage.indexOf('transitHeld') !== -1, 'manageMilitary keeps a held low-tower transit until the sweep confirms sustained failure');
-    assert(manage.indexOf('lowTowerStrike >= 2') !== -1, 'manageMilitary only aborts a held transit on a confirmed two-strike sweep');
+    assert(manage.indexOf('transitHeld') === -1, 'transit protection lives in the handoff, not a second guard in manageMilitary');
 
     const ltSrc = read('default/modules/siegeLowTower.js');
     assert(ltSrc.indexOf('handoff(op, intel, why)') !== -1, 'siegeLowTower sweep escalates through handoff');
-    assert(ltSrc.indexOf("verdict === 'abort:' + why") !== -1, 'siegeLowTower sweep only reports handoff aborts');
+    assert(ltSrc.indexOf("verdict !== 'hold:' + why") !== -1, 'siegeLowTower sweep reports handoff abort/escalate verdicts, not holds');
+    assert(ltSrc.indexOf("return 'escalate:' + reason") !== -1, 'handoff escalates a sustained auto failure to the boosted tier');
+    assert(ltSrc.indexOf("return 'hold:' + reason") !== -1, 'handoff holds a not-yet-sustained committed read');
     assert(ltSrc.indexOf('coverVerdict(intel, name)') !== -1, 'abortReason confirms cover with a fresh (uncached) read so two strikes are independent');
     assert(ltSrc.indexOf('lowTowerLatched === 1') !== -1, 'latchedCover freezes a covered commit snapshot for movement decisions');
     assert(ltSrc.indexOf('towerCount === 0') !== -1, 'coverVerdict defaults the tower count from intel so a fresh towerless read is covered, not failed closed');
@@ -398,13 +406,15 @@ function testWiring() {
     assert(ltSrc.indexOf('TRANSIT_INLAND_DEPTH') !== -1, 'siegeLowTower defines the safely-inland depth for transit release');
 
     const engineSrc = read('default/modules/squadEngine.js');
-    assert(engineSrc.indexOf('x < 3 || y < 3 || x > 46 || y > 46') !== -1, 'low-tower transit continues until the quad is safely inland (depth>=3), not just off the exit ring');
+    assert(engineSrc.indexOf('x < 3 || y < 3 || x > 46 || y > 46') !== -1, 'low-tower transit release still requires a safely inland square (depth>=3) for the full release');
     assert(engineSrc.indexOf('transitReleaseReady') !== -1, 'squadEngine releases low-tower transit only through the centralized release check');
     assert(engineSrc.indexOf('lowTowerTransit: !!ltTransit') !== -1, 'squadEngine passes the explicit transit state into plan()');
-    assert(engineSrc.indexOf("why = 'lowtower-transit'") !== -1, 'stepPhase cannot flip a held transit to retreat/pullback');
+    assert(engineSrc.indexOf("why = 'lowtower-transit'") !== -1, 'stepPhase cannot flip a held transit to retreat/pullback while crossing');
     assert(engineSrc.indexOf('lowTowerTransitState') !== -1, 'squadEngine keeps the low-tower transit state');
     assert(engineSrc.indexOf('fileCross') !== -1, 'a gave-up file crosses in roll mode instead of holding on its staging tiles');
     assert(engineSrc.indexOf('stage-stall') !== -1, 'fileToExit steps forward when the staging count stalls instead of holding at the door forever');
+    assert(engineSrc.indexOf('ltTransitReleased') !== -1, 'squadEngine latches low-tower transit release');
+    assert(engineSrc.indexOf('minDepthAll >= 2') !== -1, 'squadEngine ends transit protection once the quad is across (off the arrival ring)');
 
     const roleSrc = read('default/roles/role.longbowSquad.js');
     assert(roleSrc.indexOf('this.unjamSpawnApron();') !== -1, 'performRoleActions unjams before the muster/boost walk');
@@ -412,7 +422,9 @@ function testWiring() {
     assert(roleSrc.indexOf('m.pos.x < 3 || m.pos.y < 3 || m.pos.x > 46 || m.pos.y > 46') !== -1, 'role low-tower transit mirrors the engine safely-inland check instead of ending on the exit ring');
     assert(roleSrc.indexOf('lowTowerTransitReleaseReady') !== -1, 'role releases low-tower transit only when the full quad is together inland');
     assert(roleSrc.indexOf('transitReleaseReady') !== -1, 'role uses the centralized siegeLowTower transit release check');
-    assert(roleSrc.indexOf('fullSquad.length === 4') !== -1, 'a committed low-tower quad does not flip on a transient forecast; only the two-strike sweep escalates');
+    assert(roleSrc.indexOf('ltTransitReleased') !== -1, 'role latches low-tower transit release so a pullback to the door does not re-engage transit');
+    assert(roleSrc.indexOf('damageOverHeal = false') === -1, 'role does not suppress the live dest forecast for a committed low-tower quad');
+    assert(roleSrc.indexOf('lowTowerMusterTimeoutReady') !== -1, 'role releases a spawned low-tower wave after the muster timeout instead of stalling at the pad');
 
     const boostSrc = read('default/modules/highCommand/hcSiegeBoost.js');
     assert(boostSrc.indexOf("require('siegeLowTower').eligible(intel, intel.name)") !== -1, 'siegeAffordable skips the stock test for an eligible room');
@@ -453,8 +465,8 @@ function testConfirmedEscalation() {
     let out = lt.sweep(Game.time);
     assert(out.length === 0, 'confirmed escalation: first committed cover fail is transient, sweep reports nothing, got ' + JSON.stringify(out));
     out = lt.sweep(Game.time);
-    assert(out.length === 1 && out[0].key === 'W0N4' && out[0].why === 'cover' && out[0].verdict === 'abort:cover',
-        'confirmed escalation: second consecutive cover fail escalates via handoff to abort, got ' + JSON.stringify(out));
+    assert(out.length === 1 && out[0].key === 'W0N4' && out[0].why === 'cover' && out[0].verdict === 'escalate:cover',
+        'confirmed escalation: second consecutive cover fail escalates via handoff to the boosted tier, got ' + JSON.stringify(out));
     body.damage = 600;
     out = lt.sweep(Game.time);
     assert(out.length === 0, 'confirmed escalation: a healthy live re-read does not keep aborting a latched fail, got ' + JSON.stringify(out));
@@ -576,6 +588,35 @@ function testCoverCache() {
     delete global.SIEGE_LOWTOWER_ENABLED;
 }
 
+function testHandoff() {
+    reset();
+    global.SIEGE_LOWTOWER_ENABLED = true;
+    const auto = {type: 'roomDenial', lowTower: 1, committed: 1};
+    assert(lt.handoff(auto, mkIntel(1), 'cover') === 'hold:cover', 'handoff: committed, strike<2 holds');
+    auto.lowTowerStrike = 1;
+    assert(lt.handoff(auto, mkIntel(1), 'towers') === 'hold:towers', 'handoff: one strike still holds');
+    auto.lowTowerStrike = 2;
+    assert(lt.handoff(auto, mkIntel(1), 'cover') === 'escalate:cover', 'handoff: sustained auto cover failure escalates');
+    assert(lt.handoff(auto, mkIntel(2), 'towers') === 'escalate:towers', 'handoff: sustained auto tower growth escalates');
+    const manual = {type: 'roomDenial', lowTower: 1, committed: 1, manual: true, lowTowerStrike: 2};
+    assert(lt.handoff(manual, mkIntel(1), 'cover') === 'abort:cover', 'handoff: sustained manual failure aborts');
+    const uncommitted = {type: 'roomDenial', lowTower: 1};
+    assert(lt.handoff(uncommitted, mkIntel(1), 'cover') === 'escalate:cover', 'handoff: uncommitted auto failure escalates (nothing out)');
+    const uncommittedManual = {type: 'roomDenial', lowTower: 1, manual: true};
+    assert(lt.handoff(uncommittedManual, mkIntel(1), 'towers') === 'abort:towers', 'handoff: uncommitted manual failure aborts');
+    assert(lt.handoff(auto, mkIntel(1), '') === '', 'handoff: no reason is empty');
+    assert(lt.handoff(auto, mkIntel(1), 'waves') === 'escalate:waves', 'handoff: wave limit on an auto op escalates to boosted tier');
+    const op = {type: 'roomDenial', lowTower: 1, committed: 1};
+    Memory.targetRooms.W0N4 = op;
+    INTEL.W0N4 = mkIntel(1);
+    body.damage = 900;
+    let out = lt.sweep(Game.time);
+    assert(out.length === 0, 'handoff sweep: first committed cover fail holds, got ' + JSON.stringify(out));
+    out = lt.sweep(Game.time);
+    assert(out.length === 1 && out[0].verdict === 'escalate:cover', 'handoff sweep: second sustained fail escalates, got ' + JSON.stringify(out));
+    body.damage = 600;
+}
+
 testFlagOff();
 testEligibility();
 testLaunchGate();
@@ -589,6 +630,7 @@ testWiring();
 testConfirmedEscalation();
 testTransitHeld();
 testCoverCache();
+testHandoff();
 
 Module.prototype.require = origRequire;
 

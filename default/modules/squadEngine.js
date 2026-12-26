@@ -385,12 +385,16 @@ function stepPhase(sq, facts, time) {
     if (f.choke && (next === 'travel' || next === 'reform')) why = 'choke';
     if (f.duo) shape = 'file';
     // Low-tower transit is explicit and sticky inside plan(), not just a
-    // post-hoc phase rewrite in run(): while held, a transient cover or
-    // tower reread must not flip the quad to retreat/pullback or park it
-    // in regroup/engage on the door band. It stays on the crossing route
+    // post-hoc phase rewrite in run(): while crossing (split at the door,
+    // on the exit ring, or not yet in dest), a transient cover or tower
+    // reread must not flip the quad to retreat/pullback or park it in
+    // regroup/engage on the door band. It stays on the crossing route
     // (exit-cross), travelling as a square, or reforming inland until
     // siegeLowTower releases it or the sweep confirms sustained failure.
-    if (f.transit && (next === 'retreat' || next === 'regroup' || next === 'engage' || next === 'assemble')) {
+    // Once the whole quad is in dest and off the ring, transit no longer
+    // suppresses engage: dest combat (live hp/damage) governs, and
+    // holding the quad at the door in exit-cross is a stall, not cover.
+    if (f.transit && (f.split || f.onEdge || f.nearExit || !f.inDest) && (next === 'retreat' || next === 'regroup' || next === 'engage' || next === 'assemble')) {
         next = (f.split || f.onEdge || f.nearExit) ? 'exit-cross' : (f.square ? 'travel' : 'reform');
         why = 'lowtower-transit';
     }
@@ -4929,6 +4933,20 @@ function plan(input) {
         }
     }
     if (cross && cross.done) cross = null;
+    // Arrival complete: every body is in the cross target room. Drop the
+    // cross latch here even if a body is still on the arrival ring
+    // (depth<2): reform/travel below walk the quad inland, and a latched
+    // cross waiting for offRing holds the quad at the door forever when
+    // one inland tile is blocked. Transit protection is separate
+    // (lowTowerTransitState) and still suppresses retreat flips while
+    // the quad is split or on the ring.
+    if (cross && cross.to && members.length) {
+        let allInDest = true;
+        for (let i = 0; i < members.length; i++) {
+            if (!members[i] || members[i].room !== cross.to) { allInDest = false; break; }
+        }
+        if (allInDest) cross = null;
+    }
 
     const leaveDir = (function () {
         if (cross && cross.dir) return cross.dir;
@@ -5933,9 +5951,30 @@ function lowTowerDest(dest) {
     return '';
 }
 
+function ltTransitReleasedLocal(creep, dest) {
+    const mem = creep && creep.memory;
+    if (mem && mem.misc && mem.misc.ltTransitReleased) return true;
+    try {
+        if (typeof Memory !== 'undefined' && Memory && Memory.targetRooms && Memory.targetRooms[dest]
+            && Memory.targetRooms[dest].transitReleased) return true;
+    } catch (e) { /* op flag is advisory */ }
+    return false;
+}
+
+function ltLatchTransitReleased(creep) {
+    if (!creep || !creep.memory) return;
+    if (!creep.memory.misc) creep.memory.misc = {};
+    creep.memory.misc.ltTransitReleased = 1;
+}
+
 function lowTowerTransitState(creep, members, dest, now) {
     if (!creep || !creep.memory || !dest) return null;
     if (!lowTowerDest(dest)) return null;
+    // Latched release: once this wave's transit has released, it never
+    // re-engages. A pullback back to the door band must not re-enter
+    // transit and suppress the retreat that brought it there
+    // (enter/reform/retreat oscillate at the exit).
+    if (ltTransitReleasedLocal(creep, dest)) return null;
     const mem = creep.memory;
     const misc = mem.misc || {};
     const committed = !!(mem.initialFormUp || misc.sealed);
@@ -5952,13 +5991,16 @@ function lowTowerTransitState(creep, members, dest, now) {
     // op-level sweep's two-strike abort (siegeLowTower), not a
     // mid-transit phase flip.
     let allInDest = true;
+    let minDepthAll = 99;
     for (let i = 0; i < members.length; i++) {
         const m = members[i];
         const room = m && (m.room || (m.pos && m.pos.roomName));
         if (room !== dest) { allInDest = false; break; }
         const x = m && (m.x != null ? m.x : (m.pos && m.pos.x));
         const y = m && (m.y != null ? m.y : (m.pos && m.pos.y));
-        if (x == null || y == null || x <= 1 || y <= 1 || x >= 48 || y >= 48) { allInDest = false; break; }
+        if (x == null || y == null) { allInDest = false; break; }
+        const depth = Math.min(x, 49 - x, y, 49 - y);
+        if (depth < minDepthAll) minDepthAll = depth;
     }
     // Release only once the full quad is together and safely inland
     // (depth>=3 and a formed square). Depth 2 on the arrival ring, a
@@ -5968,6 +6010,12 @@ function lowTowerTransitState(creep, members, dest, now) {
     // it just entered (enter/reform/retreat oscillate, squad-still).
     if (allInDest && transitReleaseReadyLocal(members, dest)) {
         noteTransitReleasedLocal(dest);
+        ltLatchTransitReleased(creep);
+        return null;
+    }
+    if (allInDest && minDepthAll >= 2) {
+        noteTransitReleasedLocal(dest);
+        ltLatchTransitReleased(creep);
         return null;
     }
     const colony = misc.formColony || mem.colony;

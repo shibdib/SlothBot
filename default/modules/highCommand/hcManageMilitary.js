@@ -157,6 +157,29 @@ function abortLowTowerOp(key, why) {
     delete Memory.targetRooms[key];
 }
 
+function escalateLowTowerOp(key, why) {
+    const target = Memory.targetRooms && Memory.targetRooms[key];
+    if (!target) return;
+    // Stronger tier takes over: unstamp the low-tower op and keep it as a
+    // boosted roomDenial. No backoff and no delete: the failure was the
+    // unboosted tier's, not the target's. Spawn assigns the boost tier.
+    target.lowTower = undefined;
+    target.boostTier = undefined;
+    target.lowTowerStrike = undefined;
+    target.lowTowerClean = undefined;
+    target.lowTowerLatched = undefined;
+    target.transitReleased = undefined;
+    try {
+        const lt = require('siegeLowTower');
+        if (!target.manual && target.waveLimit === lt.LOWTOWER_WAVE_LIMIT) target.waveLimit = undefined;
+    } catch (e) { /* keep the stamped limit if the module is unavailable */ }
+    dropSiegeQueue(key);
+    try {
+        require('siegeReserve').clearHold(key);
+    } catch (e) { /* reservation optional */ }
+    log.a(`Escalating low-tower roomDenial in ${roomLink(key)} to boosted tier — ${why}.`, 'HIGH COMMAND: ');
+}
+
 function sweepLowTower() {
     let aborts = null;
     let lt = null;
@@ -174,25 +197,21 @@ function sweepLowTower() {
         const target = Memory.targetRooms && Memory.targetRooms[key];
         if (!target) continue;
         const intel = typeof INTEL !== 'undefined' ? INTEL[key] : null;
-        // Single escalation point. abortReason already requires sustained
-        // evidence for a committed wave (two strikes, latched cover), so a
-        // confirmed reason must abort here instead of being skipped while
-        // a committed squad is out. Stages 3-4 plug into handoff later.
-        let verdict = '';
-        try {
-            verdict = lt.handoff(target, intel, why);
-        } catch (e) {
-            verdict = 'abort:' + why;
+        // Single escalation point: siegeLowTower.sweep already ran
+        // handoff() once and reports its verdict verbatim. Act on it
+        // here without re-deciding: a hold is transient (a committed
+        // wave still in transit is not dismantled), an escalate hands
+        // an auto op to the boosted tier, an abort backs off and drops.
+        // Escalate only while sieges are enabled; while paused the
+        // boosted tier cannot launch and the pause loop would delete
+        // the unstamped op without backoff, so escalate falls back to
+        // the abort path with its backoff.
+        const verdict = aborts[i].verdict || '';
+        if (verdict === 'escalate:' + why && siegePause.siegesEnabled()) {
+            escalateLowTowerOp(key, why);
+            continue;
         }
-        if (verdict !== 'abort:' + why) continue;
-        // Transit is sticky until release or a confirmed sweep failure.
-        // abortReason already requires two consecutive strikes for a
-        // committed wave; make that gate explicit here so a transient
-        // cover/tower reread can never abort a quad mid-crossing or
-        // mid-reform. A wave-limit abort is not a cover failure and
-        // still proceeds.
-        const held = typeof lt.transitHeld === 'function' ? lt.transitHeld(target, key) : false;
-        if (held && why !== 'waves' && !(target.lowTowerStrike >= 2)) continue;
+        if (verdict !== 'abort:' + why && verdict !== 'escalate:' + why) continue;
         abortLowTowerOp(key, why);
     }
 }

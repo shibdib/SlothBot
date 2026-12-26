@@ -204,7 +204,7 @@ function noteTransitReleased(op) {
 // strikes on clean reads, not by flipping the movement verdict. The
 // sweep is the sole live re-read for committed ops: abortReason()
 // confirms a sustained failure across two consecutive fresh sweeps and
-// escalates through handoff() (abort until stages 3-4 exist). With no
+ // escalates through handoff() (escalate/abort). With no
 // intel, fall back to the snapshot. The snapshot is taken with a fresh
 // verdict, never the cached planner verdict, so a stale cached cover
 // cannot commit a wave the live room would refuse.
@@ -237,15 +237,17 @@ function latchedCover(op, dest) {
     return false;
 }
 
-// '' while the op may continue. Uncommitted: tower growth or cover fail
+ // '' while the op may continue. Uncommitted: tower growth or cover fail
 // aborts immediately. Committed (wave out): the condition must hold across
 // two consecutive sweeps (lowTowerStrike), and a clean read must persist
 // across two sweeps before the strike clears. This sweep is the sole live
-// re-read for committed ops (movement decisions use the frozen covered
-// snapshot in latchedCover), and its cover reads are fresh (see below),
+// re-read for committed ops, and its cover reads are fresh (see below),
 // so two strikes are two independent reads, not one cached spike counted
-// twice. A confirmed failure reaches handoff(), which aborts until
-// stages 3-4 exist. 'waves' = wave limit spent.
+// twice. The latched movement snapshot (lowTowerLatched, taken at commit
+// by the role) is never read or written here: a frozen snapshot must not
+// make a sustained live failure sticky, nor hide it. A confirmed failure
+// reaches handoff(), the single escalation decision. 'waves' = wave
+// limit spent.
 function abortReason(op, intel, now) {
     if (!enabled() || !op || op.type !== 'roomDenial') return '';
     if (!op.lowTower) return '';
@@ -254,7 +256,6 @@ function abortReason(op, intel, now) {
     // A wave in transit (launchTick set by the role) is committed too.
     const committed = isCommitted(op);
     const name = op.name || (intel && intel.name);
-    if (committed) latchCover(op, intel, name);
     let reason = '';
     if (intel && (intel.towers || 0) > MAX_TOWERS) reason = 'towers';
     // Fresh live cover for committed ops too: the commit snapshot must not
@@ -284,11 +285,26 @@ function abortReason(op, intel, now) {
     return op.lowTowerStrike >= 2 ? reason : '';
 }
 
-// Escalation point. Returns the next tier for a stamped op whose abort
-// reason is set; stage 3 plugs in here before falling back to abort.
-// Stages 3 and 4 are not built, so this currently always falls back to abort.
+ // Single escalation decision point for every stamped low-tower failure.
+ // Returns '' (no reason), 'hold:<why>' (transient: a committed wave must
+ // not be dismantled on a not-yet-sustained read), 'escalate:<why>' (a
+ // sustained failure on an auto op: hand off to the boosted tier), or
+ // 'abort:<why>' (a sustained failure on a manual op: back off and drop).
+ // abortReason() already requires two consecutive fresh strikes for a
+ // committed wave, so a reason that reaches here with strike>=2 is
+ // sustained; the strike check keeps a direct call with a fresh reason
+ // from dismantling a wave still in transit. Transit protection lives
+ // here, not in a second guard in the caller, and the latched cover
+ // snapshot is never consulted: sustained live failure escalates even
+ // when the commit snapshot was covered. Stages 3-4 plug in here.
 function handoff(op, intel, reason) {
     if (!op || !reason) return '';
+    if (reason !== 'waves' && isCommitted(op) && (op.lowTowerStrike || 0) < 2) {
+        return 'hold:' + reason;
+    }
+    if (!op.manual) {
+        return 'escalate:' + reason;
+    }
     return 'abort:' + reason;
 }
 
@@ -335,7 +351,7 @@ function sweep(now) {
             const why = abortReason(op, intel, t);
             if (why) {
                 const verdict = handoff(op, intel, why);
-                if (verdict === 'abort:' + why) out.push({key: key, why: why, verdict: verdict, held: transitHeld(op, key, null)});
+                if (verdict && verdict !== 'hold:' + why) out.push({key: key, why: why, verdict: verdict, held: transitHeld(op, key, null)});
             }
             continue;
         }

@@ -275,22 +275,49 @@ class RoleLongbowSquad {
         if (!dest) return false;
         if (!this.lowTowerWave(creep)) return false;
         if (!this.isSquadCommitted(creep)) return false;
-        // Explicit sticky transit from commit through the crossing AND
-        // the formation-reform window (mirrors
+        // Latched release (mirrors squadEngine): once released for this
+        // wave, transit never re-engages. A pullback back to the door
+        // band must not re-suppress the retreat that brought it there.
+        if (creep.memory.misc && creep.memory.misc.ltTransitReleased) return false;
+        try {
+            const op = typeof Memory !== 'undefined' && Memory.targetRooms && Memory.targetRooms[dest];
+            if (op && op.transitReleased) return false;
+        } catch (e) { /* op flag is advisory */ }
+        // Explicit sticky transit from commit through the crossing (mirrors
         // squadEngine.lowTowerTransitState). The leader landing first does
         // not end transit while mates are still crossing, a temporary
         // split at the exit does not end it, and the whole quad on the
-        // arrival ring (depth 0-2) or inland but unformed does not end
-        // it either: ending suppression there let a transient forecast
-        // flip the squad to pullback/retreat and walk it back out the
-        // door it just entered. Release only when the full quad is
-        // together and safely inland, or when the low-tower sweep
-        // confirms sustained failure (the op then goes away and
-        // retireOrphan owns the wave). Remnants (<4 live) fall back to
-        // normal retreat/remnant handling.
+        // arrival ring (depth 0-1) does not end it either: ending
+        // suppression there let a transient forecast flip the squad to
+        // pullback/retreat and walk it back out the door it just entered.
+        // Once the whole quad is in dest and off the arrival ring
+        // (depth>=2) the crossing is complete: transit ends (latched)
+        // and dest combat governs. A formed square at depth>=3 remains
+        // the reform goal, not a gate on engaging. Sustained failure is
+        // confirmed only by the low-tower sweep handoff (the op then
+        // goes away and retireOrphan owns the wave). Remnants (<4 live)
+        // fall back to normal retreat/remnant handling.
         const wave = this.squadForWave(creep);
         if (!wave || wave.length !== 4) return false;
-        return !this.lowTowerTransitReleaseReady(wave, dest);
+        if (this.lowTowerTransitReleaseReady(wave, dest)) {
+            if (!creep.memory.misc) creep.memory.misc = {};
+            creep.memory.misc.ltTransitReleased = 1;
+            return false;
+        }
+        let allInDest = true;
+        let minDepth = 99;
+        for (let i = 0; i < wave.length; i++) {
+            const m = wave[i];
+            if (!m || !m.pos || m.pos.roomName !== dest) { allInDest = false; break; }
+            const depth = Math.min(m.pos.x, 49 - m.pos.x, m.pos.y, 49 - m.pos.y);
+            if (depth < minDepth) minDepth = depth;
+        }
+        if (allInDest && minDepth >= 2) {
+            if (!creep.memory.misc) creep.memory.misc = {};
+            creep.memory.misc.ltTransitReleased = 1;
+            return false;
+        }
+        return true;
     }
 
     // Contest bodies with no destination: park in the idle pool or recycle.
@@ -1222,7 +1249,7 @@ class RoleLongbowSquad {
         }
         if (!pad) return true;
         const mates = this.sameWaveLiveInRoom(creep);
-        if (this.lowTowerReleaseReady(creep, pad, mates)) {
+        if (this.lowTowerReleaseReady(creep, pad, mates) || this.lowTowerMusterTimeoutReady(creep, mates)) {
             const keep = this.bindLowTowerWave(creep, mates);
             const releaseMates = (keep && keep.length) ? keep.slice()
                 : (mates && mates.length ? mates.slice() : [creep]);
@@ -1231,13 +1258,53 @@ class RoleLongbowSquad {
             try { require('siegeSquad').markWaveReleased(releaseMates); } catch (e) { /* already marked */ }
             return true;
         }
-        const range = 2;
-        if (creep.pos.getRangeTo(pad) <= range) return true;
+        // A body that just popped on the spawn tile must step off even
+        // when it is already within range 2 of the pad, or it blocks the
+        // next spawn and the wave stalls at the apron with only the
+        // first bodies out. Hold at the pad only off the spawn tile.
+        let onSpawn = false;
+        const spawns = creep.room.spawns || [];
+        for (let i = 0; i < spawns.length; i++) {
+            if (spawns[i] && spawns[i].pos && creep.pos.isEqualTo(spawns[i].pos)) { onSpawn = true; break; }
+        }
+        const range = onSpawn ? 1 : 2;
+        if (!onSpawn && creep.pos.getRangeTo(pad) <= range) return true;
         if (typeof creep.shibMove !== 'function') return true;
         creep._lowTowerMusterTick = Game.time;
         creep._moveIssuer = 'lowtower-muster';
         creep.shibMove(pad, {range: range, forceSolo: true});
         return true;
+    }
+
+    // Pad-geometry fallback: once every waitFor body is alive and spawned
+    // in the colony, release after a short wait even if a body cannot
+    // get within range 2 of the pad (pad in a pocket, apron traffic).
+    // The engine forms the squad up from wherever the bodies are; the
+    // pad is only a spawn-apron clearing area, not a formation gate.
+    // Without this a wave whose pad fits fewer than waitFor bodies in
+    // range 2 waits at the apron until TTL.
+    lowTowerMusterTimeoutReady(creep, mates) {
+        if (!creep || !creep.memory || !mates) return false;
+        const waitFor = (creep.memory.misc && creep.memory.misc.waitFor) || 0;
+        if (!(waitFor > 1) || mates.length < waitFor) {
+            if (creep.memory.misc) creep.memory.misc.ltAllSpawnedTick = undefined;
+            return false;
+        }
+        let spawned = 0;
+        for (let i = 0; i < mates.length; i++) {
+            if (mates[i] && !mates[i].spawning && mates[i].pos) spawned++;
+        }
+        if (spawned < waitFor) {
+            if (creep.memory.misc) creep.memory.misc.ltAllSpawnedTick = undefined;
+            return false;
+        }
+        if (!creep.memory.misc) creep.memory.misc = {};
+        const misc = creep.memory.misc;
+        if (misc.ltAllSpawnedTick == null) {
+            misc.ltAllSpawnedTick = Game.time;
+            return false;
+        }
+        return Game.time - misc.ltAllSpawnedTick >= 50;
     }
 
     // Bind the muster bodies into one squad: waitFor stay, extras are parked
@@ -5273,11 +5340,13 @@ class RoleLongbowSquad {
     }
 
     shouldRetreat(creep, fullSquad) {
-        // Low-tower transit is authoritative: a committed full quad travelling
-        // to its stamped dest does not flip to pullback/retreat on a transient
-        // forecast or cover re-read. Sustained failure is confirmed by the
-        // op-level two-strike sweep in siegeLowTower and acted on by
-        // retireOrphan, not by reversing the squad mid-transit.
+        // Low-tower transit is authoritative while crossing: a committed
+        // full quad travelling to its stamped dest does not flip to
+        // pullback/retreat on a transient forecast or cover re-read.
+        // Sustained failure is confirmed by the op-level two-strike
+        // sweep in siegeLowTower and acted on by retireOrphan, not by
+        // reversing the squad mid-transit. Once across, lowTowerTransit
+        // is false (latched released) and dest combat governs below.
         if (this.lowTowerTransit(creep)) {
             this.writeSquadIntent(creep, undefined);
             if (creep.memory.misc) {
@@ -5315,22 +5384,16 @@ class RoleLongbowSquad {
         const homeRecovered = squadHealth >= RETREAT_RECOVERY_THRESHOLD && !criticalMember;
         let incoming = this.incomingExceedsSurvival(creep, fullSquad);
         let damageOverHeal = this.incomingExceedsSurvival(creep, fullSquad, 0);
-        // Low-tower in dest (transit already returned above): a committed
-        // unboosted quad must not flip engage/pullback on a transient
-        // live forecast or cover re-read. The commit snapshot is frozen
-        // for movement (siegeLowTower.latchedCover), and a sustained
-        // failure is confirmed only by siegeLowTower's two-strike sweep
-        // and escalated via handoff to abort, after which retireOrphan
-        // stops the wave. Suppressing the forecast for the whole
-        // committed quad, not only when the snapshot happens to be
-        // covered, keeps squadEngine in one phase instead of
-        // oscillating across the exit on alternating live reads.
+        // Low-tower in dest: no forecast suppression. Transit protection
+        // above covers the crossing only (lowTowerTransit is false once
+        // the quad is across and latched released); in dest the live
+        // forecast and hp trend govern pullback/retreat like any quad.
+        // A sustained cover/tower failure is confirmed by
+        // siegeLowTower's two-strike sweep and escalated via handoff,
+        // after which retireOrphan stops the wave. Suppressing the
+        // forecast here trapped a committed quad at the door under
+        // tower fire: it could neither engage nor retreat.
         // Remnants (<4) keep the normal retreat logic below.
-        if (this.lowTowerWave(creep) && this.isSquadCommitted(creep)
-            && fullSquad && fullSquad.length === 4) {
-            incoming = false;
-            damageOverHeal = false;
-        }
         const inFire = inDestNow && this.squadInTowerFire(creep, fullSquad);
         let lowest = 1;
         for (let i = 0; i < fullSquad.length; i++) {
