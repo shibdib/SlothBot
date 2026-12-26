@@ -269,6 +269,19 @@ class RoleShuttle {
             return;
         }
 
+        // No assigned pad (unassigned shuttle, or its source has no container yet):
+        // re-pick a room container that holds energy on this tick, before idling.
+        if (!container) {
+            const early = this.findFallbackContainer();
+            if (early) {
+                this.creep.memory.assignment = early.source.id;
+                this.creep.memory.noPadTicks = 0;
+                this.creep.memory.energyDestination = early.container.id;
+                this.creep.withdrawResource();
+                return;
+            }
+        }
+
         const overflow = this.findContainerOverflowDrop(container);
         if (overflow) {
             this.creep.memory.energyDestination = overflow.id;

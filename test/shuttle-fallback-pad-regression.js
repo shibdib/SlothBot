@@ -82,9 +82,11 @@ function runShuttle(scenario) {
         droppedEnergy: [], storage: undefined, controller: undefined, memory: {},
     };
     const calls = [];
+    const memory = {role: 'shuttle', colony: 'E2N27'};
+    if (!scenario.unassigned) memory.assignment = 'srcA';
     const creep = {
         name: 'shuttle1',
-        memory: {role: 'shuttle', colony: 'E2N27', assignment: 'srcA'},
+        memory,
         room,
         pos: pos(25, 24),
         store: {energy: 0, getUsedCapacity: () => 0},
@@ -153,6 +155,13 @@ test('empty pad with no energy anywhere idles beside the pad and keeps the assig
     assert.strictEqual(r.creep.memory.assignment, 'srcA');
     assert.strictEqual(r.creep.memory.energyDestination, undefined);
     assert.deepStrictEqual(r.calls, ['idle']);
+});
+
+test('unassigned shuttle picks the south container with 654 energy when the north source has no container', () => {
+    const r = runShuttle({unassigned: true, missingPad: true, fallbackEnergy: 654});
+    assert.strictEqual(r.creep.memory.assignment, 'srcA');
+    assert.strictEqual(r.creep.memory.energyDestination, 'padS');
+    assert.deepStrictEqual(r.calls, ['withdrawResource']);
 });
 
 if (failures) {
