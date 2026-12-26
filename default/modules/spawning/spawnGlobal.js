@@ -17,6 +17,9 @@ const {
 const {getCreepCount, getBodyAbilityPower} = require('spawnCounts');
 const hcAuxiliaryOps = require('hcAuxiliaryOps');
 const {rebuildIsSafe} = hcAuxiliaryOps;
+const rebuildSafeForDrones = hcAuxiliaryOps.rebuildSafeForDrones || rebuildIsSafe;
+const rebuildNeedsEscortDispatch = hcAuxiliaryOps.rebuildNeedsEscortDispatch || (() => false);
+const rebuildArmedHostileCount = hcAuxiliaryOps.rebuildArmedHostileCount || (() => 0);
 // Mirrors the constant in hcAuxiliaryOps so one value decides both "safe for
 // drones" and "guard size".
 const REBUILD_TRIVIAL_HOSTILE = typeof hcAuxiliaryOps.REBUILD_TRIVIAL_HOSTILE === 'number'
@@ -177,6 +180,19 @@ function queueSiegeClose(key, priority, waitFor, operation, loadout, unboosted) 
     });
 }
 
+function formingWaveLoadout(key, operation) {
+    if (typeof Game === 'undefined' || !Game.creeps) return null;
+    for (const name in Game.creeps) {
+        const c = Game.creeps[name];
+        if (!c || !c.my || !c.memory || c.memory.recycling) continue;
+        if (c.memory.destination !== key || c.memory.operation !== operation) continue;
+        if (c.memory.role !== 'longbowSquad' && c.memory.role !== 'longbow') continue;
+        const loadout = c.memory.misc && c.memory.misc.loadout;
+        if (loadout) return loadout;
+    }
+    return null;
+}
+
 function closeLoadout(creepHeavy) {
     try {
         const shape = require('siegeSquad');
@@ -316,6 +332,7 @@ function rebuildGuardPlan(roomName) {
     // whatever the threat level says.
     const hostile = (intel && intel.hostilePower) || 0;
     if (hostile > 0 && hostile <= REBUILD_TRIVIAL_HOSTILE) return {waitFor: 1, canWin: true, boosted: false};
+    if (rebuildArmedHostileCount(roomName) === 1 && !(intel && intel.threatLevel >= 2)) return {waitFor: 1, canWin: true, boosted: false};
     if (intel && intel.threatLevel) {
         const plan = planRebuildForce(roomName);
         if (plan.canWin) return plan;
@@ -356,6 +373,7 @@ function planRebuildForce(roomName) {
     const friendly = intel.friendlyPower || 0;
     // Trivial harasser: one unboosted longbow, no lab wait.
     if (hostile > 0 && hostile <= REBUILD_TRIVIAL_HOSTILE) return {waitFor: 1, canWin: true, boosted: false};
+    if (threat < 2 && rebuildArmedHostileCount(roomName) === 1) return {waitFor: 1, canWin: true, boosted: false};
     const need = Math.max(0, hostile * REBUILD_WIN_MARGIN - friendly);
     const one = estimateLongbowSquadPower();
     const duo = one * 2;
@@ -408,7 +426,6 @@ function clearUnboostedRebuildSquad(key) {
             const entry = cache[id];
             if (!entry || entry.role !== 'longbowSquad' || entry.operation !== 'rebuild') continue;
             if (entry.destination !== key) continue;
-            if (entry.misc && entry.misc.boosts && entry.misc.boosts.length) continue;
             delete cache[id];
         }
     }
@@ -709,13 +726,16 @@ function globalCreepQueue() {
                     else if (rebuildRoom.storage && rebuildRoom.terminal) rebuildPriority = PRIORITIES.drone;
                     else rebuildPriority = 3;
                 }
-                const safe = rebuildIsSafe(key);
+                // Dispatch guard is separate from safe-for-drones: a trivial
+                // or physically present harasser dispatches a one-creep escort
+                // in the unsafe branch while drones stay withheld until live.
+                const safe = rebuildSafeForDrones(key);
                 if (safe) {
                     if (operation.cannotHold) delete operation.cannotHold;
                     const rebuildIntel = INTEL[key];
                     const hostilePower = (rebuildIntel && rebuildIntel.hostilePower) || 0;
                     const hostileInRoom = hostilePower > 0 || (rebuildIntel && (rebuildIntel.threatLevel || 0) > 0);
-                    const needsGuard = hostileInRoom || rebuildNeedsGuard(key) || rebuildLacksDefense(key);
+                    const needsGuard = hostileInRoom || rebuildNeedsGuard(key) || rebuildLacksDefense(key) || rebuildArmedHostileCount(key) > 0 || rebuildNeedsEscortDispatch(key);
                     if (operation.waitFor) delete operation.waitFor;
                     if (needsGuard) {
                         // Queue the escort and the drones together. Gating drones on a
@@ -949,7 +969,9 @@ function globalCreepQueue() {
                     } else {
                         operation.holdSafe = undefined;
                         clearOpQueueRole('longbow', key, 'roomDenial');
-                        const close = closeLoadout(defenders);
+                        let close = closeLoadout(defenders);
+                        const formingLoadout = formingWaveLoadout(key, 'roomDenial');
+                        if (formingLoadout && formingLoadout !== close) close = formingLoadout;
                         if (close !== 'ranged') {
                             if (close === 'melee' && operation.optionalBoosts && !operation.optionalBoosts.includes(ATTACK)) operation.optionalBoosts.push(ATTACK);
                             const closeBase = (rdTowers >= 3 || siegeDamage >= 1800) ? 4 : 2;
@@ -987,7 +1009,7 @@ function globalCreepQueue() {
                                 // a scout left. Fall back to the chain we can
                                 // boost (dismantle or melee).
                                 const alt = closeLoadout(false);
-                                if (alt !== 'ranged') {
+                                if (alt !== 'ranged' && !rdForming && !formingWaveLoadout(key, 'roomDenial')) {
                                     const altBase = (rdTowers >= 3 || siegeDamage >= 1800) ? 4 : 2;
                                     let altWait = militaryBudget.cappedWait(altBase, escalatedWaitFor(altBase, esc), gateOn);
                                     try {
@@ -1119,7 +1141,9 @@ function globalCreepQueue() {
                     clearOpQueueRole('longbowSquad', key, 'stronghold');
                 } else {
                     if (shWait < 4) clearOpQueueRole('longbowSquad', key, 'stronghold');
-                    const shLoad = closeLoadout(!!(intel && intel.activeDefenders));
+                    let shLoad = closeLoadout(!!(intel && intel.activeDefenders));
+                    const shFormingLoadout = formingWaveLoadout(key, 'stronghold');
+                    if (shFormingLoadout && shFormingLoadout !== shLoad) shLoad = shFormingLoadout;
                     const shQueue = shLoad === 'ranged' ? 'ranged' : shLoad;
                     if (siegeWaveReady(key, 'stronghold', shQueue, shWait)) {
                         if (shLoad === 'ranged') {

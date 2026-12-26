@@ -57,16 +57,18 @@ class RoleDrone {
         // REBUILD_FLEE_RANGE is clear or an escort is adjacent.
         // Armed-hostile list is cached per tick and shared by every drone in the room.
         // Skip the bootstrap check and range checks entirely when the room is clear.
-        const armedInRoom = rebuildArmedHostiles(this.room).length > 0;
-        if ((armedInRoom || this.creep.memory.retreating) && isRebuildBootstrap(this.creep, this.room)) {
+        const isRebuild = isRebuildBootstrap(this.creep, this.room);
+        const armedInRoom = isRebuild ? rebuildArmedHostiles(this.room).length > 0 : false;
+        if (isRebuild && (armedInRoom || this.creep.memory.retreating)) {
             const near = armedInRoom ? rebuildArmedWithin(this.creep, REBUILD_HOSTILE_RANGE) : [];
             const threats = near.length ? near
                 : (this.creep.memory.retreating ? rebuildArmedWithin(this.creep, REBUILD_FLEE_RANGE) : []);
-            if (threats.length && !rebuildEscortCovering(this.creep)) {
+            if (threats.length && !rebuildEscortCovering(this.creep, threats)) {
                 clearRebuildWorkForRetreat(this.creep);
                 this.creep.memory.retreating = true;
                 this.creep.say('Retreat!', true);
                 if (rebuildFlee(this.creep, threats)) return true;
+                if (rebuildStepAway(this.creep, threats)) return true;
                 // Flee blocked: go to the hub rather than walk back into the work.
                 return this.creep.goToHub();
             } else if (this.creep.memory.retreating) {
@@ -836,7 +838,7 @@ function isRebuildBootstrap(creep, room) {
 
 const REBUILD_HOSTILE_RANGE = 5;
 const REBUILD_FLEE_RANGE = 8;
-const REBUILD_FLEE_MAX_OPS = 200;
+const REBUILD_FLEE_MAX_OPS = 800;
 // Flee PathFinder searches allowed per tick across all rebuild drones. Drones
 // over the cap take the hub fallback in houseKeeping instead.
 const REBUILD_FLEE_MAX_SEARCHES = 3;
@@ -908,14 +910,19 @@ function rebuildArmedFriendlies(room) {
 
 // Armed escort within ranged-attack reach of the drone: it can engage a
 // hostile that closes on the work. Same condition gates retreat and resume.
-const REBUILD_ESCORT_RANGE = 3;
+const REBUILD_ESCORT_RANGE = 5;
 
-function rebuildEscortCovering(creep) {
+function rebuildEscortCovering(creep, threats) {
     const armed = rebuildArmedFriendlies(creep.room);
     for (let i = 0; i < armed.length; i++) {
         const c = armed[i];
         if (c.id === creep.id) continue;
         if (c.pos.getRangeTo(creep.pos) <= REBUILD_ESCORT_RANGE) return true;
+        if (threats) {
+            for (let j = 0; j < threats.length; j++) {
+                if (c.pos.getRangeTo(threats[j].pos) <= REBUILD_ESCORT_RANGE) return true;
+            }
+        }
     }
     return false;
 }
@@ -949,6 +956,29 @@ function rebuildFlee(creep, threats) {
     });
     if (!result.path || !result.path.length) return false;
     return creep.move(creep.pos.getDirectionTo(result.path[0])) === OK;
+}
+
+function rebuildStepAway(creep, threats) {
+    if (!creep || !creep.pos || !threats || !threats.length) return false;
+    let bestDir = 0;
+    let bestScore = -Infinity;
+    for (let dir = 1; dir <= 8; dir++) {
+        const pos = creep.pos.getAdjacentPosition(dir);
+        if (!pos) continue;
+        if (pos.checkForWall && pos.checkForWall()) continue;
+        if (pos.checkForObstacleStructure && pos.checkForObstacleStructure()) continue;
+        let minRange = 99;
+        for (let i = 0; i < threats.length; i++) {
+            const r = pos.getRangeTo(threats[i].pos);
+            if (r < minRange) minRange = r;
+        }
+        if (minRange > bestScore) {
+            bestScore = minRange;
+            bestDir = dir;
+        }
+    }
+    if (!bestDir) return false;
+    return creep.move(bestDir) === OK;
 }
 
 

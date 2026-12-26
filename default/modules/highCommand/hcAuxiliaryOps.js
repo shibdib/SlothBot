@@ -125,6 +125,78 @@ function rebuildEscortLive(room) {
     return false;
 }
 
+let rebuildLiveTick = -1;
+const rebuildArmedByRoom = Object.create(null);
+const rebuildTowerByRoom = Object.create(null);
+
+function rebuildLiveCaches() {
+    if (rebuildLiveTick !== Game.time) {
+        rebuildLiveTick = Game.time;
+        for (const key in rebuildArmedByRoom) delete rebuildArmedByRoom[key];
+        for (const key in rebuildTowerByRoom) delete rebuildTowerByRoom[key];
+    }
+}
+
+function rebuildArmedHostileCount(roomOrName) {
+    const room = typeof roomOrName === 'string' ? Game.rooms[roomOrName] : roomOrName;
+    if (!room || !room.name) return 0;
+    rebuildLiveCaches();
+    if (rebuildArmedByRoom[room.name] !== undefined) return rebuildArmedByRoom[room.name];
+    let count = 0;
+    const hostiles = room.hostileCreeps || [];
+    for (let i = 0; i < hostiles.length; i++) {
+        const body = hostiles[i].body || [];
+        for (let j = 0; j < body.length; j++) {
+            const p = body[j];
+            if (p.hits > 0 && (p.type === ATTACK || p.type === RANGED_ATTACK)) { count++; break; }
+        }
+    }
+    rebuildArmedByRoom[room.name] = count;
+    return count;
+}
+
+function roomHasTowerDefense(room) {
+    if (!room || !room.name) return false;
+    rebuildLiveCaches();
+    if (rebuildTowerByRoom[room.name] !== undefined) return rebuildTowerByRoom[room.name];
+    let found = false;
+    if (room.controller && room.controller.my && room.controller.safeMode) {
+        found = true;
+    } else {
+        const cost = typeof TOWER_ENERGY_COST !== 'undefined' ? TOWER_ENERGY_COST : 10;
+        const towers = room.towers || [];
+        for (let i = 0; i < towers.length; i++) {
+            const t = towers[i];
+            if (t && t.my && t.store && (t.store[RESOURCE_ENERGY] || 0) >= cost) { found = true; break; }
+        }
+    }
+    rebuildTowerByRoom[room.name] = found;
+    return found;
+}
+
+// Safe-for-drones is distinct from dispatching a guard: a trivial or
+// physically present harasser still dispatches an escort while drones are
+// withheld until that escort is live (or tower/safe-mode cover exists, or
+// no armed hostile is present in the room).
+function rebuildSafeForDrones(roomName) {
+    if (!rebuildIsSafe(roomName)) return false;
+    const room = Game.rooms[roomName];
+    if (!room) return true;
+    if (rebuildEscortLive(room)) return true;
+    if (roomHasTowerDefense(room)) return true;
+    return rebuildArmedHostileCount(room) === 0;
+}
+
+function rebuildNeedsEscortDispatch(roomName) {
+    const room = Game.rooms[roomName];
+    if (room && rebuildEscortLive(room)) return false;
+    if (room && roomHasTowerDefense(room)) return false;
+    const intel = typeof INTEL !== 'undefined' ? INTEL[roomName] : null;
+    if (intel && intel.hostilePower > 0) return true;
+    if (room && rebuildArmedHostileCount(room) > 0) return true;
+    return false;
+}
+
 function rebuildSafeCompute(roomName) {
     const room = Game.rooms[roomName];
     if (room && room.controller && room.controller.my && room.controller.safeMode) return true;
@@ -680,6 +752,9 @@ module.exports = {
     auxiliaryOperations,
     powerDebug,
     rebuildIsSafe,
+    rebuildSafeForDrones,
+    rebuildNeedsEscortDispatch,
+    rebuildArmedHostileCount,
     rebuildShouldAbandon,
     REBUILD_TRIVIAL_HOSTILE,
 

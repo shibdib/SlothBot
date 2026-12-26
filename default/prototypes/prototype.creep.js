@@ -2720,17 +2720,29 @@ function labMineralCap(lab, resource) {
     return typeof LAB_MINERAL_CAPACITY !== 'undefined' ? LAB_MINERAL_CAPACITY : 3000;
 }
 
+let waveMatesTick = -1;
+const waveMatesCache = Object.create(null);
+
 function waveBoostMates(creep) {
     const dest = creep.memory.destination;
     const op = creep.memory.operation;
     const formColony = (creep.memory.misc && creep.memory.misc.formColony) || creep.memory.colony;
     const loadout = (creep.memory.misc && creep.memory.misc.loadout) || '';
+    const waitFor = (creep.memory.misc && creep.memory.misc.waitFor) || 0;
+    if (waveMatesTick !== Game.time) {
+        waveMatesTick = Game.time;
+        for (const cacheKey in waveMatesCache) delete waveMatesCache[cacheKey];
+    }
+    const matesCacheKey = `${dest}|${op}|${loadout}|${waitFor}|${formColony || ''}`;
+    const cachedMates = waveMatesCache[matesCacheKey];
+    if (cachedMates) return cachedMates;
     const names = [];
     let boosted = 0;
     for (const name in Game.creeps) {
         const c = Game.creeps[name];
         if (!c.my || !c.memory) continue;
         if (c.memory.destination !== dest || c.memory.operation !== op) continue;
+        if (((c.memory.misc && c.memory.misc.waitFor) || 0) !== waitFor) continue;
         const theirLoadout = (c.memory.misc && c.memory.misc.loadout) || '';
         if (theirLoadout !== loadout) continue;
         const theirColony = (c.memory.misc && c.memory.misc.formColony) || c.memory.colony;
@@ -2744,7 +2756,9 @@ function waveBoostMates(creep) {
         if (c.memory.boostAttempt) boosted++;
         else names.push(c.name);
     }
-    return {names, boosted};
+    const matesResult = {names, boosted};
+    waveMatesCache[matesCacheKey] = matesResult;
+    return matesResult;
 }
 
 function waveRemainingForBoost(creep, resource) {
@@ -3364,6 +3378,25 @@ function moveToLabPad(creep, lab) {
     return true;
 }
 
+function labStepAside(creep, lab) {
+    if (!creep || !creep.pos || !lab || !lab.pos) return false;
+    let bestDir = 0;
+    let bestRange = creep.pos.getRangeTo(lab);
+    for (let dir = 1; dir <= 8; dir++) {
+        const pos = creep.pos.getAdjacentPosition(dir);
+        if (!pos || pos.roomName !== creep.pos.roomName) continue;
+        const r = pos.getRangeTo(lab);
+        if (r <= bestRange) continue;
+        if (pos.checkForWall && pos.checkForWall()) continue;
+        if (pos.checkForObstacleStructure && pos.checkForObstacleStructure()) continue;
+        if (!isTileWalkable(pos, creep.id)) continue;
+        bestRange = r;
+        bestDir = dir;
+    }
+    if (!bestDir) return false;
+    return creep.move(bestDir) === OK;
+}
+
 // Wait off the stand until this lab is ready. A move onto an occupied
 // stand is what fired move-stuck while the fill was still walking in.
 function parkForLab(creep, lab) {
@@ -3380,7 +3413,15 @@ function parkForLab(creep, lab) {
         return moveToLabPad(creep, lab) || moveNearLab(creep, lab, 2);
     }
     if (range <= 1) return stepOffBoostLab(creep, lab, true);
-    if (range === 2) return true;
+    if (range === 2) {
+        creep._labParkTicks = (creep._labParkTicks || 0) + 1;
+        if (creep._labParkTicks >= 30) {
+            creep._labParkTicks = 0;
+            if (labStepAside(creep, lab)) return true;
+        }
+        return true;
+    }
+    creep._labParkTicks = 0;
     creep.say(ICONS.boost);
     return moveToLabPad(creep, lab) || true;
 }
@@ -3718,6 +3759,18 @@ function applyBoost(creep, entryKey) {
         if (labTechWantsIn(creep, lab)) creep.memory.labYield = Game.time + LAB_YIELD_TICKS;
         if (creep.memory.labYield && Game.time >= creep.memory.labYield) delete creep.memory.labYield;
         creep.memory.boostNotReady = (creep.memory.boostNotReady || 0) + 1;
+        if (creep.memory.boostNotReady > SOLO_BOOST_WAIT_TICKS
+            && isWaitForWave(creep) && isOptionalSiegeBoost(boostType)
+            && requiredSiegeDone(creep)) {
+            releaseBoostLab(creep, lab, amountNeeded, true);
+            settleWaveClaim(creep, lab, boostNeeded, amountNeeded);
+            delete creep.memory.boosts.requestedBoosts[entryKey];
+            if (creep.memory.boosts.labs) delete creep.memory.boosts.labs[entryKey];
+            require('module.boostClaim').giveUpOptional(creep.memory, partCountsForBoost(creep));
+            creep.memory.boostNotReady = undefined;
+            if (clearBoostPinsIfDone(creep)) finishBoosting(creep);
+            return true;
+        }
         if (creep.memory.boostNotReady === 1 || creep.memory.boostNotReady % 25 === 0) {
             const have = (lab.store && lab.store[boostNeeded]) || 0;
             if (typeof log !== 'undefined' && log.a) {
@@ -4112,7 +4165,8 @@ Creep.prototype.tryToBoost = function (bodyPart = []) {
             // Pins gone is not an exit. r12 finished here after reconcile
             // dropped a heal pin the dismantler never carried, then left
             // with 0 boosted parts.
-            if (require('module.boostClaim').shouldFinishBoosting(this.memory, counts, boosted)) {
+            if (require('module.boostClaim').shouldFinishBoosting(this.memory, counts, boosted)
+                && (!isWaitForWave(this) || waitForMayFinishBoosting(this))) {
                 finishBoosting(this);
                 return false;
             }
