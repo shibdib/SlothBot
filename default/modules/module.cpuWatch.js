@@ -444,6 +444,17 @@ function moveSnapshot() {
     return {cpu: moveCpu, calls: moveCalls};
 }
 
+// Copies of the per-role CPU and call counts for this tick: {role: {cpu, n}}.
+function roleSnapshot() {
+    resetHookStats();
+    const out = Object.create(null);
+    if (!roleCpu) return out;
+    for (const role in roleCpu) {
+        out[role] = {cpu: roleCpu[role], n: (roleCount && roleCount[role]) || 0};
+    }
+    return out;
+}
+
 function installHooks() {
     if (global._cpuWatchHooks) return;
     global._cpuWatchHooks = true;
@@ -1576,6 +1587,7 @@ module.exports = {
     pfSearch,
     timeMove,
     moveSnapshot,
+    roleSnapshot,
     pathingSnapshot,
     noteObsCpu,
     noteIntelCpu,
