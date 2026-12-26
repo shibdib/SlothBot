@@ -186,7 +186,8 @@ function testFullRcl2DroneFallsBackToBuild() {
     const calls = newCalls();
     const {RoleDrone} = loadRole(calls);
     const room = makeRoom({site: true});
-    const capDrone = makeCreep('a', room, newCalls(), 'upgrade');
+    // The praise cap tie-break prefers the highest id, so 'z' holds the cap.
+    const capDrone = makeCreep('z', room, newCalls(), 'upgrade');
     const drone = makeCreep('b', room, calls, 'upgrade');
     room.myCreeps = [capDrone, drone];
 

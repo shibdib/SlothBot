@@ -1197,7 +1197,8 @@ function pickRcl2PraiseDrone(room, hasBuilderWork, harvestSitters) {
             if (cUp) best = c;
             continue;
         }
-        if (c.id < best.id) best = c;
+        // Deterministic tie-break between equally ranked drones.
+        if (c.id > best.id) best = c;
     }
     return best ? best.id : undefined;
 }
