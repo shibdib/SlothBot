@@ -756,7 +756,9 @@ function globalCreepQueue() {
                     const rebuildIntel = INTEL[key];
                     const hostilePower = (rebuildIntel && rebuildIntel.hostilePower) || 0;
                     const hostileInRoom = hostilePower > 0 || (rebuildIntel && (rebuildIntel.threatLevel || 0) > 0);
-                    const needsGuard = hostileInRoom || rebuildNeedsGuard(key) || rebuildLacksDefense(key) || rebuildArmedHostileCount(key) > 0 || rebuildNeedsEscortDispatch(key);
+                    // Scan armed hostiles once per dispatch, not once per check.
+                    const armedCount = rebuildArmedHostileCount(key);
+                    const needsGuard = hostileInRoom || rebuildNeedsGuard(key) || rebuildLacksDefense(key) || armedCount > 0 || rebuildNeedsEscortDispatch(key);
                     if (operation.waitFor) delete operation.waitFor;
                     if (needsGuard) {
                         queueRebuildSquad(key, Math.min(priority + 1, rebuildPriority), rebuildGuardPlan(key));
@@ -772,7 +774,7 @@ function globalCreepQueue() {
                         // room, or tower/safe-mode cover with no armed hostile present.
                         // The escort request above stays queued while drones are held.
                         const confirmedCover = rebuildEscortLiveIn(key)
-                            || (rebuildEscortCovered(key) && rebuildArmedHostileCount(key) === 0);
+                            || (rebuildEscortCovered(key) && armedCount === 0);
                         if (confirmedCover) {
                             queueRebuildDrones(key, rebuildPriority);
                         } else {

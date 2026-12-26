@@ -871,6 +871,8 @@ const rebuildHostileByRoom = {};
 
 // Armed hostiles (ATTACK or RANGED_ATTACK) in a room. Read once per tick and
 // shared by every rebuild drone in that room, so the scan does not repeat per drone.
+// Do not add per-drone FIND_HOSTILE_CREEPS scans in houseKeeping: that cost
+// rolled back PR #607 on the CPU bucket floor. Use this cache instead.
 function rebuildArmedHostiles(room) {
     if (rebuildHostileTick !== Game.time) {
         rebuildHostileTick = Game.time;
