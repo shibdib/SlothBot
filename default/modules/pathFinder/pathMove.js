@@ -1456,10 +1456,11 @@ function cardinalExitRoomName(pos, dir) {
 
 // Economy movers only: haulers, remote haulers, pre-haulers and other non-military
 // walkers. Military, squad and quad movement keeps the existing incomplete tail.
-function routeCrossingDestExit(creep, options) {
+function routeCrossingDestExit(creep, options, routeState) {
     const mem = creep && creep.memory;
     if (!creep || !creep.pos || !mem) return false;
-    const state = getShibMove(creep);
+    // Recovery can still hold the active state after its heap entry was cleared.
+    const state = routeState || getShibMove(creep);
     // Rooms beyond the exit tile the creep is standing on. Used when there
     // is no active path step (an incomplete hop search cleared it): a
     // stored route whose next hop is beyond this exit is still a deliberate
@@ -1570,7 +1571,7 @@ function recoverIncompletePath(creep, pathInfo) {
     const targetPosRoom = pathInfo && pathInfo.target && pathInfo.target.roomName;
     const hopCrosses = !!(pathInfo && pathInfo.hopExitDir && onExitToward(creep.pos, pathInfo.hopExitDir));
     if (creep.pos && onExitTile(creep.pos)
-        && (hopCrosses || routeCrossingDestExit(creep, pathInfo)
+        && (hopCrosses || routeCrossingDestExit(creep, pathInfo, pathInfo)
             || exitFacesRoom(creep, targetRoom)
             || exitFacesRoom(creep, targetPosRoom)
             || exitFacesRoom(creep, destRoom)
