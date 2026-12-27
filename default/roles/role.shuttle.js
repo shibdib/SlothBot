@@ -183,31 +183,40 @@ class RoleShuttle {
         return best;
     }
 
+    // Per-room, per-tick list of containers paired with their adjacent source.
+    // Built once per tick per room so every shuttle in the room reuses one walk.
+    // Energy is not filtered here; findFallbackContainer checks live stores.
+    fallbackCandidates() {
+        const room = this.room;
+        if (room._shFallbackTick === Game.time && room._shFallback) return room._shFallback;
+        const list = [];
+        const containers = room.containers;
+        if (Array.isArray(containers) && containers.length) {
+            for (const container of containers) {
+                if (!container || !container.store) continue;
+                const source = this.adjacentSource(container);
+                if (source) list.push({source: source, container: container});
+            }
+        } else {
+            for (const source of room.sources || []) {
+                const found = source.pos.findInRange(FIND_STRUCTURES, 2, {
+                    filter: (s) => s.structureType === STRUCTURE_CONTAINER,
+                });
+                for (const container of found) list.push({source: source, container: container});
+            }
+        }
+        room._shFallbackTick = Game.time;
+        room._shFallback = list;
+        return list;
+    }
+
     findFallbackContainer() {
         const minEnergy = FALLBACK_MIN_ENERGY;
-        const containers = this.room.containers;
-        if (Array.isArray(containers) && containers.length) {
-            let best;
-            for (const container of containers) {
-                if (!container || !container.store || container.store[RESOURCE_ENERGY] < minEnergy) continue;
-                const source = this.adjacentSource(container);
-                if (!source) continue;
-                if (!best || container.store[RESOURCE_ENERGY] > best.container.store[RESOURCE_ENERGY]) {
-                    best = {source: source, container: container};
-                }
-            }
-            return best;
-        }
         let best;
-        for (const source of this.room.sources || []) {
-            const found = source.pos.findInRange(FIND_STRUCTURES, 2, {
-                filter: (s) => s.structureType === STRUCTURE_CONTAINER && s.store[RESOURCE_ENERGY] >= minEnergy,
-            });
-            for (const container of found) {
-                if (!best || container.store[RESOURCE_ENERGY] > best.container.store[RESOURCE_ENERGY]) {
-                    best = {source: source, container: container};
-                }
-            }
+        for (const candidate of this.fallbackCandidates()) {
+            const energy = candidate.container.store[RESOURCE_ENERGY];
+            if (!(energy >= minEnergy)) continue;
+            if (!best || energy > best.container.store[RESOURCE_ENERGY]) best = candidate;
         }
         return best;
     }

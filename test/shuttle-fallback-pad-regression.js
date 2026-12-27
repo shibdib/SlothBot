@@ -283,6 +283,19 @@ test('shuttle is picked once stationary harvesters cover every source', () => {
     assert.strictEqual(pick.item.role, 'shuttle');
 });
 
+test('fallback container scan runs once per tick per room, not once per shuttle', () => {
+    const r = runShuttle({padEnergy: 0, fallbackEnergy: 500});
+    let reads = 0;
+    const containers = r.creep.room.containers;
+    Object.defineProperty(r.creep.room, 'containers', {
+        configurable: true,
+        get() { reads++; return containers; },
+    });
+    new r.RoleShuttle(r.creep);
+    new r.RoleShuttle(r.creep);
+    assert.strictEqual(reads, 0, 'containers rescanned within the same tick');
+});
+
 if (failures) {
     console.log(failures + ' failing');
     process.exitCode = 1;
