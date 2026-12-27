@@ -725,8 +725,7 @@ function rebuildNeedsEscort(key) {
     const hostileInRoom = hostilePower > 0 || (intel && (intel.threatLevel || 0) > 0);
     return hostileInRoom
         || rebuildIntelHostile(key)
-        || rebuildNeedsGuard(key)
-        || rebuildLacksDefense(key)
+        || rebuildNeedsGuard(key) || rebuildLacksDefense(key)
         || rebuildArmedHostileCount(key) > 0
         || rebuildNeedsEscortDispatch(key);
 }

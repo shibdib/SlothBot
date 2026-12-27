@@ -1008,6 +1008,7 @@ function rebuildEscortCovering(creep, threats) {
 // work against the hostile on its next tick.
 function clearRebuildWorkForRetreat(creep) {
     delete creep.memory.task;
+    delete creep.memory.energyDestination;
     delete creep.memory.constructionSite;
     delete creep.memory.sitePos;
     delete creep.memory.currentTarget;
