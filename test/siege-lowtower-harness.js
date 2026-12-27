@@ -440,10 +440,9 @@ function testWiring() {
     assert(ltSrc.indexOf('function transitState(op, dest, members)') !== -1, 'siegeLowTower owns the single authoritative transitState decision');
     assert(ltSrc.indexOf('noteTransitReleased(op)') !== -1, 'transitState stamps release monotonically so role and engine cannot alternate');
     assert(ltSrc.indexOf('towerCount === 0') !== -1, 'towerless cover verdict ignores stale modeled damage');
-    assert(engineSrc.indexOf('keepOffSquad(intents, list)') !== -1, 'squadStep cancels derived moves onto holders/contested tiles');
-    assert(roleSrc.indexOf('latchedCover(ltOp, creep.memory.destination)') !== -1, 'role retreat suppression uses the frozen latched cover snapshot');
 
     const engineSrc = read('default/modules/squadEngine.js');
+    assert(engineSrc.indexOf('keepOffSquad(intents, list)') !== -1, 'squadStep cancels derived moves onto holders/contested tiles');
     assert(engineSrc.indexOf('x < 3 || y < 3 || x > 46 || y > 46') === -1, 'squadEngine has no independent low-tower transit depth check to alternate with the role');
     assert(engineSrc.indexOf('transitState(op, dest, members)') !== -1, 'squadEngine releases low-tower transit only through the centralized transitState check');
     assert(engineSrc.indexOf('arrived.length === members.length') !== -1, 'squadEngine cross completes once every body is in the destination room instead of looping a uniform cross into a blocked inland tile');
@@ -455,6 +454,7 @@ function testWiring() {
     assert(engineSrc.indexOf('stage-stall') !== -1, 'fileToExit steps forward when the staging count stalls instead of holding at the door forever');
 
     const roleSrc = read('default/roles/role.longbowSquad.js');
+    assert(roleSrc.indexOf('latchedCover(ltOp, creep.memory.destination)') !== -1, 'role retreat suppression uses the frozen latched cover snapshot');
     assert(roleSrc.indexOf('this.unjamSpawnApron();') !== -1, 'performRoleActions unjams before the muster/boost walk');
     assert(roleSrc.indexOf('if (unjammed) return;') === -1, 'unjam no longer starves the muster/boost walk for a tick');
     assert(roleSrc.indexOf('m.pos.x < 3 || m.pos.y < 3 || m.pos.x > 46 || m.pos.y > 46') === -1, 'role has no independent low-tower transit depth check to alternate with the engine');
