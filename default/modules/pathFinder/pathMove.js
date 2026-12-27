@@ -109,6 +109,7 @@ function applyClaimRouting(creep, options, target) {
             delete moveState.pathPos;
             moveState.pathPosTime = 0;
         }
+        clearPlan(creep);
         // Do not deleteRoute here — that poisoned the shared route cache every tick.
         return true;
     }
@@ -468,9 +469,9 @@ function shibMove(creep, heading, options = {}, pathOnly = false) {
         && inRangeSameRoom(origin, target, options.range)) {
         if (getShibMove(creep)) {
             clearShibMove(creep);
-            clearPlan(creep);
             clearTrailerTowState(creep);
         }
+        clearPlan(creep);
         if (creep.memory && creep.memory._shibMove !== undefined) delete creep.memory._shibMove;
         notePath('arrived');
         return false;
@@ -499,15 +500,16 @@ function shibMove(creep, heading, options = {}, pathOnly = false) {
     if (planHit) {
         try {
             const ph = planHit.heading, pt = planHit.target;
-            if (!ph || !pt || typeof ph.x !== 'number' || typeof ph.y !== 'number' || !ph.roomName
-                || typeof pt.x !== 'number' || typeof pt.y !== 'number' || !pt.roomName
-                || ph.x < 0 || ph.x > 49 || ph.y < 0 || ph.y > 49
-                || pt.x < 0 || pt.x > 49 || pt.y < 0 || pt.y > 49) {
+            if (!isValidPlanPos(ph) || !isValidPlanPos(pt)) {
                 throw new Error('invalid plan pos');
             }
+            // Construct positions before mutating options so a throwing
+            // RoomPosition never leaves stale plan.opts on the caller options.
+            const nextHeading = new RoomPosition(ph.x, ph.y, ph.roomName);
+            const nextTarget = new RoomPosition(pt.x, pt.y, pt.roomName);
             restorePlanRecord(planHit, options);
-            heading = new RoomPosition(ph.x, ph.y, ph.roomName);
-            target = new RoomPosition(pt.x, pt.y, pt.roomName);
+            heading = nextHeading;
+            target = nextTarget;
         } catch (e) {
             // Never let a stale/malformed plan throw out of shibMove (PR791
             // rollback): drop it and recompute hop/portal/weight below.
@@ -599,9 +601,9 @@ function shibMove(creep, heading, options = {}, pathOnly = false) {
         && inRangeSameRoom(origin, target, options.range)) {
         if (getShibMove(creep)) {
             clearShibMove(creep);
-            clearPlan(creep);
             clearTrailerTowState(creep);
         }
+        clearPlan(creep);
         return false;
     }
 
@@ -821,8 +823,16 @@ function shibMove(creep, heading, options = {}, pathOnly = false) {
 const PLAN_OPTION_KEYS = ['range', 'route', 'fullRoute', 'claimRoute', 'maxRooms', 'maxOps',
     'hopGoals', 'hopExitDir', 'offRoad', 'ignoreRoads', 'avoidHostiles', 'shortest',
     'weight', 'moveWeight', '_moveWeight', 'ignoreCreeps', 'useCache'];
+const TRANSIENT_PLAN_KEYS = new Set(['_forcedRepath', '_prevPath', '_sameRoomDetourPending']);
 const PLAN_SWEEP_EVERY = 100;
 let planSweepTick = -1;
+
+function isValidPlanPos(pos) {
+    return !!(pos
+        && Number.isInteger(pos.x) && pos.x >= 0 && pos.x <= 49
+        && Number.isInteger(pos.y) && pos.y >= 0 && pos.y <= 49
+        && typeof pos.roomName === 'string' && pos.roomName.length > 0);
+}
 
 function planBag() {
     if (!global._shibPlan) global._shibPlan = Object.create(null);
@@ -843,6 +853,7 @@ function planRecordKey(creep, target, options) {
     return [
         target.roomName, target.x, target.y, options.range ?? 1, roomName, avoid,
         options.offRoad ? 1 : 0, options.ignoreRoads ? 1 : 0, options.avoidHostiles ? 1 : 0,
+        options.ignoreCreeps ? 1 : 0, options.useCache ? 1 : 0,
         options.noHop ? 1 : 0, options.noPortal ? 1 : 0,
         routeKey(options.route), routeKey(options.fullRoute), routeKey(options.claimRoute),
     ].join(',');
@@ -867,9 +878,8 @@ function planReusable(creep, key, origin, planTarget, pathOnly, options) {
         // A malformed or partial record is dropped, never replayed. Heading or
         // target without a room name made RoomPosition throw in live (the
         // PR791 console-error rollback); validate before replaying.
-        if (!plan.heading || !plan.target || !plan.opts
-            || typeof plan.heading.x !== 'number' || typeof plan.heading.y !== 'number' || !plan.heading.roomName
-            || typeof plan.target.x !== 'number' || typeof plan.target.y !== 'number' || !plan.target.roomName) {
+        if (!plan.opts || typeof plan.opts !== 'object' || Array.isArray(plan.opts)
+            || !isValidPlanPos(plan.heading) || !isValidPlanPos(plan.target)) {
             clearPlan(creep);
             return null;
         }
@@ -883,14 +893,15 @@ function planReusable(creep, key, origin, planTarget, pathOnly, options) {
 }
 
 function buildPlanRecord(key, heading, target, options) {
-    if (!target || typeof target.x !== 'number' || typeof target.y !== 'number' || !target.roomName) return null;
+    if (!isValidPlanPos(target)) return null;
     const rawH = heading && heading.pos ? heading.pos : heading;
     const h = rawH && typeof rawH.x === 'number' && typeof rawH.y === 'number'
         ? {x: rawH.x, y: rawH.y, roomName: rawH.roomName || target.roomName}
         : {x: target.x, y: target.y, roomName: target.roomName};
+    if (!isValidPlanPos(h)) return null;
     const opts = {};
     const capture = (k) => {
-        if (!options || !(k in options)) return;
+        if (!options || TRANSIENT_PLAN_KEYS.has(k) || !Object.prototype.hasOwnProperty.call(options, k)) return;
         const v = options[k];
         opts[k] = Array.isArray(v) ? v.slice() : v;
     };
@@ -908,8 +919,9 @@ function buildPlanRecord(key, heading, target, options) {
 }
 
 function restorePlanRecord(plan, options) {
-    if (!plan || !plan.opts || !options) return;
+    if (!plan || !plan.opts || typeof plan.opts !== 'object' || Array.isArray(plan.opts) || !options) return;
     for (const k in plan.opts) {
+        if (TRANSIENT_PLAN_KEYS.has(k) || !Object.prototype.hasOwnProperty.call(plan.opts, k)) continue;
         const v = plan.opts[k];
         options[k] = Array.isArray(v) ? v.slice() : v;
     }
