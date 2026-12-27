@@ -65,6 +65,30 @@ function currentTick() {
     return (typeof Game !== 'undefined' && Game.time) || 0;
 }
 
+let boostSetTick = -2;
+let boostSetCache = null;
+function cachedBoostSet() {
+    if (typeof ALL_BOOSTS === 'undefined' || !ALL_BOOSTS) return null;
+    const now = currentTick();
+    if (!boostSetCache || boostSetTick !== now) {
+        boostSetTick = now;
+        boostSetCache = new Set(ALL_BOOSTS);
+    }
+    return boostSetCache;
+}
+
+let compressedSetTick = -2;
+let compressedSetCache = null;
+function cachedCompressedSet() {
+    if (typeof COMPRESSED_COMMODITIES === 'undefined' || !COMPRESSED_COMMODITIES) return null;
+    const now = currentTick();
+    if (!compressedSetCache || compressedSetTick !== now) {
+        compressedSetTick = now;
+        compressedSetCache = new Set(COMPRESSED_COMMODITIES);
+    }
+    return compressedSetCache;
+}
+
 let empireWideTick = -2;
 let empireWideByRes = null;
 
@@ -77,11 +101,13 @@ function isEmpireWideKeep(resource) {
         empireWideByRes = Object.create(null);
     }
     if (empireWideByRes[resource] !== undefined) return empireWideByRes[resource];
+    const compressed = cachedCompressedSet();
+    const boosts = cachedBoostSet();
     let wide = false;
-    if (ALL_COMMODITIES.includes(resource) && !COMPRESSED_COMMODITIES.includes(resource)) {
+    if (ALL_COMMODITIES.includes(resource) && !(compressed && compressed.has(resource))) {
         wide = true;
     } else {
-        wide = ALL_BOOSTS.includes(resource) || BASE_MINERALS.includes(resource);
+        wide = !!(boosts && boosts.has(resource)) || BASE_MINERALS.includes(resource);
     }
     empireWideByRes[resource] = wide;
     return wide;
@@ -119,7 +145,7 @@ Object.assign(TerminalControl.prototype, {
 
     getEmpireKeepAmount(resource) {
         const now = currentTick();
-        if (keepTick !== now) {
+        if (keepTick !== now || fallTick !== now) {
             keepTick = now;
             keepByRes = Object.create(null);
             fallTick = now;
@@ -128,18 +154,14 @@ Object.assign(TerminalControl.prototype, {
         if (keepByRes[resource] !== undefined) return keepByRes[resource];
         const empireWide = isEmpireWideKeep(resource);
         let fallKey = null;
-        if (!empireWide) {
-            fallKey = ((this.room && this.room.name) || '') + '|' + resource;
-            if (fallByKey && fallByKey[fallKey] !== undefined) return fallByKey[fallKey];
+        if (!empireWide && this.room && this.room.name) {
+            fallKey = this.room.name + '|' + resource;
+            if (fallByKey[fallKey] !== undefined) return fallByKey[fallKey];
         }
         const keep = this.computeEmpireKeep(resource);
         if (empireWide) {
             keepByRes[resource] = keep;
         } else if (fallKey !== null) {
-            if (!fallByKey || fallTick !== now) {
-                fallTick = now;
-                fallByKey = Object.create(null);
-            }
             fallByKey[fallKey] = keep;
         }
         return keep;
@@ -262,7 +284,8 @@ Object.assign(TerminalControl.prototype, {
         }
         if (!empireCanSell(resource)) return 0;
 
-        if (COMPRESSED_COMMODITIES.includes(resource)) {
+        const compressed = cachedCompressedSet();
+        if (compressed && compressed.has(resource)) {
             return compressedSellableUnits(resource, inTerminal);
         }
 
@@ -276,7 +299,8 @@ Object.assign(TerminalControl.prototype, {
         let sell = Math.min(inTerminal, surplus);
         // Do not list a launch room's working pile, a live reservation, or
         // the last batch of an intermediate an open T3 still needs.
-        const isBoost = typeof ALL_BOOSTS !== 'undefined' && ALL_BOOSTS.includes(resource);
+        const boosts = cachedBoostSet();
+        const isBoost = !!(boosts && boosts.has(resource));
         if (sell > 0 && (isCombatT3Boost(resource) || isBoost)) {
             try {
                 const gov = getReactionGovernor();
@@ -303,13 +327,14 @@ Object.assign(TerminalControl.prototype, {
      */
     hasSellableSurplus(terminal) {
         if (!terminal) return false;
+        const boosts = cachedBoostSet();
         for (const resource of Object.keys(terminal.store)) {
             if (resource === RESOURCE_OPS) continue;
             if (resource === RESOURCE_ENERGY || resource === RESOURCE_BATTERY) {
                 if (!this.allowEnergySell(terminal)) continue;
                 if (resource === RESOURCE_ENERGY && terminal.room.energyState < 3) continue;
             }
-            if ((!SELL_BOOSTS || terminal.room.level < 8) && ALL_BOOSTS.includes(resource)) continue;
+            if ((!SELL_BOOSTS || terminal.room.level < 8) && boosts && boosts.has(resource)) continue;
             if (this.computeSellableAmount(terminal, resource) >= 100) return true;
         }
         return false;

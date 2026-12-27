@@ -210,6 +210,17 @@ function termKeep() {
     return termKeepMod;
 }
 
+let reactionPlanMod = null;
+function reactionPlan() {
+    if (reactionPlanMod) return reactionPlanMod;
+    try {
+        reactionPlanMod = require('module.reactionPlan');
+    } catch (e) {
+        return null;
+    }
+    return reactionPlanMod;
+}
+
 function stocksOf(name) {
     if (!name || typeof Game === 'undefined' || !Game.rooms) return {};
     const room = Game.rooms[name];
@@ -922,15 +933,12 @@ function feedstockSaleSet() {
     feedSet = Object.create(null);
     const components = typeof BOOST_COMPONENTS !== 'undefined' ? BOOST_COMPONENTS : null;
     if (!components || typeof Game === 'undefined' || !Game.rooms) return feedSet;
-    let plan = null;
-    try {
-        plan = require('module.reactionPlan');
-    } catch (e) {
-        return feedSet;
-    }
+    const plan = reactionPlan();
+    if (!plan) return feedSet;
     const rooms = feedRooms();
     const roots = combatRoots();
     let markedAllRoots = false;
+    const marked = Object.create(null);
     for (let i = 0; i < rooms.length; i++) {
         const row = rooms[i];
         if (row.underWave && !markedAllRoots) {
@@ -939,10 +947,14 @@ function feedstockSaleSet() {
                 plan.markChainReagents(feedSet, components, roots[r]);
             }
         }
+        if (markedAllRoots) continue;
         const short = row.short;
         if (!short) continue;
         for (const boost in short) {
-            if (short[boost]) plan.markChainReagents(feedSet, components, boost);
+            if (short[boost] && !marked[boost]) {
+                marked[boost] = 1;
+                plan.markChainReagents(feedSet, components, boost);
+            }
         }
     }
     return feedSet;
@@ -986,7 +998,7 @@ function feedRooms() {
         if (!underWave && !launch) continue;
         if (!bagOf) {
             try {
-                bagOf = require('termKeep').warehouseAmount;
+                bagOf = termKeep().warehouseAmount;
             } catch (e) {
                 bagOf = function () { return 0; };
             }
@@ -1024,7 +1036,7 @@ function nukerGhodiumState() {
     let onHand = 0;
     let unfilled = 0;
     try {
-        onHand = require('termKeep').warehouseEmpireAmount(g) || 0;
+        onHand = termKeep().warehouseEmpireAmount(g) || 0;
     } catch (e) {
         onHand = 0;
     }
@@ -1041,11 +1053,7 @@ function nukerGhodiumState() {
 }
 
 function nukerPlan() {
-    try {
-        return require('module.reactionPlan');
-    } catch (e) {
-        return null;
-    }
+    return reactionPlan();
 }
 
 function nukerGhodiumShort() {

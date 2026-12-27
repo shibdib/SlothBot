@@ -164,7 +164,7 @@ Object.assign(TerminalControl.prototype, {
     selectBestSurplusDeal(terminal, globalOrders) {
         const from = terminal.pos.roomName;
         const energy = terminal.store[RESOURCE_ENERGY] || 0;
-        const energyPrice = this.getEnergyValue(globalOrders);
+        let energyPrice = null;
 
         const factorCache = Object.create(null);
         const transferFactor = destRoom => {
@@ -220,6 +220,7 @@ Object.assign(TerminalControl.prototype, {
                 const maxAff = factor <= 0 ? energy : Math.floor(energy / factor);
                 const amount = Math.min(sellAmount, o.remainingAmount, maxAff);
                 if (amount < FIRE_SALE_MIN) continue;
+                if (energyPrice === null) energyPrice = this.getEnergyValue(globalOrders);
                 const net = amount * o.price - Math.ceil(amount * factor) * energyPrice;
                 if (net > bestNet) {
                     bestOrder = o;
@@ -559,6 +560,7 @@ Object.assign(TerminalControl.prototype, {
 
             // 3) Profitable market sale. One order-book read serves both tiers.
             const candidates = ordersFor(resourceType, ORDER_BUY, true);
+            if (!candidates.length) continue;
             const profitable = findBestBuyer(resourceType, marketAmount, candidates);
             if (profitable && handleSale(profitable, marketAmount, resourceType, false)) return true;
 
