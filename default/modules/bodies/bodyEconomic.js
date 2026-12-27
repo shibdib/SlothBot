@@ -947,6 +947,29 @@ function planEarlyDroneNeed(room, ctx = {}) {
     return Math.max(1, Math.min(count, cap));
 }
 
+/**
+ * Walking upgrader body: MOVE covers the carried weight (half on roads,
+ * full on plains) so the body reaches the controller at full speed. WORK is
+ * trimmed to what the energy budget still affords after MOVE, and the whole
+ * body stays within the 50-part cap.
+ */
+function walkingUpgraderSize(room, energy, work, carry) {
+    const roads = colonyRoadsBuilt(room.name);
+    let w = Math.max(1, Math.min(work, 49));
+    let move = 1;
+    for (let i = 0; i < 3; i++) {
+        const want = roads ? Math.ceil((w + carry) / 2) : w + carry;
+        move = Math.max(1, Math.min(want, 49));
+        const affordable = Math.floor(
+            (energy - BODYPART_COST[CARRY] * carry - BODYPART_COST[MOVE] * move) / BODYPART_COST[WORK]
+        ) || 1;
+        w = Math.max(1, Math.min(work, affordable));
+    }
+    if (w + carry + move > 50) w = Math.max(1, 50 - carry - move);
+    if (w + carry + move > 50) move = Math.max(1, 50 - carry - w);
+    return {work: w, move};
+}
+
 function buildUpgrader(gen) {
     const hasLink = !!liveControllerLink(gen.room);
     const hasContainer = !!liveControllerContainer(gen.room);
@@ -973,13 +996,7 @@ function buildUpgrader(gen) {
         move = 0;
         const weight = work + carry;
         if (weight > 2 && (roomHasOffPadImmobileUpgrader(gen.room) || !roomCanTowWeight(gen.room, weight))) {
-            move = 1;
-            const energy = gen.energyAmount || 0;
-            const maxWork = Math.max(1, Math.min(49, Math.floor(
-                (energy - BODYPART_COST[CARRY] * carry - BODYPART_COST[MOVE]) / BODYPART_COST[WORK]
-            ) || 1));
-            if (work > maxWork) work = maxWork;
-            if (work + carry + move > 50) work = Math.max(1, 50 - carry - move);
+            ({work, move} = walkingUpgraderSize(gen.room, gen.energyAmount || 0, work, carry));
         }
     } else if (hasLink || hasContainer) {
         carry = upgraderCarryCount(gen.room, gen.energyAmount);
@@ -1058,13 +1075,7 @@ function buildUpgrader(gen) {
         // walk when no shuttle/hauler can pull this body even empty.
         if (gen.room.controller.level < 8
             && (roomHasOffPadImmobileUpgrader(gen.room) || !roomCanTowWeight(gen.room, work))) {
-            move = 1;
-            const energy = gen.energyAmount || 0;
-            const maxWork = Math.max(1, Math.min(49, Math.floor(
-                (energy - BODYPART_COST[CARRY] * carry - BODYPART_COST[MOVE]) / BODYPART_COST[WORK]
-            ) || 1));
-            if (work > maxWork) work = maxWork;
-            if (work + carry + move > 50) work = Math.max(1, 50 - carry - move);
+            ({work, move} = walkingUpgraderSize(gen.room, gen.energyAmount || 0, work, carry));
         }
     } else {
         // RCL1-2 bootstrap: no pad yet. Spend the budget on WORK so the

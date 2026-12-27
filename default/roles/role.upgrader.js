@@ -88,6 +88,8 @@ const PAD_STALL_FALLBACK_TICKS = 20;
 // Consecutive ticks a spend hold may idle a creep that already carries energy.
 // After this, the hold releases so the controller keeps progressing.
 const SPEND_HOLD_MAX_TICKS = 10;
+// Upgraders with more ticks to live than this are never recycled or culled.
+const CULL_TTL_PROTECT = 500;
 
 function roomHasDrone(room) {
     if (room._hasDroneTick === Game.time) return room._hasDrone;
@@ -302,7 +304,7 @@ class RoleUpgrader {
             // and cover downgrade, so this slot is recycled.
             this.retireForPadRebuild();
             step = 'up.ret';
-        } else if (!early && noMove && !this.isYoung() && !padDown) {
+        } else if (!early && noMove && !this.isYoung() && !this.protectedFromCull() && !padDown) {
             this.creep.recycleCreep();
             step = 'up.rec';
         } else {
@@ -310,6 +312,11 @@ class RoleUpgrader {
             step = 'up.mob';
         }
         if (fs) fs.mark(step);
+    }
+
+    /** Above CULL_TTL_PROTECT ticks left, the body is never recycled or culled. */
+    protectedFromCull() {
+        return (this.creep.ticksToLive || 1500) > CULL_TTL_PROTECT;
     }
 
     /** Born within the last 50 ticks. Recycling a fresh body wastes its spawn energy. */
@@ -342,6 +349,7 @@ class RoleUpgrader {
         if ((this.creep.ticksToLive || 1500) < 200) return false;
         // A fresh body is never surplus-culled; the spawn energy is already spent.
         if (this.isYoung()) return false;
+        if (this.protectedFromCull()) return false;
         // Bootstrap: no retire or cull while the feed and extensions are still coming up.
         if (bootstrapEconomy(this.room)) return false;
         const state = getUpgraderRetireState(this.room);
@@ -403,6 +411,10 @@ class RoleUpgrader {
         // 0-MOVE that can still praise (or be towed to range) just opens a gap.
         if (!this.creep.hasActiveBodyparts(MOVE)) {
             if (!inRange && controller) this.creep.shibMove(controller, {range: 3});
+            return;
+        }
+        if (this.protectedFromCull()) {
+            this.mobileUpgrading();
             return;
         }
         this.creep.recycleCreep();
