@@ -215,10 +215,11 @@ Object.assign(TerminalControl.prototype, {
             if (feedReserve > 0 && siege && siege.blockHealFeedSale(resource, feedReserve)) return 0;
             // Melt is a compressed commodity and would otherwise skip the
             // empire-keep path below. Do not sell G or melt while nukers are short.
-            if (siege && siege.nukerGhodiumMeltBlocked && siege.nukerGhodiumMeltBlocked()) {
-                const g = typeof RESOURCE_GHODIUM !== 'undefined' ? RESOURCE_GHODIUM : 'G';
-                const melt = typeof RESOURCE_GHODIUM_MELT !== 'undefined' ? RESOURCE_GHODIUM_MELT : 'ghodium_melt';
-                if (resource === g || resource === melt) return 0;
+            const g = typeof RESOURCE_GHODIUM !== 'undefined' ? RESOURCE_GHODIUM : 'G';
+            const melt = typeof RESOURCE_GHODIUM_MELT !== 'undefined' ? RESOURCE_GHODIUM_MELT : 'ghodium_melt';
+            if ((resource === g || resource === melt)
+                && siege && siege.nukerGhodiumMeltBlocked && siege.nukerGhodiumMeltBlocked()) {
+                return 0;
             }
         } catch (e) { /* sale gate optional */
         }

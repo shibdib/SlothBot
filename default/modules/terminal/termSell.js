@@ -154,15 +154,16 @@ Object.assign(TerminalControl.prototype, {
         const energy = terminal.store[RESOURCE_ENERGY] || 0;
         const energyPrice = this.getEnergyValue(globalOrders);
 
-        const transferFactor = destRoom => 1 - Math.exp(-Game.map.getRoomLinearDistance(from, destRoom) / 30);
-        const transactionCost = (amount, destRoom) => Math.ceil(amount * transferFactor(destRoom));
-        const maxAffordable = (destRoom) => {
-            const factor = transferFactor(destRoom);
-            if (factor <= 0) return energy;
-            return Math.floor(energy / factor);
+        const factorCache = Object.create(null);
+        const transferFactor = destRoom => {
+            let f = factorCache[destRoom];
+            if (f === undefined) {
+                f = 1 - Math.exp(-Game.map.getRoomLinearDistance(from, destRoom) / 30);
+                factorCache[destRoom] = f;
+            }
+            return f;
         };
         const isHostile = roomName => INTEL[roomName] && HOSTILES.includes(INTEL[roomName].user);
-        const netProfit = (order, amount) => amount * order.price - transactionCost(amount, order.roomName) * energyPrice;
 
         const sortedKeys = Object.keys(terminal.store).sort((a, b) => {
             const rank = (r) => (r === RESOURCE_ENERGY ? 2 : r === RESOURCE_BATTERY ? 1 : 0);
@@ -187,30 +188,27 @@ Object.assign(TerminalControl.prototype, {
             if (sellAmount < FIRE_SALE_MIN) continue;
 
             const candidates = ordersFor(resource, ORDER_BUY, true);
+            if (!candidates.length) continue;
             let bestPrice = 0;
             for (let i = 0; i < candidates.length; i++) {
                 const p = candidates[i].price;
                 if (p > bestPrice) bestPrice = p;
             }
             const priceFloor = Math.max(bestPrice * 0.85, this.sellPriceFloor(resource));
-            const orders = [];
+            let bestOrder = null;
+            let bestNet = MIN_SALE_PROFIT;
             for (let i = 0; i < candidates.length; i++) {
                 const o = candidates[i];
                 if (o.price < priceFloor) continue;
+                if (o.remainingAmount < FIRE_SALE_MIN) continue;
                 if (o.roomName === from) continue;
                 if (isHostile(o.roomName)) continue;
                 if (!termNodes.canDealFrom(from, o)) continue;
-                const affordable = Math.min(sellAmount, o.remainingAmount, maxAffordable(o.roomName));
-                if (affordable >= FIRE_SALE_MIN) orders.push(o);
-            }
-            if (!orders.length) continue;
-
-            let bestOrder = null;
-            let bestNet = MIN_SALE_PROFIT;
-            for (let i = 0; i < orders.length; i++) {
-                const o = orders[i];
-                const amount = Math.min(sellAmount, o.remainingAmount, maxAffordable(o.roomName));
-                const net = netProfit(o, amount);
+                const factor = transferFactor(o.roomName);
+                const maxAff = factor <= 0 ? energy : Math.floor(energy / factor);
+                const amount = Math.min(sellAmount, o.remainingAmount, maxAff);
+                if (amount < FIRE_SALE_MIN) continue;
+                const net = amount * o.price - Math.ceil(amount * factor) * energyPrice;
                 if (net > bestNet) {
                     bestOrder = o;
                     bestNet = net;
@@ -352,7 +350,15 @@ Object.assign(TerminalControl.prototype, {
             return (terminal.store[b] || 0) - (terminal.store[a] || 0);
         });
 
-        const transferFactor = roomName => 1 - Math.exp(-Game.map.getRoomLinearDistance(terminal.room.name, roomName) / 30);
+        const factorCache = Object.create(null);
+        const transferFactor = roomName => {
+            let f = factorCache[roomName];
+            if (f === undefined) {
+                f = 1 - Math.exp(-Game.map.getRoomLinearDistance(terminal.room.name, roomName) / 30);
+                factorCache[roomName] = f;
+            }
+            return f;
+        };
         const transactionCost = (amount, roomName) => Math.ceil(amount * transferFactor(roomName));
         const maxAffordable = (energy, roomName) => {
             const factor = transferFactor(roomName);
@@ -443,24 +449,28 @@ Object.assign(TerminalControl.prototype, {
             const energy = terminal.store[RESOURCE_ENERGY] || 0;
             const floor = this.sellPriceFloor(resourceType);
             const candidates = ordersFor(resourceType, ORDER_BUY, true);
-            const orders = [];
+            if (!candidates.length) return null;
+            let energyPrice = null;
+            let best = null;
+            let bestNet = MIN_QUICKSELL_PROFIT;
             for (let i = 0; i < candidates.length; i++) {
                 const o = candidates[i];
                 if (o.price < floor) continue;
+                if (o.remainingAmount < FIRE_SALE_MIN) continue;
                 if (o.roomName === terminal.pos.roomName) continue;
                 if (isHostile(o.roomName)) continue;
-                const affordable = Math.min(sellAmount, o.remainingAmount, maxAffordable(energy, o.roomName));
-                if (affordable >= FIRE_SALE_MIN) orders.push(o);
+                const factor = transferFactor(o.roomName);
+                const maxAff = factor <= 0 ? energy : Math.floor(energy / factor);
+                const amount = Math.min(sellAmount, o.remainingAmount, maxAff);
+                if (amount < FIRE_SALE_MIN) continue;
+                if (energyPrice === null) energyPrice = this.getEnergyValue(globalOrders);
+                const net = amount * o.price - Math.ceil(amount * factor) * energyPrice;
+                if (net > bestNet) {
+                    best = o;
+                    bestNet = net;
+                }
             }
-            if (orders.length === 0) return null;
-
-            const energyPrice = this.getEnergyValue(globalOrders);
-            const netProfit = o => {
-                const amount = Math.min(sellAmount, o.remainingAmount, maxAffordable(energy, o.roomName));
-                return amount * o.price - transactionCost(amount, o.roomName) * energyPrice;
-            };
-            const best = _.max(orders, netProfit);
-            return netProfit(best) > MIN_QUICKSELL_PROFIT ? best : null;
+            return best;
         };
 
         const saleCtx = this.sellMarketContext(terminal.room);
@@ -469,17 +479,21 @@ Object.assign(TerminalControl.prototype, {
         const findAnyBuyer = (resourceType) => {
             const floor = this.sellPriceFloor(resourceType, fireRatio);
             const candidates = ordersFor(resourceType, ORDER_BUY, true);
-            const orders = [];
+            let best = null;
+            let bestPrice = -Infinity;
             for (let i = 0; i < candidates.length; i++) {
                 const o = candidates[i];
                 if (o.price < floor) continue;
+                if (o.remainingAmount < FIRE_SALE_MIN) continue;
                 if (o.roomName === terminal.pos.roomName) continue;
                 if (isHostile(o.roomName)) continue;
                 if (!termNodes.canDealFrom(terminal.pos.roomName, o)) continue;
-                if (o.remainingAmount >= FIRE_SALE_MIN) orders.push(o);
+                if (o.price > bestPrice) {
+                    best = o;
+                    bestPrice = o.price;
+                }
             }
-            if (!orders.length) return null;
-            return _.max(orders, 'price');
+            return best;
         };
 
         const handleSale = (buyer, sellAmount, resourceType, fireSale = false) => {

@@ -826,8 +826,11 @@ function combatWaveAmount() {
 }
 
 function feedstockReserveUncached(resource) {
-    const xl = empireHealT3();
-    let reserve = xl != null && holdHealFeed(resource, xl) ? HEAL_WAVE - (xl || 0) : 0;
+    let reserve = 0;
+    if (resource === 'X' || resource === 'LO') {
+        const xl = empireHealT3();
+        if (xl != null && holdHealFeed(resource, xl)) reserve = HEAL_WAVE - (xl || 0);
+    }
     if (!feedstockSaleSet()[resource]) return reserve;
     const wave = combatWaveAmount();
     if (wave > reserve) reserve = wave;
@@ -900,9 +903,11 @@ function feedstockSaleSet() {
     }
     const rooms = feedRooms();
     const roots = combatRoots();
+    let markedAllRoots = false;
     for (let i = 0; i < rooms.length; i++) {
         const row = rooms[i];
-        if (row.underWave) {
+        if (row.underWave && !markedAllRoots) {
+            markedAllRoots = true;
             for (let r = 0; r < roots.length; r++) {
                 plan.markChainReagents(feedSet, components, roots[r]);
             }
@@ -929,6 +934,7 @@ function roomIsLaunch(room) {
 function feedRooms() {
     const staging = stagingRooms();
     const names = (typeof MY_ROOMS !== 'undefined' && MY_ROOMS) || [];
+    const roots = combatRoots();
     const rows = [];
     let bagOf = null;
     for (let i = 0; i < names.length; i++) {
@@ -947,7 +953,6 @@ function feedRooms() {
         }
         const short = Object.create(null);
         let anyShort = false;
-        const roots = combatRoots();
         for (let r = 0; r < roots.length; r++) {
             const boost = roots[r];
             const need = waveAmount(boost);
