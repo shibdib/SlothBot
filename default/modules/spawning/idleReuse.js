@@ -723,6 +723,8 @@ function assignReuse(creep, spawnRoom, queued, body) {
 }
 
 function tryReassignIdle(spawnRoom, queued, body) {
+    // The shuttle harvester-coverage gate lives in spawnBuild.pickQueueItem and
+    // runs before this reuse path, so reuse cannot bypass it.
     if (!spawnRoom || !spawnRoom.name || !queued || !body || !body.length) return false;
     const role = queued.role;
     if (!role || !ACCEPT[role] || deniedRole(role)) return false;
