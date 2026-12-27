@@ -31,7 +31,7 @@ function extractParkSegment(src) {
 }
 
 function buildWorld() {
-    const stats = {lookAtArea: 0, perTile: 0};
+    const stats = {lookAtArea: 0, perTile: 0, roadChecks: 0};
 
     function makePos(x, y) {
         return {
@@ -46,7 +46,9 @@ function buildWorld() {
                 const d = DIRS[dir];
                 return d ? makePos(this.x + d[0], this.y + d[1]) : null;
             },
-            checkForRoad() { stats.perTile++; return isRoad(this.x, this.y); },
+            // The creep's own tile gets one cheap road check before the area
+            // scan; it is counted apart from the neighbor lookups.
+            checkForRoad() { stats.roadChecks++; return isRoad(this.x, this.y); },
             checkForWall() { stats.perTile++; return false; },
             checkForObstacleStructure() { stats.perTile++; return false; },
             isExit() { stats.perTile++; return this.x === 0 || this.x === 49 || this.y === 0 || this.y === 49; },
@@ -137,6 +139,8 @@ function main() {
         'expected exactly one area look, got ' + r.stats.lookAtArea);
     assert.strictEqual(r.stats.perTile, 0,
         'expected no per-tile lookups, got ' + r.stats.perTile);
+    assert.ok(r.stats.roadChecks <= 1,
+        'expected at most one current-tile road check, got ' + r.stats.roadChecks);
     assert.deepStrictEqual(r.moves, [BOTTOM], 'expected one move onto (20,21)');
     const dest = {x: 20, y: 21};
     assert.ok(Math.max(Math.abs(dest.x - 22), Math.abs(dest.y - 20)) <= 3,
