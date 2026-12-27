@@ -56,15 +56,36 @@ const {getShibSquadMove, clearShibSquadMove} = require("pathUtils");
 const attackIntel = require("pathAttackIntel");
 const siegeLog = require("siegeLog");
 const {trackDbg: traceDbg} = require("role.longbowSquad.trace");
-// A leftover labWait on a finished body still counts toward a stuck streak.
-const labWaitHolds = (rec, creep) => rec.labWait && require('siegeSquad').boostsPending(creep.memory);
-const trackDbg = (creep) => traceDbg(creep, labWaitHolds);
-// Lazy, cached siegeSquad handle. Resolved on first move, not per call.
+// Lazy, cached siegeSquad handle. Resolved on first use, not per call.
+// Every hot path goes through siegeShape() instead of require('siegeSquad').
 let siegeShapeCache = null;
 function siegeShape() {
     if (!siegeShapeCache) siegeShapeCache = require('siegeSquad');
     return siegeShapeCache;
 }
+// A leftover labWait on a finished body still counts toward a stuck streak.
+const labWaitHolds = (rec, creep) => rec.labWait && siegeShape().boostsPending(creep.memory);
+// Cheap trace-window gate: no leader walk, no Game.getObjectById, no
+// mutation. True when dojoDebug is on, or when this body is a committed
+// waitFor wave whose own commitTick (leader book) has not expired.
+// Followers without their own commitTick stay conservative (true) and
+// confirm via inQuadTraceWindow at the call site.
+function quadTraceActive(creep) {
+    if (typeof Memory !== 'undefined' && Memory.dojoDebug === true) return true;
+    if (!creep || !creep.memory) return false;
+    const misc = creep.memory.misc;
+    if (!misc || !(misc.waitFor > 1)) return false;
+    if (!(creep.memory.initialFormUp || misc.sealed)) return false;
+    if (misc.commitTick != null && typeof Game !== 'undefined'
+        && Game.time - misc.commitTick >= 100) return false;
+    return true;
+}
+const trackDbg = (creep) => {
+    if (!quadTraceActive(creep)) {
+        return {intents: 0, sites: [], moved: false, hadMove: false, labWait: false};
+    }
+    return traceDbg(creep, labWaitHolds);
+};
 
 const stagingCache = {}; // creepId → {x, y, tick, roomName}
 // Last inland 2×2, heap only. The unpack tick reads the previous tick's square
@@ -246,7 +267,7 @@ class RoleLongbowSquad {
     unjamSpawnApron() {
         const creep = this.creep;
         if (!creep || creep.spawning || !creep.room || !creep.pos) return false;
-        const shape = require('siegeSquad');
+        const shape = siegeShape();
         const n = shape.trackJam(creep.memory, creep.pos.x, creep.pos.y, creep.room.name, Game.time);
         if (!shape.jamDue(n) || creep.fatigue > 0) return false;
         const spawns = creep.room.spawns || [];
@@ -334,7 +355,9 @@ class RoleLongbowSquad {
         } finally {
             // Move and heal are separate intents. Pack, slip, cross, and
             // retreat must not be the last word, and an early return must
-            // not skip the heal.
+            // not skip the heal. This finally block is the sole healSquad
+            // call site in performRoleActions, and healSquad's per-tick
+            // _healTick guard makes it run at most once per tick.
             if (this.creep && !this.creep.spawning) this.healSquad(this.creep);
         }
     }
@@ -352,12 +375,12 @@ class RoleLongbowSquad {
     armQuadTrace(creep) {
         if (!creep) return;
         // Role instance is per tick; the shared wrappers read it from here.
+        // Updating _quadRole is the only per-tick work: the seven wrappers
+        // themselves are bound once per creep object (see _quadWrapped
+        // below), never rebound on later ticks.
         creep._quadRole = this;
         if (creep._quadTraceOn === Game.time) return;
         creep._quadTraceOn = Game.time;
-        // Bind the seven wrappers once per creep object. Rebinding each tick
-        // cost seven property writes for nothing; the wrappers read the role
-        // from _quadRole, which is set above every tick.
         if (creep._quadWrapped) return;
         creep._quadWrapped = true;
         if (!creep._quadMoveOrig) creep._quadMoveOrig = {};
@@ -378,6 +401,12 @@ class RoleLongbowSquad {
         // window cannot be open, so skip the leader walk and the trace work.
         const waiting = !!(creep.memory && creep.memory.misc && creep.memory.misc.waitFor > 1);
         if (!debug && !waiting) return;
+        // Outside the trace window do no trace bookkeeping at all: skip
+        // trackDbg (via noteMoveSample) and skip the inQuadTraceWindow
+        // leader walk. quadTraceActive is the cheap committed/window
+        // check; followers without their own commitTick stay conservative
+        // and confirm with inQuadTraceWindow below.
+        if (!debug && !quadTraceActive(creep)) return;
         const sample = debug && this.noteMoveSample(creep);
         const tracing = waiting && this.inQuadTraceWindow(creep);
         if (!sample && !tracing) return;
@@ -667,7 +696,9 @@ class RoleLongbowSquad {
     // Position only. Death reads it after the creep is gone. Not Memory.
     rememberSiegePos() {
         try {
-            trackDbg(this.creep);
+            // Quad-trace bookkeeping only inside the trace window (or
+            // with dojoDebug on); siegeLog position memory always runs.
+            if (quadTraceActive(this.creep)) trackDbg(this.creep);
             siegeLog.rememberCreep(this.creep);
         } catch (e) {
             if (typeof Memory !== 'undefined' && Memory.dojoDebug === true) {
