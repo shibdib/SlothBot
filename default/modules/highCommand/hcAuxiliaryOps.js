@@ -218,7 +218,12 @@ function rebuildIntelHostile(roomName) {
     if (intel.threatLevel > 0) return true;
     if (intel.requestingSupport) return true;
     const life = typeof CREEP_LIFE_TIME !== 'undefined' ? CREEP_LIFE_TIME : 1500;
-    return !!(intel.armedHostile && intel.armedHostile + life > Game.time);
+    if (!(intel.armedHostile && intel.armedHostile + life > Game.time)) return false;
+    // A visible room with no armed hostile already disproves stale armed intel,
+    // so it must not hold drones. Uses the per-tick cached count.
+    const room = Game.rooms[roomName];
+    if (room && rebuildArmedHostileCount(room) === 0) return false;
+    return true;
 }
 
 // Safe-for-drones is distinct from dispatching a guard: a trivial or

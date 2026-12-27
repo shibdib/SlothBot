@@ -65,6 +65,9 @@ class RoleDrone {
                 : (this.creep.memory.retreating ? rebuildArmedWithin(this.creep, REBUILD_FLEE_RANGE) : []);
             if (threats.length && !rebuildEscortCovering(this.creep, threats)) {
                 clearRebuildWorkForRetreat(this.creep);
+                // Last tick an armed threat was in flee range. The quiet timer
+                // counts from here, so the drone keeps retreating while threats persist.
+                this.creep.memory.retreatSeen = Game.time;
                 // Start the retreat once. Re-stamping every tick kept the hard
                 // ceiling from ever being reached while a threat stayed visible.
                 if (!this.creep.memory.retreating) {
@@ -93,13 +96,14 @@ class RoleDrone {
                 // hub cannot park the drone forever; on expiry it clears the state
                 // and any stale rebuild work, then rejoins when the room is safe.
                 const held = Game.time - (this.creep.memory.retreatTick || 0);
+                const quiet = Game.time - (this.creep.memory.retreatSeen || this.creep.memory.retreatTick || 0);
                 const hub = this.room.spawns && this.room.spawns[0];
                 const awayFromHub = !!hub && this.creep.pos.getRangeTo(hub) > 3;
                 const expired = held >= REBUILD_RETREAT_MAX;
                 // Staying out is not recovery while an armed hostile is still in
                 // the room: keep moving to the hub until the room is clear.
                 const hostileStill = rebuildArmedHostiles(this.room).length > 0;
-                if (!expired && (held < REBUILD_RETREAT_HOLD || awayFromHub || hostileStill)) {
+                if (!expired && (quiet < REBUILD_RETREAT_HOLD || awayFromHub || hostileStill)) {
                     return this.creep.goToHub();
                 }
                 // Recovered or ceiling reached: clear retreat state and stale
@@ -107,6 +111,7 @@ class RoleDrone {
                 delete this.creep.memory.retreating;
                 delete this.creep.memory.retreatTick;
                 delete this.creep.memory.retreatRoom;
+                delete this.creep.memory.retreatSeen;
                 clearRebuildWorkForRetreat(this.creep);
             }
         }

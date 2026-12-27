@@ -495,6 +495,21 @@ function clearUnboostedRebuildSquad(key) {
     }
 }
 
+// True when a rebuild guard (solo or squad) for this room is already queued.
+function rebuildGuardQueued(key) {
+    if (typeof CREEP_QUEUES === 'undefined' || !CREEP_QUEUES) return false;
+    for (const bucketName in CREEP_QUEUES) {
+        const cache = CREEP_QUEUES[bucketName];
+        if (!cache) continue;
+        for (const id in cache) {
+            const entry = cache[id];
+            if (!entry || entry.operation !== 'rebuild' || entry.destination !== key) continue;
+            if (entry.role === 'longbow' || entry.role === 'longbowSquad') return true;
+        }
+    }
+    return false;
+}
+
 function queueRebuildSquad(key, priority, plan) {
     if (plan.waitFor === 1) {
         // Single-hostile escort: one unboosted longbow, never mixed with a
@@ -849,10 +864,14 @@ function globalCreepQueue() {
                     const plan = planRebuildForce(key);
                     if (plan.canWin) {
                         if (operation.cannotHold) delete operation.cannotHold;
-                        operation.waitFor = plan.waitFor;
-                        clearOpQueueRole('longbowSquad', key, 'rebuild');
-                        clearOpQueueRole('longbow', key, 'rebuild');
-                        queueRebuildSquad(key, priority, plan);
+                        // Keep a valid queued guard. Clearing and re-queuing it on
+                        // every full scan churned the queue while drones were held.
+                        if (operation.waitFor !== plan.waitFor || !rebuildGuardQueued(key)) {
+                            operation.waitFor = plan.waitFor;
+                            clearOpQueueRole('longbowSquad', key, 'rebuild');
+                            clearOpQueueRole('longbow', key, 'rebuild');
+                            queueRebuildSquad(key, priority, plan);
+                        }
                         logRebuildHold(operation,
                             `Rebuild in ${roomLink(key)} held — sending ${plan.waitFor === 4 ? 'quad' : 'duo'} to secure.`);
                     } else {
