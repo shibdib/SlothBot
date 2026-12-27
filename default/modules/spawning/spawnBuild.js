@@ -534,7 +534,7 @@ function pickQueueItem(queue, energyLeft, energyCapacity, opts) {
 }
 
 function displayWaveHud(room, text) {
-    if (!text) return;
+    if (!text || !Memory.showSpawnQueue) return;
     room.visual.text(text, 35.2, 0.15, {
         color: '#ffcc66',
         align: 'left',
