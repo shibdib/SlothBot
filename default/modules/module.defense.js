@@ -77,6 +77,7 @@ class DefenseManager {
             if (!this.room.memory.dangerousAttack) this.room.memory.dangerousAttack = true;
             this.alertHostileAttack();
             if (playerArmed.length) {
+                ensureHomeDefender(this.room, playerArmed);
                 this.safeModeManager();
                 if (intel && !intel.requestingSupport) intel.requestingSupport = true;
             }
@@ -935,6 +936,28 @@ function pickPicketCreep(room) {
         }
     }
     return best;
+}
+
+function ensureHomeDefender(room, playerArmed) {
+    if (!room || !room.controller || !room.controller.my) return;
+    if (!playerArmed || !playerArmed.length) return;
+    const mine = room.myCreeps || [];
+    for (let i = 0; i < mine.length; i++) {
+        const creep = mine[i];
+        if (creep && creep.memory && creep.memory.role === 'defender') return;
+    }
+    const priority = (typeof PRIORITIES !== 'undefined' && PRIORITIES.defender) || 3;
+    try {
+        spawnQueue().queueCreepIfNeeded({
+            room,
+            role: 'defender',
+            priority,
+            numberNeeded: 1,
+            destination: room.name,
+            operation: 'homeDefense',
+            misc: {homeDefense: true},
+        });
+    } catch (e) { /* spawn queue unavailable */ }
 }
 
 function considerExitCamp(room, hostiles) {
