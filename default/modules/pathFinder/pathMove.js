@@ -491,15 +491,32 @@ function shibMove(creep, heading, options = {}, pathOnly = false) {
 
     // A live path walked on its next tick replays the stored plan instead of
     // recomputing hop, portal and weight state.
-    const planHit = planReusable(creep, planKey, origin, planTarget, pathOnly, options);
+    let planHit = planReusable(creep, planKey, origin, planTarget, pathOnly, options);
     let planRecord = planHit;
     // A record exists but cannot be replayed: recompute hop state from scratch.
-    const replan = !planHit && planEligible(creep, origin, planTarget, pathOnly, options)
+    let replan = !planHit && planEligible(creep, origin, planTarget, pathOnly, options)
         && !!planBag()[creep.name];
     if (planHit) {
-        restorePlanRecord(planHit, options);
-        heading = new RoomPosition(planHit.heading.x, planHit.heading.y, planHit.heading.roomName);
-        target = new RoomPosition(planHit.target.x, planHit.target.y, planHit.target.roomName);
+        try {
+            const ph = planHit.heading, pt = planHit.target;
+            if (!ph || !pt || typeof ph.x !== 'number' || typeof ph.y !== 'number' || !ph.roomName
+                || typeof pt.x !== 'number' || typeof pt.y !== 'number' || !pt.roomName
+                || ph.x < 0 || ph.x > 49 || ph.y < 0 || ph.y > 49
+                || pt.x < 0 || pt.x > 49 || pt.y < 0 || pt.y > 49) {
+                throw new Error('invalid plan pos');
+            }
+            restorePlanRecord(planHit, options);
+            heading = new RoomPosition(ph.x, ph.y, ph.roomName);
+            target = new RoomPosition(pt.x, pt.y, pt.roomName);
+        } catch (e) {
+            // Never let a stale/malformed plan throw out of shibMove (PR791
+            // rollback): drop it and recompute hop/portal/weight below.
+            clearPlan(creep);
+            planHit = null;
+            planRecord = null;
+            replan = true;
+            if (typeof creep.getActiveBodyparts === 'function') getMoveWeight(creep, options);
+        }
     } else if (typeof creep.getActiveBodyparts === 'function') {
         getMoveWeight(creep, options);
     }
@@ -801,15 +818,16 @@ function shibMove(creep, heading, options = {}, pathOnly = false) {
 // Plan record: the hop/portal/weight result of a cross-room shibMove, kept
 // beside the heap path (heap only, keyed by creep name). Heap-only so hop goals
 // holding RoomPositions never reach Memory.
-const PLAN_OPTION_KEYS = ['range', 'route', 'fullRoute', 'maxRooms', 'maxOps',
-    'hopGoals', 'hopExitDir', 'offRoad', 'ignoreRoads', 'avoidHostiles'];
+const PLAN_OPTION_KEYS = ['range', 'route', 'fullRoute', 'claimRoute', 'maxRooms', 'maxOps',
+    'hopGoals', 'hopExitDir', 'offRoad', 'ignoreRoads', 'avoidHostiles', 'shortest',
+    'weight', 'moveWeight', '_moveWeight', 'ignoreCreeps', 'useCache'];
 const PLAN_SWEEP_EVERY = 100;
 let planSweepTick = -1;
 
 function planBag() {
     if (!global._shibPlan) global._shibPlan = Object.create(null);
     const bag = global._shibPlan;
-    if (planSweepTick !== Game.time && Game.time % PLAN_SWEEP_EVERY === 0) {
+    if (typeof Game.time === 'number' && planSweepTick !== Game.time && Game.time % PLAN_SWEEP_EVERY === 0) {
         planSweepTick = Game.time;
         const live = Game.creeps || {};
         for (const name in bag) if (!live[name]) delete bag[name];
@@ -818,10 +836,12 @@ function planBag() {
 }
 
 function planRecordKey(creep, target, options) {
+    if (!target || !options) return '';
     const avoid = options.avoid ? [].concat(options.avoid).join('|') : '';
     const routeKey = (list) => list ? [].concat(list).join('|') : '';
+    const roomName = (creep && creep.room && creep.room.name) || target.roomName || '';
     return [
-        target.roomName, target.x, target.y, options.range ?? 1, creep.room.name, avoid,
+        target.roomName, target.x, target.y, options.range ?? 1, roomName, avoid,
         options.offRoad ? 1 : 0, options.ignoreRoads ? 1 : 0, options.avoidHostiles ? 1 : 0,
         options.noHop ? 1 : 0, options.noPortal ? 1 : 0,
         routeKey(options.route), routeKey(options.fullRoute), routeKey(options.claimRoute),
@@ -829,52 +849,74 @@ function planRecordKey(creep, target, options) {
 }
 
 function planEligible(creep, origin, planTarget, pathOnly, options) {
+    if (!creep || !origin || !planTarget || !options) return false;
     if (pathOnly || options.flee || options.portal || options.getPath || options.tunnel || options.squad) return false;
     if (creep.memory && creep.memory.repathing) return false;
-    if (isSquadCreep(creep)) return false;
+    let squad = false;
+    try { squad = !!isSquadCreep(creep); } catch (e) { squad = false; }
+    if (squad) return false;
     return origin.roomName !== planTarget.roomName;
 }
 
 function planReusable(creep, key, origin, planTarget, pathOnly, options) {
-    if (!planEligible(creep, origin, planTarget, pathOnly, options)) return null;
-    if (!key) return null;
-    const plan = planBag()[creep.name];
-    if (!plan || plan.key !== key) return null;
-    // A malformed or partial record is dropped, never replayed.
-    if (!plan.heading || !plan.target || !plan.opts) {
-        clearPlan(creep);
+    try {
+        if (!planEligible(creep, origin, planTarget, pathOnly, options)) return null;
+        if (!key) return null;
+        const plan = planBag()[creep.name];
+        if (!plan || plan.key !== key) return null;
+        // A malformed or partial record is dropped, never replayed. Heading or
+        // target without a room name made RoomPosition throw in live (the
+        // PR791 console-error rollback); validate before replaying.
+        if (!plan.heading || !plan.target || !plan.opts
+            || typeof plan.heading.x !== 'number' || typeof plan.heading.y !== 'number' || !plan.heading.roomName
+            || typeof plan.target.x !== 'number' || typeof plan.target.y !== 'number' || !plan.target.roomName) {
+            clearPlan(creep);
+            return null;
+        }
+        const state = getShibMove(creep);
+        if (!state || !state.path || !state.path.length || (state.pathPosTime || 0) >= 2) return null;
+        if (state.portalShortcut) return null;
+        return plan;
+    } catch (e) {
         return null;
     }
-    const state = getShibMove(creep);
-    if (!state || !state.path || !state.path.length || (state.pathPosTime || 0) >= 2) return null;
-    if (state.portalShortcut) return null;
-    return plan;
 }
 
 function buildPlanRecord(key, heading, target, options) {
-    const h = heading && heading.pos ? heading.pos : heading;
+    if (!target || typeof target.x !== 'number' || typeof target.y !== 'number' || !target.roomName) return null;
+    const rawH = heading && heading.pos ? heading.pos : heading;
+    const h = rawH && typeof rawH.x === 'number' && typeof rawH.y === 'number'
+        ? {x: rawH.x, y: rawH.y, roomName: rawH.roomName || target.roomName}
+        : {x: target.x, y: target.y, roomName: target.roomName};
     const opts = {};
-    for (const k of PLAN_OPTION_KEYS) {
+    const capture = (k) => {
+        if (!options || !(k in options)) return;
         const v = options[k];
         opts[k] = Array.isArray(v) ? v.slice() : v;
-    }
+    };
+    for (const k of PLAN_OPTION_KEYS) capture(k);
+    // Capture every other option getMoveWeight / hop logic set on this tick's
+    // options object (weight, claimRoute, ...). The old whitelist dropped
+    // those, so a replayed tick ran downstream with them undefined.
+    if (options) for (const k in options) capture(k);
     return {
         key,
-        heading: {x: h.x, y: h.y, roomName: h.roomName},
+        heading: h,
         target: {x: target.x, y: target.y, roomName: target.roomName},
         opts,
     };
 }
 
 function restorePlanRecord(plan, options) {
-    if (!plan || !plan.opts) return;
-    for (const k of PLAN_OPTION_KEYS) {
+    if (!plan || !plan.opts || !options) return;
+    for (const k in plan.opts) {
         const v = plan.opts[k];
         options[k] = Array.isArray(v) ? v.slice() : v;
     }
 }
 
 function storePlan(creep, plan) {
+    if (!creep || !creep.name) return;
     const bag = planBag();
     if (plan) bag[creep.name] = plan;
     else delete bag[creep.name];
