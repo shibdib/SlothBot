@@ -97,10 +97,22 @@ function constructionLayoutRun() {
  * Construction-direct runs return false here by design (deterministic layout);
  * their expensive paths need resumable budgeting instead of this check.
  */
+// Per-tick latch, keyed by reserve. Once a reserve is tripped this tick it stays
+// tripped, so every later check in the same planning pass agrees with the first.
+const budgetLatch = {tick: -1, byReserve: Object.create(null)};
+
 function cpuBudgetExhausted(reserve) {
     if (constructionLayoutRun()) return false;
     const r = reserve != null ? reserve : CPU_RESERVE_BFS;
-    return cpuTickRemaining() <= r || plannerCeilingExhausted(r);
+    const tick = typeof Game !== 'undefined' && Game.time != null ? Game.time : -1;
+    if (budgetLatch.tick !== tick) {
+        budgetLatch.tick = tick;
+        budgetLatch.byReserve = Object.create(null);
+    }
+    if (budgetLatch.byReserve[r]) return true;
+    const tripped = cpuTickRemaining() <= r || plannerCeilingExhausted(r);
+    if (tripped) budgetLatch.byReserve[r] = true;
+    return tripped;
 }
 
 // Fixed planner ceiling: CPU ms the planner may spend in one tick. It does not

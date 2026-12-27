@@ -26,20 +26,26 @@ function cpuUsed() {
 let budgetTrippedTick = -1;
 let budgetTrippedValue = false;
 
-/** True while the tick CPU budget is spent. Fails open (no gate) if planState is absent. */
+/**
+ * True once the tick CPU budget is spent. Monotonic within a tick: once tripped
+ * it stays tripped, so a later step never enters a search an earlier check
+ * already refused. Only a not-yet-tripped result is re-read. Fails open (no gate)
+ * if planState is absent.
+ */
 function budgetTripped() {
     const now = (typeof Game !== 'undefined' && Game.time) || 0;
-    if (budgetTrippedTick === now) return budgetTrippedValue;
-    let value = false;
+    if (budgetTrippedTick !== now) {
+        budgetTrippedTick = now;
+        budgetTrippedValue = false;
+    }
+    if (budgetTrippedValue) return true;
     try {
         const ps = require('planState');
-        value = ps.cpuBudgetExhausted(ps.CPU_RESERVE_BFS);
+        budgetTrippedValue = !!ps.cpuBudgetExhausted(ps.CPU_RESERVE_BFS);
     } catch (e) {
-        value = false;
+        budgetTrippedValue = false;
     }
-    budgetTrippedTick = now;
-    budgetTrippedValue = value;
-    return value;
+    return budgetTrippedValue;
 }
 
 function keyOf(x, y) {
