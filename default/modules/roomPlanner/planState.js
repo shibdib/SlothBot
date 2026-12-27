@@ -187,6 +187,17 @@ function logPlannerYield(tag, roomName) {
     return true;
 }
 
+/**
+ * Count and log a flood pass that stopped at a mid-flood CPU checkpoint. The
+ * pass resumes from scratch on a later tick with a fresh budget.
+ */
+function noteFloodCut() {
+    if (typeof global !== 'undefined' && global._plannerStats) {
+        global._plannerStats.floodCut = (global._plannerStats.floodCut || 0) + 1;
+    }
+    logPlannerYield('flood-cut', 'access');
+}
+
 module.exports = {
     tickTracker,
     extensionPositionCache,
@@ -206,6 +217,7 @@ module.exports = {
     constructionLayoutRun,
     floodBudgetExhausted,
     floodYield,
+    noteFloodCut,
     plannerCpuSpent,
     plannerCeilingExhausted,
     PLANNER_CPU_CEILING,

@@ -6,8 +6,29 @@
 
 'use strict';
 
+const fs = require('fs');
 const path = require('path');
 const Module = require('module');
+
+const HARNESS = 'commodity-miner-dest-harness';
+let finished = false;
+
+// Write the single result line synchronously to fd 1 (PASS) or fd 2 (FAIL) so
+// it is flushed before the process ends, whatever the stdout transport is.
+function emitResult(pass, detail) {
+    if (finished) return;
+    finished = true;
+    const line = HARNESS + ': ' + (pass ? 'PASS' : 'FAIL') +
+        (detail ? ' (' + detail + ')' : '') + '\n';
+    fs.writeSync(pass ? 1 : 2, line);
+    process.exitCode = pass ? 0 : 1;
+}
+
+// An uncaught exception must still produce an explicit FAIL result line.
+process.on('uncaughtException', function (e) {
+    console.error('uncaught: ' + (e && e.stack ? e.stack : e));
+    emitResult(false, 'uncaught exception');
+});
 
 const ROOT = path.resolve(__dirname, '..');
 const origRequire = Module.prototype.require;
@@ -47,7 +68,9 @@ global.Game.map.getRoomLinearDistance = function (a, b) {
 const RoleCommodityMiner = require(path.join(ROOT, 'default/roles/role.commodityMiner.js'));
 
 let failed = 0;
+let checks = 0;
 function assert(cond, msg) {
+    checks++;
     if (!cond) {
         failed++;
         console.error('FAIL ' + msg);
@@ -367,14 +390,15 @@ assert(ordered.order.length === 0, 'ordered cargo+carry above cutoff makes no de
 assert(ordered.ctx.creep.returned === 0, 'ordered cargo+carry above cutoff never returns');
 assert(ordered.ctx.creep.recycled === 0, 'ordered cargo+carry above cutoff never recycles');
 
-// Use exitCode rather than process.exit(): on Windows, piped stdout is
-// asynchronous, and an immediate process.exit() can drop the final result
-// line before the build gate captures it.
+// The result line is written synchronously via emitResult and exitCode is
+// set rather than calling process.exit(), so the build gate always captures
+// one explicit PASS or FAIL line for this commit. A run with zero checks is
+// reported as FAIL so a silent no-op can never be recorded as a pass.
 if (failed) {
     console.error(failed + ' failed');
-    console.error('commodity-miner-dest-harness: FAIL');
-    process.exitCode = 1;
+    emitResult(false, failed + ' of ' + checks + ' checks failed');
+} else if (checks === 0) {
+    emitResult(false, 'no checks ran');
 } else {
-    console.log('commodity-miner-dest-harness: PASS');
-    process.exitCode = 0;
+    emitResult(true, checks + ' checks');
 }

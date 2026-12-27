@@ -443,8 +443,9 @@ function shrinkStalledBody(room, queue, energyLeft, energyCapacity, spawned) {
 
 // Per-tick memo for the stationary harvester count, keyed by room name. The
 // shuttle gate runs once per queue pass per spawn. The memo lives in module
-// scope so Room objects are not given extra properties. No CPU comparison has
-// been recorded for this change, so it is not claimed as the rollback cause.
+// scope so Room objects get no extra properties. The earlier room-property
+// variant (room._hvCount) is not used here; it was part of the rolled-back
+// change and is not present in this file.
 const hvCountMemo = {tick: -1, counts: Object.create(null)};
 
 function harvesterCountCached(room) {
@@ -457,6 +458,22 @@ function harvesterCountCached(room) {
         memo[room.name] = getCreepCount(room, 'stationaryHarvester');
     }
     return memo[room.name];
+}
+
+// A shuttle is only useful when there is energy to haul. When harvesters do
+// not yet cover every source, still allow the shuttle if an existing room
+// container already holds usable energy. Bounded to room.containers, no
+// broad search.
+const SHUTTLE_MIN_HAUL_ENERGY = 100;
+
+function shuttleHasHaulableEnergy(room) {
+    const containers = room.containers || [];
+    for (let i = 0; i < containers.length; i++) {
+        const c = containers[i];
+        if (!c || !c.store) continue;
+        if ((c.store.energy || 0) >= SHUTTLE_MIN_HAUL_ENERGY) return true;
+    }
+    return false;
 }
 
 function pickQueueItem(queue, energyLeft, energyCapacity, opts) {
@@ -485,7 +502,8 @@ function pickQueueItem(queue, energyLeft, energyCapacity, opts) {
         if (item.role === 'shuttle' && opts.room) {
             const sources = opts.room.sources || [];
             const needed = sources.length;
-            if (!needed || harvesterCountCached(opts.room) < needed) continue;
+            if (!needed) continue;
+            if (harvesterCountCached(opts.room) < needed && !shuttleHasHaulableEnergy(opts.room)) continue;
         }
         const left = (item.remaining || 1) - (spawned[item.cacheKey] || 0);
         if (left <= 0) continue;

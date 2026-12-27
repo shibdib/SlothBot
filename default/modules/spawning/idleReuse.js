@@ -722,12 +722,40 @@ function assignReuse(creep, spawnRoom, queued, body) {
     }
 }
 
+// Mirrors the spawn gate in spawnBuild.pickQueueItem: a shuttle may be reused
+// when harvesters cover every source, or when an existing room container
+// already holds usable energy. Bounded to room.containers.
+const SHUTTLE_MIN_HAUL_ENERGY = 100;
+
+function shuttleReuseAllowed(room) {
+    if (!room) return true;
+    const sources = room.sources || [];
+    const needed = sources.length;
+    if (!needed) return true;
+    let count = 0;
+    try {
+        count = require('spawnCounts').getCreepCount(room, 'stationaryHarvester');
+    } catch (e) {
+        return true;
+    }
+    if (count >= needed) return true;
+    const containers = room.containers || [];
+    for (let i = 0; i < containers.length; i++) {
+        const c = containers[i];
+        if (c && c.store && (c.store.energy || 0) >= SHUTTLE_MIN_HAUL_ENERGY) return true;
+    }
+    return false;
+}
+
 function tryReassignIdle(spawnRoom, queued, body) {
+    // The shuttle harvester-coverage gate lives in spawnBuild.pickQueueItem and
+    // runs before this reuse path. Mirror it here so reuse cannot bypass it.
     if (!spawnRoom || !spawnRoom.name || !queued || !body || !body.length) return false;
     const role = queued.role;
     if (!role || !ACCEPT[role] || deniedRole(role)) return false;
     if (queued.operation || queued.military) return false;
     if (queued.misc && queued.misc.waitFor > 1) return false;
+    if (role === 'shuttle' && !shuttleReuseAllowed(spawnRoom)) return false;
     const donors = ACCEPT[role];
     const live = [];
     for (let i = 0; i < donors.length; i++) {

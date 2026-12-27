@@ -218,6 +218,99 @@ test('reused shuttle drops a stale pad pointer and takes the new assignment', ()
     assert.strictEqual(creep.memory.noPadTicks, undefined);
 });
 
+// Shuttle harvester-coverage gate in spawnBuild.pickQueueItem: with two
+// sources and one stationary harvester, an E2N27 shuttle must not be picked.
+const SPAWN_BUILD_FILE = path.join(__dirname, '..', 'default', 'modules', 'spawning', 'spawnBuild.js');
+const spawnBuildCode = fs.readFileSync(SPAWN_BUILD_FILE, 'utf8');
+
+function loadSpawnBuild(harvesterCount) {
+    const stubs = {
+        spawnState: {energyOrder: {}, orderStored: {}, lastBuilt: {}, buildTick: {}, waveHud: {}},
+        spawnFlow: {usableEnergyState: () => 2, rcl8SurplusUpgradeWork: () => 0},
+        spawnCounts: {getCreepCount: () => harvesterCount, notePendingSpawn() {}},
+        bodyHelpers: {
+            ownedSpawnCount: () => 1, isColonyEarlyRush: () => false, roomInSpawnRecovery: () => false,
+            recoverySpawnEnergy: () => 0, SPAWN_STALL_TICKS: 10,
+        },
+        'module.bodyGenerator': function () {},
+        remoteMining: {isExitNeighbor: () => false},
+        spawnQueue: {
+            getQueue: () => [], generateCreepName: () => 'x', queueCacheKey: () => '',
+            isWaitForLongbowWave: () => false, pickActiveWave: () => null, waveSpawnDemand: () => 0,
+            maxMilitaryReserve: () => 0, clearQueueEntry() {},
+        },
+        spawnHub: {spawnDirectionsForRole: () => null, hubSlotSpawnDirection: () => null},
+        idleReuse: {tryReassignIdle: () => false, REASSIGNED: 'reassigned'},
+        termKeep: {warehouseAmount: () => 0},
+        bodyEconomic: {assessSourceHaulBacklog: () => ({haulUrgent: false}), hubManagerNeedsBiggerBody: () => false},
+    };
+    const sandbox = {
+        module: {exports: {}},
+        require(name) {
+            if (!(name in stubs)) throw new Error('unexpected require: ' + name);
+            return stubs[name];
+        },
+        console: {log() {}, error() {}},
+        Game: {time: 100, getObjectById: () => null, creeps: {}},
+        Memory: {},
+        STRUCTURE_SPAWN: 'spawn',
+        MOVE: 'move', CARRY: 'carry', WORK: 'work', TOUGH: 'tough',
+        ATTACK: 'attack', RANGED_ATTACK: 'ranged_attack', HEAL: 'heal', CLAIM: 'claim',
+        RESOURCE_ENERGY: 'energy',
+        LAB_BOOST_MINERAL: 30,
+        UNIT_COST: () => 100,
+    };
+    sandbox.global = sandbox;
+    vm.runInNewContext(spawnBuildCode, sandbox, {filename: SPAWN_BUILD_FILE});
+    return sandbox.module.exports;
+}
+
+function shuttleQueue() {
+    return [{role: 'shuttle', body: ['carry', 'move'], cacheKey: 'shuttleSrcA', remaining: 1}];
+}
+
+test('shuttle is blocked while stationary harvesters are fewer than sources', () => {
+    const sb = loadSpawnBuild(1);
+    const room = {name: 'E2N27', sources: [{id: 'srcA'}, {id: 'srcB'}]};
+    const pick = sb.pickQueueItem(shuttleQueue(), 1000, 1300, {spawned: {}, room, spawn: null});
+    assert.strictEqual(pick.item, null);
+});
+
+test('shuttle is picked once stationary harvesters cover every source', () => {
+    const sb = loadSpawnBuild(2);
+    const room = {name: 'E2N27', sources: [{id: 'srcA'}, {id: 'srcB'}]};
+    const pick = sb.pickQueueItem(shuttleQueue(), 1000, 1300, {spawned: {}, room, spawn: null});
+    assert.ok(pick.item, 'shuttle should be picked');
+    assert.strictEqual(pick.item.role, 'shuttle');
+});
+
+test('shuttle is picked when a source container holds energy even with fewer harvesters than sources', () => {
+    const sb = loadSpawnBuild(1);
+    const room = {
+        name: 'E2N27',
+        sources: [{id: 'srcA'}, {id: 'srcB'}],
+        containers: [{id: 'padS', structureType: 'container', store: {energy: 654}}],
+    };
+    const pick = sb.pickQueueItem(shuttleQueue(), 1000, 1300, {spawned: {}, room, spawn: null});
+    assert.ok(pick.item, 'shuttle should be picked when a container holds energy');
+    assert.strictEqual(pick.item.role, 'shuttle');
+});
+
+test('E2N27: unassigned shuttle with fewer harvesters is picked and hauls from the south container', () => {
+    const sb = loadSpawnBuild(1);
+    const room = {
+        name: 'E2N27',
+        sources: [{id: 'srcA'}, {id: 'srcB'}],
+        containers: [{id: 'padS', structureType: 'container', store: {energy: 654}}],
+    };
+    const pick = sb.pickQueueItem(shuttleQueue(), 1000, 1300, {spawned: {}, room, spawn: null});
+    assert.ok(pick.item, 'shuttle should be picked');
+    const r = runShuttle({unassigned: true, missingPad: true, fallbackEnergy: 654});
+    assert.strictEqual(r.creep.memory.assignment, 'srcA');
+    assert.strictEqual(r.creep.memory.energyDestination, 'padS');
+    assert.deepStrictEqual(r.calls, ['withdrawResource']);
+});
+
 if (failures) {
     console.log(failures + ' failing');
     process.exitCode = 1;
