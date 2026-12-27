@@ -24,6 +24,24 @@ const TerminalControl = require('termClass');
 // only counts as a warehouse while its storage has this much free space.
 const PARK_STORAGE_FREE_MIN = 0.2;
 
+// Empire-wide keep and lab pipeline numbers are the same for every terminal
+// in a tick. Memo them per resource so N terminals do not re-walk every room.
+let keepTick = -2;
+let keepByRes = null;
+let pipeTick = -2;
+let pipeByRes = null;
+
+function currentTick() {
+    return (typeof Game !== 'undefined' && Game.time) || 0;
+}
+
+// Commodity, boost and base mineral keeps read only empire-wide state.
+// Compressed commodities fall through to the per-terminal determineKeepAmount.
+function isEmpireWideKeep(resource) {
+    if (ALL_COMMODITIES.includes(resource) && !COMPRESSED_COMMODITIES.includes(resource)) return true;
+    return ALL_BOOSTS.includes(resource) || BASE_MINERALS.includes(resource);
+}
+
 Object.assign(TerminalControl.prototype, {
 
     // Loose G (and melt, while nukers are short) needed to fill empty nukers.
@@ -54,6 +72,18 @@ Object.assign(TerminalControl.prototype, {
     },
 
     getEmpireKeepAmount(resource) {
+        const now = currentTick();
+        if (keepTick !== now) {
+            keepTick = now;
+            keepByRes = Object.create(null);
+        }
+        if (keepByRes[resource] !== undefined) return keepByRes[resource];
+        const keep = this.computeEmpireKeep(resource);
+        if (isEmpireWideKeep(resource)) keepByRes[resource] = keep;
+        return keep;
+    },
+
+    computeEmpireKeep(resource) {
         // Take the highest applicable floor. A low ledger demand must not
         // wipe out combat, lab, or nuker reserves.
         let keep = this.nukerResourceKeep(resource) || 0;
@@ -98,6 +128,18 @@ Object.assign(TerminalControl.prototype, {
     },
 
     empireLabPipelineReserve(resource) {
+        const now = currentTick();
+        if (pipeTick !== now) {
+            pipeTick = now;
+            pipeByRes = Object.create(null);
+        }
+        if (pipeByRes[resource] !== undefined) return pipeByRes[resource];
+        const reserve = this.computeLabPipeline(resource);
+        pipeByRes[resource] = reserve;
+        return reserve;
+    },
+
+    computeLabPipeline(resource) {
         let reserve = 0;
         for (const name of MY_ROOMS) {
             const room = Game.rooms[name];

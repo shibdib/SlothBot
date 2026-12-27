@@ -789,8 +789,24 @@ function empireHealT3() {
 // heal wave, or one lab batch (at least one combat wave) when the resource
 // feeds a live chain. Zero when the resource is not feedstock for anything
 // live. Stock above this amount is ordinary surplus.
+let feedResTick = -2;
+let feedResByRes = null;
+
+// Per-tick memo: every terminal asks for the same reserve each tick.
 function feedstockReserve(resource) {
     if (!resource) return 0;
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (!feedResByRes || feedResTick !== now) {
+        feedResTick = now;
+        feedResByRes = Object.create(null);
+    }
+    if (feedResByRes[resource] !== undefined) return feedResByRes[resource];
+    const value = feedstockReserveUncached(resource);
+    feedResByRes[resource] = value;
+    return value;
+}
+
+function feedstockReserveUncached(resource) {
     const xl = empireHealT3();
     let reserve = xl != null && holdHealFeed(resource, xl) ? HEAL_WAVE - (xl || 0) : 0;
     if (!feedstockSaleSet()[resource]) return reserve;
