@@ -204,12 +204,20 @@ class RoleRemoteHauler {
             return hopped;
         }
 
+        // Single destination attempt per tick: resolve once, dump once.
+        // A second call in the same tick (e.g. after dumpTo clears a full
+        // destination) must not re-resolve or re-dump.
+        if (this.memory._dropOffTick === Game.time) return;
+
         // Minerals and boosts never dump into a link, tower, pad, or container.
+        let dest = this.memory.storageDestination
+            ? Game.getObjectById(this.memory.storageDestination)
+            : null;
         if (!lootValue.allowExitLink(this.store) && this.memory.storageDestination) {
-            const dest = Game.getObjectById(this.memory.storageDestination);
             const type = dest && dest.structureType;
             if (!dest || (type !== STRUCTURE_TERMINAL && type !== STRUCTURE_STORAGE)) {
                 this.memory.storageDestination = undefined;
+                dest = null;
             }
         }
 
@@ -217,16 +225,21 @@ class RoleRemoteHauler {
 
         const colonyRoom = Game.rooms[this.memory.colony] || this.room;
         if (this.memory.storageDestination) {
-            const cached = Game.getObjectById(this.memory.storageDestination);
-            if (!validDumpTarget(colonyRoom, cached, this.store, this.memory.exitLink)) {
+            if (!validDumpTarget(colonyRoom, dest, this.store, this.memory.exitLink)) {
                 this.memory.storageDestination = undefined;
+                dest = null;
             }
         }
         if (fs) fs.mark('rh.dl.pre');
-        // Single destination attempt per tick: resolve once, dump once.
-        if (!this.memory.storageDestination) dropOff(this.creep);
+        if (!this.memory.storageDestination) {
+            dropOff(this.creep);
+            dest = this.memory.storageDestination
+                ? Game.getObjectById(this.memory.storageDestination)
+                : null;
+        } else {
+            this.memory._dropOffTick = Game.time;
+        }
         if (fs) fs.mark('rh.dl.drop');
-        const dest = Game.getObjectById(this.memory.storageDestination);
         if (dest) dumpTo(this.creep, dest);
         if (fs) fs.mark('rh.dl.dump');
     }
@@ -1395,6 +1408,14 @@ function validDumpTarget(colony, dest, store, exitLinkId) {
     if (!dest || !dest.store || !isRemoteDumpTarget(colony, dest, exitLinkId)) return false;
     const energy = store[RESOURCE_ENERGY] || 0;
     if (dest.structureType === STRUCTURE_TOWER && store.getUsedCapacity() > energy) return false;
+    // One validity rule for selector and cache: a full target is invalid, so
+    // the picker never chooses a destination the cache check would reject.
+    if (typeof dest.store.getFreeCapacity === 'function') {
+        const free = !lootValue.allowExitLink(store)
+            ? dest.store.getFreeCapacity()
+            : dest.store.getFreeCapacity(RESOURCE_ENERGY);
+        if (!(free > 0)) return false;
+    }
     return true;
 }
 
@@ -1509,6 +1530,10 @@ function waitOffOwnedExit(creep) {
 
 function dropOff(creep) {
     const memory = creep.memory;
+    // At most one destination resolution per tick, even if deliverResource
+    // is re-entered after dumpTo clears a full/failed destination.
+    if (memory._dropOffTick === Game.time) return memory.storageDestination;
+    memory._dropOffTick = Game.time;
     if (memory.resourceDelivery) {
         if (memory.resourceDelivery !== creep.room.name) {
             creep.shibMove(new RoomPosition(25, 25, memory.resourceDelivery), {range: 18});
@@ -1539,16 +1564,20 @@ function dropOff(creep) {
     if (colony.memory.protoStorage) colony.protoStorage = Game.getObjectById(colony.memory.protoStorage);
 
     if (mineralCargo) {
-        if (colony.terminal) memory.storageDestination = colony.terminal.id;
-        else if (colony.storage) memory.storageDestination = colony.storage.id;
-        else memory.resourceDelivery = findClosestOwnedRoom(creep.room.name, false, 4);
+        if (colony.terminal && validDumpTarget(colony, colony.terminal, creep.store, memory.exitLink)) {
+            memory.storageDestination = colony.terminal.id;
+        } else if (colony.storage && validDumpTarget(colony, colony.storage, creep.store, memory.exitLink)) {
+            memory.storageDestination = colony.storage.id;
+        } else if (!colony.terminal && !colony.storage) {
+            memory.resourceDelivery = findClosestOwnedRoom(creep.room.name, false, 4);
+        }
         return;
     }
 
     // No exit link (or it is full). Fill a low tower before the warehouse.
     if (creep.room.name === colony.name && creep.store[RESOURCE_ENERGY] > 0) {
         const tower = closestTowerUnder(creep.pos, colony, towerFillFloor(colony));
-        if (tower) {
+        if (tower && validDumpTarget(colony, tower, creep.store, memory.exitLink)) {
             memory.storageDestination = tower.id;
             return;
         }
@@ -1571,15 +1600,15 @@ function dropOff(creep) {
         if (keep) return;
         memory.storageDestination = undefined;
     }
-    if (preferPad) {
+    if (preferPad && validDumpTarget(colony, pad, creep.store, memory.exitLink)) {
         memory.storageDestination = pad.id;
         return;
     }
-    if (warehouse) {
+    if (warehouse && validDumpTarget(colony, warehouse, creep.store, memory.exitLink)) {
         memory.storageDestination = warehouse.id;
         return;
     }
-    // No warehouse: fill spawn/extensions (then the pad via haulerDelivery).
+    // No valid warehouse/pad (e.g. full): fill spawn/extensions via haulerDelivery.
     if (creep.room.name === colony.name) creep.haulerDelivery();
 }
 

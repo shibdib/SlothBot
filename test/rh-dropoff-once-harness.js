@@ -221,6 +221,52 @@ r = runDeliver({warehouseFree: 0, cached: 'S1'});
 check(r.warehouseCalls <= 1, 'cached full destination calls dropOff at most once, got ' + r.warehouseCalls);
 check(r.transfers === 0, 'cached full destination does not transfer');
 
+// Double-call in the same tick: at most one warehouse resolution and one dump.
+// Without the per-tick guard the second call re-resolves (and re-dumps) after
+// dumpTo clears a full/failed destination, or after a successful dump.
+function runDeliverTwice(opts) {
+    Game.time += 1;
+    state.warehouseCalls = 0;
+    state.transfers = 0;
+    state.transferResult = opts.transferResult || 0;
+    objects = {};
+    const colony = makeRoom('E1N1');
+    rooms.E1N1 = colony;
+    const warehouse = {
+        id: 'S1',
+        structureType: 'storage',
+        my: true,
+        store: makeStore(0, opts.warehouseFree),
+    };
+    colony.storage = warehouse;
+    state.warehouse = warehouse;
+    if (opts.warehouseRegistered !== false) objects.S1 = warehouse;
+    if (opts.extra) Object.assign(objects, opts.extra);
+    const memory = {colony: 'E1N1', other: {}};
+    if (opts.cached) memory.storageDestination = opts.cached;
+    const creep = makeCreep(colony, memory, 25, 25, makeStore(50, 0));
+    const ctx = {creep: creep, room: colony, store: creep.store, memory: memory};
+    Role.prototype.deliverResource.call(ctx);
+    Role.prototype.deliverResource.call(ctx);
+    return {warehouseCalls: state.warehouseCalls, transfers: state.transfers, memory: memory};
+}
+
+r = runDeliverTwice({warehouseFree: 0});
+check(r.warehouseCalls === 1, 'double-call same tick with full destination resolves warehouse once, got ' + r.warehouseCalls);
+check(r.transfers === 0, 'double-call same tick with full destination does not transfer');
+
+r = runDeliverTwice({warehouseFree: 1000});
+check(r.warehouseCalls === 1, 'double-call same tick after successful dump resolves warehouse once, got ' + r.warehouseCalls);
+check(r.transfers === 1, 'double-call same tick after successful dump dumps once, got ' + r.transfers);
+
+r = runDeliverTwice({warehouseFree: 1000, warehouseRegistered: false});
+check(r.warehouseCalls === 1, 'double-call same tick with failed lookup resolves warehouse once, got ' + r.warehouseCalls);
+check(r.transfers === 0, 'double-call same tick with failed lookup does not transfer');
+
+r = runDeliverTwice({warehouseFree: 0, cached: 'S1'});
+check(r.warehouseCalls === 1, 'double-call same tick with cached full destination resolves warehouse once, got ' + r.warehouseCalls);
+check(r.transfers === 0, 'double-call same tick with cached full destination does not transfer');
+
 // Non-SK pickup reads room.droppedEnergy only, never a raw find.
 function runNonSkPickup() {
     Game.time += 1;
@@ -243,6 +289,32 @@ function runNonSkPickup() {
 }
 runNonSkPickup();
 check(state.findCalls === 0, 'non-SK pickup does not call room.find, got ' + state.findCalls);
+
+// Non-SK near-pad pickup withdraws from room.droppedEnergy, never room.find.
+function runNonSkNearPickup() {
+    Game.time += 1;
+    state.findCalls = 0;
+    state.withdrawCalls = 0;
+    objects = {};
+    const colony = makeRoom('E1N1');
+    rooms.E1N1 = colony;
+    const pile = {id: 'P1', pos: {x: 10, y: 10, roomName: 'E2N1'}, amount: 300, resourceType: 'energy'};
+    const remote = makeRoom('E2N1', {
+        droppedEnergy: [pile],
+        find: () => {
+            state.findCalls++;
+            return [pile];
+        },
+    });
+    rooms.E2N1 = remote;
+    const memory = {colony: 'E1N1', other: {remoteRoom: 'E2N1', pickupX: 10, pickupY: 10}};
+    const creep = makeCreep(remote, memory, 11, 11, makeStore(0, 50));
+    const ctx = {creep: creep, room: remote, store: creep.store, memory: memory};
+    return Role.prototype.findResource.call(ctx);
+}
+const nonSkNearResult = runNonSkNearPickup();
+check(state.findCalls === 0, 'non-SK near-pad pickup does not call room.find, got ' + state.findCalls);
+check(state.withdrawCalls === 1 && nonSkNearResult === true, 'non-SK near-pad pickup withdraws from droppedEnergy');
 
 // SK pad overflow still comes from the raw find.
 function runSkPickup() {
