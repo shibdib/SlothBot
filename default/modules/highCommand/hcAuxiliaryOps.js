@@ -247,6 +247,39 @@ function rebuildEscortLiveIn(roomName) {
     return rebuildEscortLive(Game.rooms[roomName]);
 }
 
+let rebuildDefenseTick = -1;
+const rebuildDefenseByRoom = Object.create(null);
+
+// True when the room has no tower with energy and no safe mode we can pop.
+// Cached per tick: spawnGlobal asks this on every full queue scan.
+function rebuildLacksDefense(roomName) {
+    if (rebuildDefenseTick !== Game.time) {
+        rebuildDefenseTick = Game.time;
+        for (const key in rebuildDefenseByRoom) delete rebuildDefenseByRoom[key];
+    }
+    if (roomName in rebuildDefenseByRoom) return rebuildDefenseByRoom[roomName];
+    const room = Game.rooms[roomName];
+    let lacks;
+    if (room && room.controller) {
+        const structures = room.structures || [];
+        const cost = typeof TOWER_ENERGY_COST !== 'undefined' ? TOWER_ENERGY_COST : 10;
+        let tower = false;
+        for (let i = 0; i < structures.length; i++) {
+            const s = structures[i];
+            if (s.structureType === STRUCTURE_TOWER && s.my && s.store
+                && (s.store[RESOURCE_ENERGY] || 0) >= cost) { tower = true; break; }
+        }
+        const c = room.controller;
+        const safe = !!(c.my && (c.safeMode || (c.safeModeAvailable > 0 && !c.safeModeCooldown)));
+        lacks = !tower && !safe;
+    } else {
+        const intel = typeof INTEL !== 'undefined' ? INTEL[roomName] : null;
+        lacks = !(intel && intel.towers);
+    }
+    rebuildDefenseByRoom[roomName] = lacks;
+    return lacks;
+}
+
 function rebuildSafeCompute(roomName) {
     const room = Game.rooms[roomName];
     if (room && room.controller && room.controller.my && room.controller.safeMode) return true;
@@ -810,6 +843,7 @@ module.exports = {
     rebuildShouldAbandon,
     rebuildEscortCovered,
     rebuildEscortLiveIn,
+    rebuildLacksDefense,
     REBUILD_TRIVIAL_HOSTILE,
 
 };
