@@ -438,6 +438,9 @@ function shrinkStalledBody(room, queue, energyLeft, energyCapacity, spawned) {
         if (nextCost > energyLeft || nextCost < reboot) continue;
         return {item: Object.assign({}, item, {body: generated.body}), cost: nextCost};
     }
+    // Every candidate failed to generate. Wait one stall window before retrying
+    // so BodyGenerator does not run on every tick for every free spawn.
+    if (attempts > 0) stall.since = Game.time;
     return null;
 }
 
