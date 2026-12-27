@@ -460,6 +460,22 @@ function harvesterCountCached(room) {
     return memo[room.name];
 }
 
+// A shuttle is only useful when there is energy to haul. When harvesters do
+// not yet cover every source, still allow the shuttle if an existing room
+// container already holds usable energy. Bounded to room.containers, no
+// broad search.
+const SHUTTLE_MIN_HAUL_ENERGY = 100;
+
+function shuttleHasHaulableEnergy(room) {
+    const containers = room.containers || [];
+    for (let i = 0; i < containers.length; i++) {
+        const c = containers[i];
+        if (!c || !c.store) continue;
+        if ((c.store.energy || 0) >= SHUTTLE_MIN_HAUL_ENERGY) return true;
+    }
+    return false;
+}
+
 function pickQueueItem(queue, energyLeft, energyCapacity, opts) {
     const {only, excludeKey, spawned, fallbackRoles, failed} = opts;
     let waitingOnEnergy = false;
@@ -486,7 +502,8 @@ function pickQueueItem(queue, energyLeft, energyCapacity, opts) {
         if (item.role === 'shuttle' && opts.room) {
             const sources = opts.room.sources || [];
             const needed = sources.length;
-            if (!needed || harvesterCountCached(opts.room) < needed) continue;
+            if (!needed) continue;
+            if (harvesterCountCached(opts.room) < needed && !shuttleHasHaulableEnergy(opts.room)) continue;
         }
         const left = (item.remaining || 1) - (spawned[item.cacheKey] || 0);
         if (left <= 0) continue;
