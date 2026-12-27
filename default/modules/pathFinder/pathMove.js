@@ -461,6 +461,7 @@ function shibMove(creep, heading, options = {}, pathOnly = false) {
         && inRangeSameRoom(origin, target, options.range)) {
         if (getShibMove(creep)) {
             clearShibMove(creep);
+            clearPlan(creep);
             clearTrailerTowState(creep);
         }
         if (creep.memory && creep.memory._shibMove !== undefined) delete creep.memory._shibMove;
@@ -547,6 +548,7 @@ function shibMove(creep, heading, options = {}, pathOnly = false) {
             return false;
         }
         clearShibMove(creep);
+        clearPlan(creep);
         creep._shibMovedTick = Game.time;
         creep.move(options.hopExitDir);
         return true;
@@ -568,6 +570,7 @@ function shibMove(creep, heading, options = {}, pathOnly = false) {
         && inRangeSameRoom(origin, target, options.range)) {
         if (getShibMove(creep)) {
             clearShibMove(creep);
+            clearPlan(creep);
             clearTrailerTowState(creep);
         }
         return false;
@@ -804,9 +807,12 @@ function planBag() {
 
 function planRecordKey(creep, target, options) {
     const avoid = options.avoid ? [].concat(options.avoid).join('|') : '';
+    const routeKey = (list) => list ? [].concat(list).join('|') : '';
     return [
         target.roomName, target.x, target.y, options.range ?? 1, creep.room.name, avoid,
         options.offRoad ? 1 : 0, options.ignoreRoads ? 1 : 0, options.avoidHostiles ? 1 : 0,
+        options.noHop ? 1 : 0, options.noPortal ? 1 : 0,
+        routeKey(options.route), routeKey(options.fullRoute), routeKey(options.claimRoute),
     ].join(',');
 }
 
@@ -830,7 +836,10 @@ function planReusable(creep, key, origin, planTarget, pathOnly, options) {
 function buildPlanRecord(key, heading, target, options) {
     const h = heading && heading.pos ? heading.pos : heading;
     const opts = {};
-    for (const k of PLAN_OPTION_KEYS) opts[k] = options[k];
+    for (const k of PLAN_OPTION_KEYS) {
+        const v = options[k];
+        opts[k] = Array.isArray(v) ? v.slice() : v;
+    }
     return {
         key,
         heading: {x: h.x, y: h.y, roomName: h.roomName},
@@ -840,13 +849,21 @@ function buildPlanRecord(key, heading, target, options) {
 }
 
 function restorePlanRecord(plan, options) {
-    for (const k of PLAN_OPTION_KEYS) options[k] = plan.opts[k];
+    for (const k of PLAN_OPTION_KEYS) {
+        const v = plan.opts[k];
+        options[k] = Array.isArray(v) ? v.slice() : v;
+    }
 }
 
 function storePlan(creep, plan) {
     const bag = planBag();
     if (plan) bag[creep.name] = plan;
     else delete bag[creep.name];
+}
+
+function clearPlan(creep) {
+    if (!creep || !creep.name || !global._shibPlan) return;
+    delete global._shibPlan[creep.name];
 }
 
 function applySkAdvice(creep, pathInfo, advice) {
