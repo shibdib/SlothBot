@@ -15,7 +15,7 @@ const {DEFAULT_MAXOPS, MAZE_MAXOPS, STATE_REPATH, notePath, pathFlagOn} = requir
 const {
     normalizePos, clearTrailerTowState,
     tryPullSwapThrough, isPullSwapBlocker, isImmobileBlocker, isParkedWorkTile,
-    getShibMove, setShibMove, ensureShibMove, clearShibMove,
+    getShibMove, setShibMove, ensureShibMove, clearShibMove: clearShibMoveState,
     roomNeedsMazeOps, getMoveWeight, inRangeSameRoom,
 } = require('pathUtils');
 
@@ -121,7 +121,7 @@ function applyClaimRouting(creep, options, target) {
 const HOP_WINDOW = 2;
 const HOP_AFTER = 2;
 
-function applyLongDistanceHop(creep, origin, target, options) {
+function applyLongDistanceHop(creep, origin, target, options, replan) {
     if (origin.roomName === target.roomName) return null;
     if (options.noHop) return null;
     const stored = getShibMove(creep);
@@ -142,7 +142,10 @@ function applyLongDistanceHop(creep, origin, target, options) {
     }
 
     const destRoom = target.roomName;
-    let route = options.fullRoute || options.claimRoute || stored?.fullRoute || options.route || stored?.route;
+    // A replan (plan record exists but could not be reused: new destination,
+    // stuck, room change) re-resolves the route instead of trusting the stored one.
+    const keep = replan ? null : stored;
+    let route = options.fullRoute || options.claimRoute || keep?.fullRoute || options.route || keep?.route;
     if (!route || !route.length || !route.includes(destRoom)) {
         route = (global.isSectorCenterRoomName && isSectorCenterRoomName(destRoom))
             ? findSectorCenterRoute(origin.roomName, destRoom, options)
@@ -448,6 +451,10 @@ function shibMove(creep, heading, options = {}, pathOnly = false) {
     if (options.useCache == null) options.useCache = true;
     if (options.ignoreCreeps == null) options.ignoreCreeps = true;
 
+    // Plan record key uses the caller's target and range, taken before any rewrite below.
+    const planTarget = target;
+    const planKey = planRecordKey(creep, planTarget, options);
+
     // Already there: skip body-weight, route hops, and a search. Exit tiles
     // still step inland below — arriving on 0/49 and sitting is the bug.
     if (!pathOnly && !options.flee && !options.portal
@@ -457,6 +464,7 @@ function shibMove(creep, heading, options = {}, pathOnly = false) {
         && inRangeSameRoom(origin, target, options.range)) {
         if (getShibMove(creep)) {
             clearShibMove(creep);
+            clearPlan(creep);
             clearTrailerTowState(creep);
         }
         if (creep.memory && creep.memory._shibMove !== undefined) delete creep.memory._shibMove;
@@ -477,7 +485,20 @@ function shibMove(creep, heading, options = {}, pathOnly = false) {
         }
     }
 
-    if (typeof creep.getActiveBodyparts === 'function') getMoveWeight(creep, options);
+    // A live path walked on its next tick replays the stored plan instead of
+    // recomputing hop, portal and weight state.
+    const planHit = planReusable(creep, planKey, origin, planTarget, pathOnly, options);
+    let planRecord = planHit;
+    // A record exists but cannot be replayed: recompute hop state from scratch.
+    const replan = !planHit && planEligible(creep, origin, planTarget, pathOnly, options)
+        && !!planBag()[creep.name];
+    if (planHit) {
+        restorePlanRecord(planHit, options);
+        heading = new RoomPosition(planHit.heading.x, planHit.heading.y, planHit.heading.roomName);
+        target = new RoomPosition(planHit.target.x, planHit.target.y, planHit.target.roomName);
+    } else if (typeof creep.getActiveBodyparts === 'function') {
+        getMoveWeight(creep, options);
+    }
 
     if (creep.memory && creep.memory._shibMove !== undefined) delete creep.memory._shibMove;
 
@@ -492,19 +513,26 @@ function shibMove(creep, heading, options = {}, pathOnly = false) {
     // Long-distance: walk the findRoute room list one hop at a time so
     // PathFinder is never asked to search more rooms than it is allowed.
     // A cached portal shortcut can replace that walk when it is shorter.
-    if (!pathOnly && !options.flee && !options.portal) {
+    if (!planHit && !pathOnly && !options.flee && !options.portal) {
         const via = applyPortalShortcut(creep, origin, target, options);
         if (via && via.target) {
             heading = via.target;
             target = via.target;
         }
         if (!options.portal) {
-            const hopped = applyLongDistanceHop(creep, origin, target, options);
+            const hopped = applyLongDistanceHop(creep, origin, target, options, replan);
             if (hopped) {
                 heading = hopped;
                 target = hopped;
             }
         }
+    }
+
+    // Record what this tick computed (post-hop) for the next tick to replay.
+    // A pending portal shortcut is never replayed, so it is never recorded.
+    const pendingShortcut = getShibMove(creep) && getShibMove(creep).portalShortcut;
+    if (!planRecord && !pendingShortcut && planEligible(creep, origin, planTarget, pathOnly, options)) {
+        planRecord = buildPlanRecord(planKey, heading, target, options);
     }
 
     // On the correct edge: step through. Must run before the range check or
@@ -528,6 +556,7 @@ function shibMove(creep, heading, options = {}, pathOnly = false) {
             return false;
         }
         clearShibMove(creep);
+        clearPlan(creep);
         creep._shibMovedTick = Game.time;
         creep.move(options.hopExitDir);
         return true;
@@ -549,6 +578,7 @@ function shibMove(creep, heading, options = {}, pathOnly = false) {
         && inRangeSameRoom(origin, target, options.range)) {
         if (getShibMove(creep)) {
             clearShibMove(creep);
+            clearPlan(creep);
             clearTrailerTowState(creep);
         }
         return false;
@@ -663,6 +693,9 @@ function shibMove(creep, heading, options = {}, pathOnly = false) {
         }
     }
 
+    // Keep the record in step with the path state. Null clears it (repathing, flee, etc.).
+    storePlan(creep, planRecord);
+
     // Traveler: after 2 ticks on the same tile, repath half the time, and
     // always on the third. Squads and tunnels keep the slower around-creeps
     // path so a blocked quad step is not thrown away.
@@ -759,6 +792,92 @@ function shibMove(creep, heading, options = {}, pathOnly = false) {
         return executePath(creep, pathInfo, options, origin, heading, target);
     }
     return shibPath(creep, heading, pathInfo, origin, target, options);
+}
+
+// Plan record: the hop/portal/weight result of a cross-room shibMove, kept
+// beside the heap path (heap only, keyed by creep name). Heap-only so hop goals
+// holding RoomPositions never reach Memory.
+const PLAN_OPTION_KEYS = ['range', 'route', 'fullRoute', 'maxRooms', 'maxOps',
+    'hopGoals', 'hopExitDir', 'offRoad', 'ignoreRoads', 'avoidHostiles'];
+const PLAN_SWEEP_EVERY = 100;
+let planSweepTick = -1;
+
+function planBag() {
+    if (!global._shibPlan) global._shibPlan = Object.create(null);
+    const bag = global._shibPlan;
+    if (planSweepTick !== Game.time && Game.time % PLAN_SWEEP_EVERY === 0) {
+        planSweepTick = Game.time;
+        const live = Game.creeps || {};
+        for (const name in bag) if (!live[name]) delete bag[name];
+    }
+    return bag;
+}
+
+function planRecordKey(creep, target, options) {
+    const avoid = options.avoid ? [].concat(options.avoid).join('|') : '';
+    const routeKey = (list) => list ? [].concat(list).join('|') : '';
+    return [
+        target.roomName, target.x, target.y, options.range ?? 1, creep.room.name, avoid,
+        options.offRoad ? 1 : 0, options.ignoreRoads ? 1 : 0, options.avoidHostiles ? 1 : 0,
+        options.noHop ? 1 : 0, options.noPortal ? 1 : 0,
+        routeKey(options.route), routeKey(options.fullRoute), routeKey(options.claimRoute),
+    ].join(',');
+}
+
+function planEligible(creep, origin, planTarget, pathOnly, options) {
+    if (pathOnly || options.flee || options.portal || options.getPath || options.tunnel || options.squad) return false;
+    if (creep.memory && creep.memory.repathing) return false;
+    if (isSquadCreep(creep)) return false;
+    return origin.roomName !== planTarget.roomName;
+}
+
+function planReusable(creep, key, origin, planTarget, pathOnly, options) {
+    if (!planEligible(creep, origin, planTarget, pathOnly, options)) return null;
+    const plan = planBag()[creep.name];
+    if (!plan || plan.key !== key) return null;
+    const state = getShibMove(creep);
+    if (!state || !state.path || !state.path.length || (state.pathPosTime || 0) >= 2) return null;
+    if (state.portalShortcut) return null;
+    return plan;
+}
+
+function buildPlanRecord(key, heading, target, options) {
+    const h = heading && heading.pos ? heading.pos : heading;
+    const opts = {};
+    for (const k of PLAN_OPTION_KEYS) {
+        const v = options[k];
+        opts[k] = Array.isArray(v) ? v.slice() : v;
+    }
+    return {
+        key,
+        heading: {x: h.x, y: h.y, roomName: h.roomName},
+        target: {x: target.x, y: target.y, roomName: target.roomName},
+        opts,
+    };
+}
+
+function restorePlanRecord(plan, options) {
+    for (const k of PLAN_OPTION_KEYS) {
+        const v = plan.opts[k];
+        options[k] = Array.isArray(v) ? v.slice() : v;
+    }
+}
+
+function storePlan(creep, plan) {
+    const bag = planBag();
+    if (plan) bag[creep.name] = plan;
+    else delete bag[creep.name];
+}
+
+function clearPlan(creep) {
+    if (!creep || !creep.name || !global._shibPlan) return;
+    delete global._shibPlan[creep.name];
+}
+
+// Every path clear also drops the plan record, so a record never outlives its path.
+function clearShibMove(creep) {
+    clearShibMoveState(creep);
+    clearPlan(creep);
 }
 
 function applySkAdvice(creep, pathInfo, advice) {
