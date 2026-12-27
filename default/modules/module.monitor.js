@@ -883,8 +883,19 @@ function mergeStaff(scan, owns, remoteName, sources) {
     const out = {covered: -1, haul: 0, active: 0, known: false};
     const covered = Object.create(null);
     const mined = Object.create(null);
+    const seenOwn = Object.create(null);
+    const seenSrc = Object.create(null);
+    const srcs = [];
+    for (let i = 0; i < sources.length; i++) {
+        const sid = sources[i];
+        if (!sid || seenSrc[sid]) continue;
+        seenSrc[sid] = 1;
+        srcs.push(sid);
+    }
     for (let i = 0; i < owns.length; i++) {
-        const s = remoteStaff(scan, owns[i], remoteName, sources);
+        if (!owns[i] || seenOwn[owns[i]]) continue;
+        seenOwn[owns[i]] = 1;
+        const s = remoteStaff(scan, owns[i], remoteName, srcs);
         if (!s.known) continue;
         out.known = true;
         out.haul += s.haul;
@@ -1285,6 +1296,8 @@ module.exports = {
     remoteWhy,
     empireFromMemory,
     roomCpuAvg,
+    remoteParked,
+    mergeStaff,
 };
 
 if (typeof Game === 'undefined' && typeof require !== 'undefined' && require.main === module) {
