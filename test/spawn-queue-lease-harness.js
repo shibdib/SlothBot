@@ -180,23 +180,26 @@ assert(waveEntry && waveEntry.spawnBlocked !== undefined,
     'the surviving wave is the blocked one (spawnBlocked stamped)');
 
 // (e) Visual gating: zero room.visual calls when showSpawnQueue is off.
+// Tested through getQueue, which calls displayQueue internally, so a
+// missing displayQueue export cannot silently skip this test.
 {
     let visualCalls = 0;
     const vizRoom = makeRoom('E14S14');
     vizRoom.energyAvailable = 1000;
+    vizRoom.energyCapacityAvailable = 10000;
     vizRoom.visual = {rect() { visualCalls++; }, text() { visualCalls++; }};
-    if (typeof spawnQueue.displayQueue === 'function') {
-        const queue = [{body: [global.MOVE], role: 'longbow', remaining: 1, sortPriority: 1, operation: 'guard'}];
-        Memory.showSpawnQueue = false;
-        spawnQueue.displayQueue(vizRoom, queue);
-        assert(visualCalls === 0, 'displayQueue makes zero visual calls when showSpawnQueue is off');
-        Memory.showSpawnQueue = true;
-        spawnQueue.displayQueue(vizRoom, queue);
-        assert(visualCalls > 0, 'displayQueue draws when showSpawnQueue is on');
-        Memory.showSpawnQueue = false;
-    } else {
-        console.log('SKIP visual gating: displayQueue not exported');
-    }
+    Game.time = 2000;
+    spawnQueue.queueCreep(vizRoom, 3, {role: 'drone', misc: {}, other: {}, numberNeeded: 1});
+    assert(entryFor(vizRoom, 'drone') !== null, 'visual test room has a queued entry');
+    Memory.showSpawnQueue = false;
+    Game.time = 2001;
+    spawnQueue.getQueue(vizRoom);
+    assert(visualCalls === 0, 'getQueue makes zero visual calls when showSpawnQueue is off');
+    Memory.showSpawnQueue = true;
+    Game.time = 2002;
+    spawnQueue.getQueue(vizRoom);
+    assert(visualCalls > 0, 'getQueue draws when showSpawnQueue is on');
+    Memory.showSpawnQueue = false;
 }
 
 if (failed) {
