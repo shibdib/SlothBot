@@ -13,6 +13,7 @@ const profiler = require('tools.profiler');
 const {STATE_STUCK, notePath} = require('pathState');
 const {getPathKey, reverseDirection, getShibMove} = require('pathUtils');
 const {directionBetween, exitDirectionTo, posAfterMove, onExitTile} = require('pathFormation');
+const energyTracker = require('module.energyTracker');
 
 // A remote haul out and back is often longer than 80 ticks. The structure
 // stamp still drops the entry when this room's obstacles change.
@@ -65,8 +66,7 @@ function roomObstacleVersion(room) {
         let bump = rec.sig !== sig;
         if (!bump && typeof room.getEventLog === 'function') {
             const destroyed = typeof EVENT_OBJECT_DESTROYED !== 'undefined' ? EVENT_OBJECT_DESTROYED : 2;
-            let log = null;
-            try { log = require('module.energyTracker').roomEventLog(room); } catch (e) { log = null; }
+            const log = energyTracker.roomEventLog(room);
             if (log) for (let i = 0; i < log.length; i++) {
                 const ev = log[i];
                 if (ev && ev.event === destroyed && ev.data && ev.data.type !== 'creep') { bump = true; break; }
