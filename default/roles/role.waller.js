@@ -430,7 +430,7 @@ class RoleWaller {
                 delete this.creep.memory.wallMaintenance;
                 return false;
             }
-            if (!this.creep.hasRangedYieldFor || !this.creep.hasRangedYieldFor(target)) {
+            if (!this.creep.hasRangedYieldFor || !this.creep.hasRangedYieldFor(target, 3)) {
                 this.creep.holdRangedWork(target, 3);
             }
             return true;

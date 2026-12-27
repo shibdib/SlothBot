@@ -879,10 +879,30 @@ function rangedWorkParkScore(pos, target, room, ignoreId, area) {
 // (and waller/drone callers skip re-entering holdRangedWork at all via
 // hasRangedYieldFor), so a parked repairer does not rescan its 3x3.
 const RANGED_YIELD_MEMO = Object.create(null);
+const RANGED_YIELD_PRUNE_TICKS = 100;
 const RANGED_YIELD_DIRS = {
     1: [0, -1], 2: [1, -1], 3: [1, 0], 4: [1, 1],
     5: [0, 1], 6: [-1, 1], 7: [-1, 0], 8: [-1, -1],
 };
+let rangedYieldPruneTick = -1;
+
+function pruneRangedYieldMemo() {
+    if (typeof Game === 'undefined' || !Game || Game.time === rangedYieldPruneTick) return;
+    if (Game.time % RANGED_YIELD_PRUNE_TICKS !== 0) return;
+    rangedYieldPruneTick = Game.time;
+    const creeps = Game.creeps;
+    for (const name in RANGED_YIELD_MEMO) {
+        const row = RANGED_YIELD_MEMO[name];
+        if (!row) {
+            delete RANGED_YIELD_MEMO[name];
+            continue;
+        }
+        const live = creeps && creeps[name];
+        if (!live && (row.tick === undefined || Game.time - row.tick > RANGED_YIELD_PRUNE_TICKS)) {
+            delete RANGED_YIELD_MEMO[name];
+        }
+    }
+}
 
 function rangedYieldTargetKey(target) {
     if (!target) return '';
@@ -891,16 +911,19 @@ function rangedYieldTargetKey(target) {
     return (p.roomName || '') + ':' + p.x + ',' + p.y;
 }
 
-function rangedYieldMemoFor(creep, target) {
+function rangedYieldMemoFor(creep, target, range) {
     if (!creep || !creep.name || !target || !creep.pos) return null;
     const memo = RANGED_YIELD_MEMO[creep.name];
     if (!memo) return null;
+    if (memo.id && creep.id && memo.id !== creep.id) return null;
+    if (memo.roomName && creep.pos.roomName && memo.roomName !== creep.pos.roomName) return null;
+    if (range !== undefined && memo.range !== undefined && memo.range > range) return null;
     return memo.targetKey === rangedYieldTargetKey(target)
         && creep.pos.x === memo.x && creep.pos.y === memo.y ? memo : null;
 }
 
-Creep.prototype.hasRangedYieldFor = function (target) {
-    return !!rangedYieldMemoFor(this, target);
+Creep.prototype.hasRangedYieldFor = function (target, range = 3) {
+    return !!rangedYieldMemoFor(this, target, range);
 };
 
 Creep.prototype.onHaulTrafficTile = function () {
@@ -914,7 +937,7 @@ Creep.prototype.holdRangedWork = function (target, range = 3) {
     if (this.fatigue > 0) return false;
     if (this.memory && this.memory.moveBlocked === Game.time) return false;
     if (this.pos.getRangeTo(target) > range) return false;
-    if (rangedYieldMemoFor(this, target)) return false;
+    if (rangedYieldMemoFor(this, target, range)) return false;
     const room = this.room;
     if (!isHaulTrafficTile(this.pos, room)) return false;
     const area = rangedWorkArea(room, this.pos);
@@ -936,6 +959,7 @@ Creep.prototype.holdRangedWork = function (target, range = 3) {
     let destX = this.pos.x;
     let destY = this.pos.y;
     const destPos = this.pos.getAdjacentPosition ? this.pos.getAdjacentPosition(bestDir) : null;
+    const destRoom = (destPos && destPos.roomName) || this.pos.roomName || (room && room.name);
     if (destPos) {
         destX = destPos.x;
         destY = destPos.y;
@@ -947,7 +971,16 @@ Creep.prototype.holdRangedWork = function (target, range = 3) {
     if (result === OK) {
         markMoveBlocked(this);
         if (this.name) {
-            RANGED_YIELD_MEMO[this.name] = {targetKey: rangedYieldTargetKey(target), x: destX, y: destY};
+            pruneRangedYieldMemo();
+            RANGED_YIELD_MEMO[this.name] = {
+                targetKey: rangedYieldTargetKey(target),
+                roomName: destRoom,
+                x: destX,
+                y: destY,
+                id: this.id,
+                range,
+                tick: Game.time,
+            };
         }
         return true;
     }
@@ -2404,7 +2437,7 @@ Creep.prototype.builderFunction = function () {
                 if (isNearRoomSource(this)) this.moveRandom();
                 else if (construction.structureType === STRUCTURE_RAMPART
                     || construction.structureType === STRUCTURE_WALL) {
-                    if (!rangedYieldMemoFor(this, construction)) this.holdRangedWork(construction, 3);
+                    if (!rangedYieldMemoFor(this, construction, 3)) this.holdRangedWork(construction, 3);
                 } else {
                     clearShibMove(this);
                 }
@@ -2431,7 +2464,7 @@ Creep.prototype.builderFunction = function () {
                 if (isNearRoomSource(this)) this.moveRandom();
                 else if (construction.structureType === STRUCTURE_RAMPART
                     || construction.structureType === STRUCTURE_WALL) {
-                    if (!rangedYieldMemoFor(this, construction)) this.holdRangedWork(construction, 3);
+                    if (!rangedYieldMemoFor(this, construction, 3)) this.holdRangedWork(construction, 3);
                 } else {
                     clearShibMove(this);
                 }

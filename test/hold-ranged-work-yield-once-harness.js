@@ -199,7 +199,7 @@ function makePos(room, x, y) {
 function makeRoom(opts) {
     const roads = new Set(opts.roads || []);
     const room = {
-        name: 'W1N1',
+        name: opts.name || 'W1N1',
         roads,
         spawns: [],
         extensions: [],
@@ -243,11 +243,12 @@ function makeTarget(room, x, y) {
     };
 }
 
-function makeCreep(room, x, y) {
+function makeCreep(room, x, y, opts) {
+    const o = opts || {};
     const creep = Object.create(Creep.prototype);
     Object.assign(creep, {
-        id: 'creep-1',
-        name: 'waller1',
+        id: o.id || 'creep-1',
+        name: o.name || 'waller1',
         room,
         pos: makePos(room, x, y),
         memory: {},

@@ -13,3 +13,19 @@ test('waller on a road in range 3 of a rampart yields once, then only repairs ov
     assert.equal(run.creep._holdCalls, 1);
     assert.ok(run.roadChecks <= 1, `roadChecks=${run.roadChecks}`);
 });
+
+test('waller retries yielding if an engine move is canceled and pos stays on the road', () => {
+    world.setTime(world.BASE_TIME);
+    const room = world.makeRoom({name: 'W5N5', roads: ['10,10']});
+    const target = world.makeTarget(room, 12, 10);
+    const creep = world.makeCreep(room, 10, 10, {id: 'cancel-1', name: 'cancelWaller1'});
+    creep.move = function (dir) {
+        this.moves.push(dir);
+        return OK;
+    };
+    assert.equal(creep.holdRangedWork(target, 3), true);
+    assert.equal(creep.hasRangedYieldFor(target, 3), false);
+    world.setTime(world.BASE_TIME + 1);
+    assert.equal(creep.holdRangedWork(target, 3), true);
+    assert.equal(creep.moves.length, 2);
+});
