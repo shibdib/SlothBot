@@ -1078,8 +1078,8 @@ function buildUpgrader(gen) {
         // protected from culling (TTL > 500), which stalls the room.
         ({work, move} = walkingUpgraderSize(gen.room, energyBudget, work, carry));
     } else if (hasLink || hasContainer) {
-        carry = upgraderCarryCount(gen.room, gen.energyAmount);
-        const affordableWork = maxStationaryUpgraderWork(gen.room, gen.energyAmount);
+        carry = upgraderCarryCount(gen.room, energyBudget);
+        const affordableWork = maxStationaryUpgraderWork(gen.room, energyBudget);
         work = affordableWork;
 
         if (hasLink && gen.level >= 5) {

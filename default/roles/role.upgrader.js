@@ -92,8 +92,29 @@ const PAD_STALL_FALLBACK_TICKS = 20;
 // Consecutive ticks a spend hold may idle a creep that already carries energy.
 // After this, the hold releases so the controller keeps progressing.
 const SPEND_HOLD_MAX_TICKS = 10;
-// Upgraders with more ticks to live than this are never recycled or culled.
+// Immobile or crawling upgraders with more ticks to live than this are never
+// recycled or culled: they need a tow, and killing them stalls the controller.
 const CULL_TTL_PROTECT = 500;
+
+/**
+ * True when the body cannot reach the controller on its own (no active MOVE,
+ * or MOVE below even the road full-speed ratio) and still has more than
+ * CULL_TTL_PROTECT ticks to live. A healthy mobile body is never protected,
+ * so a genuinely surplus upgrader still retires. A missing ticksToLive
+ * (spawning, mock) is never protected.
+ */
+function upgraderProtectedFromCull(creep) {
+    if (!creep) return false;
+    const ttl = creep.ticksToLive;
+    if (typeof ttl !== 'number' || ttl <= CULL_TTL_PROTECT) return false;
+    if (typeof creep.getActiveBodyparts !== 'function') {
+        return !creep.hasActiveBodyparts(MOVE);
+    }
+    const move = creep.getActiveBodyparts(MOVE) || 0;
+    if (move <= 0) return true;
+    const nonMove = (creep.getActiveBodyparts(WORK) || 0) + (creep.getActiveBodyparts(CARRY) || 0);
+    return nonMove > 0 && move * 2 < nonMove;
+}
 
 function roomHasDrone(room) {
     if (room._hasDroneTick === Game.time) return room._hasDrone;
@@ -185,9 +206,9 @@ function getUpgraderRetireState(room) {
         });
         for (let i = plan.count; i < pack.length; i++) {
             const c = pack[i];
-            // Never cull a body with >500 ticks to live; it may only be
-            // trimmed once near end of life (shouldRetire also guards this).
-            if ((c.ticksToLive || 1500) > CULL_TTL_PROTECT) continue;
+            // Never cull an immobile/crawling body with >500 ticks to live;
+            // it needs a tow (shouldRetire also guards this).
+            if (upgraderProtectedFromCull(c)) continue;
             cull[c.id] = true;
         }
     }
@@ -324,9 +345,9 @@ class RoleUpgrader {
         if (fs) fs.mark(step);
     }
 
-    /** Above CULL_TTL_PROTECT ticks left, the body is never recycled or culled. */
+    /** Stuck (0-MOVE/crawler) body above CULL_TTL_PROTECT ticks left is never recycled or culled. */
     protectedFromCull() {
-        return (this.creep.ticksToLive || 1500) > CULL_TTL_PROTECT;
+        return upgraderProtectedFromCull(this.creep);
     }
 
     /** Born within the last 50 ticks. Recycling a fresh body wastes its spawn energy. */
