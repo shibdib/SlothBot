@@ -14,9 +14,35 @@ const {STATE_STUCK, notePath} = require('pathState');
 const {getPathKey, reverseDirection, getShibMove} = require('pathUtils');
 const {directionBetween, exitDirectionTo, posAfterMove, onExitTile} = require('pathFormation');
 
-// Resolved once at module load so the hot path never runs a require lookup.
-// Errors thrown by energyTracker.roomEventLog surface to the caller.
-const energyTracker = require('module.energyTracker');
+// Resolve the energy tracker once, at load when possible, instead of
+// requiring it on every roomObstacleVersion call. A load-time require can
+// capture a partial/circular exports object (or throw if the tracker is
+// not loaded yet); capturing that stale object and calling it every tick
+// throws a TypeError per room per tick -- the exception-heavy hot path
+// behind the ship-b797 CPU rollback. So: try once at load, cache only a
+// tracker with a real roomEventLog, and retry lazily at most once per
+// tick (not per room) until it resolves. Once resolved the hot path is
+// a single truthiness check and a direct call -- no require, no typeof,
+// no try/catch -- and errors thrown by roomEventLog itself surface to
+// the caller instead of being silently swallowed. Until resolved, fall
+// back to room.getEventLog() (already guarded by the caller) rather
+// than throwing every tick.
+let cachedEnergyTracker = null;
+let trackerRetryTick = -1;
+function resolveEnergyTracker() {
+    const now = (typeof Game !== 'undefined' && typeof Game.time === 'number') ? Game.time : null;
+    if (now !== null && trackerRetryTick === now) return null;
+    if (now !== null) trackerRetryTick = now;
+    try {
+        const tracker = require('module.energyTracker');
+        if (tracker && typeof tracker.roomEventLog === 'function') {
+            cachedEnergyTracker = tracker;
+            return cachedEnergyTracker;
+        }
+    } catch (e) { /* tracker unavailable at load/first use: fall back below */ }
+    return null;
+}
+resolveEnergyTracker();
 
 // A remote haul out and back is often longer than 80 ticks. The structure
 // stamp still drops the entry when this room's obstacles change.
@@ -69,7 +95,13 @@ function roomObstacleVersion(room) {
         let bump = rec.sig !== sig;
         if (!bump && typeof room.getEventLog === 'function') {
             const destroyed = typeof EVENT_OBJECT_DESTROYED !== 'undefined' ? EVENT_OBJECT_DESTROYED : 2;
-            const log = energyTracker.roomEventLog(room);
+            let log;
+            if (cachedEnergyTracker) {
+                log = cachedEnergyTracker.roomEventLog(room);
+            } else {
+                const tracker = resolveEnergyTracker();
+                log = tracker ? tracker.roomEventLog(room) : room.getEventLog();
+            }
             if (log) for (let i = 0; i < log.length; i++) {
                 const ev = log[i];
                 if (ev && ev.event === destroyed && ev.data && ev.data.type !== 'creep') { bump = true; break; }
