@@ -271,6 +271,198 @@ function queueSiegeRemotePressure(key, priority) {
     queueRemotePressure(key, priority + 4, true);
 }
 
+let rebuildVisibleTick = -1;
+const rebuildVisibleByRoom = Object.create(null);
+let rebuildCreepScanTick = -1;
+let rebuildCreepHostilesByRoom = null;
+let rebuildEscortLiveTick = -1;
+const rebuildEscortLiveByRoom = Object.create(null);
+let rebuildNeedsEscortTick = -1;
+const rebuildNeedsEscortByRoom = Object.create(null);
+
+function rebuildHostilesFromGameCreeps() {
+    if (typeof Game === 'undefined') return Object.create(null);
+    if (rebuildCreepScanTick === Game.time && rebuildCreepHostilesByRoom) return rebuildCreepHostilesByRoom;
+    rebuildCreepScanTick = Game.time;
+    const byRoom = Object.create(null);
+    if (Game.creeps) {
+        for (const name in Game.creeps) {
+            const c = Game.creeps[name];
+            if (!c || !c.pos || c.my) continue;
+            if (typeof MY_USERNAME !== 'undefined' && c.owner && c.owner.username === MY_USERNAME) continue;
+            const roomName = c.pos.roomName;
+            if (!roomName) continue;
+            if (!byRoom[roomName]) byRoom[roomName] = [];
+            byRoom[roomName].push(c);
+        }
+    }
+    rebuildCreepHostilesByRoom = byRoom;
+    return byRoom;
+}
+
+function rebuildBodyHasArmedPart(body) {
+    if (!Array.isArray(body) || !body.length) return false;
+    const atkType = typeof ATTACK !== 'undefined' ? ATTACK : 'attack';
+    const rangedType = typeof RANGED_ATTACK !== 'undefined' ? RANGED_ATTACK : 'ranged_attack';
+    for (let j = 0; j < body.length; j++) {
+        const p = body[j];
+        const type = typeof p === 'string' ? p : (p && p.type);
+        const hits = (p && typeof p === 'object') ? p.hits : undefined;
+        if ((hits == null || hits > 0) && (type === atkType || type === rangedType)) return true;
+    }
+    return false;
+}
+
+function rebuildVisibleArmedCount(roomName) {
+    if (!roomName || typeof Game === 'undefined') return 0;
+    if (rebuildVisibleTick !== Game.time) {
+        rebuildVisibleTick = Game.time;
+        for (const k in rebuildVisibleByRoom) delete rebuildVisibleByRoom[k];
+    }
+    if (roomName in rebuildVisibleByRoom) return rebuildVisibleByRoom[roomName];
+    let count = 0;
+    const room = Game.rooms && Game.rooms[roomName];
+    if (room) {
+        let hostiles = null;
+        if (Array.isArray(room.hostileCreeps)) {
+            hostiles = room.hostileCreeps;
+        } else if (typeof room.find === 'function' && typeof FIND_HOSTILE_CREEPS !== 'undefined') {
+            try { hostiles = room.find(FIND_HOSTILE_CREEPS); } catch (e) { hostiles = null; }
+        }
+        const seenIds = Object.create(null);
+        const considerHostile = (h) => {
+            if (!h) return;
+            const dedupeKey = h.id || h.name;
+            if (dedupeKey) {
+                if (seenIds[dedupeKey]) return;
+                seenIds[dedupeKey] = 1;
+            }
+            if (!Array.isArray(h.body) || !h.body.length) { count++; return; }
+            if (rebuildBodyHasArmedPart(h.body)) count++;
+        };
+        if (Array.isArray(hostiles)) {
+            for (let i = 0; i < hostiles.length; i++) considerHostile(hostiles[i]);
+        }
+        if (count === 0) {
+            const byRoom = rebuildHostilesFromGameCreeps();
+            const extra = byRoom[roomName] || [];
+            for (let i = 0; i < extra.length; i++) considerHostile(extra[i]);
+        }
+    }
+    rebuildVisibleByRoom[roomName] = count;
+    return count;
+}
+
+function rebuildEscortLiveLocal(roomName) {
+    if (!roomName || typeof Game === 'undefined') return false;
+    if (rebuildEscortLiveTick !== Game.time) {
+        rebuildEscortLiveTick = Game.time;
+        for (const k in rebuildEscortLiveByRoom) delete rebuildEscortLiveByRoom[k];
+    }
+    if (roomName in rebuildEscortLiveByRoom) return rebuildEscortLiveByRoom[roomName];
+    let live = false;
+    const room = Game.rooms && Game.rooms[roomName];
+    let creeps = null;
+    if (room && Array.isArray(room.myCreeps)) {
+        creeps = room.myCreeps;
+    } else if (Game.creeps) {
+        creeps = [];
+        for (const name in Game.creeps) {
+            const c = Game.creeps[name];
+            if (c && c.pos && c.pos.roomName === roomName && c.my) creeps.push(c);
+        }
+    }
+    if (creeps) {
+        const rangedType = typeof RANGED_ATTACK !== 'undefined' ? RANGED_ATTACK : 'ranged_attack';
+        for (let i = 0; i < creeps.length; i++) {
+            const c = creeps[i];
+            if (!c || c.spawning || !c.memory || c.memory.recycling) continue;
+            if (c.memory.role !== 'longbow' && c.memory.role !== 'longbowSquad') continue;
+            if (c.memory.destination && c.memory.destination !== roomName) continue;
+            if (c.memory.operation && c.memory.operation !== 'rebuild') continue;
+            if (typeof c.hasActiveBodyparts === 'function' && typeof RANGED_ATTACK !== 'undefined') {
+                if (!c.hasActiveBodyparts(RANGED_ATTACK)) continue;
+            } else if (Array.isArray(c.body) && c.body.length) {
+                let hasRanged = false;
+                for (let j = 0; j < c.body.length; j++) {
+                    const p = c.body[j];
+                    const type = typeof p === 'string' ? p : (p && p.type);
+                    const hits = (p && typeof p === 'object') ? p.hits : undefined;
+                    if ((hits == null || hits > 0) && type === rangedType) { hasRanged = true; break; }
+                }
+                if (!hasRanged) continue;
+            }
+            live = true;
+            break;
+        }
+    }
+    rebuildEscortLiveByRoom[roomName] = live;
+    return live;
+}
+
+function rebuildRoomIsActiveRebuild(roomName) {
+    if (!roomName || typeof Memory === 'undefined') return false;
+    const aux = Memory.auxiliaryTargets && Memory.auxiliaryTargets[roomName];
+    if (aux && aux.type === 'rebuild') return true;
+    const targets = Memory.targetRooms && Memory.targetRooms[roomName];
+    if (targets && targets.type === 'rebuild') return true;
+    const room = (typeof Game !== 'undefined' && Game.rooms && Game.rooms[roomName]) || null;
+    if (room && room.memory && room.memory.buildersNeeded) return true;
+    const mem = Memory.rooms && Memory.rooms[roomName];
+    return !!(mem && mem.buildersNeeded);
+}
+
+function rebuildNeedsEscort(key) {
+    if (typeof Game !== 'undefined') {
+        if (rebuildNeedsEscortTick !== Game.time) {
+            rebuildNeedsEscortTick = Game.time;
+            for (const k in rebuildNeedsEscortByRoom) delete rebuildNeedsEscortByRoom[k];
+        }
+        if (key in rebuildNeedsEscortByRoom) return rebuildNeedsEscortByRoom[key];
+    }
+    const intel = typeof INTEL !== 'undefined' ? INTEL[key] : null;
+    let result = false;
+    try { if (rebuildVisibleArmedCount(key) > 0) result = true; } catch (e) { /* ignore */ }
+    if (!result) { try { if (rebuildLacksDefense(key)) result = true; } catch (e) { /* ignore */ } }
+    if (!result && intel && ((intel.hostilePower || 0) > 0 || (intel.threatLevel || 0) > 0)) result = true;
+    if (!result) { try { if (rebuildNeedsGuard(key)) result = true; } catch (e) { /* ignore */ } }
+    if (!result && rebuildRoomIsActiveRebuild(key)) result = true;
+    if (typeof Game !== 'undefined') rebuildNeedsEscortByRoom[key] = result;
+    return result;
+}
+
+function queueRebuildEscortsEveryTick() {
+    if (typeof Memory === 'undefined') return;
+    const seen = Object.create(null);
+    const consider = (key, operation) => {
+        if (!key || seen[key] || !operation) return;
+        if (operation.type !== 'rebuild' && !rebuildRoomIsActiveRebuild(key)) return;
+        seen[key] = true;
+        if (!rebuildNeedsEscort(key)) return;
+        if (rebuildEscortLiveLocal(key)) return;
+        const plan = rebuildGuardPlan(key);
+        if (!plan || !plan.canWin) return;
+        if (plan.waitFor === 1) clearOpQueueRole('longbowSquad', key, 'rebuild');
+        else clearOpQueueRole('longbow', key, 'rebuild');
+        let priority = operation.priority != null ? operation.priority : 2;
+        const room = typeof Game !== 'undefined' && Game.rooms ? Game.rooms[key] : null;
+        if (room && room.spawns && !room.spawns.length) priority = Math.min(priority, 1);
+        queueRebuildSquad(key, priority, plan);
+    };
+    const auxTargets = Memory.auxiliaryTargets || {};
+    for (const key in auxTargets) consider(key, auxTargets[key]);
+    const targetRooms = Memory.targetRooms || {};
+    for (const key in targetRooms) consider(key, targetRooms[key]);
+    if (typeof Game !== 'undefined' && Game.rooms) {
+        for (const key in Game.rooms) {
+            if (seen[key]) continue;
+            const room = Game.rooms[key];
+            if (!room || !room.memory || !room.memory.buildersNeeded) continue;
+            consider(key, {type: 'rebuild'});
+        }
+    }
+}
+
 function rebuildNeedsGuard(roomName) {
     const intel = typeof INTEL !== 'undefined' ? INTEL[roomName] : null;
     if (intel && intel.threatLevel) return true;
@@ -307,13 +499,25 @@ function rebuildLacksDefense(roomName) {
 // it can win, otherwise an unboosted duo.
 function rebuildGuardPlan(roomName) {
     const intel = typeof INTEL !== 'undefined' ? INTEL[roomName] : null;
+    let visible = 0;
+    try { visible = rebuildVisibleArmedCount(roomName); } catch (e) { visible = 0; }
+    if (visible === 1) return {waitFor: 1, canWin: true, boosted: false};
+    if (visible === 2) return {waitFor: 2, canWin: true, boosted: false};
+    if (visible > 2) {
+        const plan = planRebuildForce(roomName);
+        if (plan.canWin) return plan;
+        return {waitFor: 4, canWin: true, boosted: true};
+    }
     // Trivial harasser: one cheap longbow escorts the drones instead of a duo.
     if ((intel && intel.threatLevel || 0) <= 1) return {waitFor: 1, canWin: true, boosted: false};
     if (intel && intel.threatLevel) {
         const plan = planRebuildForce(roomName);
         if (plan.canWin) return plan;
+        return plan;
     }
-    return {waitFor: 2, canWin: true, boosted: false};
+    // No hostile evidence at dispatch time: basic escort is a solo longbow.
+    // Missing/stale intel must not delay the first escort behind a duo.
+    return {waitFor: 1, canWin: true, boosted: false};
 }
 
 const REBUILD_WIN_MARGIN = 1.25;
@@ -352,6 +556,10 @@ function planRebuildForce(roomName) {
     const duo = one * 2;
     const quad = one * 4;
 
+    let visible = 0;
+    try { visible = rebuildVisibleArmedCount(roomName); } catch (e) { visible = 0; }
+    if (visible === 1) return {waitFor: 1, canWin: true, boosted: false};
+    if (visible === 2) return {waitFor: 2, canWin: true, boosted: false};
     if (threat <= 2) return {waitFor: 2, canWin: true, boosted: false};
 
     if (one > 0 && need <= duo) return {waitFor: 2, canWin: true, boosted: true};
@@ -573,7 +781,14 @@ function globalCreepQueue() {
     const signature = buildOperationsSignature();
     const fullScan = signature !== spawnState.lastGlobalOpSignature || Game.time % spawnState.GLOBAL_QUEUE_FULL_SCAN_INTERVAL === 0;
     spawnState.lastGlobalOpSignature = signature;
-    if (!fullScan) return;
+    if (!fullScan) {
+        // Escort dispatch must not wait for the full-scan interval: a
+        // harasser appearing between scans used to leave rebuild drones
+        // uncovered until the next scan (and, with stale intel, not even
+        // then). This is a cheap cached check over rebuild rooms only.
+        try { queueRebuildEscortsEveryTick(); } catch (e) { /* full scan will retry */ }
+        return;
+    }
 
     queueHarassmentCreeps();
 
@@ -669,13 +884,15 @@ function globalCreepQueue() {
                     clearOpQueueRole('longbow', key, 'rebuild');
                     queueRebuildDrones(key, rebuildPriority);
                     if (operation.waitFor) delete operation.waitFor;
-                    if (rebuildNeedsGuard(key) || rebuildLacksDefense(key)) {
+                    if (rebuildNeedsEscort(key) && !rebuildEscortLiveLocal(key)) {
                         // With or ahead of the drones: never a worse priority than theirs.
+                        // rebuildNeedsEscort falls back to active-rebuild state, so
+                        // missing/stale intel cannot suppress the basic escort.
                         queueRebuildSquad(key, Math.min(priority + 1, rebuildPriority), rebuildGuardPlan(key));
                     }
                 } else {
                     clearOpQueueRole('drone', key);
-                    const plan = planRebuildForce(key);
+                    const plan = rebuildGuardPlan(key);
                     if (plan.canWin) {
                         if (operation.cannotHold) delete operation.cannotHold;
                         operation.waitFor = plan.waitFor;

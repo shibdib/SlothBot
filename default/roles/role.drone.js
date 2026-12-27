@@ -61,12 +61,44 @@ class RoleDrone {
         if (this.creep.tryToBoost()) return true;
 
         // Rebuild drones step away from an armed hostile in range, staying in this room.
-        if (isRebuildBootstrap(this.creep, this.room)) {
+        // Retreat is persistent: once triggered, stale work is cleared and the
+        // drone stays out until no armed hostile remains in the room for a
+        // few ticks, instead of resuming work the first tick the hostile
+        // steps out of range 5.
+        if (isRebuildBootstrap(this.creep, this.room) || rebuildRoomIsRebuild(this.room)) {
+            const armedInRoom = rebuildArmedHostiles(this.room);
             const threats = rebuildNearbyArmed(this.creep);
             if (threats.length) {
+                if (!this.creep.memory.retreatTick) {
+                    this.creep.memory.retreatTick = Game.time;
+                    clearRebuildWorkForRetreat(this.creep);
+                }
+                this.creep.memory.retreatSeen = Game.time;
                 publicStatusSay(this.creep, 'Retreat!');
                 if (rebuildFlee(this.creep, threats)) return true;
+                if (typeof this.creep.goToHub === 'function' && this.creep.goToHub()) return true;
+                return true;
             }
+            if (this.creep.memory.retreatTick) {
+                if (armedInRoom.length) {
+                    this.creep.memory.retreatSeen = Game.time;
+                    publicStatusSay(this.creep, 'Retreat!');
+                    if (rebuildFlee(this.creep, armedInRoom)) return true;
+                    if (typeof this.creep.goToHub === 'function' && this.creep.goToHub()) return true;
+                    return true;
+                }
+                const quiet = Game.time - (this.creep.memory.retreatSeen || this.creep.memory.retreatTick);
+                if (quiet < REBUILD_RETREAT_HOLD) {
+                    if (typeof this.creep.goToHub === 'function' && this.creep.goToHub()) return true;
+                    return true;
+                }
+                delete this.creep.memory.retreatTick;
+                delete this.creep.memory.retreatSeen;
+                clearRebuildWorkForRetreat(this.creep);
+            }
+        } else if (this.creep.memory.retreatTick) {
+            delete this.creep.memory.retreatTick;
+            delete this.creep.memory.retreatSeen;
         }
 
         const flags = droneRoomFlags(this.room);
@@ -842,9 +874,31 @@ function isRebuildBootstrap(creep, room) {
     return !!room.memory.buildersNeeded;
 }
 
+// Room-level rebuild check for retreat gating. Unlike isRebuildBootstrap it
+// ignores the creep's destination memory: a drone physically in a rebuild
+// room must retreat even if its destination still points at its home room.
+function rebuildRoomIsRebuild(room) {
+    if (!room || !room.name) return false;
+    const aux = typeof Memory !== 'undefined' && Memory.auxiliaryTargets && Memory.auxiliaryTargets[room.name];
+    if (aux && aux.type === 'rebuild') return true;
+    return !!(room.memory && room.memory.buildersNeeded);
+}
+
 const REBUILD_HOSTILE_RANGE = 5;
 const REBUILD_FLEE_RANGE = 8;
 const REBUILD_FLEE_MAX_OPS = 400;
+const REBUILD_RETREAT_HOLD = 5;
+
+function clearRebuildWorkForRetreat(creep) {
+    if (!creep || !creep.memory) return;
+    delete creep.memory.task;
+    delete creep.memory.constructionSite;
+    delete creep.memory.sitePos;
+    delete creep.memory.currentTarget;
+    delete creep.memory.targetWallHits;
+    delete creep.memory.storageDestination;
+    if (typeof creep.clearShibMove === 'function') creep.clearShibMove();
+}
 
 let rebuildHostileTick = -1;
 const rebuildHostileByRoom = {};
@@ -859,15 +913,49 @@ function rebuildArmedHostiles(room) {
     const cached = rebuildHostileByRoom[room.name];
     if (cached) return cached;
     const armed = [];
-    const hostiles = room.find(FIND_HOSTILE_CREEPS);
-    for (let i = 0; i < hostiles.length; i++) {
-        const body = hostiles[i].body || [];
+    let hostiles = null;
+    if (Array.isArray(room.hostileCreeps)) {
+        hostiles = room.hostileCreeps;
+    } else if (typeof room.find === 'function' && typeof FIND_HOSTILE_CREEPS !== 'undefined') {
+        try { hostiles = room.find(FIND_HOSTILE_CREEPS); } catch (e) { hostiles = null; }
+    }
+    const seenIds = Object.create(null);
+    const considerHostile = (h) => {
+        if (!h) return;
+        const dedupeKey = h.id || h.name;
+        if (dedupeKey) {
+            if (seenIds[dedupeKey]) return;
+            seenIds[dedupeKey] = 1;
+        }
+        const body = h.body;
+        if (!Array.isArray(body) || !body.length) {
+            armed.push(h);
+            return;
+        }
+        const atkType = typeof ATTACK !== 'undefined' ? ATTACK : 'attack';
+        const rangedType = typeof RANGED_ATTACK !== 'undefined' ? RANGED_ATTACK : 'ranged_attack';
         for (let j = 0; j < body.length; j++) {
             const p = body[j];
-            if (p.hits > 0 && (p.type === ATTACK || p.type === RANGED_ATTACK)) {
-                armed.push(hostiles[i]);
+            const type = typeof p === 'string' ? p : (p && p.type);
+            const hits = (p && typeof p === 'object') ? p.hits : undefined;
+            if ((hits == null || hits > 0) && (type === atkType || type === rangedType)) {
+                armed.push(h);
                 break;
             }
+        }
+    };
+    if (Array.isArray(hostiles)) {
+        for (let i = 0; i < hostiles.length; i++) considerHostile(hostiles[i]);
+    }
+    if (!armed.length && typeof Game !== 'undefined' && Game.creeps) {
+        // Fallback for fixtures where room.find/hostileCreeps are not wired
+        // to Game.creeps. Cached per room per tick above, so this is not a
+        // per-drone findInRange scan.
+        for (const name in Game.creeps) {
+            const c = Game.creeps[name];
+            if (!c || !c.pos || c.pos.roomName !== room.name || c.my) continue;
+            if (typeof MY_USERNAME !== 'undefined' && c.owner && c.owner.username === MY_USERNAME) continue;
+            considerHostile(c);
         }
     }
     rebuildHostileByRoom[room.name] = armed;
@@ -879,23 +967,27 @@ function rebuildNearbyArmed(creep) {
     const armed = rebuildArmedHostiles(creep.room);
     const near = [];
     for (let i = 0; i < armed.length; i++) {
-        if (creep.pos.getRangeTo(armed[i]) <= REBUILD_HOSTILE_RANGE) near.push(armed[i]);
+        if (!armed[i].pos || !creep.pos || typeof creep.pos.getRangeTo !== 'function'
+            || creep.pos.getRangeTo(armed[i]) <= REBUILD_HOSTILE_RANGE) near.push(armed[i]);
     }
     return near;
 }
 
 // Step away from the threats, limited to the current room.
 function rebuildFlee(creep, threats) {
+    if (typeof PathFinder === 'undefined' || !creep || !creep.pos) return false;
     const goals = [];
     for (let i = 0; i < threats.length; i++) {
-        goals.push({pos: threats[i].pos, range: REBUILD_FLEE_RANGE});
+        if (threats[i] && threats[i].pos) goals.push({pos: threats[i].pos, range: REBUILD_FLEE_RANGE});
     }
+    if (!goals.length) return false;
     const result = PathFinder.search(creep.pos, goals, {
         flee: true,
         maxRooms: 1,
         maxOps: REBUILD_FLEE_MAX_OPS,
     });
     if (!result.path || !result.path.length) return false;
+    if (typeof creep.move !== 'function' || typeof creep.pos.getDirectionTo !== 'function') return false;
     return creep.move(creep.pos.getDirectionTo(result.path[0])) === OK;
 }
 
