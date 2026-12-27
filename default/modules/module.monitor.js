@@ -213,6 +213,7 @@ function remoteOut(row) {
     out.h = row.h;
     out.src = [row.active, row.total];
     out.haul = row.haul || 0;
+    if (row.skip || row.parked) out.p = 1;
     return out;
 }
 
