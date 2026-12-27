@@ -15,7 +15,6 @@ const {
     roomHasLiveTowTruck,
     roomCanTowWeight,
     roomHasOffPadImmobileHarvester,
-    roomHasOffPadImmobileUpgrader,
     sourceHasOnPadHarvester,
     roomNeedsRcl3StructureDump,
 } = require('bodyHelpers');
@@ -632,57 +631,6 @@ function upgradeDumpBacklog(room) {
     return energy;
 }
 
-/**
- * True when one upgrader body cannot do its job unaided: a 0-MOVE body off
- * the controller pad or on a dry pad with no energy, or a crawler whose
- * MOVE parts are below even the road full-speed ratio (move*2 < WORK+CARRY)
- * while out of upgrade range. Such a body is protected from culling while
- * TTL > 500, so the room must plan a walking replacement instead of
- * waiting for it to die or crawl to the controller.
- */
-function upgraderCreepNeedsHelp(room, c, padEnergy, link, container) {
-    if (!c || c.spawning || !c.memory || c.memory.role !== 'upgrader' || c.memory.recycling) return false;
-    const move = c.getActiveBodyparts ? (c.getActiveBodyparts(MOVE) || 0) : 0;
-    const ctrl = room && room.controller;
-    const inRange = !!(ctrl && c.pos && c.pos.getRangeTo(ctrl) <= 3);
-    if (move <= 0) {
-        if (!inRange) return true;
-        const carried = (c.store && c.store[RESOURCE_ENERGY]) || 0;
-        const hasPad = !!(link || container);
-        const nearPad = !hasPad
-            || (typeof c.pos.isNearTo === 'function'
-                && ((link && c.pos.isNearTo(link)) || (container && c.pos.isNearTo(container))));
-        if (!nearPad && carried <= 0) return true;
-        return padEnergy <= 0 && carried <= 0;
-    }
-    const nonMove = c.getActiveBodyparts
-        ? ((c.getActiveBodyparts(WORK) || 0) + (c.getActiveBodyparts(CARRY) || 0))
-        : 0;
-    return nonMove > 0 && move * 2 < nonMove && !inRange;
-}
-
-function stuckUpgraderCount(room) {
-    if (!room) return 0;
-    const link = liveControllerLink(room);
-    const container = liveControllerContainer(room);
-    const padEnergy = ((link && link.store && link.store[RESOURCE_ENERGY]) || 0)
-        + ((container && container.store && container.store[RESOURCE_ENERGY]) || 0);
-    let count = 0;
-    const creeps = room.myCreeps || [];
-    for (let i = 0; i < creeps.length; i++) {
-        if (upgraderCreepNeedsHelp(room, creeps[i], padEnergy, link, container)) count++;
-    }
-    return count;
-}
-
-function immobileUpgraderNeedsHelp(room) {
-    if (!room) return false;
-    if (room._immobileUpgraderHelpTick === Game.time) return room._immobileUpgraderHelp;
-    const result = !!roomHasOffPadImmobileUpgrader(room) || stuckUpgraderCount(room) > 0;
-    room._immobileUpgraderHelpTick = Game.time;
-    room._immobileUpgraderHelp = result;
-    return result;
-}
 
 /**
  * How many upgraders a room should run. Prefer one fed body; extras only when
@@ -692,42 +640,32 @@ function immobileUpgraderNeedsHelp(room) {
  */
 function planUpgraderNeed(room, flow = {}) {
     ensureBootstrapExtensionSites(room);
-    const stuckBump = (plan) => {
-        const stuck = stuckUpgraderCount(room);
-        if (stuck > 0 || immobileUpgraderNeedsHelp(room)) {
-            // Plan a walking replacement in addition to the stuck bodies:
-            // a protected (TTL > 500) crawler still occupies a slot, so
-            // max(count, 2) alone never spawns help when count is already 2.
-            plan.count = Math.max(plan.count, stuck + 1, 2);
-        }
-        return plan;
-    };
     const rcl = (room.controller && room.controller.level) || room.level || 0;
     const maxWork = maxStationaryUpgraderWork(room);
-    if (rcl >= 8) return stuckBump({count: 1, maxWork, backlog: 0});
+    if (rcl >= 8) return {count: 1, maxWork, backlog: 0};
     if (rcl >= 2 && bootstrapEconomy(room)) {
         // Two mobile, self-fetching bodies keep build/upgrade WORK moving even
         // when no pad feed exists. These are not parked pad consumers; normal
         // one-body planning resumes as soon as bootstrapEconomy clears.
         // RCL1 falls through so the baseline RCL2 tick cannot move.
-        return stuckBump({count: 2, maxWork: mobileUpgraderWork(room), backlog: upgradeDumpBacklog(room)});
+        return {count: 2, maxWork: mobileUpgraderWork(room), backlog: upgradeDumpBacklog(room)};
     }
 
     const container = liveControllerContainer(room);
     const hasLink = !!liveControllerLink(room);
     const backlog = upgradeDumpBacklog(room);
-    if (!container && !hasLink) return stuckBump({count: 1, maxWork, backlog});
+    if (!container && !hasLink) return {count: 1, maxWork, backlog};
 
     const stands = upgradeStandCount(room, container, hasLink);
     // Keep one parked 5W so the controller still ticks. Extra bodies used to
     // eat the harvest that should finish RCL3 extensions and the first tower.
     if (roomNeedsRcl3StructureDump(room)) {
-        return stuckBump({count: 1, maxWork, backlog});
+        return {count: 1, maxWork, backlog};
     }
 
     const funnel = isFunnelUpgradeRoom(room);
     if (funnel && funnelSpendHeld(room)) {
-        return stuckBump({count: 1, maxWork: 1, backlog});
+        return {count: 1, maxWork: 1, backlog};
     }
     const state = bodyEnergyState(room);
     const preStorage = preStorageRoom(room);
@@ -735,14 +673,14 @@ function planUpgraderNeed(room, flow = {}) {
 
     if (preStorage) {
         const padBusy = padEnergy >= 200 || backlog >= DUMP_BACKLOG_SPAWN;
-        if (!padBusy) return stuckBump({count: 1, maxWork, backlog});
-        return stuckBump({count: Math.min(3, Math.max(2, stands)), maxWork, backlog});
+        if (!padBusy) return {count: 1, maxWork, backlog};
+        return {count: Math.min(3, Math.max(2, stands)), maxWork, backlog};
     }
     // Warehouse rooms: one body until spawn is fed and we are at stockpile
     // target. Pre-RCL7 still parks one; the body is sized from accrual, not
     // the 5W drip cap. Funnel stock/tick used to skip this and idle a 4-pack.
     if (spawnEnergyHungry(room) || (state < 2 && !funnel)) {
-        return stuckBump({count: 1, maxWork, backlog});
+        return {count: 1, maxWork, backlog};
     }
 
     const spareIncome = flow.spareIncome || 0;
@@ -780,7 +718,7 @@ function planUpgraderNeed(room, flow = {}) {
         packCap = require('module.colonyProfile').funnelUpgraderPackCap(state, hasLink, empireCpuRatio());
     }
     count = Math.min(count, stands, packCap);
-    return stuckBump({count, maxWork, backlog});
+    return {count, maxWork, backlog};
 }
 
 function sourceOpenSlots(source) {
