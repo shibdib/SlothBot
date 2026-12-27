@@ -5620,6 +5620,42 @@ function plan(input) {
 
     const fitting = !choke && shape === 'pack';
     const posKey = positionKey(members);
+    // Low-tower no-progress reform: a committed non-square quad that has
+    // not moved (and is not tired) for 5 ticks must not hold indefinitely
+    // on square-broken / reform-timeout. Force slot steps to a reachable
+    // open 2x2 and keep forcing until the square forms. Low-tower only:
+    // other waves keep the baseline plan behaviour exactly.
+    const lowTowerPlan = !!(o.lowTower || o.lowTowerTransit || (o.dest && lowTowerDest(o.dest)));
+    const squareNow = sameRoom.length === 4 && isSquare(sameRoom);
+    const noFatigueNow = !anyFatigue(members);
+    let noProgress = 0;
+    if (lowTowerPlan && o.committed && !squareNow && sameRoom.length === 4 && !split) {
+        if (noFatigueNow && sq.posKey != null && posKey === sq.posKey) {
+            noProgress = (sq.noProgress || 0) + 1;
+        } else if (sq.forceReform) {
+            noProgress = sq.noProgress || 0;
+        }
+    }
+    let forceReform = !!(lowTowerPlan && o.committed && !squareNow && sameRoom.length === 4 && !split
+        && (sq.forceReform || noProgress >= 5));
+    if (forceReform && noFatigueNow) {
+        const packedForce = assembleSquad(sameRoom, goal, travelCost, sq.reform, anchorOpts);
+        if (packedForce && packedForce.intents) {
+            for (let i = 0; i < sameRoom.length; i++) {
+                const m = sameRoom[i];
+                if (m && packedForce.intents[m.name]) intents[m.name] = packedForce.intents[m.name];
+            }
+            reformSave = {ax: packedForce.anchor.x, ay: packedForce.anchor.y, assign: packedForce.assign};
+            phase.phase = 'reform';
+            phase.why = 'no-progress';
+            phase.changed = true;
+            shape = 'pack';
+            source = 'reform';
+            choke = false;
+            dropStep = false;
+            keepOffSquad(intents, members);
+        }
+    }
     const packDist = slotDistance(members, (cross && cross.assign) || (reformSave && reformSave.assign));
     const samePos = sq.posKey != null && posKey === sq.posKey;
     const packStuck = packDist != null && sq.packDist != null && packDist >= sq.packDist;
@@ -5666,6 +5702,8 @@ function plan(input) {
         needFile: squareKept ? undefined : ((routeBlocked || (sq.needFile && !routeOpen)) ? 1 : undefined),
         stall: stall || undefined,
         posKey: posKey,
+        noProgress: noProgress || undefined,
+        forceReform: forceReform && !squareNow ? 1 : undefined,
         packDist: packDist != null ? packDist : undefined,
         stepDir: dropStep ? undefined
             : (isSquare(members) ? squareStepDir(intents, members) : (!split ? sq.stepDir : undefined)),
@@ -5956,6 +5994,14 @@ function attackStepBlocker(creep, structure) {
 function stepBlockedAt(creep, dir, costAt) {
     const open = {blocked: false, reason: '', by: ''};
     if (!creep || !creep.pos || !dir) return open;
+    if (!lowTowerDest(creep.memory && creep.memory.destination)) {
+        const nx0 = creep.pos.x + DX[dir];
+        const ny0 = creep.pos.y + DY[dir];
+        if (!edgeExitStep(creep.pos.x, creep.pos.y, dir) && costAt && costAt(nx0, ny0) >= BLOCKED) {
+            return {blocked: true, reason: 'wall', by: 'terrain'};
+        }
+        return open;
+    }
     if (!_siegeSquad || typeof _siegeSquad.squadStepBlocked !== 'function') {
         const nx0 = creep.pos.x + DX[dir];
         const ny0 = creep.pos.y + DY[dir];
@@ -6044,8 +6090,9 @@ function issueOne(creep, dir, source, costAt) {
     if (!leaving && (nx < 0 || ny < 0 || nx > 49 || ny > 49)) return false;
     const blockedInfo = stepBlockedAt(creep, dir, costAt);
     if (blockedInfo && blockedInfo.blocked) {
+        const lowTowerStep = !!lowTowerDest(creep.memory && creep.memory.destination);
         let fb = 0;
-        if (_siegeSquad && typeof _siegeSquad.fallbackSquadStep === 'function') {
+        if (lowTowerStep && _siegeSquad && typeof _siegeSquad.fallbackSquadStep === 'function') {
             fb = _siegeSquad.fallbackSquadStep({
                 x: creep.pos.x, y: creep.pos.y, dir: dir, target: {x: nx, y: ny},
                 isBlocked: function (d) {
@@ -6074,7 +6121,7 @@ function issueOne(creep, dir, source, costAt) {
             leaving = edgeExitStep(creep.pos.x, creep.pos.y, dir);
         } else {
             let attacked = false;
-            if (blockedInfo.by === 'structure' && blockedInfo.structure) {
+            if (lowTowerStep && blockedInfo.by === 'structure' && blockedInfo.structure) {
                 attacked = attackStepBlocker(creep, blockedInfo.structure);
             }
             if (typeof Game !== 'undefined') creep._stepHeldTick = Game.time;
@@ -6539,6 +6586,7 @@ function run(role) {
         intent: intent,
         pullback: pullback,
         lowTowerTransit: !!ltTransit,
+        lowTower: !!lowTowerDest(dest),
     });
     // SB-64 low-tower transit invariant: keep the crossing phase. A stale
     // retreat/pullback/engage must not restart or reverse a transit that is

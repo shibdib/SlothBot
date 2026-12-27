@@ -65,12 +65,42 @@ function _resetCacheForTest() {
 function coverVerdict(intel, name, towers) {
     // Callers that omit the count (the fresh abort read) still get the
     // towerless verdict from intel instead of failing closed on undefined.
-    const towerCount = towers != null ? towers : ((intel && intel.towers) || 0);
+    let towerCount = towers != null ? towers : ((intel && intel.towers) || 0);
     let damage = null;
     try {
         damage = require('bodySiegeBoosts').getSiegeTowerDamage(intel, name);
     } catch (e) {
         damage = null;
+    }
+    // Live room wins over stale intel: a tower destroyed under the squad
+    // still reads intel.towers=1 for a few ticks, and the modeled dump
+    // for that dead tower must not strike a healthy quad as 'cover'.
+    // Scale the modeled dump down when live towers are fewer than intel.
+    let liveTowers = null;
+    try {
+        const room = (typeof Game !== 'undefined' && Game && Game.rooms && name) ? Game.rooms[name] : null;
+        if (room && Array.isArray(room.towers)) {
+            liveTowers = 0;
+            for (let i = 0; i < room.towers.length; i++) {
+                const t = room.towers[i];
+                if (!t) continue;
+                let owner = null;
+                try { owner = t.safeOwnerName ? t.safeOwnerName() : (t.owner && t.owner.username); } catch (e2) { owner = null; }
+                if (owner && typeof MY_USERNAME !== 'undefined' && owner === MY_USERNAME) continue;
+                if (owner && typeof FRIENDLIES !== 'undefined' && listHas(FRIENDLIES, owner)) continue;
+                liveTowers++;
+            }
+        }
+    } catch (e) {
+        liveTowers = null;
+    }
+    if (liveTowers !== null) {
+        if (liveTowers === 0) return true;
+        if (typeof damage === 'number' && isFinite(damage) && damage > 0
+            && towerCount > liveTowers && towerCount > 0) {
+            damage = damage * liveTowers / towerCount;
+        }
+        towerCount = liveTowers;
     }
     // No towers, no dump: covered regardless of a stale modeled damage
     // number left over from before the tower was destroyed. Without this
@@ -335,6 +365,36 @@ function abortReason(op, intel, now) {
     if (!committed) return reason;
     op.lowTowerClean = 0;
     op.lowTowerStrike = (op.lowTowerStrike || 0) + 1;
+    // Log every strike: tower count, modeled damage, live quad size and
+    // heal separate a real cover failure (quad bled out, abort correct)
+    // from a stale-model failure with four healthy bodies (coverVerdict).
+    try {
+        let modeled = null;
+        try { modeled = require('bodySiegeBoosts').getSiegeTowerDamage(intel, name); } catch (e) { modeled = null; }
+        let quadSize = 0;
+        let quadHeal = 0;
+        if (typeof Game !== 'undefined' && Game && Game.creeps) {
+            const healPower = typeof HEAL_POWER !== 'undefined' ? HEAL_POWER : 12;
+            for (const cn in Game.creeps) {
+                const c = Game.creeps[cn];
+                if (!c || !c.memory || c.memory.destination !== name) continue;
+                if (c.memory.role !== 'longbowSquad' && c.memory.role !== 'longbow') continue;
+                quadSize++;
+                const body = c.body || [];
+                for (let p = 0; p < body.length; p++) {
+                    if (body[p] && body[p].type === 'heal' && (body[p].hits == null || body[p].hits > 0)) quadHeal += healPower;
+                }
+            }
+        }
+        if (typeof console !== 'undefined' && console && typeof console.log === 'function') {
+            console.log('[siegeLowTower] strike ' + op.lowTowerStrike + ' reason=' + reason
+                + ' towers=' + ((intel && intel.towers) || 0)
+                + ' modeled=' + modeled
+                + ' quad=' + quadSize
+                + ' heal=' + quadHeal
+                + ' room=' + name);
+        }
+    } catch (e) { /* logging must not change the verdict */ }
     return op.lowTowerStrike >= 2 ? reason : '';
 }
 

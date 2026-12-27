@@ -54,11 +54,19 @@ function run(label, opts) {
         shibMove(tile, o) { moves.push({tile, o}); return 0; },
     };
     const leader = {name: 'L', pos: {x: 20, y: 20, roomName: opts.leaderRoom}, memory: {}};
+    if (opts.leaderSq) leader.memory.sq = opts.leaderSq;
+    if (opts.lowTower) {
+        leader.memory.destination = 'E9N9';
+        global.Memory.targetRooms = {E9N9: {type: 'roomDenial', lowTower: 1}};
+    } else {
+        global.Memory.targetRooms = {};
+    }
     const role = Object.create(Role.prototype);
     role.creep = creep;
     role.isSquadCommitted = () => opts.committed !== false;
     role.edgeDepth = () => (opts.edgeDepth == null ? 0 : opts.edgeDepth);
     role.oneOffForward = () => false;
+    role.squadForWave = () => [creep];
     let tileAsked = 0;
     role.routeExitTile = () => { tileAsked++; return {x: 0, y: 25, roomName: opts.creepRoom}; };
     const ret = role.catchUpRoute(creep, leader);
@@ -85,5 +93,12 @@ r = run('straggler', {gap: 3, creepRoom: 'W0N4', leaderRoom: 'W0N1', edgeDepth: 
 assert.strictEqual(r.ret, true, 'a far straggler on the side edge is routed by catchUpRoute');
 assert.strictEqual(r.moves.length, 1, 'a far straggler gets exactly one solo shibMove');
 assert.strictEqual(r.moves[0].o && r.moves[0].o.forceSolo, true, 'the straggler walk is forced solo');
+
+// Low-tower no-progress: the engine owns the move while it forces a reform.
+// The follower must not add a solo shibMove the same tick (one issuer).
+r = run('lowtower no-progress', {gap: 3, creepRoom: 'W0N4', leaderRoom: 'W0N1', edgeDepth: 0, lowTower: true, leaderSq: {forceReform: 1, noProgress: 5}});
+assert.strictEqual(r.ret, false, 'low-tower no-progress: follower does not solo shibMove while engine forces reform');
+assert.strictEqual(r.moves.length, 0, 'low-tower no-progress: engine is the only move issuer');
+global.Memory.targetRooms = {};
 
 console.log('catchup-route-harness: PASS');

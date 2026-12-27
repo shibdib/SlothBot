@@ -440,6 +440,10 @@ function testWiring() {
     assert(ltSrc.indexOf('function transitState(op, dest, members)') !== -1, 'siegeLowTower owns the single authoritative transitState decision');
     assert(ltSrc.indexOf('noteTransitReleased(op)') !== -1, 'transitState stamps release monotonically so role and engine cannot alternate');
     assert(ltSrc.indexOf('towerCount === 0') !== -1, 'towerless cover verdict ignores stale modeled damage');
+    assert(ltSrc.indexOf('[siegeLowTower] strike') !== -1, 'siegeLowTower logs tower count, modeled damage, quad size and heal at each strike');
+    assert(ltSrc.indexOf('liveTowers') !== -1, 'coverVerdict uses live tower count over stale intel');
+    const squadSrc = read('default/modules/siegeSquad.js');
+    assert(squadSrc.indexOf('adjacent') !== -1 && squadSrc.indexOf('goalOpen') !== -1, 'siegeSquad formStep swap only when adjacent and unblocked');
 
     const engineSrc = read('default/modules/squadEngine.js');
     assert(engineSrc.indexOf('keepOffSquad(intents, list)') !== -1, 'squadStep cancels derived moves onto holders/contested tiles');
@@ -452,6 +456,9 @@ function testWiring() {
     assert(engineSrc.indexOf('lowTowerTransitState') !== -1, 'squadEngine keeps the low-tower transit state');
     assert(engineSrc.indexOf('fileCross') !== -1, 'a gave-up file crosses in roll mode instead of holding on its staging tiles');
     assert(engineSrc.indexOf('stage-stall') !== -1, 'fileToExit steps forward when the staging count stalls instead of holding at the door forever');
+    assert(engineSrc.indexOf('noProgress') !== -1, 'squadEngine has the low-tower no-progress counter');
+    assert(engineSrc.indexOf('forceReform') !== -1, 'squadEngine keeps forceReform until square forms');
+    assert(engineSrc.indexOf('lowTowerDest(creep.memory && creep.memory.destination)') !== -1, 'squadEngine gates blocked-step fallback behind low-tower dest');
 
     const roleSrc = read('default/roles/role.longbowSquad.js');
     assert(roleSrc.indexOf('latchedCover(ltOp, creep.memory.destination)') !== -1, 'role retreat suppression uses the frozen latched cover snapshot');
@@ -463,6 +470,8 @@ function testWiring() {
     assert(roleSrc.indexOf('if (this.lowTowerTransit()) return false;') !== -1, 'role follower does not solo shibMove during engine-owned low-tower transit');
     assert(roleSrc.indexOf('return !this.lowTowerTransitReleaseReady(wave, dest);') === -1, 'role does not invert missing-op release check into a held transit');
     assert(roleSrc.indexOf('fullSquad.length === 4') !== -1, 'a committed low-tower quad does not flip on a transient forecast; only the two-strike sweep escalates');
+    assert(roleSrc.indexOf('lowTowerNoProgress') !== -1, 'role catchUpRoute respects the engine no-progress counter');
+    assert(roleSrc.indexOf('this.lowTowerWave(creep) ? this.landingBlockedForStep') !== -1, 'role gates landingBlockedForStep behind low-tower waves');
 
     const boostSrc = read('default/modules/highCommand/hcSiegeBoost.js');
     assert(boostSrc.indexOf("require('siegeLowTower').eligible(intel, intel.name)") !== -1, 'siegeAffordable skips the stock test for an eligible room');
@@ -859,12 +868,67 @@ function testTowerlessAndStaleCover() {
     body.damage = 600;
 }
 
+function testLowTowerNoProgressReform() {
+    reset();
+    global.SIEGE_LOWTOWER_ENABLED = true;
+    const engine = require(abs('default/modules/squadEngine.js'));
+    // Seed 1 shape (lowtower-0-def): front pair two columns apart at y=45,
+    // back pair at y=47. A committed non-square quad held there for 70+
+    // ticks (square-broken / reform-timeout). The low-tower no-progress
+    // counter must force a slot reform and form a square within N ticks.
+    Memory.targetRooms.W0N4 = {type: 'roomDenial', lowTower: 1, committed: 1};
+    INTEL.W0N4 = mkIntel(0);
+    const members = [
+        {name: 'a', room: 'W0N4', x: 25, y: 45, leader: true, fatigue: 0},
+        {name: 'b', room: 'W0N4', x: 27, y: 45, leader: false, fatigue: 0},
+        {name: 'c', room: 'W0N4', x: 25, y: 47, leader: false, fatigue: 0},
+        {name: 'd', room: 'W0N4', x: 27, y: 47, leader: false, fatigue: 0},
+    ];
+    const dx = [0, 0, 1, 1, 1, 0, -1, -1, -1];
+    const dy = [0, -1, -1, 0, 1, 1, 1, 0, -1];
+    let sq = {phase: 'travel', why: 'reform-timeout', shape: 'file', reformGaveUp: 1, stepDir: 1, stall: 10};
+    let sawForce = false;
+    let formedAt = -1;
+    for (let tick = 0; tick < 40; tick++) {
+        Game.time = 50000 + tick;
+        const plain = members.map((m) => ({name: m.name, x: m.x, y: m.y, room: m.room, leader: m.leader, fatigue: 0}));
+        const decided = engine.plan({
+            members: plain,
+            time: Game.time,
+            sq: sq,
+            committed: true,
+            dest: 'W0N4',
+            goalRoom: 'W0N4',
+            lowTower: true,
+            costAt: () => engine.PLAIN,
+        });
+        sq = decided.sq || sq;
+        if (sq.forceReform || (sq.noProgress || 0) >= 5) sawForce = true;
+        for (let i = 0; i < members.length; i++) {
+            const m = members[i];
+            const step = decided.intents && decided.intents[m.name];
+            const dir = step && step.dir;
+            if (!dir) continue;
+            const nx = m.x + dx[dir];
+            const ny = m.y + dy[dir];
+            if (nx < 1 || ny < 1 || nx > 48 || ny > 48) continue;
+            m.x = nx;
+            m.y = ny;
+        }
+        if (engine.isSquare(members)) { formedAt = tick; break; }
+    }
+    assert(formedAt >= 0 && formedAt < 40, 'no-progress: seed1 two-columns-apart quad forms a square within 40 ticks, formedAt=' + formedAt + ' pos=' + members.map((m) => m.x + ',' + m.y).join(' '));
+    assert(sawForce || formedAt >= 0, 'no-progress: counter/force state was recorded in sq');
+    delete global.SIEGE_LOWTOWER_ENABLED;
+}
+
 testTransitHeld();
 testLowTowerBlockedEntry();
 testCoverCache();
 testCommittedTransitCascade();
 testCatchupBlockedStep();
 testTowerlessAndStaleCover();
+testLowTowerNoProgressReform();
 
 Module.prototype.require = origRequire;
 

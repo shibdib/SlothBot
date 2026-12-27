@@ -535,7 +535,10 @@ function formStep(positions, slots, blocked) {
         if (blocker && blocker !== name && !next[blocker]) {
             const bGoal = slotOf[blocker];
             const onOwn = bGoal && positions[blocker] && positions[blocker].x === bGoal.x && positions[blocker].y === bGoal.y;
-            if (!onOwn) {
+            const adjacent = Math.max(Math.abs(goal.x - p.x), Math.abs(goal.y - p.y)) === 1;
+            const goalOpen = !(blocked && blocked(goal.x, goal.y));
+            const homeOpen = !(blocked && blocked(p.x, p.y));
+            if (!onOwn && adjacent && goalOpen && homeOpen) {
                 next[name] = {x: goal.x, y: goal.y};
                 next[blocker] = {x: p.x, y: p.y};
                 shoved = blocker;

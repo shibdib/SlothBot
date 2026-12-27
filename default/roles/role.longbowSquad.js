@@ -3606,6 +3606,16 @@ class RoleLongbowSquad {
         return false;
     }
 
+    // Engine-owned no-progress reform (squadEngine plan): when the leader's
+    // sq counter forces a reform, the engine issues every body's step this
+    // tick. A solo shibMove here would be a second issuer and can cancel
+    // the slot step. Low-tower only; other waves keep the solo catch-up.
+    lowTowerNoProgress(leader) {
+        if (!leader || !leader.memory || !this.lowTowerWave(leader)) return false;
+        const sq = leader.memory.sq || {};
+        return !!(sq.forceReform || (sq.noProgress || 0) >= 5);
+    }
+
     // More than one room behind the leader: walk the shared exit alone.
     catchUpRoute(creep, leader) {
         if (!this.isSquadCommitted(creep) || !leader || !leader.pos || !creep.pos || !Game.map) return false;
@@ -3613,6 +3623,7 @@ class RoleLongbowSquad {
         // shibMove here oscillated against the engine catch-up step
         // (lowtower-1-def) and left the follower bouncing at the door.
         if (this.lowTowerTransit()) return false;
+        if (this.lowTowerNoProgress(leader)) return false;
         const gap = Game.map.getRoomLinearDistance(creep.pos.roomName, leader.pos.roomName);
         // Dojo SB-24: a follower on the arrival edge of the leader's own room
         // took this solo walk as well as the engine's pack move the same tick
@@ -5312,7 +5323,7 @@ class RoleLongbowSquad {
                 return true;
             }
         }
-        const blockedInfo = this.landingBlockedForStep(creep, dir, next, leader);
+        const blockedInfo = this.lowTowerWave(creep) ? this.landingBlockedForStep(creep, dir, next, leader) : null;
         if (blockedInfo && blockedInfo.blocked) {
             if (typeof Game !== 'undefined') creep._stepHeldTick = Game.time;
             if (blockedInfo.by === 'structure' && blockedInfo.structure) {
