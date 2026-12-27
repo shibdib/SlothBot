@@ -218,9 +218,7 @@ class RoleRemoteHauler {
         const colonyRoom = Game.rooms[this.memory.colony] || this.room;
         if (this.memory.storageDestination) {
             const cached = Game.getObjectById(this.memory.storageDestination);
-            const towerHasMinerals = cached && cached.structureType === STRUCTURE_TOWER
-                && this.store.getUsedCapacity() > (this.store[RESOURCE_ENERGY] || 0);
-            if (towerHasMinerals || !isRemoteDumpTarget(colonyRoom, cached, this.memory.exitLink)) {
+            if (!validDumpTarget(colonyRoom, cached, this.store, this.memory.exitLink)) {
                 this.memory.storageDestination = undefined;
             }
         }
@@ -1182,7 +1180,8 @@ const pileIndex = Object.create(null);
 
 function energyPilesFor(room) {
     // Non-SK rooms: droppedEnergy already holds every energy pile for this tick.
-    if (!roomIsSk(room) && room.droppedEnergy) return room.droppedEnergy;
+    // Never fall back to a raw find here: the per-tick list is the source of truth.
+    if (!roomIsSk(room)) return room.droppedEnergy || [];
     if (pileIndexTick !== Game.time) {
         pileIndexTick = Game.time;
         for (const k in pileIndex) delete pileIndex[k];
@@ -1388,6 +1387,17 @@ function isRemoteDumpTarget(colony, dest, exitLinkId) {
     return false;
 }
 
+/**
+ * One destination rule for both the cached target and the picker, so a target
+ * the picker selects is never rejected by the cached-target check.
+ */
+function validDumpTarget(colony, dest, store, exitLinkId) {
+    if (!dest || !dest.store || !isRemoteDumpTarget(colony, dest, exitLinkId)) return false;
+    const energy = store[RESOURCE_ENERGY] || 0;
+    if (dest.structureType === STRUCTURE_TOWER && store.getUsedCapacity() > energy) return false;
+    return true;
+}
+
 function dumpTo(creep, dest) {
     if (!dest || !dest.store) {
         delete creep.memory.storageDestination;
@@ -1555,7 +1565,7 @@ function dropOff(creep) {
         const keep = dest
             && dest.store
             && dest.store.getFreeCapacity(RESOURCE_ENERGY) > 0
-            && isRemoteDumpTarget(colony, dest, memory.exitLink)
+            && validDumpTarget(colony, dest, creep.store, memory.exitLink)
             && !(destIsPad && !preferPad)
             && !(destIsWarehouse && preferPad);
         if (keep) return;
