@@ -98,6 +98,24 @@ function hasLongerLivedPeer(peers, creep, myTtl) {
     return false;
 }
 
+/**
+ * True when a different, non-spawning stationary harvester on the same source
+ * outlives this creep. Scans room.myCreeps directly so a healthy parked creep
+ * does not build the per-tick source map.
+ */
+function hasLongerLivedSourcePeer(room, creep, sourceId, myTtl) {
+    const creeps = room.myCreeps || [];
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        if (!c || c.id === creep.id || c.spawning || !c.memory) continue;
+        if (c.memory.role !== 'stationaryHarvester') continue;
+        const sid = (c.memory.other && c.memory.other.source) || c.memory.assignment;
+        if (sid !== sourceId) continue;
+        if ((c.ticksToLive || 0) > myTtl) return true;
+    }
+    return false;
+}
+
 let padYields = 0;
 
 class RoleStationaryHarvester {
@@ -147,6 +165,8 @@ class RoleStationaryHarvester {
         if (!source) return false;
 
         const myTtl = creep.ticksToLive || 0;
+        // Healthy parked creep with no longer-lived peer on this source: nothing to yield.
+        if (myTtl > 100 && !hasLongerLivedSourcePeer(this.room, creep, sourceId, myTtl)) return false;
         const peers = homeHarvestersOnSource(this.room, sourceId);
         if (!hasLongerLivedPeer(peers, creep, myTtl)) return false;
         const myWork = creep.getActiveBodyparts(WORK);
@@ -185,7 +205,9 @@ class RoleStationaryHarvester {
         }
         const liveContainer = container && container.hits ? container : null;
         if (!liveContainer) this.creep.memory.containerID = undefined;
-        const link = cachedParkedLink(this.creep, source) || liveSourceDumpLink(source, this.room);
+        // A live container is the stand; skip live link/stand lookups on normal ticks.
+        const link = cachedParkedLink(this.creep, source)
+            || (liveContainer ? null : liveSourceDumpLink(source, this.room));
         const stand = (liveContainer && liveContainer.pos) || harvestStandPos(source, link);
         if (!stand || !this.creep.pos.isEqualTo(stand)) {
             this.creep.memory.onContainer = undefined;
