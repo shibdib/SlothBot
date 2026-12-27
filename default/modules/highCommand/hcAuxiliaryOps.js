@@ -286,8 +286,10 @@ function rebuildLacksDefense(roomName) {
     const room = Game.rooms[roomName];
     let lacks;
     if (room && room.controller) {
-        const structures = Array.isArray(room.structures) ? room.structures
-            : (typeof room.find === 'function' && typeof FIND_STRUCTURES !== 'undefined' ? room.find(FIND_STRUCTURES) : []);
+        // Same tower source as roomHasTowerDefense so both predicates agree.
+        const structures = Array.isArray(room.towers) ? room.towers
+            : Array.isArray(room.structures) ? room.structures
+                : (typeof room.find === 'function' && typeof FIND_STRUCTURES !== 'undefined' ? room.find(FIND_STRUCTURES) : []);
         const cost = typeof TOWER_ENERGY_COST !== 'undefined' ? TOWER_ENERGY_COST : 10;
         let tower = false;
         for (let i = 0; i < structures.length; i++) {

@@ -23,7 +23,6 @@ const rebuildEscortCovered = hcAuxiliaryOps.rebuildEscortCovered || ((roomName) 
 const rebuildEscortLiveIn = hcAuxiliaryOps.rebuildEscortLiveIn || (() => false);
 const rebuildArmedHostileCount = hcAuxiliaryOps.rebuildArmedHostileCount || (() => 0);
 const rebuildIntelHostile = hcAuxiliaryOps.rebuildIntelHostile || (() => false);
-const rebuildLacksDefense = hcAuxiliaryOps.rebuildLacksDefense || rebuildLacksDefenseLocal;
 // Mirrors the constant in hcAuxiliaryOps so one value decides both "safe for
 // drones" and "guard size".
 const REBUILD_TRIVIAL_HOSTILE = typeof hcAuxiliaryOps.REBUILD_TRIVIAL_HOSTILE === 'number'
@@ -345,7 +344,7 @@ function rebuildNeedsGuard(roomName) {
 
 // No owned tower with energy and no safe mode we can pop: support drones have
 // nothing between them and an invader (E43S9 lost 9 drones to one invader).
-function rebuildLacksDefenseLocal(roomName) {
+function rebuildLacksDefense(roomName) {
     const room = Game.rooms[roomName];
     if (room && room.controller) {
         const structures = room.structures || [];
