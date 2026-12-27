@@ -414,7 +414,9 @@ function weakestBarrierNearHostiles(barriers, hostiles) {
         const sp = s.pos;
         let near = false;
         for (let j = 0; j < hostiles.length; j++) {
-            const hp = hostiles[j].pos;
+            const hostile = hostiles[j];
+            if (!hostile || !hostile.pos) continue;
+            const hp = hostile.pos;
             if (hp.roomName !== sp.roomName) continue;
             if (Math.max(Math.abs(sp.x - hp.x), Math.abs(sp.y - hp.y)) <= 5) {
                 near = true;
