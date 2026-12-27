@@ -63,17 +63,22 @@ function _resetCacheForTest() {
 }
 
 function coverVerdict(intel, name, towers) {
+    // Callers that omit the count (the fresh abort read) still get the
+    // towerless verdict from intel instead of failing closed on undefined.
+    const towerCount = towers != null ? towers : ((intel && intel.towers) || 0);
     let damage = null;
     try {
         damage = require('bodySiegeBoosts').getSiegeTowerDamage(intel, name);
     } catch (e) {
         damage = null;
     }
+    // No towers, no dump: covered regardless of a stale modeled damage
+    // number left over from before the tower was destroyed. Without this
+    // a just-killed tower aborts the committed wave as 'cover' on stale
+    // intel while the squad is already advancing on the next structure.
+    if (towerCount === 0) return true;
     const known = typeof damage === 'number' && isFinite(damage) && damage > 0;
     // No modeled damage: a towerless room is covered, a towered one fails closed.
-    // Callers that omit the count (the fresh abort read) still get the
-    // towerless verdict from intel instead of failing closed on undefined.
-    const towerCount = towers != null ? towers : ((intel && intel.towers) || 0);
     if (!known) return towerCount === 0;
     let healParts = 20;
     try {
@@ -258,7 +263,12 @@ function latchedCover(op, dest) {
         return unboostedCovers(intel, dest);
     }
     if (op && op.lowTowerLatched !== undefined) return op.lowTowerLatched === 1;
-    return false;
+    // Missing intel is not evidence of cover failure: a stamped op was
+    // eligible when intel existed, and the two-strike sweep (which also
+    // ignores missing intel) is the sole abort path for a committed wave.
+    // Returning false here held waves at the colony / flipped intent on
+    // a transient intel gap.
+    return true;
 }
 
 // '' while the op may continue. Uncommitted: tower growth or cover fail
@@ -278,6 +288,13 @@ function abortReason(op, intel, now) {
     // A wave in transit (launchTick set by the role) is committed too.
     const committed = isCommitted(op);
     const name = op.name || (intel && intel.name);
+    // Stale intel is neither a strike nor a clean read for a committed
+    // wave: tower/cover verdicts from an old observation must not abort
+    // a wave already out. The next fresh sweep strikes or clears.
+    if (committed && intel && intel.lastObservation != null && now != null
+        && now - intel.lastObservation > 500) {
+        return '';
+    }
     if (committed) latchCover(op, intel, name);
     let reason = '';
     if (intel && (intel.towers || 0) > MAX_TOWERS) reason = 'towers';
@@ -288,7 +305,20 @@ function abortReason(op, intel, now) {
     // behind a cached covered verdict for the rest of the TTL). The
     // two-strike confirmation below is what separates transient from
     // sustained, and it only works on independent reads.
-    else if (intel && !coverVerdict(intel, name)) reason = 'cover';
+    else if (intel && !coverVerdict(intel, name)) {
+        // A zero/null modeled dump is a missing model, not a hot room: a
+        // tower destroyed under the squad makes the live model read 0
+        // while intel.towers is still stale at 1. Do not strike a
+        // committed wave on that read (towerless intel is already covered
+        // in coverVerdict); a positive dump over the pool still strikes.
+        let modeled = null;
+        try {
+            modeled = require('bodySiegeBoosts').getSiegeTowerDamage(intel, name);
+        } catch (e) {
+            modeled = null;
+        }
+        if (typeof modeled === 'number' && modeled > 0) reason = 'cover';
+    }
     if (!reason) {
         if (!committed || !(op.lowTowerStrike > 0)) {
             op.lowTowerStrike = 0;

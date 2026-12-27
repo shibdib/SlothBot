@@ -2242,6 +2242,33 @@ function resolveDestIntents(list, geom, costAt, fallbackFn) {
             out[m.name] = fallbackFn(m);
         }
     }
+    // Cascade: a roll-in step onto a tile whose occupant is holding
+    // (blocked inland, tired, or waiting in the room) cannot be realized.
+    // Cancel it to a hold instead of issuing a doomed move into the holder
+    // every tick; columnReady() then correctly holds the near-side pair
+    // at the door instead of waving it onto the exit tile.
+    let changed = true;
+    while (changed) {
+        changed = false;
+        for (let i = 0; i < list.length; i++) {
+            const m = list[i];
+            if (!m || m.room !== destRoom) continue;
+            const intent = out[m.name];
+            if (!intent || !intent.dir || intent.action !== 'inland') continue;
+            const nx = m.x + DX[intent.dir];
+            const ny = m.y + DY[intent.dir];
+            const occ = memberOn(list, destRoom, nx, ny);
+            if (!occ || occ.name === m.name) continue;
+            const occIntent = out[occ.name];
+            const occDir = occIntent && occIntent.dir || 0;
+            const leaves = occDir && (occ.x + DX[occDir] !== nx || occ.y + DY[occDir] !== ny);
+            const swap = occDir && occ.x + DX[occDir] === m.x && occ.y + DY[occDir] === m.y;
+            if (!leaves && !swap) {
+                out[m.name] = holdIntent('blocked');
+                changed = true;
+            }
+        }
+    }
     return out;
 }
 
@@ -2342,12 +2369,10 @@ function columnHoldIntent(m, list, step, cross, destIntents, goalRoom) {
     if (!(edgeExitStep(m.x, m.y, dir) || onEdge(nx, ny))) return null;
     const col = destColumn(m, dir);
     if (!col || columnReady(list, col.tiles, info.to, col.inward, destIntents)) return null;
-    if (onEdge(m.x, m.y)) {
-        const back = oppositeDir(dir);
-        return back
-            ? {dir: back, source: 'hold', action: 'wait', reason: 'column'}
-            : holdIntent('column');
-    }
+    // Hold on the exit tile instead of stepping back inland: stepping back
+    // and then re-approaching when the column flickers ready oscillates
+    // the near-side pair on the door band (y=1 <-> y=0) without progress.
+    // The cross resumes from here once the dest column actually clears.
     return holdIntent('column');
 }
 
@@ -2564,6 +2589,11 @@ function squadStep(intents, members, facts) {
     else if (mode === 'form') derived = deriveForm(list, f);
     else derived = deriveFormed(list, f);
     replaceIntents(intents, derived.intents);
+    // Derived modes copy proposed steps for some bodies and rewrite others
+    // to holds (dest geometry, column waits). A copied step onto a tile
+    // whose occupant now holds, or onto the same tile as a mate, cannot be
+    // realized; cancel it (cascading) instead of issuing it every tick.
+    keepOffSquad(intents, list);
     return derived.cross;
 }
 
@@ -3600,31 +3630,77 @@ function squareCanStep(members, dir, costAt, stay) {
 }
 
 function keepOffSquad(intents, members) {
-    const at = Object.create(null);
     const list = members || [];
-    for (let i = 0; i < list.length; i++) {
-        const m = list[i];
-        if (m) at[m.x + ',' + m.y] = m;
-    }
-    for (let i = 0; i < list.length; i++) {
-        const m = list[i];
-        const intent = m && intents[m.name];
-        const dir = intent && intent.dir;
-        if (!dir) continue;
-        const nx = m.x + DX[dir];
-        const ny = m.y + DY[dir];
-        const occ = at[nx + ',' + ny];
-        if (!occ || occ.name === m.name) continue;
-        const other = intents[occ.name];
-        const od = other && other.dir || 0;
-        const ox = od ? occ.x + DX[od] : occ.x;
-        const oy = od ? occ.y + DY[od] : occ.y;
-        const leaves = ox !== nx || oy !== ny;
-        const swap = ox === m.x && oy === m.y;
-        if (!leaves && !swap) {
-            intent.dir = 0;
-            intent.source = 'hold';
-            intent.action = 'hold';
+    // Cascade until stable: cancelling a body that was vacating a tile
+    // strands the body behind it, so a single pass leaves a follower
+    // issuing a move onto a holder that was cancelled later in the pass.
+    // Duplicate destinations are contested in the engine (one winner per
+    // tile); cancel all but the front-most claimant instead of issuing a
+    // move that cannot be realized for the loser every tick.
+    let changed = true;
+    while (changed) {
+        changed = false;
+        const at = Object.create(null);
+        for (let i = 0; i < list.length; i++) {
+            const m = list[i];
+            if (m) at[m.room + ':' + m.x + ',' + m.y] = m;
+        }
+        const destOwner = Object.create(null);
+        for (let i = 0; i < list.length; i++) {
+            const m = list[i];
+            if (!m) continue;
+            const intent = intents[m.name];
+            const dir = intent && intent.dir;
+            if (!dir) continue;
+            const key = m.room + ':' + (m.x + DX[dir]) + ',' + (m.y + DY[dir]);
+            const prev = destOwner[key];
+            if (!prev) {
+                destOwner[key] = m;
+                continue;
+            }
+            const scorePrev = prev.x * DX[dir] + prev.y * DY[dir];
+            const scoreCurr = m.x * DX[dir] + m.y * DY[dir];
+            const loser = scoreCurr > scorePrev ? prev : m;
+            destOwner[key] = loser === prev ? m : prev;
+            const li = intents[loser.name];
+            if (li && li.dir) {
+                li.dir = 0;
+                li.source = 'hold';
+                li.action = 'hold';
+                li.reason = 'contested';
+                changed = true;
+            }
+        }
+        for (let i = 0; i < list.length; i++) {
+            const m = list[i];
+            const intent = m && intents[m.name];
+            const dir = intent && intent.dir;
+            if (!dir) continue;
+            let nx = m.x + DX[dir];
+            let ny = m.y + DY[dir];
+            let destRoom = m.room;
+            if (edgeExitStep(m.x, m.y, dir)) {
+                destRoom = neighborRoom(m.room, dir) || m.room;
+                if (nx < 0) nx = 49;
+                if (nx > 49) nx = 0;
+                if (ny < 0) ny = 49;
+                if (ny > 49) ny = 0;
+            }
+            const occ = at[destRoom + ':' + nx + ',' + ny];
+            if (!occ || occ.name === m.name) continue;
+            const other = intents[occ.name];
+            const od = other && other.dir || 0;
+            const ox = od ? occ.x + DX[od] : occ.x;
+            const oy = od ? occ.y + DY[od] : occ.y;
+            const leaves = ox !== nx || oy !== ny || occ.room !== destRoom;
+            const swap = occ.room === m.room && ox === m.x && oy === m.y;
+            if (!leaves && !swap) {
+                intent.dir = 0;
+                intent.source = 'hold';
+                intent.action = 'hold';
+                intent.reason = 'contested';
+                changed = true;
+            }
         }
     }
 }
@@ -3962,11 +4038,20 @@ function catchUpSquare(intents, members, dir, costAt) {
     const moving = Object.create(null);
     for (let i = 0; i < members.length; i++) {
         const m = members[i];
+        // A fatigued body cannot vacate its tile this tick. Issuing the
+        // step anyway strands every body behind it on a tile that never
+        // empties (move-stuck on a plain tile occupied by a mate).
+        if ((m.fatigue || 0) > 0) continue;
         if (score(m) + gain > target[m.name]) continue;
         const nx = m.x + DX[dir];
         const ny = m.y + DY[dir];
         // Never onto an edge: that is a crossing, and only a packed square crosses.
         if (onEdge(nx, ny) || edgeExitStep(m.x, m.y, dir)) continue;
+        // Never onto a blocked tile (terrain wall, enemy rampart/spawn, or
+        // a non-squad creep). Squadmate tiles are not BLOCKED in costFor
+        // grids (squad ids excluded), so this only rejects doomed steps;
+        // the pruning loop below cascades the hold to bodies behind.
+        if (costAt && costAt(nx, ny) >= BLOCKED) continue;
         moving[m.name] = 1;
     }
     // Diagonal: a body whose landing holds a mate that is not moving would
@@ -6311,13 +6396,24 @@ function run(role) {
     // retreat/pullback/engage must not restart or reverse a transit that is
     // already under way.
     if (ltTransit && decided.phase !== 'exit-cross' && decided.phase !== 'travel' && decided.phase !== 'reform') {
-        let minDepth = 99;
+        // Same held decision as the role (siegeLowTower.transitState via
+        // lowTowerTransitState): while held, the phase is the crossing or
+        // the inland reform, never a retreat/regroup/engage label. Split
+        // or on-edge bodies are still crossing; a formed square in dest
+        // travels; anything else in dest is still reforming. No separate
+        // depth re-check here to alternate with the release definition.
+        let splitRoom = false;
+        let anyEdgeTile = false;
+        const seenRooms = Object.create(null);
         for (let i = 0; i < plain.length; i++) {
             if (!plain[i]) continue;
-            const d = edgeDepth(plain[i].x, plain[i].y);
-            if (d < minDepth) minDepth = d;
+            seenRooms[plain[i].room] = 1;
+            if (onEdge(plain[i].x, plain[i].y)) anyEdgeTile = true;
         }
-        const forcedPhase = (inDest && minDepth < 3) ? 'reform' : 'travel';
+        splitRoom = Object.keys(seenRooms).length > 1;
+        const formedSquare = isSquare(plain);
+        const forcedPhase = (splitRoom || anyEdgeTile) ? 'exit-cross'
+            : (inDest && !formedSquare ? 'reform' : 'travel');
         decided.phase = forcedPhase;
         decided.why = 'lowtower-transit';
         decided.changed = true;
@@ -6751,10 +6847,23 @@ function run(role) {
             }
         }
         if (!dir && (body.x === 0 || body.y === 0 || body.x === 49 || body.y === 49)) {
-            const inland = inlandDir(body.x, body.y);
-            if (inland) {
-                dir = inland;
-                source = 'pack';
+            // Do not step inland off an exit tile during a cross/transit:
+            // that walks a waiting body back out of the door it is about
+            // to cross (oscillation on the door band), and plan() already
+            // handles exit holds with leaveDir awareness. Outside a cross,
+            // only step inland onto an open tile.
+            const inCross = decided.phase === 'exit-cross' || !!ltTransit
+                || !!(decided.sq && decided.sq.cross);
+            if (!inCross) {
+                const inland = inlandDir(body.x, body.y);
+                if (inland) {
+                    const ix = body.x + DX[inland];
+                    const iy = body.y + DY[inland];
+                    if (ix >= 0 && iy >= 0 && ix <= 49 && iy <= 49 && roomCost(ix, iy) < BLOCKED) {
+                        dir = inland;
+                        source = 'pack';
+                    }
+                }
             }
         }
         if (!dir) {

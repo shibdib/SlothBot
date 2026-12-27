@@ -1476,6 +1476,18 @@ class RoleLongbowSquad {
             return;
         }
 
+        // A destroyed target (tower just killed) must not stay the squad
+        // goal: clear it (and any breach pin on it) so selection below
+        // advances to the next hostile structure/creep instead of keeping
+        // the engine goal on a gone tower tile.
+        if (creep.memory.target && !Game.getObjectById(creep.memory.target)) {
+            creep.memory.target = undefined;
+            creep.memory.quadWiden = undefined;
+            if (creep.memory.squadBreach && !Game.getObjectById(creep.memory.squadBreach)) {
+                creep.memory.squadBreach = undefined;
+            }
+        }
+
         const pinnedBreach = this.pinnedSquadBreach(creep);
         if (pinnedBreach) {
             this.applyBreachTarget(creep, pinnedBreach);
@@ -3988,6 +4000,12 @@ class RoleLongbowSquad {
             return false;
         }
         if (!tile) return false;
+        // Stale work tile: the structure it was chosen against (the stick)
+        // is gone (tower destroyed). Do not hold/move the squad onto that
+        // plain tile; fall through so target selection advances to the
+        // next hostile structure or approach tile.
+        const stickOp = typeof Memory !== 'undefined' && Memory.targetRooms && Memory.targetRooms[dest];
+        if (stickOp && stickOp.stick && stickOp.stick.id && !Game.getObjectById(stickOp.stick.id)) return false;
         const dist = Math.max(Math.abs(creep.pos.x - tile.x), Math.abs(creep.pos.y - tile.y));
         if (dist > 0) {
             // The next-step gate refuses a lethal tile on the way in.
@@ -5332,8 +5350,22 @@ class RoleLongbowSquad {
         // Remnants (<4) keep the normal retreat logic below.
         if (this.lowTowerWave(creep) && this.isSquadCommitted(creep)
             && fullSquad && fullSquad.length === 4) {
-            incoming = false;
-            damageOverHeal = false;
+            // Same frozen cover snapshot the sweep escalates from
+            // (siegeLowTower.latchedCover): a covered commit suppresses
+            // transient live spikes so engage/pullback cannot oscillate
+            // mid-transit, but an uncovered snapshot does not suppress a
+            // real pullback/retreat decision. Missing intel reads covered
+            // there, so a stale/missing read alone never flips intent.
+            let covered = true;
+            try {
+                const ltOp = typeof Memory !== 'undefined' && Memory.targetRooms
+                    ? Memory.targetRooms[creep.memory.destination] : null;
+                covered = require('siegeLowTower').latchedCover(ltOp, creep.memory.destination);
+            } catch (e) { covered = true; }
+            if (covered) {
+                incoming = false;
+                damageOverHeal = false;
+            }
         }
         const inFire = inDestNow && this.squadInTowerFire(creep, fullSquad);
         let lowest = 1;

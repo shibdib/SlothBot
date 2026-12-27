@@ -439,6 +439,9 @@ function testWiring() {
     assert(ltSrc.indexOf('TRANSIT_INLAND_DEPTH') !== -1, 'siegeLowTower defines the safely-inland depth for transit release');
     assert(ltSrc.indexOf('function transitState(op, dest, members)') !== -1, 'siegeLowTower owns the single authoritative transitState decision');
     assert(ltSrc.indexOf('noteTransitReleased(op)') !== -1, 'transitState stamps release monotonically so role and engine cannot alternate');
+    assert(ltSrc.indexOf('towerCount === 0') !== -1, 'towerless cover verdict ignores stale modeled damage');
+    assert(engineSrc.indexOf('keepOffSquad(intents, list)') !== -1, 'squadStep cancels derived moves onto holders/contested tiles');
+    assert(roleSrc.indexOf('latchedCover(ltOp, creep.memory.destination)') !== -1, 'role retreat suppression uses the frozen latched cover snapshot');
 
     const engineSrc = read('default/modules/squadEngine.js');
     assert(engineSrc.indexOf('x < 3 || y < 3 || x > 46 || y > 46') === -1, 'squadEngine has no independent low-tower transit depth check to alternate with the role');
@@ -724,9 +727,103 @@ function testLowTowerBlockedEntry() {
         'blocked split entry: trailing W0N3:26,0 still crosses north, got ' + JSON.stringify(splitIntents.d));
 }
 
+function testCommittedTransitCascade() {
+    const engine = require(abs('default/modules/squadEngine.js'));
+    // Both inland tiles and every slide tile are blocked: dest bodies hold
+    // blocked, and the trailing pair must hold too instead of issuing
+    // roll-in moves onto the holders (move-stuck on a plain tile).
+    const members = [
+        {name: 'a', room: 'W0N4', x: 25, y: 48, leader: true, fatigue: 0},
+        {name: 'b', room: 'W0N4', x: 26, y: 48, leader: false, fatigue: 0},
+        {name: 'c', room: 'W0N4', x: 25, y: 49, leader: false, fatigue: 0},
+        {name: 'd', room: 'W0N4', x: 26, y: 49, leader: false, fatigue: 0},
+    ];
+    const blockedTiles = Object.create(null);
+    for (let x = 24; x <= 27; x++) blockedTiles[x + ',47'] = 1;
+    blockedTiles['24,48'] = 1;
+    blockedTiles['27,48'] = 1;
+    const costAt = (x, y) => (blockedTiles[x + ',' + y] ? engine.BLOCKED : engine.PLAIN);
+    const intents = {
+        a: {dir: 1, source: 'pack', action: 'inland'},
+        b: {dir: 1, source: 'pack', action: 'inland'},
+        c: {dir: 1, source: 'pack', action: 'inland'},
+        d: {dir: 1, source: 'pack', action: 'inland'},
+    };
+    engine.squadStep(intents, members, {
+        cross: {dir: 1, along: 25, from: 'W0N3', to: 'W0N4'},
+        goalRoom: 'W0N4',
+        dest: 'W0N4',
+        leader: members[0],
+        costAt: costAt,
+    });
+    assert(intents.a.dir === 0, 'cascade: blocked front body a holds, got ' + JSON.stringify(intents.a));
+    assert(intents.b.dir === 0, 'cascade: blocked front body b holds, got ' + JSON.stringify(intents.b));
+    assert(intents.c.dir === 0, 'cascade: trailing body c holds behind a instead of moving onto it, got ' + JSON.stringify(intents.c));
+    assert(intents.d.dir === 0, 'cascade: trailing body d holds behind b instead of moving onto it, got ' + JSON.stringify(intents.d));
+
+    // Duplicate destination: two bodies proposed onto the same tile. Only
+    // one claimant may keep the step; the other holds instead of issuing a
+    // contested move that cannot be realized every tick.
+    const spread = [
+        {name: 'a', room: 'W0N4', x: 25, y: 25, leader: true, fatigue: 0},
+        {name: 'b', room: 'W0N4', x: 27, y: 25, leader: false, fatigue: 0},
+        {name: 'c', room: 'W0N4', x: 25, y: 27, leader: false, fatigue: 0},
+        {name: 'd', room: 'W0N4', x: 27, y: 27, leader: false, fatigue: 0},
+    ];
+    const dupIntents = {
+        a: {dir: 3, source: 'file', action: 'file'},
+        b: {dir: 7, source: 'file', action: 'file'},
+        c: {dir: 0, source: 'hold', action: 'hold'},
+        d: {dir: 0, source: 'hold', action: 'hold'},
+    };
+    engine.squadStep(dupIntents, spread, {
+        goalRoom: 'W0N4',
+        dest: 'W0N4',
+        leader: spread[0],
+        costAt: () => engine.PLAIN,
+    });
+    const aDir = dupIntents.a.dir || 0;
+    const bDir = dupIntents.b.dir || 0;
+    assert((aDir === 0) !== (bDir === 0),
+        'duplicate destination: exactly one claimant keeps the step, got a=' + aDir + ' b=' + bDir);
+}
+
+function testTowerlessAndStaleCover() {
+    reset();
+    global.SIEGE_LOWTOWER_ENABLED = true;
+    // Towerless room is covered even with a stale hot modeled dump left
+    // over from before the tower was destroyed.
+    body.damage = 900;
+    assert(lt.eligible(mkIntel(0)) === true, 'towerless: stale hot dump does not make a towerless room ineligible');
+    assert(lt.unboostedCovers(mkIntel(0), 'W0N4') === true, 'towerless: unboostedCovers ignores stale modeled damage');
+    const towerlessOp = {type: 'roomDenial', lowTower: 1, committed: 1};
+    assert(lt.abortReason(towerlessOp, mkIntel(0), Game.time) === '', 'towerless: committed op does not abort on stale dump (1)');
+    assert(lt.abortReason(towerlessOp, mkIntel(0), Game.time) === '', 'towerless: committed op does not abort on stale dump (2)');
+
+    // Stale intel neither strikes nor clears a committed wave; the next
+    // fresh reads still confirm through the two-strike sweep.
+    const op = {type: 'roomDenial', lowTower: 1, committed: 1};
+    const stale = mkIntel(1, {lastObservation: Game.time - 1000});
+    assert(lt.abortReason(op, stale, Game.time) === '', 'stale intel: first stale read does not strike');
+    assert(lt.abortReason(op, stale, Game.time) === '', 'stale intel: second stale read does not abort');
+    const fresh = mkIntel(1);
+    assert(lt.abortReason(op, fresh, Game.time) === '', 'fresh intel: first hot read waits one sweep');
+    assert(lt.abortReason(op, fresh, Game.time) === 'cover', 'fresh intel: second consecutive hot read confirms cover abort');
+
+    // Missing intel: no abort, and latchedCover does not read uncovered.
+    body.damage = 600;
+    const missingOp = {type: 'roomDenial', lowTower: 1, committed: 1};
+    delete INTEL.W0N4;
+    assert(lt.abortReason(missingOp, null, Game.time) === '', 'missing intel: abortReason is empty');
+    assert(lt.latchedCover(missingOp, 'W0N4') === true, 'missing intel: latchedCover does not read uncovered');
+    body.damage = 600;
+}
+
 testTransitHeld();
 testLowTowerBlockedEntry();
 testCoverCache();
+testCommittedTransitCascade();
+testTowerlessAndStaleCover();
 
 Module.prototype.require = origRequire;
 
