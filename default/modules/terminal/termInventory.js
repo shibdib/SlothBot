@@ -20,6 +20,31 @@ const {
 
 const TerminalControl = require('termClass');
 
+// Cache module lookups: computeSellableAmount runs per terminal per
+// resource per tick, and a bare require() on every call was a measurable
+// part of the bucket drop. Loaders only cache on success.
+let siegeReserveMod = null;
+function getSiegeReserve() {
+    if (siegeReserveMod) return siegeReserveMod;
+    try {
+        siegeReserveMod = require('siegeReserve');
+    } catch (e) {
+        return null;
+    }
+    return siegeReserveMod;
+}
+
+let reactionGovernorMod = null;
+function getReactionGovernor() {
+    if (reactionGovernorMod) return reactionGovernorMod;
+    try {
+        reactionGovernorMod = require('module.reactionGovernor');
+    } catch (e) {
+        return null;
+    }
+    return reactionGovernorMod;
+}
+
 // Keep in sync with PARK_STORAGE_FREE_MIN in termTransfers. A core or hub
 // only counts as a warehouse while its storage has this much free space.
 const PARK_STORAGE_FREE_MIN = 0.2;
@@ -49,7 +74,8 @@ Object.assign(TerminalControl.prototype, {
     // Loose G (and melt, while nukers are short) needed to fill empty nukers.
     nukerResourceKeep(resource) {
         try {
-            const siege = require('siegeReserve');
+            const siege = getSiegeReserve();
+            if (!siege) return 0;
             const g = typeof RESOURCE_GHODIUM !== 'undefined' ? RESOURCE_GHODIUM : 'G';
             const melt = typeof RESOURCE_GHODIUM_MELT !== 'undefined' ? RESOURCE_GHODIUM_MELT : 'ghodium_melt';
             if (resource !== g && resource !== melt) return 0;
@@ -110,12 +136,12 @@ Object.assign(TerminalControl.prototype, {
             // reservations), not above 50k–100k times every launch room.
             // Precursors of an open T3 stay unsold until that gap is covered.
             try {
-                const gov = require('module.reactionGovernor');
-                if (gov.isCombatResource(resource)) {
+                const gov = getReactionGovernor();
+                if (gov && gov.isCombatResource(resource)) {
                     const combat = gov.combatSellKeep(resource) || 0;
                     if (combat > keep) keep = combat;
                 }
-                if (gov.intermediateInDemand(resource)) {
+                if (gov && gov.intermediateInDemand(resource)) {
                     const reserve = gov.intermediateReserve(resource) || 0;
                     if (reserve > keep) keep = reserve;
                 }
@@ -179,16 +205,17 @@ Object.assign(TerminalControl.prototype, {
         if (!inTerminal) return 0;
         let feedReserve = 0;
         try {
-            const siege = require('siegeReserve');
+            const siege = getSiegeReserve();
             // Empire stock below the finite feedstock reserve is not for sale.
             // feedstockReserve is tick-cached, so this is one lookup per resource.
-            feedReserve = typeof siege.feedstockReserve === 'function'
+            // Pass the reserve in so blockHealFeedSale does not look it up again.
+            feedReserve = siege && typeof siege.feedstockReserve === 'function'
                 ? (siege.feedstockReserve(resource) || 0)
                 : 0;
-            if (feedReserve > 0 && siege.blockHealFeedSale(resource)) return 0;
+            if (feedReserve > 0 && siege && siege.blockHealFeedSale(resource, feedReserve)) return 0;
             // Melt is a compressed commodity and would otherwise skip the
             // empire-keep path below. Do not sell G or melt while nukers are short.
-            if (siege.nukerGhodiumMeltBlocked && siege.nukerGhodiumMeltBlocked()) {
+            if (siege && siege.nukerGhodiumMeltBlocked && siege.nukerGhodiumMeltBlocked()) {
                 const g = typeof RESOURCE_GHODIUM !== 'undefined' ? RESOURCE_GHODIUM : 'G';
                 const melt = typeof RESOURCE_GHODIUM_MELT !== 'undefined' ? RESOURCE_GHODIUM_MELT : 'ghodium_melt';
                 if (resource === g || resource === melt) return 0;
@@ -212,9 +239,9 @@ Object.assign(TerminalControl.prototype, {
         const isBoost = typeof ALL_BOOSTS !== 'undefined' && ALL_BOOSTS.includes(resource);
         if (sell > 0 && (isCombatT3Boost(resource) || isBoost)) {
             try {
-                const gov = require('module.reactionGovernor');
-                const combat = gov.isCombatResource(resource);
-                if (combat || gov.intermediateInDemand(resource)) {
+                const gov = getReactionGovernor();
+                const combat = gov && gov.isCombatResource(resource);
+                if (combat || (gov && gov.intermediateInDemand(resource))) {
                     const room = terminal.room;
                     let floor = getRoomKeepAmount(room, resource) || 0;
                     if (combat) {

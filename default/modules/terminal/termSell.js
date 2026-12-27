@@ -16,6 +16,23 @@ const TerminalControl = require('termClass');
 const FIRE_SALE_MIN = 100;
 const MIN_SALE_PROFIT = 100;
 
+// boostSet() builds the same static set on every terminal call. Cache it
+// per tick so sell passes do not rebuild it per terminal per resource.
+let boostSetTick = -2;
+let boostSetCache = null;
+function cachedBoostSet() {
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (boostSetCache && boostSetTick === now) return boostSetCache;
+    boostSetTick = now;
+    try {
+        boostSetCache = boostSet();
+    } catch (e) {
+        boostSetCache = null;
+        return null;
+    }
+    return boostSetCache;
+}
+
 Object.assign(TerminalControl.prototype, {
 
     /**
@@ -76,7 +93,7 @@ Object.assign(TerminalControl.prototype, {
         if (Game.market.credits <= 0) return false;
 
         let listed = false;
-        const boosts = boostSet();
+        const boosts = cachedBoostSet();
         const priceOpts = this.sellMarketContext(terminal.room);
         for (let resource of Object.keys(terminal.store)) {
             if (resource === RESOURCE_ENERGY || resource === RESOURCE_BATTERY) {
@@ -155,7 +172,7 @@ Object.assign(TerminalControl.prototype, {
             return (terminal.store[b] || 0) - (terminal.store[a] || 0);
         });
 
-        const boosts = boostSet();
+        const boosts = cachedBoostSet();
         let best = null;
         for (const resource of sortedKeys) {
             if (resource === RESOURCE_OPS) continue;

@@ -806,16 +806,30 @@ function feedstockReserve(resource) {
     return value;
 }
 
-function feedstockReserveUncached(resource) {
-    const xl = empireHealT3();
-    let reserve = xl != null && holdHealFeed(resource, xl) ? HEAL_WAVE - (xl || 0) : 0;
-    if (!feedstockSaleSet()[resource]) return reserve;
-    const roots = combatRoots();
+let feedWaveTick = -2;
+let feedWaveAmt = 0;
+
+// Largest combat wave (at least one lab batch), decided once per tick
+// instead of re-walking every root for every feedstock resource.
+function combatWaveAmount() {
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (feedWaveTick === now) return feedWaveAmt;
+    feedWaveTick = now;
     let wave = typeof REACTION_AMOUNT === 'number' ? REACTION_AMOUNT : 10000;
+    const roots = combatRoots();
     for (let i = 0; i < roots.length; i++) {
         const amt = waveAmount(roots[i]);
         if (amt > wave) wave = amt;
     }
+    feedWaveAmt = wave;
+    return wave;
+}
+
+function feedstockReserveUncached(resource) {
+    const xl = empireHealT3();
+    let reserve = xl != null && holdHealFeed(resource, xl) ? HEAL_WAVE - (xl || 0) : 0;
+    if (!feedstockSaleSet()[resource]) return reserve;
+    const wave = combatWaveAmount();
     if (wave > reserve) reserve = wave;
     return reserve;
 }
@@ -844,8 +858,8 @@ function empireFeedStock(resource) {
 
 // Only true when the empire stock is below the finite feedstock reserve.
 // Kept for callers that still ask a yes/no question.
-function blockHealFeedSale(resource) {
-    const reserve = feedstockReserve(resource);
+function blockHealFeedSale(resource, reserveArg) {
+    const reserve = reserveArg != null ? reserveArg : feedstockReserve(resource);
     if (!(reserve > 0)) return false;
     return empireFeedStock(resource) < reserve;
 }
@@ -1264,6 +1278,7 @@ module.exports = {
     holdHealFeed: holdHealFeed,
     blockHealFeedSale: blockHealFeedSale,
     feedstockReserve: feedstockReserve,
+    empireFeedStock: empireFeedStock,
     waveAmount: waveAmount,
     nukerGhodiumState: nukerGhodiumState,
     nukerGhodiumShort: nukerGhodiumShort,
