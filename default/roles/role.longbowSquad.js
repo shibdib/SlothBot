@@ -64,7 +64,8 @@ function siegeShape() {
     return siegeShapeCache;
 }
 // A leftover labWait on a finished body still counts toward a stuck streak.
-const labWaitHolds = (rec, creep) => rec.labWait && siegeShape().boostsPending(creep.memory);
+// Only evaluated when labWait is set, so the common path never reaches require.
+const labWaitHolds = (rec, creep) => rec.labWait && require('siegeSquad').boostsPending(creep.memory);
 // Cheap trace-window gate: no leader walk, no Game.getObjectById, no
 // mutation. True when dojoDebug is on, or when this body is a committed
 // waitFor wave whose own commitTick (leader book) has not expired.
@@ -329,7 +330,10 @@ class RoleLongbowSquad {
         if (!this.creep.spawning && (!formHome || this.creep.room.name === formHome) && this.shouldAttemptBoost()) {
             if (this.creep.reserveWaveBoosts) this.creep.reserveWaveBoosts();
             const boosting = this.creep.tryToBoost();
-            if (boosting) return;
+            if (boosting) {
+                // The lab walk owns the tick; the finally block heals.
+                return;
+            }
             // Leftover labs with nothing still owed must not skip the engine
             // once the wave is sealed (dojo SB-24 r17 s10 squad-still). An
             // uncommitted body still parks; the claim-clear is a separate fix.
@@ -355,10 +359,13 @@ class RoleLongbowSquad {
         } finally {
             // Move and heal are separate intents. Pack, slip, cross, and
             // retreat must not be the last word, and an early return must
-            // not skip the heal. This finally block is the sole healSquad
-            // call site in performRoleActions, and healSquad's per-tick
-            // _healTick guard makes it run at most once per tick.
-            if (this.creep && !this.creep.spawning) this.healSquad(this.creep);
+            // not skip the heal. housekeeping heals first on the normal path
+            // and stamps _healedTick; this block covers every early return
+            // and skips a second call, so healSquad runs at most once per tick.
+            if (this.creep && !this.creep.spawning && this._healedTick !== Game.time) {
+                this._healedTick = Game.time;
+                this.healSquad(this.creep);
+            }
         }
     }
 
@@ -833,10 +840,14 @@ class RoleLongbowSquad {
     housekeeping() {
         // Leader (or a solo) only. Followers read the same heap prediction.
         this.observeTowerHabits();
-        const waitFor = this.creep.memory.misc && this.creep.memory.misc.waitFor;
         // Heal before a rampart fight returns. A pullback's only job is to
         // restore hits; rampart pathing must not spend the tick or the move.
-        // The heal itself runs once from performRoleActions' finally block.
+        // The stamp makes performRoleActions' finally block skip its own call.
+        if (this.creep && !this.creep.spawning) {
+            this._healedTick = Game.time;
+            this.healSquad(this.creep);
+        }
+        const waitFor = this.creep.memory.misc && this.creep.memory.misc.waitFor;
         const pulling = this.creep.memory.misc && this.creep.memory.misc.intent === 'pullback';
         if (!pulling && !(waitFor > 1) && this.creep.fightFromRampart()) return true;
         this.creep.formSquad();
@@ -2569,7 +2580,7 @@ class RoleLongbowSquad {
 
     vacateBoostPad(creep) {
         if (!creep || !creep.memory || !creep.pos || !creep.room) return false;
-        const shape = require('siegeSquad');
+        const shape = siegeShape();
         // Committed squads do not walk back to the pad at all.
         if (shape.squadCommitted(creep.memory)) return false;
         // Still owed a boost: this body's lab walk owns the tile.

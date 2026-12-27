@@ -14,6 +14,9 @@ function siegeShape() {
     return siegeShapeCache;
 }
 
+// Callers on the hot path pass their already-resolved siegeSquad handle as
+// cachedShape, so this function never requires siegeSquad when it is supplied.
+// Outside dojoDebug and the trace window it returns without touching dbgTrack.
 function trackDbg(creep, labWaitHolds, cachedShape) {
     const id = (creep && (creep.id || creep.name)) || '';
     let rec = dbgTrack[id];
