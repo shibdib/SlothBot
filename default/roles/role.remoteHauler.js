@@ -34,6 +34,7 @@ const {stepInlandOffExit} = require('pathFormation');
 const lootValue = require('lootValue');
 const remoteCpu = require('remoteCpu');
 const skThreat = require('skThreat');
+const publicStatusSay = require('publicSay');
 
 class RoleRemoteHauler {
     constructor(creep) {
@@ -155,7 +156,7 @@ class RoleRemoteHauler {
         if (this.store[RESOURCE_ENERGY] && this.room.name === this.memory.colony) {
             this.creep.opportunisticFill();
         }
-        this.creep.say(ICONS.haul2, true);
+        publicStatusSay(this.creep, ICONS.haul2);
         return false;
     }
 
