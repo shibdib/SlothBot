@@ -236,36 +236,21 @@ class RoleLongbowSquad {
     // full quad, all in dest, safely inland (depth>=3), formed square.
     lowTowerTransitReleaseReady(wave, dest) {
         if (!dest || !wave || wave.length !== 4) return false;
+        // Single authoritative decision (siegeLowTower.transitState, also
+        // used by squadEngine). No local depth/square fallback: a second
+        // definition alternated with the engine's check at the entry ring.
         try {
             const lt = require('siegeLowTower');
-            if (lt && typeof lt.transitReleaseReady === 'function') {
-                const plain = [];
-                for (let i = 0; i < wave.length; i++) {
-                    const m = wave[i];
-                    if (!m || !m.pos) return false;
-                    plain.push({room: m.pos.roomName, x: m.pos.x, y: m.pos.y});
-                }
-                return lt.transitReleaseReady(plain, dest);
+            const op = (typeof Memory !== 'undefined' && Memory && Memory.targetRooms) ? Memory.targetRooms[dest] : null;
+            if (!lt || !op || typeof lt.transitState !== 'function') return false;
+            const plain = [];
+            for (let i = 0; i < wave.length; i++) {
+                const m = wave[i];
+                if (!m || !m.pos) return false;
+                plain.push({room: m.pos.roomName, x: m.pos.x, y: m.pos.y});
             }
-        } catch (e) { /* local fallback */ }
-        let minX = 99;
-        let minY = 99;
-        let maxX = -1;
-        let maxY = -1;
-        const seen = Object.create(null);
-        for (let i = 0; i < wave.length; i++) {
-            const m = wave[i];
-            if (!m || !m.pos || m.pos.roomName !== dest) return false;
-            if (m.pos.x < 3 || m.pos.y < 3 || m.pos.x > 46 || m.pos.y > 46) return false;
-            const key = m.pos.x + ',' + m.pos.y;
-            if (seen[key]) return false;
-            seen[key] = 1;
-            if (m.pos.x < minX) minX = m.pos.x;
-            if (m.pos.y < minY) minY = m.pos.y;
-            if (m.pos.x > maxX) maxX = m.pos.x;
-            if (m.pos.y > maxY) maxY = m.pos.y;
-        }
-        return (maxX - minX) === 1 && (maxY - minY) === 1;
+            return lt.transitState(op, dest, plain).released;
+        } catch (e) { return false; }
     }
 
     lowTowerTransit() {
@@ -290,6 +275,23 @@ class RoleLongbowSquad {
         // normal retreat/remnant handling.
         const wave = this.squadForWave(creep);
         if (!wave || wave.length !== 4) return false;
+        // Single authoritative hold (siegeLowTower.transitState, also used
+        // by squadEngine): held until the full quad is in dest, inland
+        // depth>=3 and formed, then released monotonically. No local
+        // re-check here to alternate with the engine's decision.
+        try {
+            const lt = require('siegeLowTower');
+            const op = (typeof Memory !== 'undefined' && Memory && Memory.targetRooms) ? Memory.targetRooms[dest] : null;
+            if (lt && op && typeof lt.transitState === 'function') {
+                const plain = [];
+                for (let i = 0; i < wave.length; i++) {
+                    const m = wave[i];
+                    if (!m || !m.pos) return false;
+                    plain.push({room: m.pos.roomName, x: m.pos.x, y: m.pos.y});
+                }
+                return lt.transitState(op, dest, plain).held;
+            }
+        } catch (e) { /* fall through to the wrapper below */ }
         return !this.lowTowerTransitReleaseReady(wave, dest);
     }
 
@@ -3597,6 +3599,10 @@ class RoleLongbowSquad {
     // More than one room behind the leader: walk the shared exit alone.
     catchUpRoute(creep, leader) {
         if (!this.isSquadCommitted(creep) || !leader || !leader.pos || !creep.pos || !Game.map) return false;
+        // Low-tower transit is engine-owned across any room gap: a solo
+        // shibMove here oscillated against the engine catch-up step
+        // (lowtower-1-def) and left the follower bouncing at the door.
+        if (this.lowTowerTransit()) return false;
         const gap = Game.map.getRoomLinearDistance(creep.pos.roomName, leader.pos.roomName);
         // Dojo SB-24: a follower on the arrival edge of the leader's own room
         // took this solo walk as well as the engine's pack move the same tick

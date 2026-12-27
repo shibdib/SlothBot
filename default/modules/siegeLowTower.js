@@ -174,19 +174,33 @@ function transitReleaseReady(members, dest) {
     return (maxX - minX) === 1 && (maxY - minY) === 1;
 }
 
-// True while a committed low-tower op must keep its transit protection.
+// The single authoritative transit decision for a committed low-tower
+// quad, consumed by both role.longbowSquad and squadEngine. Held from
+// commit until transitReleaseReady (full quad in dest, safely inland
+// depth>=TRANSIT_INLAND_DEPTH, formed square), then released
+// monotonically via op.transitReleased: once released, a later split or
+// ring read never re-holds it, so role and engine cannot alternate.
 // With members, a remnant (<4 live) is not held: it falls back to normal
-// retreat/remnant handling. Without members, the op-level transitReleased
-// stamp (written on release, or on a sweep-confirmed abort) decides.
-function transitHeld(op, dest, members) {
-    if (!op || op.type !== 'roomDenial' || !op.lowTower) return false;
-    if (!isCommitted(op)) return false;
-    if (op.transitReleased) return false;
+// retreat/remnant handling. Without members, the stamp decides.
+// Sustained tower/cover failure is confirmed only by abortReason()'s
+// two-strike sweep, which stamps release on a confirmed abort.
+function transitState(op, dest, members) {
+    if (!op || op.type !== 'roomDenial' || !op.lowTower) return {held: false, released: false};
+    if (!isCommitted(op)) return {held: false, released: false};
+    if (op.transitReleased) return {held: false, released: true};
     if (members) {
-        if (members.length !== QUAD) return false;
-        return !transitReleaseReady(members, dest);
+        if (members.length !== QUAD) return {held: false, released: false};
+        if (transitReleaseReady(members, dest)) {
+            noteTransitReleased(op);
+            return {held: false, released: true};
+        }
+        return {held: true, released: false};
     }
-    return true;
+    return {held: true, released: false};
+}
+
+function transitHeld(op, dest, members) {
+    return transitState(op, dest, members).held;
 }
 
 function noteTransitReleased(op) {
@@ -353,7 +367,11 @@ function sweep(now) {
             if (why) {
                 const verdict = handoff(op, intel, why);
                 if (verdict === 'abort:' + why || verdict.indexOf('escalate:') === 0) {
-                    out.push({key: key, why: why, verdict: verdict, held: transitHeld(op, key, null)});
+                    const held = transitHeld(op, key, null);
+                    out.push({key: key, why: why, verdict: verdict, held: held});
+                    // Confirmed sustained failure ends transit protection;
+                    // a transient read never reaches here (two-strike sweep).
+                    noteTransitReleased(op);
                 }
             }
             continue;
@@ -408,6 +426,7 @@ module.exports = {
     isLowTowerCreep: isLowTowerCreep,
     TRANSIT_INLAND_DEPTH: TRANSIT_INLAND_DEPTH,
     transitReleaseReady: transitReleaseReady,
+    transitState: transitState,
     transitHeld: transitHeld,
     noteTransitReleased: noteTransitReleased,
 };

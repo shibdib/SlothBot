@@ -390,8 +390,10 @@ function stepPhase(sq, facts, time) {
     // in regroup/engage on the door band. It stays on the crossing route
     // (exit-cross), travelling as a square, or reforming inland until
     // siegeLowTower releases it or the sweep confirms sustained failure.
-    if (f.transit && (next === 'retreat' || next === 'regroup' || next === 'engage' || next === 'assemble')) {
-        next = (f.split || f.onEdge || f.nearExit) ? 'exit-cross' : (f.square ? 'travel' : 'reform');
+    if (f.transit && (next === 'retreat' || next === 'regroup' || next === 'engage' || next === 'assemble' || next === 'travel')) {
+        if (f.split || f.onEdge || f.nearExit) next = 'exit-cross';
+        else if (f.inDest && (f.edgeDepth || 0) < 3) next = 'reform';
+        else next = f.square ? 'travel' : 'reform';
         why = 'lowtower-transit';
     }
 
@@ -1371,6 +1373,37 @@ function squareInland(members, costAt, minDepth, saved, opts) {
                 intents[list[i].name] = {dir: push, source: 'reform', action: 'inland'};
             }
             return {intents: intents, anchor: {x: ax, y: ay}, assign: assign};
+        }
+        if (push) {
+            // The inland push is blocked (wall/rampart/creep on a front
+            // tile, e.g. the low-tower entry at depth 1): slide the square
+            // sideways toward an open footprint instead of holding forever.
+            const candidates = [];
+            if (push === 1 || push === 5) {
+                candidates.push(dirFromDelta(1, DY[push]), dirFromDelta(-1, DY[push]), 3, 7);
+            } else {
+                candidates.push(dirFromDelta(DX[push], 1), dirFromDelta(DX[push], -1), 1, 5);
+            }
+            for (let c = 0; c < candidates.length; c++) {
+                const dir = candidates[c];
+                if (!dir || !squareCanStep(list, dir, costAt, false)) continue;
+                for (let i = 0; i < list.length; i++) {
+                    intents[list[i].name] = {dir: dir, source: 'reform', action: 'inland', reason: 'slide'};
+                }
+                return {intents: intents, anchor: {x: ax, y: ay}, assign: assign};
+            }
+            // No square step fits: reform onto the nearest reachable open
+            // 2x2 instead of holding a blocked square forever. Bodies path
+            // around the blocked front tile to that anchor.
+            const altAnchor = pickAnchor(list, costAt, minDepth, opts);
+            if (altAnchor && slotsOpen(altAnchor.x, altAnchor.y, costAt)) {
+                const altAssign = assignSlots(list, slotList(altAnchor), null, altAnchor);
+                return {
+                    intents: stepsToSlots(list, altAssign, costAt),
+                    anchor: altAnchor,
+                    assign: altAssign,
+                };
+            }
         }
         for (let i = 0; i < list.length; i++) {
             intents[list[i].name] = {dir: 0, source: 'hold', action: 'formed'};
@@ -3554,9 +3587,11 @@ function scriptedCross(members, dir, along, fromRoom, toRoom, costAt, saved, cos
         if (m.room === toRoom) arrived.push(m);
         else if (m.room === fromRoom) here.push(m);
     }
-    // Off the ring means two tiles inland. y=1 is still in front of the door,
-    // and a new arrival at y=0 cannot step onto it.
-    if (arrived.length === members.length && offRing(arrived)) {
+    // The cross is complete once every body is in the destination room.
+    // Inland depth/formation after arrival is reform/transitState's job,
+    // not the cross's: looping a uniform cross dir here issued pack moves
+    // into a blocked inland tile forever (squad-still at the entry ring).
+    if (arrived.length === members.length) {
         return {done: true, along: along, dir: dir, from: fromRoom, to: toRoom};
     }
     const packed = here.length === members.length
@@ -5896,22 +5931,16 @@ function snapshot(role) {
 // confirmed only by the op-level two-strike sweep in siegeLowTower /
 // hcManageMilitary, never by a mid-transit phase flip.
 function transitReleaseReadyLocal(members, dest) {
+    // No local fallback: siegeLowTower.transitReleaseReady is the single
+    // definition. A second depth/square check here alternated with the
+    // role's check and held/released the same quad on different ticks.
     try {
         const lt = require('siegeLowTower');
         if (lt && typeof lt.transitReleaseReady === 'function') {
             return lt.transitReleaseReady(members, dest);
         }
-    } catch (e) { /* local fallback */ }
-    if (!members || members.length !== 4 || !isSquare(members)) return false;
-    for (let i = 0; i < members.length; i++) {
-        const m = members[i];
-        const room = m && (m.room || (m.pos && m.pos.roomName));
-        if (room !== dest) return false;
-        const x = m && (m.x != null ? m.x : (m.pos && m.pos.x));
-        const y = m && (m.y != null ? m.y : (m.pos && m.pos.y));
-        if (x == null || y == null || x < 3 || y < 3 || x > 46 || y > 46) return false;
-    }
-    return true;
+    } catch (e) { /* module optional in harnesses */ }
+    return false;
 }
 
 function noteTransitReleasedLocal(dest) {
@@ -5936,46 +5965,28 @@ function lowTowerDest(dest) {
 function lowTowerTransitState(creep, members, dest, now) {
     if (!creep || !creep.memory || !dest) return null;
     if (!lowTowerDest(dest)) return null;
-    // A sweep-confirmed abort releases the transit hold (siegeLowTower
-    // noteTransitReleased). A transient reread does not set this stamp.
-    if (typeof Memory !== 'undefined' && Memory && Memory.targetRooms && Memory.targetRooms[dest]
-        && Memory.targetRooms[dest].transitReleased) {
-        return null;
-    }
     const mem = creep.memory;
     const misc = mem.misc || {};
     const committed = !!(mem.initialFormUp || misc.sealed);
     if (!committed) return null;
     if (!members || members.length !== 4) return null;
-    // Authoritative from the commit tick until the full quad is in dest
-    // AND inland off the arrival exit ring. The leader crossing first does
-    // not end transit while mates are still outside, and the whole quad
-    // landing on the exit ring (depth 0-1) does not end it either: that
-    // is the most vulnerable moment, and a retreat/pullback flip there
-    // walks the square back out the door it just entered (enter/reform/
-    // retreat oscillate, squad-still on the ring). A transient sq.cross
-    // gap between rooms does not end it either. Sustained failure is the
-    // op-level sweep's two-strike abort (siegeLowTower), not a
-    // mid-transit phase flip.
-    let allInDest = true;
-    for (let i = 0; i < members.length; i++) {
-        const m = members[i];
-        const room = m && (m.room || (m.pos && m.pos.roomName));
-        if (room !== dest) { allInDest = false; break; }
-        const x = m && (m.x != null ? m.x : (m.pos && m.pos.x));
-        const y = m && (m.y != null ? m.y : (m.pos && m.pos.y));
-        if (x == null || y == null || x <= 1 || y <= 1 || x >= 48 || y >= 48) { allInDest = false; break; }
-    }
-    // Release only once the full quad is together and safely inland
-    // (depth>=3 and a formed square). Depth 2 on the arrival ring, a
-    // temporary split at the exit, and the reform window after the
-    // crossing all stay held: releasing there let a transient forecast
-    // flip the squad to retreat/pullback and walk it back out the door
-    // it just entered (enter/reform/retreat oscillate, squad-still).
-    if (allInDest && transitReleaseReadyLocal(members, dest)) {
-        noteTransitReleasedLocal(dest);
-        return null;
-    }
+    // One authoritative decision (siegeLowTower.transitState): held until
+    // the full quad is in dest, safely inland (depth>=3) and formed, then
+    // released monotonically via op.transitReleased. No local depth/square
+    // re-check here: a second definition alternated with the role's check
+    // and held the squad at the entry ring (squad-still, pack blocked).
+    // Sustained failure is the op-level two-strike sweep, not a phase flip.
+    let held = false;
+    try {
+        const lt = require('siegeLowTower');
+        const op = (typeof Memory !== 'undefined' && Memory && Memory.targetRooms) ? Memory.targetRooms[dest] : null;
+        if (lt && typeof lt.transitState === 'function' && op) {
+            held = lt.transitState(op, dest, members).held;
+        } else if (lt && typeof lt.transitHeld === 'function' && op) {
+            held = lt.transitHeld(op, dest, members);
+        }
+    } catch (e) { held = false; }
+    if (!held) return null;
     const colony = misc.formColony || mem.colony;
     const sq = mem.sq || {};
     return {dest: dest, colony: colony || '', since: (sq.transit && sq.transit.since) || now};
@@ -6174,11 +6185,18 @@ function run(role) {
     // retreat/pullback/engage must not restart or reverse a transit that is
     // already under way.
     if (ltTransit && decided.phase !== 'exit-cross' && decided.phase !== 'travel' && decided.phase !== 'reform') {
-        decided.phase = 'travel';
+        let minDepth = 99;
+        for (let i = 0; i < plain.length; i++) {
+            if (!plain[i]) continue;
+            const d = edgeDepth(plain[i].x, plain[i].y);
+            if (d < minDepth) minDepth = d;
+        }
+        const forcedPhase = (inDest && minDepth < 3) ? 'reform' : 'travel';
+        decided.phase = forcedPhase;
         decided.why = 'lowtower-transit';
         decided.changed = true;
         if (decided.sq) {
-            decided.sq.phase = 'travel';
+            decided.sq.phase = forcedPhase;
             decided.sq.why = 'lowtower-transit';
         }
     }
