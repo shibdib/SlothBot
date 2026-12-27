@@ -823,13 +823,13 @@ function empireHealT3() {
     return xlAmt;
 }
 
+let feedResTick = -2;
+let feedResByRes = null;
+
 // Finite amount of a feedstock that stays home: the input for the missing
 // heal wave, or one lab batch (at least one combat wave) when the resource
 // feeds a live chain. Zero when the resource is not feedstock for anything
 // live. Stock above this amount is ordinary surplus.
-let feedResTick = -2;
-let feedResByRes = null;
-
 // Per-tick memo: every terminal asks for the same reserve each tick.
 function feedstockReserve(resource) {
     if (!resource) return 0;

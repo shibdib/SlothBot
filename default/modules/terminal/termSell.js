@@ -247,7 +247,15 @@ Object.assign(TerminalControl.prototype, {
         const from = terminal.pos.roomName;
         const energy = terminal.store[RESOURCE_ENERGY] || 0;
 
-        const transferFactor = destRoom => 1 - Math.exp(-Game.map.getRoomLinearDistance(from, destRoom) / 30);
+        const factorCache = Object.create(null);
+        const transferFactor = destRoom => {
+            let f = factorCache[destRoom];
+            if (f === undefined) {
+                f = 1 - Math.exp(-Game.map.getRoomLinearDistance(from, destRoom) / 30);
+                factorCache[destRoom] = f;
+            }
+            return f;
+        };
         const transactionCost = (amount, destRoom) => Math.ceil(amount * transferFactor(destRoom));
         const maxAffordable = (destRoom) => {
             const factor = transferFactor(destRoom);

@@ -51,13 +51,13 @@ const PARK_STORAGE_FREE_MIN = 0.2;
 
 // Empire-wide keep and supply numbers are the same for every terminal in a
 // tick. Memo them per resource so N terminals do not re-walk every room.
-// The lab pipeline is memoized per tick like the other empire-wide numbers.
+// The lab pipeline is deliberately not memoized: lab itemNeeded / neededBoost
+// and room producingBoost can change inside a tick, and a stale reserve would
+// oversell. computeSellableAmount skips the walk when there is no headroom.
 let keepTick = -2;
 let keepByRes = null;
 let supplyTick = -2;
 let supplyByRes = null;
-let pipelineTick = -2;
-let pipelineByRes = null;
 let fallTick = -2;
 let fallByKey = null;
 
@@ -211,19 +211,11 @@ Object.assign(TerminalControl.prototype, {
         return Math.max(keep, this.determineKeepAmount(resource) || 0);
     },
 
-    // Memoized per tick and per resource. Every terminal asks for the same
-    // lab pipeline each tick. computeSellableAmount also skips this walk when
-    // there is no headroom above the keep floor.
+    // Read live, never memoized: lab memory changes within a tick.
+    // computeSellableAmount skips this walk when there is no headroom
+    // above the keep floor.
     empireLabPipelineReserve(resource) {
-        const now = currentTick();
-        if (pipelineTick !== now) {
-            pipelineTick = now;
-            pipelineByRes = Object.create(null);
-        }
-        if (pipelineByRes[resource] !== undefined) return pipelineByRes[resource];
-        const reserve = this.computeLabPipeline(resource);
-        pipelineByRes[resource] = reserve;
-        return reserve;
+        return this.computeLabPipeline(resource);
     },
 
     empireEffectiveSupply(resource) {

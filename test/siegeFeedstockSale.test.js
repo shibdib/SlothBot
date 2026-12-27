@@ -266,7 +266,7 @@ const tests = [
 
                 assert.strictEqual(state.counts.getResourceTotal[res], 1, `${res} getResourceTotal should run once per tick`);
                 assert.strictEqual(state.counts.effectiveSupply[res], 1, `${res} getEffectiveSupply should run once per tick`);
-                assert.strictEqual(state.counts.computeLabPipeline[res], 1, `${res} computeLabPipeline should run once per tick`);
+                assert.strictEqual(state.counts.computeLabPipeline[res], 2, `${res} computeLabPipeline is read live, once per terminal call`);
                 assert.strictEqual(state.counts.computeEmpireKeep[res], 1, `${res} computeEmpireKeep should run once per tick`);
                 assert.strictEqual(state.counts.roomKeep[res], 2, `${res} sumRoomKeepAmount should visit each room once per tick`);
             }

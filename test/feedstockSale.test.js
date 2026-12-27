@@ -107,7 +107,7 @@ test('feedstock below the reserve is held back', () => {
     }
 });
 
-test('empire keep and lab pipeline sums run once per tick across terminals', () => {
+test('empire keep sums run once per tick; lab pipeline is read live per call', () => {
     const world = buildWorld({O: 5000});
     const proto = world.TerminalControl.prototype;
     const counts = {sum: 0, pipe: 0};
@@ -125,10 +125,11 @@ test('empire keep and lab pipeline sums run once per tick across terminals', () 
     assert.ok(sellable(world, 'O', 5000, 'W1N1') > 0);
     assert.ok(sellable(world, 'O', 5000, 'W2N2') > 0);
     assert.equal(counts.sum, 1);
-    assert.equal(counts.pipe, 1);
+    // Lab memory can change mid-tick, so the pipeline is not memoized.
+    assert.equal(counts.pipe, 2);
 
     world.game.time += 1;
     assert.ok(sellable(world, 'O', 5000, 'W1N1') > 0);
     assert.equal(counts.sum, 2);
-    assert.equal(counts.pipe, 2);
+    assert.equal(counts.pipe, 3);
 });
