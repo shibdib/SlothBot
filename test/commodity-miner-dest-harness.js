@@ -25,7 +25,11 @@ global.CARRY = 'carry';
 global.INTEL = {};
 global.Memory = {};
 global.Game = {time: 1000, map: {}};
-global.findClosestOwnedRoom = () => 'E44S23';
+let closestRoomCalls = [];
+global.findClosestOwnedRoom = function () {
+    closestRoomCalls.push(Array.prototype.slice.call(arguments));
+    return 'E44S23';
+};
 global.RoomPosition = function () {};
 
 // Mirror the live failure: throws when a room name is missing.
@@ -72,6 +76,7 @@ function reset() {
     global.INTEL = {};
     linearCalls = 0;
     linearArgs = null;
+    closestRoomCalls = [];
 }
 
 function run(ctx) {
@@ -119,6 +124,12 @@ assert(!out.threw, 'valid destination does not throw');
 assert(linearCalls >= 1, 'valid destination calls getRoomLinearDistance');
 assert(linearArgs && linearArgs[0] === 'E44S23' && linearArgs[1] === 'E44S24',
     'getRoomLinearDistance receives closestRoom and destination');
+assert(closestRoomCalls.length >= 1,
+    'valid destination resolves closestRoom via findClosestOwnedRoom');
+assert(linearArgs && linearArgs[0] === 'E44S23',
+    'getRoomLinearDistance first argument is the findClosestOwnedRoom result');
+assert(linearArgs && linearArgs[1] === ctx.creep.memory.destination,
+    'getRoomLinearDistance second argument is memory.destination');
 assert(ctx.creep.memory.tickCutoff === 200, 'valid destination sets tickCutoff');
 assert(ctx.creep.recycled === 0, 'valid destination is not recycled for a missing destination');
 assert(out.result !== true, 'valid destination does not early-return true');
@@ -303,10 +314,67 @@ assert(ctx.creep.returned === 0, 'missing destination with cargo does not call r
 assert(linearCalls === 0, 'missing destination with cargo does not call getRoomLinearDistance');
 assert(ctx.creep.memory.tickCutoff === undefined, 'missing destination with cargo leaves tickCutoff unset');
 
+// (r) Focused regression for bug-20261224-011339545: the cargo-before-recycle
+// boundary must be enforced by housekeeping's real decision path. Without the
+// fix, a creep with cargo and an active CARRY at/below tickCutoff is recycled
+// and its cargo is lost. Record the exact call order so a regression that
+// recycles first (or returns after recycling) fails here.
+function runOrdered(opts) {
+    reset();
+    const ctx = makeLifeCtx(opts);
+    const order = [];
+    ctx.creep.returnResource = function () {
+        order.push('return');
+        this.returned++;
+        return 0;
+    };
+    ctx.creep.recycleCreep = function () {
+        order.push('recycle');
+        this.recycled++;
+    };
+    const out = run(ctx);
+    return {ctx: ctx, out: out, order: order};
+}
+
+// (r1) cargo + active CARRY at cutoff: return only, never recycle.
+let ordered = runOrdered({ticksToLive: 200, cargo: 50, carry: true});
+assert(!ordered.out.threw, 'ordered cargo+carry at cutoff does not throw');
+assert(ordered.order.length === 1 && ordered.order[0] === 'return',
+    'ordered cargo+carry at cutoff returns cargo and never recycles');
+assert(ordered.ctx.creep.returned === 1, 'ordered cargo+carry at cutoff returns once');
+assert(ordered.ctx.creep.recycled === 0, 'ordered cargo+carry at cutoff never recycles');
+
+// (r2) no cargo + active CARRY at cutoff: recycle only, never return.
+ordered = runOrdered({ticksToLive: 200, cargo: 0, carry: true});
+assert(!ordered.out.threw, 'ordered no-cargo+carry at cutoff does not throw');
+assert(ordered.order.length === 1 && ordered.order[0] === 'recycle',
+    'ordered no-cargo+carry at cutoff recycles and never returns');
+assert(ordered.ctx.creep.returned === 0, 'ordered no-cargo+carry at cutoff never returns');
+assert(ordered.ctx.creep.recycled === 1, 'ordered no-cargo+carry at cutoff recycles once');
+
+// (r3) cargo without active CARRY at cutoff: recycle only, never return.
+ordered = runOrdered({ticksToLive: 200, cargo: 50, carry: false});
+assert(!ordered.out.threw, 'ordered cargo without carry at cutoff does not throw');
+assert(ordered.order.length === 1 && ordered.order[0] === 'recycle',
+    'ordered cargo without carry at cutoff recycles and never returns');
+assert(ordered.ctx.creep.returned === 0, 'ordered cargo without carry at cutoff never returns');
+assert(ordered.ctx.creep.recycled === 1, 'ordered cargo without carry at cutoff recycles once');
+
+// (r4) above cutoff with cargo + active CARRY: no decision at all.
+ordered = runOrdered({ticksToLive: 201, cargo: 50, carry: true});
+assert(!ordered.out.threw, 'ordered cargo+carry above cutoff does not throw');
+assert(ordered.order.length === 0, 'ordered cargo+carry above cutoff makes no decision');
+assert(ordered.ctx.creep.returned === 0, 'ordered cargo+carry above cutoff never returns');
+assert(ordered.ctx.creep.recycled === 0, 'ordered cargo+carry above cutoff never recycles');
+
+// Use exitCode rather than process.exit(): on Windows, piped stdout is
+// asynchronous, and an immediate process.exit() can drop the final result
+// line before the build gate captures it.
 if (failed) {
     console.error(failed + ' failed');
     console.error('commodity-miner-dest-harness: FAIL');
-    process.exit(1);
+    process.exitCode = 1;
+} else {
+    console.log('commodity-miner-dest-harness: PASS');
+    process.exitCode = 0;
 }
-console.log('commodity-miner-dest-harness: PASS');
-process.exit(0);

@@ -103,11 +103,21 @@ function setGame(tick, world) {
     global.Memory = {targetRooms: {}};
 }
 
+// Current entries are plain data holding absolute expiries; the pre-change
+// fixture still carries minTTL fields. Both reduce to the same remaining TTL.
+function entryTTL(e, expiryField, ttlField) {
+    if (expiryField in e) {
+        return e[expiryField] === Infinity ? Infinity : e[expiryField] - Game.time;
+    }
+    return e[ttlField];
+}
+
 function normCounts(counts) {
     const out = {};
     for (const k of Object.keys(counts).sort()) {
         const e = counts[k];
-        out[k] = [e.count, e.minTTL, e.bodyLen, e.minTTLAtDest, e.bodyLenAtDest];
+        out[k] = [e.count, entryTTL(e, 'minExpiry', 'minTTL'), e.bodyLen,
+            entryTTL(e, 'minExpiryAtDest', 'minTTLAtDest'), e.bodyLenAtDest];
     }
     return JSON.stringify(out);
 }
@@ -421,6 +431,15 @@ assert(Object.keys(MEMS).length > 400, 'the fixture has the live creep set');
 
     forceFullRebuild(fullMod);
     assertCacheEqual('consecutive tick after regression capture', newMod, fullMod);
+
+    // Count entries must read minTTL/minTTLAtDest from one shared prototype,
+    // not allocate per-entry getter closures on every recompute.
+    const sampleCounts = newMod._cacheForTest().counts;
+    const sampleKey = Object.keys(sampleCounts)[0];
+    const sample = sampleCounts[sampleKey];
+    assert(sample && !Object.prototype.hasOwnProperty.call(sample, 'minTTL')
+        && !Object.prototype.hasOwnProperty.call(sample, 'minTTLAtDest'),
+        'count entries read minTTL from the shared prototype, not per-entry getters');
 
     newMod.invalidateCreepCountCache();
     const beforeInvalidate = newMod._testStatsForTest().fullRebuilds;

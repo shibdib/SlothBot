@@ -9,6 +9,9 @@ const {readThreat} = require('module.threatDecay');
 
 const towerCache = {};
 const drainState = {};
+// Tower shots and heals that returned OK since the last telemetry read, per room name.
+// module.grafana reads and clears this on its write tick.
+const towerActionCounts = Object.create(null);
 
 const DRAIN_BLACKLIST_TICKS = 50;
 const DRAIN_NO_PROGRESS_SHOTS = 4;
@@ -201,13 +204,35 @@ module.exports.towerController = function (room) {
         const target = nearestRepairTarget(tower, repair.list, claimed);
         if (!target) continue;
         claimed.add(target);
-        tower.repair(target);
+        recordTowerAction(tower, tower.repair(target));
     }
 };
 
 function noteIncomingDamage(roomName) {
     const cache = towerCache[roomName];
     if (cache) cache.peaceIdleUntil = 0;
+}
+
+/**
+ * True unless the engine rejected the action. Screeps error codes are negative
+ * and OK is 0, so this does not need the OK global.
+ */
+function shotAccepted(code) {
+    return !(code < 0);
+}
+
+/** Counts a tower action only when the engine accepted it. */
+function recordTowerAction(tower, code) {
+    if (!shotAccepted(code) || !tower || !tower.room) return;
+    const name = tower.room.name;
+    towerActionCounts[name] = (towerActionCounts[name] || 0) + 1;
+}
+
+function takeTowerActions(roomName) {
+    const n = towerActionCounts[roomName] || 0;
+    // Always clear the slot, including an explicit zero, so reads are read-and-clear.
+    delete towerActionCounts[roomName];
+    return n;
 }
 
 function activeTowers(room) {
@@ -751,8 +776,9 @@ function fireBait(towers, eligible, split) {
         const tower = towers[i];
         if ((tower.store[RESOURCE_ENERGY] || 0) <= BAIT_ENERGY) continue;
         const idx = split ? (i % eligible.length) : shared;
-        tower.attack(eligible[idx]);
-        fired++;
+        const code = tower.attack(eligible[idx]);
+        recordTowerAction(tower, code);
+        if (shotAccepted(code)) fired++;
     }
     return fired;
 }
@@ -905,8 +931,9 @@ function fireAllShots(towers, target) {
     for (let i = 0; i < towers.length; i++) {
         const tower = towers[i];
         if ((tower.store[RESOURCE_ENERGY] || 0) < TOWER_ENERGY_COST) continue;
-        tower.attack(target);
-        fired++;
+        const code = tower.attack(target);
+        recordTowerAction(tower, code);
+        if (shotAccepted(code)) fired++;
     }
     return fired;
 }
@@ -928,7 +955,9 @@ function fireKillShots(towers, target, heal, allyRaw) {
     let fired = 0;
     for (let i = 0; i < shots.length; i++) {
         if (fired && appliedTowerDamage(target, raw) >= need) break;
-        shots[i].tower.attack(target);
+        const code = shots[i].tower.attack(target);
+        recordTowerAction(shots[i].tower, code);
+        if (!shotAccepted(code)) continue;
         raw += shots[i].dmg;
         fired++;
     }
@@ -955,7 +984,7 @@ function fireHealShots(towers, candidates) {
         const creep = candidates[slot];
         const range = tower.pos.getRangeTo(creep);
         const power = TOWER_POWER_FROM_RANGE(range, healBase) * getTowerBoost(tower);
-        tower.heal(creep);
+        recordTowerAction(tower, tower.heal(creep));
         deficit[slot] -= power;
         index++;
     }
@@ -1154,3 +1183,4 @@ module.exports.healsOthersFirst = healsOthersFirst;
 module.exports.getTowerBoost = getTowerBoost;
 module.exports.nearAnchors = nearAnchors;
 module.exports.nearestRepairTarget = nearestRepairTarget;
+module.exports.takeTowerActions = takeTowerActions;

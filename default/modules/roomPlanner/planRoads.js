@@ -49,6 +49,7 @@ const {
 const {
     setRoadsBuiltFlag,
     getPosKey,
+    isRemoteFloorParked,
     canPlaceRoadInRoom,
     tryCreateConstructionSite,
     listVisibleOwnedRooms,
@@ -117,10 +118,7 @@ const OBSTACLE_SWEEP_INTERVAL = 15;
 
 function tryPlaceNextRemoteRoad(room, colony, context = {}) {
     if (!canPlaceRoadInRoom(room)) return false;
-    try {
-        if (require('remoteBudget').floorParked(room.name)) return false;
-    } catch (e) { /* budget optional */
-    }
+    if (isRemoteFloorParked(room.name)) return false;
     if (Game.time % OBSTACLE_SWEEP_INTERVAL === (room.name.charCodeAt(0) % OBSTACLE_SWEEP_INTERVAL)) {
         removeRoadsUnderObstacles(room);
     }

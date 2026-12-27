@@ -703,6 +703,10 @@ function assignReuse(creep, spawnRoom, queued, body) {
     delete mem.initialFormUp;
     delete mem.oldRole;
     delete mem.storageDestination;
+    // A reused creep keeps no pad pointer or empty-pad counter from its old job.
+    // A stale energyDestination could send a shuttle to a pad that is gone.
+    delete mem.energyDestination;
+    delete mem.noPadTicks;
     const here = (creep.pos && creep.pos.roomName) || (creep.room && creep.room.name);
     delete mem._reuseWorkRoom;
     if (here && here !== jobRoom) mem._reuseTo = jobRoom;

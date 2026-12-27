@@ -12,6 +12,8 @@ const path = require('path');
 const vm = require('vm');
 const assert = require('assert');
 
+const IDLE_REUSE_FILE = path.join(__dirname, '..', 'default', 'modules', 'spawning', 'idleReuse.js');
+
 const SHUTTLE_FILE = path.join(__dirname, '..', 'default', 'roles', 'role.shuttle.js');
 const code = fs.readFileSync(SHUTTLE_FILE, 'utf8');
 
@@ -184,6 +186,36 @@ test('unstaffed-source shuttle is eligible for idle reuse when its container hol
     assert.strictEqual(r.creep.memory.assignment, 'srcA');
     assert.strictEqual(r.creep.memory.energyDestination, 'padS');
     assert.deepStrictEqual(r.calls, ['withdrawResource']);
+});
+
+test('reused shuttle drops a stale pad pointer and takes the new assignment', () => {
+    const idleReuse = require(IDLE_REUSE_FILE);
+    idleReuse.resetIdleRegistry();
+    const now = 200;
+    const creep = {
+        name: 'shuttle9',
+        body: ['carry', 'carry', 'move', 'move'],
+        ticksToLive: 1500,
+        pos: pos(25, 24),
+        room: {name: 'E2N27', find: () => []},
+        store: {energy: 0},
+        memory: {
+            role: 'shuttle', colony: 'E2N27', assignment: 'srcOld',
+            energyDestination: 'padN', noPadTicks: 3,
+        },
+    };
+    global.Game = {time: now, creeps: {shuttle9: creep}};
+    global.CREEP_HEAP = {shuttle9: {idle: now + 50, idleSince: now - 100}};
+    idleReuse.noteIdle(creep);
+    const queued = {
+        role: 'shuttle', body: creep.body, destination: '',
+        assignment: 'srcA', other: {}, misc: {},
+    };
+    const took = idleReuse.tryReassignIdle({name: 'E2N27'}, queued, creep.body);
+    assert.strictEqual(took, true);
+    assert.strictEqual(creep.memory.assignment, 'srcA');
+    assert.strictEqual(creep.memory.energyDestination, undefined);
+    assert.strictEqual(creep.memory.noPadTicks, undefined);
 });
 
 if (failures) {

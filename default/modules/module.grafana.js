@@ -1108,6 +1108,84 @@ function collectByModule(win) {
     return byModule;
 }
 
+/** CPU average for a room from the monitor, or null when unknown. Lazy so grafana never loads the monitor at require time. */
+function monitorRoomCpu(name) {
+    try {
+        const mod = require('module.monitor');
+        const cpu = mod && typeof mod.roomCpuAvg === 'function' ? mod.roomCpuAvg(name) : null;
+        return typeof cpu === 'number' && isFinite(cpu) ? cpu : null;
+    } catch (e) {
+        return null;
+    }
+}
+
+/**
+ * Per-room keys added to each owned room record. A missing key means unknown
+ * or not applicable; 0 means a measured zero. lastSpawnAgo means "last seen
+ * spawning", not "last started a spawn".
+ */
+function roomExtras(room, name, prevRcl, level, progress, lastSpawnTick) {
+    const out = {};
+    const cpu = monitorRoomCpu(name);
+    if (cpu != null) out.cpu = cpu;
+    if (room) {
+        try {
+            const list = room.constructionSites || [];
+            let sites = 0;
+            let siteProgress = 0;
+            for (let i = 0; i < list.length; i++) {
+                const s = list[i];
+                if (!s || s.my === false) continue;
+                sites++;
+                siteProgress += num(s.progress);
+            }
+            out.sites = sites;
+            if (sites > 0) out.siteProgress = Math.round(siteProgress);
+        } catch (e) { /* unknown: omit sites/siteProgress */ }
+        try {
+            const piles = room.droppedEnergy || [];
+            let dropped = 0;
+            for (let i = 0; i < piles.length; i++) dropped += num(piles[i] && piles[i].amount);
+            out.droppedEnergy = Math.round(dropped);
+        } catch (e) { /* unknown: omit droppedEnergy */ }
+    }
+    // Omitted at RCL8 and when the level changed or there is no prior sample.
+    if (level > 0 && level < 8 && prevRcl && prevRcl.l === level && prevRcl.p != null
+        && isFinite(progress) && isFinite(prevRcl.p)) {
+        out.ctrlDelta = progress - prevRcl.p;
+    }
+    if (lastSpawnTick > 0 && typeof Game !== 'undefined' && Game.time >= lastSpawnTick) {
+        out.lastSpawnAgo = Game.time - lastSpawnTick;
+    }
+    return out;
+}
+
+let towerControllerMod = null;
+
+/** Tower OK actions for this room since the last write. Reads and clears the counter. */
+function takeTowerActions(name) {
+    try {
+        if (!towerControllerMod) towerControllerMod = require('module.towerController');
+        const mod = towerControllerMod;
+        return mod && typeof mod.takeTowerActions === 'function' ? mod.takeTowerActions(name) : 0;
+    } catch (e) {
+        towerControllerMod = null;
+        return 0;
+    }
+}
+
+let creepFaultModule = null;
+
+function creepFaultMod() {
+    try {
+        if (!creepFaultModule) creepFaultModule = require('module.creepFault');
+        return creepFaultModule;
+    } catch (e) {
+        creepFaultModule = null;
+        return null;
+    }
+}
+
 function decorateOwned(rec, name, room, win, roleBag, empireMinerals, prev, empireAlerts) {
     const n = win.n > 0 ? win.n : 1;
     const slots = win.spawnSlots[name] || 0;
@@ -1124,6 +1202,7 @@ function decorateOwned(rec, name, room, win, roleBag, empireMinerals, prev, empi
     const remain = total - rec.controllerProgress;
     rec.rclEta = (rec.rclPct > 0 && rate > 0 && remain > 0) ? Math.round(remain / rate) : 0;
     if (rec.gclSink) rec.gclSinkEnergy = round1(rate);
+    Object.assign(rec, roomExtras(room, name, prevRcl, level, rec.controllerProgress, lastSpawnMap()[name]));
 
     if (roleBag && countKeys(roleBag)) rec.roles = roleBag;
 
@@ -1168,13 +1247,20 @@ function decorateOwned(rec, name, room, win, roleBag, empireMinerals, prev, empi
 
     let hostileOwner = 0;
     let hostileParts = 0;
+    let invaderCreeps = 0;
+    let playerHostiles = 0;
+    let keeperCreeps = 0;
     let underAttack = room && room.memory && room.memory.dangerousAttack ? 1 : 0;
     try {
         const hostiles = room && room.hostileCreeps;
         if (hostiles) {
             for (let i = 0; i < hostiles.length; i++) {
                 const h = hostiles[i];
-                const owner = h && h.owner && h.owner.username;
+                if (!h) continue;
+                const owner = h.owner && h.owner.username;
+                if (owner === 'Invader') invaderCreeps++;
+                else if (owner === 'Source Keeper') keeperCreeps++;
+                else if (owner) playerHostiles++;
                 if (owner && owner !== 'Invader' && owner !== 'Source Keeper') hostileOwner = 1;
                 const parts = hostileCombatParts(h);
                 hostileParts += parts;
@@ -1185,6 +1271,18 @@ function decorateOwned(rec, name, room, win, roleBag, empireMinerals, prev, empi
     }
     rec.hostileOwner = hostileOwner;
     rec.hostileParts = hostileParts;
+    rec.invaderCreeps = invaderCreeps;
+    rec.playerHostiles = playerHostiles;
+    rec.keeperCreeps = keeperCreeps;
+    // Keep the segment schema numeric even if the optional controller is unavailable.
+    rec.towerActions = num(takeTowerActions(name));
+    const hostileTotals = empireAlerts && empireAlerts.hostiles;
+    if (hostileTotals) {
+        hostileTotals.invader += invaderCreeps;
+        hostileTotals.player += playerHostiles;
+        hostileTotals.keeper += keeperCreeps;
+        if (playerHostiles > 0) hostileTotals.roomsWithPlayers++;
+    }
 
     const ctrl = room && room.controller;
     const ticksDown = ctrl && ctrl.my ? num(ctrl.ticksToDowngrade) : 0;
@@ -1301,6 +1399,7 @@ function collect() {
     const empireAlerts = {
         underAttack: 0, lowEnergy: 0, spawnIdle: 0, noStorage: 0,
         controllerDowngrade: 0, nukeIncoming: 0, nukes: 0, downgradeRooms: 0,
+        hostiles: {invader: 0, player: 0, keeper: 0, roomsWithPlayers: 0},
     };
 
     processTrades();
@@ -1457,6 +1556,21 @@ function collect() {
     } catch (e) { /* governor optional on the stats tick */
     }
 
+    let remotesParked = 0;
+    let remotesSkipped = 0;
+    let remotesHeld = 0;
+    let remoteHostileRooms = 0;
+    for (const rName in remotes) {
+        const r = remotes[rName];
+        if (!r) continue;
+        if (r.parked) remotesParked++;
+        if (r.skip) remotesSkipped++;
+        if (r.held) remotesHeld++;
+        if (r.threat > 0) remoteHostileRooms++;
+    }
+    const faultMod = creepFaultMod();
+    const creepFaults = faultMod ? num(faultMod.takeFaultCount()) : 0;
+    const creepFaultsParked = faultMod ? num(faultMod.countParked(Game.time)) : 0;
     const empire = {
         rooms: owned.length,
         creeps,
@@ -1492,6 +1606,13 @@ function collect() {
             controllerDowngrade: empireAlerts.controllerDowngrade,
             nukeIncoming: empireAlerts.nukeIncoming,
         },
+        hostiles: empireAlerts.hostiles,
+        creepFaults,
+        creepFaultsParked,
+        remotesParked,
+        remotesSkipped,
+        remotesHeld,
+        remoteHostileRooms,
         expansion: {
             claimTarget: claimRoom ? 1 : 0,
             claimEta: claimEtaFor(claimRoom),
@@ -1799,6 +1920,7 @@ Object.assign(module.exports, {
         postResetTicks,
         heapStatsOut,
         roleStatsOut,
+        roomExtras,
     },
     MAX_SEGMENT,
     BOOK_CAP,

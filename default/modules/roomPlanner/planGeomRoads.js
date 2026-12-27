@@ -287,6 +287,9 @@ function computeRoadPlanStillComplete(room) {
     const layer = getPersistedRoadLayer(room);
     const extra = layer && layer.extra;
     if (!extra || !extra.complete || !extra.obstacleSig) return false;
+    // A planner revision bump must go through the full check. Without this the
+    // fast path kept a stale plan "complete" and skipped the rebuild.
+    if (extra.planRev !== OWNED_ROAD_PLAN_REV) return false;
     if (extra.obstacleSig !== roadObstacleStamp(room)) return false;
     if (packedOwnedRoadsNeedPlacement(room)) return false;
     if (!ownedRoadNetIsSpineOnly(room) && hasOffPlanOwnedRoads(room)) return false;

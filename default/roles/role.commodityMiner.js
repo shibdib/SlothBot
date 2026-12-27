@@ -135,7 +135,8 @@ class RoleCommodityMiner {
                 }
                 break;
             case ERR_TIRED:
-                if (this.creep.pos.isNearTo(deposit)) this.creep.idleFor(Math.min(deposit.cooldown, Math.max(0, this.creep.ticksToLive - this.creep.memory.tickCutoff)));
+                // Cap the sleep to a short interval so the creep re-checks the deposit regularly; still bounded by the TTL.
+                if (this.creep.pos.isNearTo(deposit)) this.creep.idleFor(Math.min(deposit.cooldown, 10, Math.max(0, this.creep.ticksToLive - this.creep.memory.tickCutoff)));
         }
     }
 

@@ -162,6 +162,24 @@ function isNonOwnedRemoteRoom(roomName) {
  * clock is kept per room in Memory so global resets do not restart it.
  * Runs at most every REAP_INTERVAL ticks. A room's clock resets when any of
  * its sites gains progress or a site is added.
+ *
+ * Parked rooms (remoteBudget floor verdict): builder dispatch already
+ * refuses parked rooms and ensureSourceContainerSite refuses new source
+ * pads there, so a 0-progress container/road site in a parked room is
+ * stranded -- no builder will ever come while parked. Remove those
+ * infrastructure sites on the next reap pass instead of waiting out the
+ * full stall window (which left E34S16 construction frozen for hours).
+ * Progressed sites and non-infrastructure sites are not fast-removed;
+ * they keep the existing stall policy, so invested energy is not wasted
+ * and unrelated sites are not swept up by the parked fast-path.
+ *
+ * CPU: this pass runs at most once per REAP_INTERVAL ticks, loads
+ * remoteBudget once per pass, and caches the floorParked verdict per
+ * room per pass -- never per site and never per tick. That avoids the
+ * hot-path cost of per-creep floorParked checks in the builder role.
+ * Because removal is throttled and placement is already parked-guarded,
+ * a stray placement in a parked room can only be reaped once per pass,
+ * so cleanup cannot churn against placement every tick.
  * @returns {number} removed count
  */
 function reapParkedRemoteSites() {
@@ -180,21 +198,82 @@ function reapParkedRemoteSites() {
         r.n++;
         r.ids.push(id);
     }
+    // Parked verdicts: one require and at most one floorParked call per
+    // distinct room per pass (see CPU note above). Any failure to load
+    // remoteBudget means "not parked" -- fall back to stall-only reaping.
+    let remoteBudget = null;
+    try {
+        remoteBudget = require('remoteBudget');
+    } catch (e) { /* not available in this context */ }
+    const parkedByRoom = Object.create(null);
+    const isParkedRoom = (roomName) => {
+        if (parkedByRoom[roomName] !== undefined) return parkedByRoom[roomName];
+        let parked = false;
+        if (remoteBudget && typeof remoteBudget.floorParked === 'function') {
+            try {
+                parked = !!remoteBudget.floorParked(roomName);
+            } catch (e) { /* ignore */ }
+        }
+        parkedByRoom[roomName] = parked;
+        return parked;
+    };
+    const containerType = typeof STRUCTURE_CONTAINER !== 'undefined' ? STRUCTURE_CONTAINER : 'container';
+    const roadType = typeof STRUCTURE_ROAD !== 'undefined' ? STRUCTURE_ROAD : 'road';
     const next = {};
     let removed = 0;
+    const removeSites = (ids) => {
+        for (let i = 0; i < ids.length; i++) {
+            const site = Game.constructionSites[ids[i]];
+            try {
+                if (site && site.remove() === OK) removed++;
+            } catch (e) { /* no vision or already gone */ }
+        }
+    };
     for (const roomName in rooms) {
         const r = rooms[roomName];
+        if (isParkedRoom(roomName)) {
+            const remainingIds = [];
+            let remainingP = 0;
+            for (let i = 0; i < r.ids.length; i++) {
+                const site = Game.constructionSites[r.ids[i]];
+                if (!site) continue;
+                // Real sites always carry structureType; a missing one
+                // (test doubles) is treated as remote infrastructure.
+                const infra = !site.structureType
+                    || site.structureType === containerType
+                    || site.structureType === roadType;
+                if (infra && !(site.progress > 0)) {
+                    try {
+                        if (site.remove() === OK) {
+                            removed++;
+                            continue;
+                        }
+                    } catch (e) { /* no vision or already gone */ }
+                }
+                remainingIds.push(r.ids[i]);
+                remainingP += site.progress || 0;
+            }
+            if (!remainingIds.length) continue;
+            // Remaining (progressed / non-infrastructure) sites keep the
+            // stall policy, tracked against the post-fast-path totals so
+            // their clock still advances on later passes while parked.
+            const beforeParked = prev[roomName];
+            const movedParked = !beforeParked
+                || beforeParked.p !== remainingP
+                || beforeParked.n !== remainingIds.length;
+            const sinceParked = movedParked ? Game.time : beforeParked.t;
+            if (!movedParked && Game.time - sinceParked >= REAP_STALL_TICKS) {
+                removeSites(remainingIds);
+                continue;
+            }
+            next[roomName] = {p: remainingP, n: remainingIds.length, t: sinceParked};
+            continue;
+        }
         const before = prev[roomName];
         const moved = !before || before.p !== r.p || before.n !== r.n;
         const since = moved ? Game.time : before.t;
         if (!moved && Game.time - since >= REAP_STALL_TICKS) {
-            for (let i = 0; i < r.ids.length; i++) {
-                const site = Game.constructionSites[r.ids[i]];
-                try {
-                    if (site && site.remove() === OK) removed++;
-                } catch (e) { /* no vision or already gone */
-                }
-            }
+            removeSites(r.ids);
             continue;
         }
         next[roomName] = {p: r.p, n: r.n, t: since};
