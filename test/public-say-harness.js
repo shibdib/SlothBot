@@ -35,6 +35,10 @@ global.Memory.sayDebug = true;
 const on = fakeCreep();
 publicStatusSay(on, 'Haul!');
 assert.deepStrictEqual(on.says, [{text: 'Haul!', pub: true}], 'flag on: say passes through');
+assert.deepStrictEqual(on.memory, {}, 'flag on: no memory writes');
+// Flag on but a creep without say() must not throw (stubbed harnesses).
+publicStatusSay({memory: {}}, 'Haul!');
+publicStatusSay(null, 'Haul!');
 delete global.Memory.sayDebug;
 
 // Static check: the four roles route speech through publicSay, never a

@@ -17,7 +17,14 @@ const {
     HUNGRY_POOR_WALL_CHUNK,
 } = require('spawnFlow');
 const {readThreat} = require('module.threatDecay');
-const publicStatusSay = require('publicSay');
+// Stateless public-say gate (Memory.sayDebug only). Fall back to a no-op if a
+// stubbed harness cannot resolve publicSay, so loading a role never throws.
+let publicStatusSay;
+try {
+    publicStatusSay = require('publicSay');
+} catch (e) {
+    publicStatusSay = function () {};
+}
 
 function roomThreat(room) {
     if (!room || typeof INTEL === 'undefined' || !INTEL) return 0;

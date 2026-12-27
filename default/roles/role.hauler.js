@@ -7,7 +7,14 @@ const lowPower = require('module.lowPower');
 const {towerFillFloor, closestTowerUnder, spawnEnergyHungry} = require('spawnFlow');
 const {roomHaulerBurstCount, burstTenderRole} = require('spawnHub');
 const RoleLabTech = require('role.labTech');
-const publicStatusSay = require('publicSay');
+// Stateless public-say gate (Memory.sayDebug only). Fall back to a no-op if a
+// stubbed harness cannot resolve publicSay, so loading a role never throws.
+let publicStatusSay;
+try {
+    publicStatusSay = require('publicSay');
+} catch (e) {
+    publicStatusSay = function () {};
+}
 
 // Same-tick "no energy" share for owned-room locateEnergy misses.
 // Claims only grow within a tick, so a hauler with at least as much free

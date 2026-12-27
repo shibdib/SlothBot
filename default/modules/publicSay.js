@@ -6,6 +6,7 @@
 // operation makes no public say calls and writes no say state to memory.
 function publicStatusSay(creep, text) {
     if (typeof Memory === 'undefined' || !Memory.sayDebug) return;
+    if (!creep || typeof creep.say !== 'function') return;
     creep.say(text, true);
 }
 
