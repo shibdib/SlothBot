@@ -625,15 +625,18 @@ function prepareQueueItems(merged, room) {
     let bodyCpu = 0;
     for (const key in merged) {
         const creep = merged[key];
-        if (breached && !breachAllows(creep, room)) continue;
+        // A rebuild escort is the only thing that makes drone dispatch safe.
+        // Breach, recovery and bank starvation must not silently drop it.
+        const rebuildGuard = creep.operation === 'rebuild'
+            && (creep.role === 'longbow' || creep.role === 'longbowSquad');
+        if (breached && !rebuildGuard && !breachAllows(creep, room)) {
+            if (creep.operation === 'rebuild') stampSpawnWhy(creep.destination, 'rebuild guard dropped breach');
+            continue;
+        }
         if (recovery) {
             // Haul mode already queued a remote hauler for a miner on a pad.
             // Dropping it here left that pad full while the spawn sat idle.
             const remoteHaul = creep.role === 'remoteHauler';
-            // A rebuild escort is the only thing that makes drone dispatch safe.
-            // Recovery must not drop it, even though it carries an operation key.
-            const rebuildGuard = creep.operation === 'rebuild'
-                && (creep.role === 'longbow' || creep.role === 'longbowSquad');
             if (!rebuildGuard && (creep.operation || (!isRecoverySpawnRole(creep.role) && !remoteHaul))) {
                 if (creep.operation === 'roomDenial' || creep.operation === 'stronghold') {
                     stampSpawnWhy(creep.destination, 'recovery skip ' + creep.role);
@@ -644,7 +647,7 @@ function prepareQueueItems(merged, room) {
         }
         // Lab tech and reserver bodies are larger than a short bank. They
         // wait until a hauler can fill the room.
-        if (starved && (creep.role === 'labTech' || creep.role === 'reserver')) continue;
+        if (starved && !rebuildGuard && (creep.role === 'labTech' || creep.role === 'reserver')) continue;
         const target = creep.destination && (creep.other && creep.other.assignment
             ? creep.other.assignment
             : creep.destination);
@@ -673,17 +676,22 @@ function prepareQueueItems(merged, room) {
                     continue;
                 }
                 if (siege) stampSpawnWhy(creep.destination, 'body failed ' + fail);
+                if (rebuildGuard) stampSpawnWhy(creep.destination, 'rebuild guard dropped body ' + fail);
                 if (waitForWave) markWaitForSpawnBlocked(cacheKey, true);
                 releaseAssignmentIfStuck(room, target, 'Unable to generate needed body.', creep);
                 continue;
             }
             body = generatedInfo.body;
-            if (!body.length) continue;
+            if (!body.length) {
+                if (rebuildGuard) stampSpawnWhy(creep.destination, 'rebuild guard dropped empty body');
+                continue;
+            }
             if (generatedInfo.info && generatedInfo.info.neededBoosts) {
                 creep.neededBoosts = generatedInfo.info.neededBoosts;
             }
         }
         if (generatedBodyMissingBoosts(room, body, creep)) {
+            if (rebuildGuard) stampSpawnWhy(creep.destination, 'rebuild guard dropped boosts');
             if (creep.operation === 'roomDenial' || creep.operation === 'stronghold') {
                 stampSpawnWhy(creep.destination, 'missing boosts ' + (creep.role || ''));
             }

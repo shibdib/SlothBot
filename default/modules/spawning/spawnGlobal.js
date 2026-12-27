@@ -533,7 +533,7 @@ function queueRebuildSquad(key, priority, plan) {
             priority,
             numberNeeded: 1,
             destination: key,
-            closestRoom: true,
+            closestRoom: false,
             operation: 'rebuild',
             misc: {boosts: []}
         });
