@@ -541,8 +541,8 @@ Object.assign(TerminalControl.prototype, {
 
             // Feedstock reserve and lab pipeline are already out of dumpAmount
             // (computeSellableAmount). Do not subtract the pipeline again.
-            // Both are tick-cached in siegeReserve / termInventory, so this
-            // loop does not re-walk the empire per resource.
+            // The feedstock reserve is tick-cached in siegeReserve, and the
+            // empire keep and supply are tick-cached in termInventory.
             const marketAmount = dumpAmount;
             if (marketAmount < FIRE_SALE_MIN) continue;
 

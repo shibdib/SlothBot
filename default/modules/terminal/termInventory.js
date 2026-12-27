@@ -49,12 +49,11 @@ function getReactionGovernor() {
 // only counts as a warehouse while its storage has this much free space.
 const PARK_STORAGE_FREE_MIN = 0.2;
 
-// Empire-wide keep and lab pipeline numbers are the same for every terminal
-// in a tick. Memo them per resource so N terminals do not re-walk every room.
+// Empire-wide keep and supply numbers are the same for every terminal in a
+// tick. Memo them per resource so N terminals do not re-walk every room.
+// The lab pipeline is not memoized: lab memory changes within a tick.
 let keepTick = -2;
 let keepByRes = null;
-let pipeTick = -2;
-let pipeByRes = null;
 let supplyTick = -2;
 let supplyByRes = null;
 
@@ -155,16 +154,11 @@ Object.assign(TerminalControl.prototype, {
         return Math.max(keep, this.determineKeepAmount(resource) || 0);
     },
 
+    // Not cached across calls: lab itemNeeded / neededBoost and room
+    // producingBoost can change inside a tick. computeSellableAmount skips
+    // this walk when there is no headroom above the keep floor.
     empireLabPipelineReserve(resource) {
-        const now = currentTick();
-        if (pipeTick !== now) {
-            pipeTick = now;
-            pipeByRes = Object.create(null);
-        }
-        if (pipeByRes[resource] !== undefined) return pipeByRes[resource];
-        const reserve = this.computeLabPipeline(resource);
-        pipeByRes[resource] = reserve;
-        return reserve;
+        return this.computeLabPipeline(resource);
     },
 
     empireEffectiveSupply(resource) {
@@ -230,9 +224,11 @@ Object.assign(TerminalControl.prototype, {
         }
 
         const empireKeep = this.getEmpireKeepAmount(resource);
-        const pipeline = this.empireLabPipelineReserve(resource);
         const total = this.empireEffectiveSupply(resource);
         const keepFloor = Math.max(empireKeep, feedReserve);
+        // No headroom above the floor means no surplus whatever the pipeline
+        // needs, so skip the room and lab walk.
+        const pipeline = total - keepFloor > 0 ? this.empireLabPipelineReserve(resource) : 0;
         const surplus = Math.max(0, total - keepFloor - pipeline);
         let sell = Math.min(inTerminal, surplus);
         // Do not list a launch room's working pile, a live reservation, or

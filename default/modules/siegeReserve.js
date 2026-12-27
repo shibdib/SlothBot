@@ -166,6 +166,15 @@ function dropHoldCaches() {
     stagingSet = null;
     shortTick = -2;
     shortByRes = null;
+    // The feedstock set and reserves depend on which rooms are staging, so a
+    // changed hold must not leave them stale for the rest of the tick.
+    feedTick = -2;
+    feedSet = null;
+    feedResTick = -2;
+    feedResByRes = null;
+    feedWaveTick = -2;
+    feedHaveTick = -2;
+    feedHaveByRes = null;
 }
 
 function publish(next) {
