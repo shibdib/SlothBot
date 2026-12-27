@@ -89,6 +89,9 @@ function run(ctx) {
             return this.creep.returnResource();
         };
     }
+    if (typeof ctx.retireCreep !== 'function') {
+        ctx.retireCreep = RoleCommodityMiner.prototype.retireCreep;
+    }
     try {
         result = RoleCommodityMiner.prototype.housekeeping.call(ctx);
     } catch (e) {
@@ -366,6 +369,53 @@ assert(!ordered.out.threw, 'ordered cargo+carry above cutoff does not throw');
 assert(ordered.order.length === 0, 'ordered cargo+carry above cutoff makes no decision');
 assert(ordered.ctx.creep.returned === 0, 'ordered cargo+carry above cutoff never returns');
 assert(ordered.ctx.creep.recycled === 0, 'ordered cargo+carry above cutoff never recycles');
+
+// (s) Target-gone exits above cutoff (auxiliary target and local mineral) must
+// use the same retire rule as the cutoff exit: return cargo when carrying,
+// otherwise recycle. Before the fix, both exits recycled regardless of cargo.
+const retireCases = [
+    {name: 'cargo with active CARRY', cargo: 50, carry: true, expected: 'return'},
+    {name: 'no cargo with active CARRY', cargo: 0, carry: true, expected: 'recycle'},
+    {name: 'cargo without active CARRY', cargo: 50, carry: false, expected: 'recycle'}
+];
+const targetGoneExits = [
+    {name: 'auxiliary target gone', localMineral: false},
+    {name: 'local mineral target gone', localMineral: true}
+];
+
+function runTargetGone(localMineral, c) {
+    reset();
+    global.Memory = {auxiliaryTargets: {}};
+    global.ROOM_REMOTE_TARGETS = {E44S23: [{room: 'E44S25'}]};
+    const tctx = makeLifeCtx({ticksToLive: 1400, cargo: c.cargo, carry: c.carry});
+    if (localMineral) tctx.creep.memory.other = {localMineral: true};
+    const calls = [];
+    tctx.creep.returnResource = function () {
+        calls.push('return');
+        this.returned++;
+        return 0;
+    };
+    tctx.creep.recycleCreep = function () {
+        calls.push('recycle');
+        this.recycled++;
+    };
+    const tout = run(tctx);
+    return {ctx: tctx, out: tout, calls: calls};
+}
+
+for (const exit of targetGoneExits) {
+    for (const c of retireCases) {
+        const r = runTargetGone(exit.localMineral, c);
+        const label = exit.name + ' with ' + c.name + ' above cutoff';
+        assert(!r.out.threw, label + ' does not throw');
+        assert(r.calls.length === 1 && r.calls[0] === c.expected,
+            label + ' makes only the expected decision');
+        assert(r.ctx.creep.returned === (c.expected === 'return' ? 1 : 0),
+            label + ' has the expected returnResource count');
+        assert(r.ctx.creep.recycled === (c.expected === 'recycle' ? 1 : 0),
+            label + ' has the expected recycle count');
+    }
+}
 
 // Use exitCode rather than process.exit(): on Windows, piped stdout is
 // asynchronous, and an immediate process.exit() can drop the final result

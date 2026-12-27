@@ -68,13 +68,7 @@ class RoleCommodityMiner {
         // The cutoff is inclusive. A creep with cargo but no active CARRY waits for the cutoff instead of being recycled early.
         const retireCargo = this.creep.store.getUsedCapacity();
         if (this.creep.ticksToLive <= this.creep.memory.tickCutoff || !this.creep.hasActiveBodyparts(WORK) || (!retireCargo && !this.creep.hasActiveBodyparts(CARRY))) {
-            if (retireCargo && this.creep.hasActiveBodyparts(CARRY)) {
-                this.creep.memory.deposit = undefined;
-                this.returnResource();
-                return true;
-            }
-            this.creep.recycleCreep();
-            return true;
+            return this.retireCreep();
         }
 
         // Colony-local SK / sector-center mining does not use auxiliaryTargets.
@@ -92,15 +86,22 @@ class RoleCommodityMiner {
                         break;
                     }
                 }
-                if (!listed) {
-                    this.creep.recycleCreep();
-                    return true;
-                }
+                if (!listed) return this.retireCreep();
             }
         } else if (!Memory.auxiliaryTargets[this.creep.memory.destination]) {
-            this.creep.recycleCreep();
+            return this.retireCreep();
+        }
+    }
+
+    // One retire rule: deliver a carried load if the creep can still carry it, otherwise recycle.
+    retireCreep() {
+        if (this.creep.store.getUsedCapacity() && this.creep.hasActiveBodyparts(CARRY)) {
+            this.creep.memory.deposit = undefined;
+            this.returnResource();
             return true;
         }
+        this.creep.recycleCreep();
+        return true;
     }
 
     travelToDeposit() {
