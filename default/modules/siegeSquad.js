@@ -730,6 +730,78 @@ function rawDirOpen(blocks) {
     return true;
 }
 
+const STEP_OBSTACLE_TYPES = {
+    spawn: 1, extension: 1, link: 1, constructedWall: 1, storage: 1, tower: 1,
+    observer: 1, powerSpawn: 1, powerBank: 1, lab: 1, terminal: 1, nuker: 1,
+    factory: 1, invaderCore: 1, extractor: 1,
+};
+
+function stepStructureBlocked(structure) {
+    if (!structure) return false;
+    const type = structure.structureType || structure.type;
+    if (!type) return false;
+    if (type === 'wall' || type === 'constructedWall') return true;
+    if (type === 'rampart') {
+        if (structure.my || structure.isPublic) return false;
+        if (structure.hostile === false) return false;
+        return true;
+    }
+    return !!STEP_OBSTACLE_TYPES[type];
+}
+
+// One "can this step happen?" check for every squad move. Blocked by a
+// terrain wall, an obstacle structure / hostile rampart, or a creep that
+// is not leaving this tick. Swaps and leaving occupants are open.
+function squadStepBlocked(view) {
+    const v = view || {};
+    if (!v.dir) return {blocked: false, reason: 'hold', by: ''};
+    if (v.outOfBounds) return {blocked: true, reason: 'edge', by: 'terrain'};
+    if (v.terrainBlocked) return {blocked: true, reason: 'wall', by: 'terrain'};
+    if (v.structureBlocked) {
+        return {blocked: true, reason: 'structure', by: 'structure', structure: v.structure || null};
+    }
+    if (v.occupant && !v.occupantLeaving && !v.swap) {
+        return {blocked: true, reason: 'creep', by: 'creep', occupant: v.occupant};
+    }
+    return {blocked: false, reason: '', by: ''};
+}
+
+// Another walkable step toward the same target when the intended step is
+// blocked. Strictly closer in Chebyshev, or equal Chebyshev with no worse
+// Euclidean (a side step around a corner). 0 means explicit hold.
+function fallbackSquadStep(view) {
+    const v = view || {};
+    if (!v.dir || !v.target || v.target.x == null || v.target.y == null) return 0;
+    const x = v.x || 0;
+    const y = v.y || 0;
+    const nowD = Math.max(Math.abs(v.target.x - x), Math.abs(v.target.y - y));
+    if (!nowD) return 0;
+    const nowSq = (v.target.x - x) * (v.target.x - x) + (v.target.y - y) * (v.target.y - y);
+    const dxs = [0, 0, 1, 1, 1, 0, -1, -1, -1];
+    const dys = [0, -1, -1, 0, 1, 1, 1, 0, -1];
+    let best = 0;
+    let bestD = 0;
+    let bestSq = 0;
+    let bestTurn = 0;
+    for (let dir = 1; dir <= 8; dir++) {
+        const nx = x + dxs[dir];
+        const ny = y + dys[dir];
+        if (v.isBlocked && v.isBlocked(dir, nx, ny)) continue;
+        const d = Math.max(Math.abs(v.target.x - nx), Math.abs(v.target.y - ny));
+        const sq = (v.target.x - nx) * (v.target.x - nx) + (v.target.y - ny) * (v.target.y - ny);
+        if (d > nowD) continue;
+        if (d === nowD && sq > nowSq) continue;
+        const turn = Math.abs(dxs[dir] - dxs[v.dir]) + Math.abs(dys[dir] - dys[v.dir]);
+        if (!best || d < bestD || (d === bestD && (sq < bestSq || (sq === bestSq && turn < bestTurn)))) {
+            best = dir;
+            bestD = d;
+            bestSq = sq;
+            bestTurn = turn;
+        }
+    }
+    return best;
+}
+
 // Bodies already across stop waiting on a straggler after this many ticks.
 function splitWaitDone(age, bound) {
     const n = bound > 0 ? bound : 40;
@@ -1492,6 +1564,9 @@ module.exports = {
     sealHomeMoves: sealHomeMoves,
     pushQuadTrace: pushQuadTrace,
     rawDirOpen: rawDirOpen,
+    squadStepBlocked: squadStepBlocked,
+    fallbackSquadStep: fallbackSquadStep,
+    stepStructureBlocked: stepStructureBlocked,
     splitWaitDone: splitWaitDone,
     chokeNeedsFile: chokeNeedsFile,
     posChanged: posChanged,

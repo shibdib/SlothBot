@@ -5916,6 +5916,111 @@ function squareTileAt(creep, dir) {
     return out;
 }
 
+function isSquadMateForStep(creep, occupant) {
+    if (!creep || !occupant || creep === occupant) return false;
+    const cm = creep.memory || {};
+    const om = occupant.memory || {};
+    if (occupant.id && cm.squadMembers && cm.squadMembers.indexOf(occupant.id) >= 0) return true;
+    if (occupant.id && om.groupLeader === creep.id) return true;
+    if (creep.id && om.squadMembers && om.squadMembers.indexOf(creep.id) >= 0) return true;
+    if (cm.groupLeader && om.groupLeader && cm.groupLeader === om.groupLeader) return true;
+    return false;
+}
+
+function attackStepBlocker(creep, structure) {
+    if (!creep || !structure || !structure.pos || structure.my) return false;
+    try {
+        const owner = structure.owner && structure.owner.username;
+        if (owner && typeof FRIENDLIES !== 'undefined' && FRIENDLIES && FRIENDLIES.indexOf(owner) >= 0) return false;
+        if (owner && typeof MY_USERNAME !== 'undefined' && owner === MY_USERNAME) return false;
+    } catch (e) { /* owner check is optional */ }
+    if (typeof Game !== 'undefined' && creep._blockerAttackTick === Game.time) return false;
+    let rc = null;
+    try {
+        const attackPart = typeof ATTACK !== 'undefined' ? ATTACK : 'attack';
+        const workPart = typeof WORK !== 'undefined' ? WORK : 'work';
+        if (typeof creep.hasActiveBodyparts === 'function' && creep.hasActiveBodyparts(attackPart) && typeof creep.attack === 'function') {
+            rc = creep.attack(structure);
+        } else if (typeof creep.hasActiveBodyparts === 'function' && creep.hasActiveBodyparts(workPart) && typeof creep.dismantle === 'function') {
+            rc = creep.dismantle(structure);
+        } else {
+            return false;
+        }
+    } catch (e) {
+        return false;
+    }
+    if (typeof Game !== 'undefined') creep._blockerAttackTick = Game.time;
+    return rc === 0 || rc === (typeof OK !== 'undefined' ? OK : 0);
+}
+
+function stepBlockedAt(creep, dir, costAt) {
+    const open = {blocked: false, reason: '', by: ''};
+    if (!creep || !creep.pos || !dir) return open;
+    if (!_siegeSquad || typeof _siegeSquad.squadStepBlocked !== 'function') {
+        const nx0 = creep.pos.x + DX[dir];
+        const ny0 = creep.pos.y + DY[dir];
+        if (!edgeExitStep(creep.pos.x, creep.pos.y, dir) && costAt && costAt(nx0, ny0) >= BLOCKED) {
+            return {blocked: true, reason: 'wall', by: 'terrain'};
+        }
+        return open;
+    }
+    const nx = creep.pos.x + DX[dir];
+    const ny = creep.pos.y + DY[dir];
+    if (edgeExitStep(creep.pos.x, creep.pos.y, dir)) return open;
+    if (nx < 0 || ny < 0 || nx > 49 || ny > 49) {
+        return _siegeSquad.squadStepBlocked({dir: dir, outOfBounds: true});
+    }
+    let structure = null;
+    let structureBlocked = false;
+    let occupant = null;
+    let occupantLeaving = false;
+    try {
+        if (typeof RoomPosition !== 'undefined') {
+            const pos = new RoomPosition(nx, ny, creep.pos.roomName);
+            if (typeof pos.lookFor === 'function') {
+                const structs = pos.lookFor(typeof LOOK_STRUCTURES !== 'undefined' ? LOOK_STRUCTURES : 'structure') || [];
+                for (let i = 0; i < structs.length; i++) {
+                    if (_siegeSquad.stepStructureBlocked && _siegeSquad.stepStructureBlocked(structs[i])) {
+                        structure = structs[i];
+                        structureBlocked = true;
+                        break;
+                    }
+                }
+                const creeps = pos.lookFor(typeof LOOK_CREEPS !== 'undefined' ? LOOK_CREEPS : 'creep') || [];
+                for (let i = 0; i < creeps.length; i++) {
+                    if (creeps[i] && creeps[i] !== creep) { occupant = creeps[i]; break; }
+                }
+            }
+        }
+    } catch (e) { /* lookFor is optional in harnesses */ }
+    if (occupant) {
+        occupantLeaving = typeof Game !== 'undefined' && occupant._movedThisTick === Game.time;
+        if (isSquadMateForStep(creep, occupant) && !occupantLeaving
+            && !(typeof Game !== 'undefined' && occupant._stepHeldTick === Game.time)) {
+            occupant = null;
+        }
+    }
+    let terrainBlocked = false;
+    if (!structureBlocked && !occupant && costAt && costAt(nx, ny) >= BLOCKED) terrainBlocked = true;
+    if (!terrainBlocked && !structureBlocked && !occupant && typeof Game !== 'undefined'
+        && Game.map && Game.map.getRoomTerrain) {
+        try {
+            const terrain = Game.map.getRoomTerrain(creep.pos.roomName);
+            const wall = typeof TERRAIN_MASK_WALL !== 'undefined' ? TERRAIN_MASK_WALL : 1;
+            if (terrain && (terrain.get(nx, ny) & wall)) terrainBlocked = true;
+        } catch (e) { /* terrain lookup is optional */ }
+    }
+    return _siegeSquad.squadStepBlocked({
+        dir: dir,
+        terrainBlocked: terrainBlocked,
+        structureBlocked: structureBlocked,
+        structure: structure,
+        occupant: occupant,
+        occupantLeaving: occupantLeaving,
+        swap: false,
+    });
+}
+
 function issueOne(creep, dir, source, costAt) {
     if (!creep || !creep.pos || !dir) {
         dbg('move', {
@@ -5933,13 +6038,46 @@ function issueOne(creep, dir, source, costAt) {
     // hold or reform may already have marked the body; pack/cross is the
     // squad's issued step and replaces it. Other sources do not issue twice.
     if (creep._movedThisTick === Game.time && source !== 'pack' && source !== 'cross') return false;
-    const nx = creep.pos.x + DX[dir];
-    const ny = creep.pos.y + DY[dir];
-    const leaving = edgeExitStep(creep.pos.x, creep.pos.y, dir);
-    if (!leaving) {
-        if (nx < 0 || ny < 0 || nx > 49 || ny > 49) return false;
-        const blocked = costAt && costAt(nx, ny) >= BLOCKED;
-        if (blocked) {
+    let nx = creep.pos.x + DX[dir];
+    let ny = creep.pos.y + DY[dir];
+    let leaving = edgeExitStep(creep.pos.x, creep.pos.y, dir);
+    if (!leaving && (nx < 0 || ny < 0 || nx > 49 || ny > 49)) return false;
+    const blockedInfo = stepBlockedAt(creep, dir, costAt);
+    if (blockedInfo && blockedInfo.blocked) {
+        let fb = 0;
+        if (_siegeSquad && typeof _siegeSquad.fallbackSquadStep === 'function') {
+            fb = _siegeSquad.fallbackSquadStep({
+                x: creep.pos.x, y: creep.pos.y, dir: dir, target: {x: nx, y: ny},
+                isBlocked: function (d) {
+                    const b = stepBlockedAt(creep, d, costAt);
+                    return !!(b && b.blocked);
+                },
+            });
+        }
+        if (fb && fb !== dir) {
+            dbg('move', {
+                name: creep.name,
+                path: source,
+                issuer: source,
+                dir: fb,
+                x: creep.pos.x,
+                y: creep.pos.y,
+                room: creep.pos.roomName,
+                tx: creep.pos.x + DX[fb],
+                ty: creep.pos.y + DY[fb],
+                tile: 'fallback',
+                result: 'fallback',
+            });
+            dir = fb;
+            nx = creep.pos.x + DX[dir];
+            ny = creep.pos.y + DY[dir];
+            leaving = edgeExitStep(creep.pos.x, creep.pos.y, dir);
+        } else {
+            let attacked = false;
+            if (blockedInfo.by === 'structure' && blockedInfo.structure) {
+                attacked = attackStepBlocker(creep, blockedInfo.structure);
+            }
+            if (typeof Game !== 'undefined') creep._stepHeldTick = Game.time;
             dbg('move', {
                 name: creep.name,
                 path: source,
@@ -5950,8 +6088,8 @@ function issueOne(creep, dir, source, costAt) {
                 room: creep.pos.roomName,
                 tx: nx,
                 ty: ny,
-                tile: 'blocked',
-                result: 'hold',
+                tile: blockedInfo.by || 'blocked',
+                result: attacked ? 'attack-blocker' : 'blocked-hold',
             });
             return false;
         }
@@ -5966,6 +6104,7 @@ function issueOne(creep, dir, source, costAt) {
     creep._engineIssue = false;
     const ok = rc === 0 || rc === (typeof OK !== 'undefined' ? OK : 0);
     if (ok && typeof Game !== 'undefined') creep._movedThisTick = Game.time;
+    if (!ok && typeof Game !== 'undefined') creep._stepHeldTick = Game.time;
     dbg('move', {
         name: creep.name,
         path: source,
@@ -6045,6 +6184,15 @@ function pullFollowers(steps, squadNames) {
                 || follow.x === 0 || follow.x === 49 || follow.y === 0 || follow.y === 49) continue;
             // A pull is only needed when a non-squad creep could take the vacated tile.
             if (!vacatedTileContested(lead.room, lead.x, lead.y, squadNames)) continue;
+            // Only pull onto a tile the lead is actually leaving this tick.
+            // If the lead step is blocked (spawn/rampart/wall/creep), pulling
+            // the follower into the lead tile is a doomed move onto a holder.
+            if (typeof Game !== 'undefined' && lead.creep._stepHeldTick === Game.time) continue;
+            const leadDir = dirFromDelta(lead.tx - lead.x, lead.ty - lead.y);
+            if (leadDir) {
+                const leadBlocked = stepBlockedAt(lead.creep, leadDir, null);
+                if (leadBlocked && leadBlocked.blocked) continue;
+            }
             const rc = lead.creep.pull(follow.creep);
             dbg('move', {
                 name: lead.name,

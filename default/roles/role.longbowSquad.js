@@ -5205,6 +5205,97 @@ class RoleLongbowSquad {
     // True when this move must not be applied. Runs on the creep.move that
     // the dojo logs, including raw moves whose path is just "move".
 
+    landingBlockedForStep(creep, dir, next, leader) {
+        let shape = null;
+        try { shape = require('siegeSquad'); } catch (e) { shape = null; }
+        if (!shape || typeof shape.squadStepBlocked !== 'function' || !next || !creep.pos) return null;
+        const sameRoom = next.roomName === creep.pos.roomName;
+        let terrainBlocked = false;
+        if (sameRoom && typeof Game !== 'undefined' && Game.map && Game.map.getRoomTerrain) {
+            try {
+                const terrain = Game.map.getRoomTerrain(creep.pos.roomName);
+                const wall = typeof TERRAIN_MASK_WALL !== 'undefined' ? TERRAIN_MASK_WALL : 1;
+                terrainBlocked = !!(terrain && (terrain.get(next.x, next.y) & wall));
+            } catch (e) { terrainBlocked = false; }
+        }
+        let structure = null;
+        let structureBlocked = false;
+        let occupant = null;
+        if (sameRoom && typeof next.lookFor === 'function') {
+            try {
+                const structs = next.lookFor(typeof LOOK_STRUCTURES !== 'undefined' ? LOOK_STRUCTURES : 'structure') || [];
+                for (let i = 0; i < structs.length; i++) {
+                    if (shape.stepStructureBlocked && shape.stepStructureBlocked(structs[i])) {
+                        structure = structs[i];
+                        structureBlocked = true;
+                        break;
+                    }
+                }
+            } catch (e) { /* lookFor optional */ }
+            try {
+                const creeps = next.lookFor(typeof LOOK_CREEPS !== 'undefined' ? LOOK_CREEPS : 'creep') || [];
+                for (let i = 0; i < creeps.length; i++) {
+                    if (creeps[i] && creeps[i].id !== creep.id) { occupant = creeps[i]; break; }
+                }
+            } catch (e) { /* lookFor optional */ }
+        }
+        let occupantLeaving = false;
+        if (occupant) {
+            occupantLeaving = typeof Game !== 'undefined' && occupant._movedThisTick === Game.time;
+            const issuer = creep._moveIssuer || '';
+            const leaderId = leader && leader.id;
+            const om = occupant.memory || {};
+            const isSquad = !!((leaderId && occupant.id && leader && leader.memory && leader.memory.squadMembers
+                && leader.memory.squadMembers.indexOf(occupant.id) >= 0)
+                || (leaderId && om.groupLeader === leaderId)
+                || (creep.memory && creep.memory.groupLeader && om.groupLeader === creep.memory.groupLeader));
+            if (isSquad && (issuer === 'rotate' || issuer === 'slip')) {
+                occupant = null;
+            } else if (isSquad && !occupantLeaving) {
+                const heldRecently = typeof Game !== 'undefined' && occupant._stepHeldTick != null
+                    && occupant._stepHeldTick >= Game.time - 1;
+                if (!heldRecently && issuer !== 'catchup' && issuer !== 'file' && issuer !== 'pack' && issuer !== 'cross') {
+                    occupant = null;
+                }
+            }
+        }
+        return shape.squadStepBlocked({
+            dir: dir,
+            terrainBlocked: terrainBlocked,
+            structureBlocked: structureBlocked,
+            structure: structure,
+            occupant: occupant,
+            occupantLeaving: occupantLeaving,
+            swap: false,
+        });
+    }
+
+    attackStepBlocker(creep, structure) {
+        if (!creep || !structure || !structure.pos || structure.my) return false;
+        try {
+            const owner = structure.owner && structure.owner.username;
+            if (owner && typeof FRIENDLIES !== 'undefined' && FRIENDLIES && FRIENDLIES.indexOf(owner) >= 0) return false;
+            if (owner && typeof MY_USERNAME !== 'undefined' && owner === MY_USERNAME) return false;
+        } catch (e) { /* owner check is optional */ }
+        if (typeof Game !== 'undefined' && creep._blockerAttackTick === Game.time) return false;
+        let rc = null;
+        try {
+            const attackPart = typeof ATTACK !== 'undefined' ? ATTACK : 'attack';
+            const workPart = typeof WORK !== 'undefined' ? WORK : 'work';
+            if (typeof creep.hasActiveBodyparts === 'function' && creep.hasActiveBodyparts(attackPart) && typeof creep.attack === 'function') {
+                rc = creep.attack(structure);
+            } else if (typeof creep.hasActiveBodyparts === 'function' && creep.hasActiveBodyparts(workPart) && typeof creep.dismantle === 'function') {
+                rc = creep.dismantle(structure);
+            } else {
+                return false;
+            }
+        } catch (e) {
+            return false;
+        }
+        if (typeof Game !== 'undefined') creep._blockerAttackTick = Game.time;
+        return rc === 0 || rc === (typeof OK !== 'undefined' ? OK : 0);
+    }
+
     refuseSquadMove(creep, dir) {
         if (!creep || !creep.pos || typeof dir !== 'number' || dir < 1 || dir > 8) return false;
         const leader = creep.memory && creep.memory.leader ? creep
@@ -5217,12 +5308,27 @@ class RoleLongbowSquad {
         if (intent === 'pullback' && creep.pos.roomName === dest) {
             // Any issuer. The exit ring is 0, 1, 48, and 49.
             if (!next || next.roomName !== dest || next.x <= 1 || next.y <= 1 || next.x >= 48 || next.y >= 48) {
+                if (typeof Game !== 'undefined') creep._stepHeldTick = Game.time;
                 return true;
             }
+        }
+        const blockedInfo = this.landingBlockedForStep(creep, dir, next, leader);
+        if (blockedInfo && blockedInfo.blocked) {
+            if (typeof Game !== 'undefined') creep._stepHeldTick = Game.time;
+            if (blockedInfo.by === 'structure' && blockedInfo.structure) {
+                this.attackStepBlocker(creep, blockedInfo.structure);
+            }
+            return true;
         }
         const issuer = creep._moveIssuer || '';
         // File steps at a choke are different dirs on purpose (t6: 2 and 7).
         // Rotate and slip differ per body too. Rejecting them held the square.
+        // The per-body landing check above already ran for every issuer,
+        // including catchup: a step onto a wall, obstacle structure,
+        // hostile rampart, or a creep that is not leaving is refused (and
+        // the blocker attacked when it is a hostile structure) instead of
+        // issuing a move the engine will drop. The shared-direction gate
+        // below is the only part these issuers are exempt from.
         if (issuer === 'rotate' || issuer === 'slip' || issuer === 'file' || issuer === 'catchup') return false;
         const members = this.squadForWave(leader);
         if (!members || members.length !== 4) return false;
@@ -5276,6 +5382,7 @@ class RoleLongbowSquad {
         } else if (leader._sqGate.dir !== dir) {
             leader._sqGate.ok = false;
         }
+        if (!leader._sqGate.ok && typeof Game !== 'undefined') creep._stepHeldTick = Game.time;
         return !leader._sqGate.ok;
     }
 

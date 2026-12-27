@@ -788,6 +788,46 @@ function testCommittedTransitCascade() {
         'duplicate destination: exactly one claimant keeps the step, got a=' + aDir + ' b=' + bDir);
 }
 
+function testCatchupBlockedStep() {
+    const shape = require(abs('default/modules/siegeSquad.js'));
+    assert(typeof shape.squadStepBlocked === 'function', 'catchup blocked: shared step check exists');
+    assert(typeof shape.fallbackSquadStep === 'function', 'catchup blocked: fallback step chooser exists');
+    assert(typeof shape.stepStructureBlocked === 'function', 'catchup blocked: structure check exists');
+    const spawn = {structureType: 'spawn', pos: {x: 26, y: 46}, hits: 5000};
+    assert(shape.stepStructureBlocked(spawn) === true, 'catchup blocked: a spawn tile blocks a step');
+    assert(shape.stepStructureBlocked({structureType: 'rampart', my: false, isPublic: false}) === true,
+        'catchup blocked: a hostile rampart tile blocks a step');
+    assert(shape.stepStructureBlocked({structureType: 'rampart', my: true}) === false,
+        'catchup blocked: a friendly rampart tile is open');
+    assert(shape.stepStructureBlocked({structureType: 'road'}) === false, 'catchup blocked: a road tile is open');
+    let verdict = shape.squadStepBlocked({dir: 1, structureBlocked: true, structure: spawn});
+    assert(verdict.blocked === true && verdict.by === 'structure', 'catchup blocked: step into spawn under rampart is blocked, got ' + JSON.stringify(verdict));
+    verdict = shape.squadStepBlocked({dir: 1, terrainBlocked: true});
+    assert(verdict.blocked === true && verdict.by === 'terrain', 'catchup blocked: step into a terrain wall is blocked');
+    verdict = shape.squadStepBlocked({dir: 1, occupant: {name: 'mate'}, occupantLeaving: false});
+    assert(verdict.blocked === true && verdict.by === 'creep', 'catchup blocked: step onto a creep that is not leaving is blocked');
+    verdict = shape.squadStepBlocked({dir: 1, occupant: {name: 'mate'}, occupantLeaving: true});
+    assert(verdict.blocked === false, 'catchup blocked: step onto a leaving creep is open');
+    verdict = shape.squadStepBlocked({dir: 1, occupant: {name: 'mate'}, occupantLeaving: false, swap: true});
+    assert(verdict.blocked === false, 'catchup blocked: a swap step is open');
+    const fb = shape.fallbackSquadStep({
+        x: 26, y: 47, dir: 1, target: {x: 26, y: 45},
+        isBlocked: (d, tx, ty) => tx === 26 && ty === 46,
+    });
+    assert(fb === 2 || fb === 8, 'catchup blocked: fallback chooses a side step around the spawn, got ' + fb);
+    const noFb = shape.fallbackSquadStep({
+        x: 26, y: 47, dir: 1, target: {x: 26, y: 46},
+        isBlocked: () => true,
+    });
+    assert(noFb === 0, 'catchup blocked: no open step means an explicit hold (0), got ' + noFb);
+    const engineSrc = read('default/modules/squadEngine.js');
+    assert(engineSrc.indexOf('squadStepBlocked') !== -1, 'catchup blocked: squadEngine issue path uses the shared check');
+    assert(engineSrc.indexOf('fallbackSquadStep') !== -1, 'catchup blocked: squadEngine issue path tries a fallback step');
+    const roleSrc = read('default/roles/role.longbowSquad.js');
+    assert(roleSrc.indexOf('landingBlockedForStep') !== -1, 'catchup blocked: role refuse path uses the shared check for catchup moves');
+    assert(roleSrc.indexOf('attackStepBlocker') !== -1, 'catchup blocked: a hostile structure blocker is attacked instead of a bare refusal');
+}
+
 function testTowerlessAndStaleCover() {
     reset();
     global.SIEGE_LOWTOWER_ENABLED = true;
@@ -823,6 +863,7 @@ testTransitHeld();
 testLowTowerBlockedEntry();
 testCoverCache();
 testCommittedTransitCascade();
+testCatchupBlockedStep();
 testTowerlessAndStaleCover();
 
 Module.prototype.require = origRequire;
