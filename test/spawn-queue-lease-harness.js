@@ -32,7 +32,10 @@ const stubs = {
         invalidateCreepCountCache: () => {},
     },
     spawnOperations: {
+        // Stubbed here; real once-per-tick routing in spawnOperations.js is
+        // covered by test/spawn-global-routing-harness.js.
         collectGlobalOperations: () => ({}),
+        considerGlobalEntry: (room, entry) => ({...entry}),
         releaseAssignmentIfStuck: () => {},
         generatedBodyMissingBoosts: () => false,
     },
@@ -175,6 +178,26 @@ const waveEntry = entryFor(blocked, 'longbowSquad');
 assert(waveEntry !== null, 'a re-asserted blocked waitFor wave survives the lease');
 assert(waveEntry && waveEntry.spawnBlocked !== undefined,
     'the surviving wave is the blocked one (spawnBlocked stamped)');
+
+// (e) Visual gating: zero room.visual calls when showSpawnQueue is off.
+{
+    let visualCalls = 0;
+    const vizRoom = makeRoom('E14S14');
+    vizRoom.energyAvailable = 1000;
+    vizRoom.visual = {rect() { visualCalls++; }, text() { visualCalls++; }};
+    if (typeof spawnQueue.displayQueue === 'function') {
+        const queue = [{body: [global.MOVE], role: 'longbow', remaining: 1, sortPriority: 1, operation: 'guard'}];
+        Memory.showSpawnQueue = false;
+        spawnQueue.displayQueue(vizRoom, queue);
+        assert(visualCalls === 0, 'displayQueue makes zero visual calls when showSpawnQueue is off');
+        Memory.showSpawnQueue = true;
+        spawnQueue.displayQueue(vizRoom, queue);
+        assert(visualCalls > 0, 'displayQueue draws when showSpawnQueue is on');
+        Memory.showSpawnQueue = false;
+    } else {
+        console.log('SKIP visual gating: displayQueue not exported');
+    }
+}
 
 if (failed) {
     console.error(failed + ' failed');

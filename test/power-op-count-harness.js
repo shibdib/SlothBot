@@ -24,7 +24,10 @@ const stubs = {
         decayLevel: (level) => ({level: level}),
     },
     spawnOperations: {
+        // Stubbed here; real once-per-tick routing in spawnOperations.js is
+        // covered by test/spawn-global-routing-harness.js.
         collectGlobalOperations: () => ({}),
+        considerGlobalEntry: (room, entry) => ({...entry}),
         releaseAssignmentIfStuck: () => {},
         generatedBodyMissingBoosts: () => false,
     },
@@ -283,6 +286,30 @@ function spawnQueued(role, len) {
     addLive('powerHauler', 2, 1400, 20);
     ask('powerHauler', 2);
     assert(queuedFor('powerHauler') === 0, 'a full hauler set queues nothing');
+}
+
+// (12) Visual gating: queueing still works and no HUD draws when off.
+{
+    begin();
+    Memory.showSpawnQueue = false;
+    if (typeof spawnQueue.displayQueue === 'function') {
+        if (!global.UNIT_COST) global.UNIT_COST = (body) => (body || []).length * 50;
+        let visualCalls = 0;
+        const room = {
+            name: HOME,
+            level: 8,
+            spawns: [],
+            energyAvailable: 1000,
+            energyCapacityAvailable: 10000,
+            visual: {rect() { visualCalls++; }, text() { visualCalls++; }},
+        };
+        spawnQueue.displayQueue(room, [{body: ['move'], role: 'powerAttacker', remaining: 1, sortPriority: 1, operation: 'power'}]);
+        assert(visualCalls === 0, 'zero visual calls when showSpawnQueue is off, got ' + visualCalls);
+    } else {
+        console.log('SKIP visual gating in power harness: displayQueue not exported');
+    }
+    ask('powerAttacker', 1);
+    assert(queuedFor('powerAttacker') === 1, 'queueing still works with visuals off');
 }
 
 if (failed) {
