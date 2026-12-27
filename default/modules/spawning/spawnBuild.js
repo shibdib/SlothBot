@@ -443,8 +443,9 @@ function shrinkStalledBody(room, queue, energyLeft, energyCapacity, spawned) {
 
 // Per-tick memo for the stationary harvester count, keyed by room name. The
 // shuttle gate runs once per queue pass per spawn. The memo lives in module
-// scope so Room objects are not given extra properties. No CPU comparison has
-// been recorded for this change, so it is not claimed as the rollback cause.
+// scope so Room objects get no extra properties. The earlier room-property
+// variant (room._hvCount) is not used here; it was part of the rolled-back
+// change and is not present in this file.
 const hvCountMemo = {tick: -1, counts: Object.create(null)};
 
 function harvesterCountCached(room) {
