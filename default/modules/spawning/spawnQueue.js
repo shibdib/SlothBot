@@ -31,6 +31,9 @@ function breachAllows(creep, room) {
     const role = creep.role;
     if (BREACH_REFILL_ROLES[role]) return true;
     if (BREACH_EXCLUDED_ROLES[role]) return false;
+    // A rebuild guard protects the rebuild room, not the home room; it is
+    // still needed while the home room is breached.
+    if (creep.operation === 'rebuild' && (role === 'longbow' || role === 'longbowSquad')) return true;
     if (creep.destination !== room.name) return false;
     return COMBAT_ROLES.includes(role);
 }
@@ -215,6 +218,82 @@ function notePressSpawn(assignment, role, reason) {
     Memory._spawnWhy[assignment.slice(6)] = 'press ' + role + ' ' + reason;
 }
 
+function noteRebuildGuardSpawn(destination, reason) {
+    if (!destination || typeof Memory === 'undefined') return;
+    if (!Memory._spawnWhy) Memory._spawnWhy = {};
+    Memory._spawnWhy[destination] = 'rebuild guard ' + reason;
+}
+
+// Solo rebuild guard: one longbow escorts the rebuild drones against a trivial
+// harasser. The generic count check treated any live longbow with the same
+// destination/operation as cover, even when it was dying, out of range, or
+// lacked ranged parts, so no replacement was ever queued. Check suitability
+// and keep the queue entry alive until a usable guard is actually spawned.
+function isSoloRebuildGuard(spawnInfo) {
+    if (!spawnInfo || spawnInfo.operation !== 'rebuild') return false;
+    if (spawnInfo.role !== 'longbow') return false;
+    if (!spawnInfo.destination) return false;
+    if (spawnInfo.misc && spawnInfo.misc.waitFor > 1) return false;
+    return true;
+}
+
+let rebuildGuardCheckTick = -1;
+const rebuildGuardCheckByRoom = {};
+
+function rebuildGuardSuitable(creep, roomName) {
+    if (!creep || !creep.my || !creep.memory) return false;
+    if (creep.spawning) return false;
+    if (creep.memory.recycling) return false;
+    const role = creep.memory.oldRole || creep.memory.role;
+    if (role !== 'longbow') return false;
+    if (creep.memory.operation !== 'rebuild') return false;
+    if (creep.memory.destination !== roomName) return false;
+    if (!(creep.hits > 0)) return false;
+    if (creep.hitsMax && creep.hits < creep.hitsMax * 0.5) return false;
+    if (typeof creep.hasActiveBodyparts === 'function' && !creep.hasActiveBodyparts(RANGED_ATTACK)) return false;
+    // A guard about to die is not cover; queue a replacement.
+    if (creep.ticksToLive && creep.ticksToLive < 150) return false;
+    return true;
+}
+
+function hasSuitableRebuildGuard(roomName) {
+    if (rebuildGuardCheckTick !== Game.time) {
+        rebuildGuardCheckTick = Game.time;
+        for (const key in rebuildGuardCheckByRoom) delete rebuildGuardCheckByRoom[key];
+    }
+    if (rebuildGuardCheckByRoom[roomName] !== undefined) return rebuildGuardCheckByRoom[roomName];
+    let found = false;
+    eachMyCreep((c) => {
+        if (found) return;
+        if (rebuildGuardSuitable(c, roomName)) found = true;
+    });
+    rebuildGuardCheckByRoom[roomName] = found;
+    return found;
+}
+
+function ensureRebuildGuard(spawnInfo) {
+    const destination = spawnInfo.destination;
+    if (hasSuitableRebuildGuard(destination)) {
+        // A usable guard is live; drop any stale queue entry for this dest.
+        clearOpQueueRole(spawnInfo.role, destination, 'rebuild');
+        noteRebuildGuardSpawn(destination, 'live');
+        return false;
+    }
+    spawnInfo.other.reboot = spawnInfo.rebootCondition;
+    const queued = queueCreep(spawnInfo.room || spawnInfo.colony, spawnInfo.priority, {
+        role: spawnInfo.role,
+        destination: destination,
+        other: spawnInfo.other,
+        misc: spawnInfo.misc,
+        operation: spawnInfo.operation,
+        military: true,
+        assignment: spawnInfo.assignment,
+        numberNeeded: spawnInfo.numberNeeded
+    }, true, spawnInfo.closestRoom);
+    noteRebuildGuardSpawn(destination, queued ? 'queued' : 'queue kept');
+    return queued !== undefined ? queued : true;
+}
+
 function queueCreepIfNeeded(spawnInfo) {
     _.defaults(spawnInfo, {
         priority: PRIORITIES.secondary,
@@ -225,6 +304,10 @@ function queueCreepIfNeeded(spawnInfo) {
     if (spawnInfo.numberNeeded <= 0) return false;
 
     if (spawnInfo.other.target) spawnInfo.destination = spawnInfo.other.target;
+
+    if (isSoloRebuildGuard(spawnInfo)) {
+        return ensureRebuildGuard(spawnInfo);
+    }
 
     if (POWER_RELAY_ROLES[spawnInfo.role] && spawnInfo.operation === 'power'
         && spawnInfo.destination && !spawnInfo.assignment) {
@@ -318,7 +401,7 @@ function queueCreep(room = undefined, priority, options = {}, global = undefined
         // Re-assert refreshes the lease. Without this the entry expires.
         cache[cacheKey].seen = Game.time;
         if (options.numberNeeded) cache[cacheKey].numberNeeded = options.numberNeeded;
-        return;
+        return true;
     }
     if (cache[cacheKey]) delete cache[cacheKey];
 
