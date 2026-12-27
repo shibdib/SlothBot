@@ -28,7 +28,8 @@ const rebuildIntelHostile = hcAuxiliaryOps.rebuildIntelHostile || (() => false);
 const REBUILD_TRIVIAL_HOSTILE = typeof hcAuxiliaryOps.REBUILD_TRIVIAL_HOSTILE === 'number'
     ? hcAuxiliaryOps.REBUILD_TRIVIAL_HOSTILE : 600;
 const {haulersDue} = require('powerPlan');
-const {queueCreepIfNeeded, pruneQueueCache, clearOpQueueRole} = require('spawnQueue');
+const {queueCreepIfNeeded, pruneQueueCache, clearOpQueueRole, rebuildGuardSpawning: rebuildGuardSpawningExport} = require('spawnQueue');
+const rebuildGuardSpawning = rebuildGuardSpawningExport || (() => null);
 const {buildOperationsSignature, pruneEmptyOperations, getPriority, resolvePendingAssignments} = require('spawnOperations');
 const {closeTowerDump} = require('module.bodyGenerator');
 const {SIEGE_REQUIRED_BOOSTS, SIEGE_OPTIONAL_BOOSTS, siegeLabBoosts, siegeMeleeLabBoosts, siegeDismantleLabBoosts} = require('bodySiegeBoosts');
@@ -778,6 +779,11 @@ function queueRebuildEscortsEveryTick() {
         // the full scan branch; this only guarantees the basic one-creep
         // guard, and the live/queued checks below keep it idempotent.
         if (rebuildEscortLiveIn(key)) return;
+        // Solo guards spawn directly in ensureRebuildGuard (no queue entry),
+        // so a spawning guard has no queue presence to gate on. Skip while
+        // it builds instead of re-clearing the squad queue every tick; the
+        // spawning/suitable checks in ensureRebuildGuard dedupe the rest.
+        if (rebuildGuardSpawning(key)) return;
         // An armed hostile in the room needs a solo longbow even when a boosted
         // squad is queued: that squad can stall without lab stock, and the solo
         // is what engages the harasser. queueRebuildSquad clears the stale squad.
@@ -961,7 +967,13 @@ function globalCreepQueue() {
                         if (operation.cannotHold) delete operation.cannotHold;
                         // Keep a valid queued guard. Clearing and re-queuing it on
                         // every full scan churned the queue while drones were held.
-                        if (operation.waitFor !== plan.waitFor || !rebuildGuardQueued(key)) {
+                        // Solo guards spawn directly and leave no queue entry, so
+                        // !rebuildGuardQueued would re-clear/re-queue every full
+                        // scan. The every-tick pass retries the direct spawn;
+                        // only a waitFor change (or a missing duo/quad entry)
+                        // needs action here.
+                        if (operation.waitFor !== plan.waitFor
+                            || (plan.waitFor !== 1 && !rebuildGuardQueued(key))) {
                             operation.waitFor = plan.waitFor;
                             clearOpQueueRole('longbowSquad', key, 'rebuild');
                             clearOpQueueRole('longbow', key, 'rebuild');
