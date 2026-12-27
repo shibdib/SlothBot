@@ -1,7 +1,7 @@
  // Squad debug tracking, moved out of role.longbowSquad.js. Pure move, no behavior change.
 // Bookkeeping is gated to dojoDebug / the quad trace window (see trackDbg);
 // siegeSquad is resolved once via siegeShape() below, or supplied by the
-// caller through labWaitHolds, never required per call on the hot path.
+// caller through cachedShape / labWaitHolds, never required per call on the hot path.
 
 // Survives the tick. Creep objects are new every tick, so a field on the
 // creep cannot remember last tick's room.
@@ -14,29 +14,40 @@ function siegeShape() {
     return siegeShapeCache;
 }
 
-function trackDbg(creep, labWaitHolds) {
+function trackDbg(creep, labWaitHolds, cachedShape) {
     const id = (creep && (creep.id || creep.name)) || '';
     let rec = dbgTrack[id];
-    if (!rec) rec = dbgTrack[id] = {intents: 0, sites: []};
-    if (!creep || !creep.pos || typeof Game === 'undefined') return rec;
+    if (!creep || !creep.pos || typeof Game === 'undefined') {
+        if (!rec) rec = dbgTrack[id] = {intents: 0, sites: []};
+        return rec;
+    }
     // Gate all bookkeeping behind dojoDebug or the quad trace window.
-    // Outside both, return the existing record untouched so callers that
-    // only read rec fields (rememberSiegePos) stay cheap and no
-    // pos/ends/stuck state advances. The role file gates before calling
-    // here as well; this keeps direct callers honest too.
+    // Outside both, return the existing record untouched (or an unstored
+    // blank record) so callers that only read rec fields (rememberSiegePos)
+    // stay cheap, dbgTrack never grows, and no pos/ends/stuck state advances.
+    // The role file gates before calling here as well; this keeps direct
+    // callers honest too.
     if (typeof Memory === 'undefined' || Memory.dojoDebug !== true) {
         const mem = creep.memory;
         const misc = mem && mem.misc;
         const waiting = !!(misc && misc.waitFor > 1);
         const committed = !!(mem && (mem.initialFormUp || (misc && misc.sealed)));
-        const commitTick = misc && misc.commitTick;
+        let commitTick = misc && misc.commitTick;
+        if (commitTick == null && waiting && committed && mem.groupLeader && !mem.leader
+            && typeof Game.getObjectById === 'function') {
+            const leader = Game.getObjectById(mem.groupLeader);
+            if (leader && leader.memory && leader.memory.misc) {
+                commitTick = leader.memory.misc.commitTick;
+            }
+        }
         const inWindow = waiting && committed
             && !(commitTick != null && Game.time - commitTick >= 100);
-        if (!inWindow) return rec;
+        if (!inWindow) return rec || {intents: 0, sites: []};
     }
+    if (!rec) rec = dbgTrack[id] = {intents: 0, sites: []};
     const now = {x: creep.pos.x, y: creep.pos.y, room: creep.pos.roomName};
     if (rec.tick !== Game.time) {
-        const shape = siegeShape();
+        const shape = cachedShape || siegeShape();
         // now is last tick's end position. Compare the move to that, not to
         // the sample from two ticks ago.
         rec.moved = shape.posChanged(rec.pos, now);
@@ -54,7 +65,7 @@ function trackDbg(creep, labWaitHolds) {
                 via: rec.via || '',
             };
             rec.stuckStreak = 0;
-        } else if (rec.labWait && (labWaitHolds ? labWaitHolds(rec, creep) : siegeShape().boostsPending(creep.memory))) {
+        } else if (rec.labWait && (labWaitHolds ? labWaitHolds(rec, creep) : shape.boostsPending(creep.memory))) {
             rec.stuckStreak = 0;
         } else if (rec.hadMove && rec.lastRc === 0 && !(rec.lastFat > 0) && rec.pos && !shape.posChanged(rec.pos, now)) {
             if (rec.tileBlocked && !rec.swap) {

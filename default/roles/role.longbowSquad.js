@@ -84,7 +84,7 @@ const trackDbg = (creep) => {
     if (!quadTraceActive(creep)) {
         return {intents: 0, sites: [], moved: false, hadMove: false, labWait: false};
     }
-    return traceDbg(creep, labWaitHolds);
+    return traceDbg(creep, labWaitHolds, siegeShape());
 };
 
 const stagingCache = {}; // creepId → {x, y, tick, roomName}
@@ -698,7 +698,15 @@ class RoleLongbowSquad {
         try {
             // Quad-trace bookkeeping only inside the trace window (or
             // with dojoDebug on); siegeLog position memory always runs.
-            if (quadTraceActive(this.creep)) trackDbg(this.creep);
+            // Followers without their own commitTick confirm via
+            // inQuadTraceWindow so expired leader windows skip trackDbg.
+            const mem = this.creep && this.creep.memory;
+            const followerNoTick = !!(mem && mem.groupLeader && !mem.leader
+                && !(typeof Memory !== 'undefined' && Memory.dojoDebug === true)
+                && !(mem.misc && mem.misc.commitTick != null));
+            if (quadTraceActive(this.creep) && (!followerNoTick || this.inQuadTraceWindow(this.creep))) {
+                trackDbg(this.creep);
+            }
             siegeLog.rememberCreep(this.creep);
         } catch (e) {
             if (typeof Memory !== 'undefined' && Memory.dojoDebug === true) {
