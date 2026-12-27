@@ -30,6 +30,8 @@ let keepTick = -2;
 let keepByRes = null;
 let pipeTick = -2;
 let pipeByRes = null;
+let supplyTick = -2;
+let supplyByRes = null;
 
 function currentTick() {
     return (typeof Game !== 'undefined' && Game.time) || 0;
@@ -139,6 +141,18 @@ Object.assign(TerminalControl.prototype, {
         return reserve;
     },
 
+    empireEffectiveSupply(resource) {
+        const now = currentTick();
+        if (supplyTick !== now) {
+            supplyTick = now;
+            supplyByRes = Object.create(null);
+        }
+        if (supplyByRes[resource] !== undefined) return supplyByRes[resource];
+        const total = getEffectiveSupply(resource);
+        supplyByRes[resource] = total;
+        return total;
+    },
+
     computeLabPipeline(resource) {
         let reserve = 0;
         for (const name of MY_ROOMS) {
@@ -167,10 +181,11 @@ Object.assign(TerminalControl.prototype, {
         try {
             const siege = require('siegeReserve');
             // Empire stock below the finite feedstock reserve is not for sale.
-            if (siege.blockHealFeedSale(resource)) return 0;
-            if (typeof siege.feedstockReserve === 'function') {
-                feedReserve = siege.feedstockReserve(resource) || 0;
-            }
+            // feedstockReserve is tick-cached, so this is one lookup per resource.
+            feedReserve = typeof siege.feedstockReserve === 'function'
+                ? (siege.feedstockReserve(resource) || 0)
+                : 0;
+            if (feedReserve > 0 && siege.blockHealFeedSale(resource)) return 0;
             // Melt is a compressed commodity and would otherwise skip the
             // empire-keep path below. Do not sell G or melt while nukers are short.
             if (siege.nukerGhodiumMeltBlocked && siege.nukerGhodiumMeltBlocked()) {
@@ -188,7 +203,7 @@ Object.assign(TerminalControl.prototype, {
 
         const empireKeep = this.getEmpireKeepAmount(resource);
         const pipeline = this.empireLabPipelineReserve(resource);
-        const total = getEffectiveSupply(resource);
+        const total = this.empireEffectiveSupply(resource);
         const keepFloor = Math.max(empireKeep, feedReserve);
         const surplus = Math.max(0, total - keepFloor - pipeline);
         let sell = Math.min(inTerminal, surplus);

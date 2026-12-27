@@ -820,18 +820,34 @@ function feedstockReserveUncached(resource) {
     return reserve;
 }
 
-// Only true when the empire stock is below the finite feedstock reserve.
-// Kept for callers that still ask a yes/no question.
-function blockHealFeedSale(resource) {
-    const reserve = feedstockReserve(resource);
-    if (!(reserve > 0)) return false;
+// Empire stock of a feedstock, memoized per tick. Every terminal asks the
+// same question each tick; getResourceTotal walks the empire.
+let feedHaveTick = -2;
+let feedHaveByRes = null;
+
+function empireFeedStock(resource) {
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (!feedHaveByRes || feedHaveTick !== now) {
+        feedHaveTick = now;
+        feedHaveByRes = Object.create(null);
+    }
+    if (feedHaveByRes[resource] !== undefined) return feedHaveByRes[resource];
     let have = 0;
     try {
         have = typeof getResourceTotal === 'function' ? (getResourceTotal(resource) || 0) : 0;
     } catch (e) {
         have = 0;
     }
-    return have < reserve;
+    feedHaveByRes[resource] = have;
+    return have;
+}
+
+// Only true when the empire stock is below the finite feedstock reserve.
+// Kept for callers that still ask a yes/no question.
+function blockHealFeedSale(resource) {
+    const reserve = feedstockReserve(resource);
+    if (!(reserve > 0)) return false;
+    return empireFeedStock(resource) < reserve;
 }
 
 function waveAmount(resource) {
