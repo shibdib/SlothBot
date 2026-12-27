@@ -630,33 +630,46 @@ function upgradeDumpBacklog(room) {
 }
 
 /**
- * True when an immobile (0-MOVE) upgrader cannot do its job: it is off the
- * controller pad, or it is on a dry pad with no energy to upgrade. Such a
- * body is protected from culling while TTL > 500, so the room must plan a
- * second, walking upgrader instead of waiting for it to die.
+ * True when one upgrader body cannot do its job unaided: a 0-MOVE body off
+ * the controller pad or on a dry pad with no energy, or a crawler whose
+ * MOVE parts are below even the road full-speed ratio (move*2 < WORK+CARRY)
+ * while out of upgrade range. Such a body is protected from culling while
+ * TTL > 500, so the room must plan a walking replacement instead of
+ * waiting for it to die or crawl to the controller.
  */
+function upgraderCreepNeedsHelp(room, c, padEnergy) {
+    if (!c || c.spawning || !c.memory || c.memory.role !== 'upgrader' || c.memory.recycling) return false;
+    const move = c.getActiveBodyparts ? (c.getActiveBodyparts(MOVE) || 0) : 0;
+    const ctrl = room && room.controller;
+    const inRange = !!(ctrl && c.pos && c.pos.getRangeTo(ctrl) <= 3);
+    if (move <= 0) {
+        if (!inRange) return true;
+        return padEnergy <= 0 && ((c.store && c.store[RESOURCE_ENERGY]) || 0) <= 0;
+    }
+    const nonMove = c.getActiveBodyparts
+        ? ((c.getActiveBodyparts(WORK) || 0) + (c.getActiveBodyparts(CARRY) || 0))
+        : 0;
+    return nonMove > 0 && move * 2 < nonMove && !inRange;
+}
+
+function stuckUpgraderCount(room) {
+    if (!room) return 0;
+    const link = liveControllerLink(room);
+    const container = liveControllerContainer(room);
+    const padEnergy = ((link && link.store && link.store[RESOURCE_ENERGY]) || 0)
+        + ((container && container.store && container.store[RESOURCE_ENERGY]) || 0);
+    let count = 0;
+    const creeps = room.myCreeps || [];
+    for (let i = 0; i < creeps.length; i++) {
+        if (upgraderCreepNeedsHelp(room, creeps[i], padEnergy)) count++;
+    }
+    return count;
+}
+
 function immobileUpgraderNeedsHelp(room) {
     if (!room) return false;
     if (room._immobileUpgraderHelpTick === Game.time) return room._immobileUpgraderHelp;
-    let result = false;
-    if (roomHasOffPadImmobileUpgrader(room)) {
-        result = true;
-    } else {
-        const creeps = room.myCreeps || [];
-        const ctrl = room.controller;
-        const link = liveControllerLink(room);
-        const container = liveControllerContainer(room);
-        const padEnergy = ((link && link.store && link.store[RESOURCE_ENERGY]) || 0)
-            + ((container && container.store && container.store[RESOURCE_ENERGY]) || 0);
-        for (let i = 0; i < creeps.length; i++) {
-            const c = creeps[i];
-            if (!c || c.spawning || !c.memory || c.memory.role !== 'upgrader' || c.memory.recycling) continue;
-            if (c.getActiveBodyparts && c.getActiveBodyparts(MOVE) > 0) continue;
-            const inRange = ctrl && c.pos.getRangeTo(ctrl) <= 3;
-            if (!inRange) { result = true; break; }
-            if (padEnergy <= 0 && (c.store[RESOURCE_ENERGY] || 0) <= 0) { result = true; break; }
-        }
-    }
+    const result = !!roomHasOffPadImmobileUpgrader(room) || stuckUpgraderCount(room) > 0;
     room._immobileUpgraderHelpTick = Game.time;
     room._immobileUpgraderHelp = result;
     return result;
@@ -671,7 +684,13 @@ function immobileUpgraderNeedsHelp(room) {
 function planUpgraderNeed(room, flow = {}) {
     ensureBootstrapExtensionSites(room);
     const stuckBump = (plan) => {
-        if (immobileUpgraderNeedsHelp(room)) plan.count = Math.max(plan.count, 2);
+        const stuck = stuckUpgraderCount(room);
+        if (stuck > 0 || immobileUpgraderNeedsHelp(room)) {
+            // Plan a walking replacement in addition to the stuck bodies:
+            // a protected (TTL > 500) crawler still occupies a slot, so
+            // max(count, 2) alone never spawns help when count is already 2.
+            plan.count = Math.max(plan.count, stuck + 1, 2);
+        }
         return plan;
     };
     const rcl = (room.controller && room.controller.level) || room.level || 0;
@@ -682,7 +701,7 @@ function planUpgraderNeed(room, flow = {}) {
         // when no pad feed exists. These are not parked pad consumers; normal
         // one-body planning resumes as soon as bootstrapEconomy clears.
         // RCL1 falls through so the baseline RCL2 tick cannot move.
-        return {count: 2, maxWork: mobileUpgraderWork(room), backlog: upgradeDumpBacklog(room)};
+        return stuckBump({count: 2, maxWork: mobileUpgraderWork(room), backlog: upgradeDumpBacklog(room)});
     }
 
     const container = liveControllerContainer(room);
@@ -992,18 +1011,21 @@ function planEarlyDroneNeed(room, ctx = {}) {
  */
 function walkingUpgraderSize(room, energy, work, carry) {
     const roads = colonyRoadsBuilt(room.name);
-    let w = Math.max(1, Math.min(work, 49));
-    let move = 1;
-    for (let i = 0; i < 3; i++) {
-        const want = roads ? Math.ceil((w + carry) / 2) : w + carry;
-        move = Math.max(1, Math.min(want, 49));
-        const affordable = Math.floor(
-            (energy - BODYPART_COST[CARRY] * carry - BODYPART_COST[MOVE] * move) / BODYPART_COST[WORK]
-        ) || 1;
-        w = Math.max(1, Math.min(work, affordable));
-    }
-    if (w + carry + move > 50) w = Math.max(1, 50 - carry - move);
-    if (w + carry + move > 50) move = Math.max(1, 50 - carry - w);
+    const budget = energy > 0 ? energy : Infinity;
+    let w = Math.max(1, Math.min(work || 1, 49));
+    const moveFor = (workParts) => Math.max(1, roads ? Math.ceil((workParts + carry) / 2) : workParts + carry);
+    const costFor = (workParts) => BODYPART_COST[WORK] * workParts
+        + BODYPART_COST[CARRY] * carry + BODYPART_COST[MOVE] * moveFor(workParts);
+    // 50-part cap: shrink WORK, recomputing MOVE each step. The old code
+    // shrank WORK to fit a MOVE count sized for the original WORK, leaving
+    // absurd bodies (e.g. 2W/44M) whose cost exceeded the spawn budget and
+    // whose MOVE tail was truncated downstream into a 0-MOVE body.
+    while (w > 1 && w + carry + moveFor(w) > 50) w--;
+    // Energy cap: same joint shrink so cost never exceeds the budget while
+    // MOVE still covers the (reduced) weight at full speed.
+    while (w > 1 && costFor(w) > budget) w--;
+    let move = moveFor(w);
+    if (w + carry + move > 50) move = Math.max(1, 50 - w - carry);
     return {work: w, move};
 }
 
@@ -1021,7 +1043,9 @@ function buildUpgrader(gen) {
         // (role.upgrader) breaks that loop. RCL1 keeps existing sizing.
         work = mobileUpgraderWork(gen.room, gen.energyAmount);
         carry = 1;
-        move = 1;
+        // Bootstrap bodies walk to sources/extensions/controller: size MOVE
+        // for the weight instead of a fixed 1-MOVE crawler (the RCL2 stall).
+        ({work, move} = walkingUpgraderSize(gen.room, gen.energyAmount || 0, work, carry));
     } else if (gen.room.controller.level === 8) {
         // One creep either way. 1 WORK holds the controller while a funnel
         // room still needs the energy; surplus with no funnel sizes WORK to
@@ -1126,7 +1150,11 @@ function buildUpgrader(gen) {
         const maxWork = rcl <= 1 ? 1 : 15;
         work = Math.max(1, Math.min(Math.floor(budget / BODYPART_COST[WORK]) || 1, maxWork));
         carry = carryParts;
-        move = moveParts;
+        // No-pad upgraders are walking bodies too: a fixed 1 MOVE under a
+        // 15-WORK body crawls at ~16 ticks/tile and never reaches the
+        // controller. Size MOVE for the weight (walkingUpgraderSize also
+        // shrinks WORK to fit the energy/50-part caps).
+        ({work, move} = walkingUpgraderSize(gen.room, gen.energyAmount || 0, work, carry));
     }
 
     // A closed funnel drain does not rebuild the pack that was burning

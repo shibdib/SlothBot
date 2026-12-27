@@ -179,7 +179,13 @@ function getUpgraderRetireState(room) {
             if (dw) return dw;
             return (b.ticksToLive || 0) - (a.ticksToLive || 0);
         });
-        for (let i = plan.count; i < pack.length; i++) cull[pack[i].id] = true;
+        for (let i = plan.count; i < pack.length; i++) {
+            const c = pack[i];
+            // Never cull a body with >500 ticks to live; it may only be
+            // trimmed once near end of life (shouldRetire also guards this).
+            if ((c.ticksToLive || 1500) > CULL_TTL_PROTECT) continue;
+            cull[c.id] = true;
+        }
     }
     const rcl = (room.controller && room.controller.level) || room.level || 0;
     const stored = (room.rawEnergy || 0) > 1000;
@@ -334,8 +340,13 @@ class RoleUpgrader {
     }
 
     housekeeping() {
+        // A protected body (TTL > 500) is never surplus-recycled, even if an
+        // external planner marked it recycling while it was over plan count.
+        if (this.protectedFromCull() && this.creep.memory && this.creep.memory.recycling) {
+            this.creep.memory.recycling = undefined;
+        }
         // Retire before boost so a surplus body does not eat minerals and then suicide.
-        if (this.shouldRetire()) {
+        if (this.shouldRetire() && !this.protectedFromCull()) {
             if (!this.creep.hasActiveBodyparts(MOVE)) this.creep.suicide();
             else this.creep.recycleCreep();
             return true;
@@ -401,6 +412,12 @@ class RoleUpgrader {
             this.mobileUpgrading();
             return;
         }
+        // TTL > 500: never recycle. The mobile path publishes a tow for a
+        // 0-MOVE body and keeps a crawler moving toward the controller.
+        if (this.protectedFromCull()) {
+            this.mobileUpgrading();
+            return;
+        }
         const controller = this.room.controller;
         const inRange = controller && this.creep.pos.getRangeTo(controller) <= 3;
         if (this.creep.store[RESOURCE_ENERGY] > 0 && inRange && !funnelSpendHeld(this.room)) {
@@ -413,15 +430,19 @@ class RoleUpgrader {
             if (!inRange && controller) this.creep.shibMove(controller, {range: 3});
             return;
         }
-        if (this.protectedFromCull()) {
-            this.mobileUpgrading();
-            return;
-        }
         this.creep.recycleCreep();
     }
 
     stationaryUpgrading() {
         if (this.spendHeldNow()) {
+            this.creep.idleFor(5);
+            return;
+        }
+        // 0-MOVE bodies parked at spawn never reach a stand on their own:
+        // publish a tow destination here too (mobileUpgrading already does).
+        // Crawlers publish a tow request but keep crawling (returns false).
+        if (this.requestTowIfImmobile()) {
+            this.creep.memory.other.stationary = undefined;
             this.creep.idleFor(5);
             return;
         }
@@ -569,13 +590,34 @@ class RoleUpgrader {
      * A 0-MOVE upgrader cannot walk to the controller. Ask a hauler to tow it
      * by publishing a tow destination, and clear it once in range. The body is
      * protected from culling while TTL > 500, so towing is the only way it
-     * becomes useful again.
+     * becomes useful again. A crawler (MOVE below even the road full-speed
+     * ratio) also publishes a tow destination, but returns false so it keeps
+     * crawling toward the controller instead of idling for a truck.
      */
     requestTowIfImmobile() {
-        if (this.creep.hasActiveBodyparts(MOVE)) return false;
         const ctrl = this.room.controller;
         if (!ctrl) return false;
-        if (this.creep.pos.getRangeTo(ctrl) <= 3) {
+        const inRange = this.creep.pos.getRangeTo(ctrl) <= 3;
+        const moveParts = this.creep.getActiveBodyparts
+            ? (this.creep.getActiveBodyparts(MOVE) || 0)
+            : (this.creep.hasActiveBodyparts(MOVE) ? 1 : 0);
+        if (moveParts > 0) {
+            const nonMove = this.creep.getActiveBodyparts
+                ? ((this.creep.getActiveBodyparts(WORK) || 0) + (this.creep.getActiveBodyparts(CARRY) || 0))
+                : 0;
+            if (nonMove > 0 && moveParts * 2 < nonMove && !inRange) {
+                const pad = this.link || this.container;
+                const dest = pad ? pad.pos : ctrl.pos;
+                const cur = this.creep.memory.towDestination;
+                if (!cur || cur.x !== dest.x || cur.y !== dest.y || cur.roomName !== dest.roomName) {
+                    this.creep.memory.towDestination = {x: dest.x, y: dest.y, roomName: dest.roomName};
+                }
+            } else if (inRange && this.creep.memory.towDestination) {
+                clearTrailerTowState(this.creep);
+            }
+            return false;
+        }
+        if (inRange) {
             if (this.creep.memory.towDestination) clearTrailerTowState(this.creep);
             return false;
         }
