@@ -114,6 +114,13 @@ class RoleDrone {
                 delete this.creep.memory.retreatSeen;
                 clearRebuildWorkForRetreat(this.creep);
             }
+        } else if (!isRebuild && this.creep.memory.retreating) {
+            // The room is no longer a rebuild (aux target removed or room
+            // lost): clear stale retreat state so the drone is not stuck.
+            delete this.creep.memory.retreating;
+            delete this.creep.memory.retreatTick;
+            delete this.creep.memory.retreatRoom;
+            delete this.creep.memory.retreatSeen;
         }
 
         const flags = droneRoomFlags(this.room);

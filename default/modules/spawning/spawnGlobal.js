@@ -714,6 +714,23 @@ function clearStaleRobberyQueues() {
     }
 }
 
+// True when an active rebuild room needs an escort. Broader than the hostile
+// signal alone: a rebuild room with no tower/safe-mode cover or a nearby
+// hostile profile still needs a guard even when intel is missing or stale.
+// Threat strength still comes from the hostile/intel checks in the full scan
+// branch; this only decides whether the basic escort queue is created.
+function rebuildNeedsEscort(key) {
+    const intel = typeof INTEL !== 'undefined' ? INTEL[key] : null;
+    const hostilePower = (intel && intel.hostilePower) || 0;
+    const hostileInRoom = hostilePower > 0 || (intel && (intel.threatLevel || 0) > 0);
+    return hostileInRoom
+        || rebuildIntelHostile(key)
+        || rebuildNeedsGuard(key)
+        || rebuildLacksDefense(key)
+        || rebuildArmedHostileCount(key) > 0
+        || rebuildNeedsEscortDispatch(key);
+}
+
 function queueRebuildEscortsEveryTick() {
     const aux = (typeof Memory !== 'undefined' && Memory.auxiliaryTargets) || {};
     const targets = (typeof Memory !== 'undefined' && Memory.targetRooms) || {};
@@ -721,11 +738,12 @@ function queueRebuildEscortsEveryTick() {
     const consider = (key, operation) => {
         if (!key || seen[key] || !operation || operation.type !== 'rebuild') return;
         seen[key] = true;
-        // Independent of current visibility: a visible armed hostile or
-        // hostile intel both require a guard. Without this, a rebuild room
-        // whose hostile is only known from intel (or whose room cache is
-        // empty) never queued an escort.
-        if (rebuildArmedHostileCount(key) <= 0 && !rebuildIntelHostile(key)) return;
+        // Ensure one escort for any active rebuild that needs protection.
+        // Do not require a hostile signal at the exact dispatch tick: missing
+        // or stale intel must not prevent the basic escort queue from being
+        // created. Threat strength still comes from the hostile/intel checks
+        // in the full scan branch.
+        if (!rebuildNeedsEscort(key)) return;
         if (rebuildEscortLiveIn(key)) return;
         if (rebuildGuardQueued(key)) return;
         const room = Game.rooms[key];
@@ -867,12 +885,9 @@ function globalCreepQueue() {
                 const safe = rebuildSafeForDrones(key);
                 if (safe) {
                     if (operation.cannotHold) delete operation.cannotHold;
-                    const rebuildIntel = INTEL[key];
-                    const hostilePower = (rebuildIntel && rebuildIntel.hostilePower) || 0;
-                    const hostileInRoom = hostilePower > 0 || (rebuildIntel && (rebuildIntel.threatLevel || 0) > 0);
                     // Scan armed hostiles once per dispatch, not once per check.
                     const armedCount = rebuildArmedHostileCount(key);
-                    const needsGuard = hostileInRoom || rebuildIntelHostile(key) || rebuildNeedsGuard(key) || rebuildLacksDefense(key) || armedCount > 0 || rebuildNeedsEscortDispatch(key);
+                    const needsGuard = rebuildNeedsEscort(key);
                     if (operation.waitFor) delete operation.waitFor;
                     if (needsGuard) {
                         queueRebuildSquad(key, Math.min(priority + 1, rebuildPriority), rebuildGuardPlan(key));
