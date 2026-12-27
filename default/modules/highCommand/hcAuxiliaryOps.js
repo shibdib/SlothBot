@@ -361,6 +361,15 @@ function rebuildArmedWithDrones(room) {
         const c = creeps[i];
         if (c && c.memory && c.memory.role === 'drone') return true;
     }
+    // Dojo / framework-cache miss: room.myCreeps can be absent or empty
+    // even though drones are present. Only armed rooms reach this scan,
+    // so the Game.creeps fallback stays off the hot path for quiet rooms.
+    if (typeof Game !== 'undefined' && Game.creeps) {
+        for (const name in Game.creeps) {
+            const c = Game.creeps[name];
+            if (c && c.my && c.memory && c.memory.role === 'drone' && c.room && c.room.name === room.name) return true;
+        }
+    }
     return false;
 }
 

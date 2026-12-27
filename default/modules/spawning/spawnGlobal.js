@@ -714,6 +714,34 @@ function clearStaleRobberyQueues() {
     }
 }
 
+function queueRebuildEscortsEveryTick() {
+    const aux = (typeof Memory !== 'undefined' && Memory.auxiliaryTargets) || {};
+    const targets = (typeof Memory !== 'undefined' && Memory.targetRooms) || {};
+    const seen = Object.create(null);
+    const consider = (key, operation) => {
+        if (!key || seen[key] || !operation || operation.type !== 'rebuild') return;
+        seen[key] = true;
+        if (rebuildArmedHostileCount(key) <= 0) return;
+        if (rebuildEscortLiveIn(key)) return;
+        if (rebuildGuardQueued(key)) return;
+        const room = Game.rooms[key];
+        let priority = operation.priority != null ? operation.priority : 2;
+        if (room && room.spawns && room.spawns.length === 0) priority = Math.min(priority, 1);
+        queueRebuildSquad(key, priority, {waitFor: 1, canWin: true, boosted: false});
+    };
+    for (const key in aux) consider(key, aux[key]);
+    for (const key in targets) consider(key, targets[key]);
+    if (typeof MY_ROOMS !== 'undefined' && Array.isArray(MY_ROOMS)) {
+        for (let i = 0; i < MY_ROOMS.length; i++) {
+            const key = MY_ROOMS[i];
+            if (seen[key]) continue;
+            const room = Game.rooms[key];
+            if (!room || !room.memory || !room.memory.buildersNeeded) continue;
+            consider(key, {type: 'rebuild'});
+        }
+    }
+}
+
 function globalCreepQueue() {
     // Young rooms have no terminal, so the funnel cannot feed them. This
     // stays on during the post-reset window: a fresh claim is the room
@@ -732,6 +760,12 @@ function globalCreepQueue() {
     const signature = buildOperationsSignature();
     const fullScan = signature !== spawnState.lastGlobalOpSignature || Game.time % spawnState.GLOBAL_QUEUE_FULL_SCAN_INTERVAL === 0;
     spawnState.lastGlobalOpSignature = signature;
+    // Rebuild escort must not wait for the next full scan (or for intel):
+    // a visible armed harasser draws the 1-creep longbow this tick. The
+    // helper only touches existing rebuild ops, uses the per-tick cached
+    // armed count, and skips rooms with a live escort or queued guard, so
+    // quiet ticks cost no finds beyond the cached rebuild-room check.
+    queueRebuildEscortsEveryTick();
     if (!fullScan) return;
 
     queueHarassmentCreeps();
