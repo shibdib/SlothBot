@@ -1173,7 +1173,7 @@ function executePath(creep, pathInfo, options, origin, heading, target) {
 }
 
 function handleBarrier(creep, nextPos, options) {
-    if (!nextPos) return false;
+    if (!nextPos || typeof nextPos.checkForBarrierStructure !== 'function') return false;
     const barrier = nextPos.checkForBarrierStructure();
     const owner = INTEL[nextPos.roomName] && INTEL[nextPos.roomName].owner;
     if (!barrier || (owner && ((typeof FRIENDLIES_SET !== 'undefined' && FRIENDLIES_SET && FRIENDLIES_SET.has(owner))
