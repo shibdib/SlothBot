@@ -452,8 +452,12 @@ function shibMove(creep, heading, options = {}, pathOnly = false) {
     if (options.ignoreCreeps == null) options.ignoreCreeps = true;
 
     // Plan record key uses the caller's target and range, taken before any rewrite below.
+    // Only moves that can use a plan build the key, so same-room and pathOnly
+    // callers skip the string building.
     const planTarget = target;
-    const planKey = planRecordKey(creep, planTarget, options);
+    const planKey = planEligible(creep, origin, planTarget, pathOnly, options)
+        ? planRecordKey(creep, planTarget, options)
+        : null;
 
     // Already there: skip body-weight, route hops, and a search. Exit tiles
     // still step inland below — arriving on 0/49 and sitting is the bug.
@@ -833,8 +837,14 @@ function planEligible(creep, origin, planTarget, pathOnly, options) {
 
 function planReusable(creep, key, origin, planTarget, pathOnly, options) {
     if (!planEligible(creep, origin, planTarget, pathOnly, options)) return null;
+    if (!key) return null;
     const plan = planBag()[creep.name];
     if (!plan || plan.key !== key) return null;
+    // A malformed or partial record is dropped, never replayed.
+    if (!plan.heading || !plan.target || !plan.opts) {
+        clearPlan(creep);
+        return null;
+    }
     const state = getShibMove(creep);
     if (!state || !state.path || !state.path.length || (state.pathPosTime || 0) >= 2) return null;
     if (state.portalShortcut) return null;
@@ -857,6 +867,7 @@ function buildPlanRecord(key, heading, target, options) {
 }
 
 function restorePlanRecord(plan, options) {
+    if (!plan || !plan.opts) return;
     for (const k of PLAN_OPTION_KEYS) {
         const v = plan.opts[k];
         options[k] = Array.isArray(v) ? v.slice() : v;
