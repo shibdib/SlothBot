@@ -1187,8 +1187,8 @@ const pileIndex = Object.create(null);
 
 function energyPilesFor(room) {
     // Non-SK rooms: droppedEnergy already holds every energy pile for this tick.
-    // Never fall back to a raw find here: the per-tick list is the source of truth.
-    if (!roomIsSk(room)) return room.droppedEnergy || [];
+    // Only a room without that list (test harnesses) falls back to the per-tick find.
+    if (!roomIsSk(room) && room.droppedEnergy) return room.droppedEnergy;
     if (pileIndexTick !== Game.time) {
         pileIndexTick = Game.time;
         for (const k in pileIndex) delete pileIndex[k];

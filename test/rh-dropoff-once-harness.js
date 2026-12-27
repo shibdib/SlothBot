@@ -344,6 +344,7 @@ function runNonSkPickup() {
     const colony = makeRoom('E1N1');
     rooms.E1N1 = colony;
     const remote = makeRoom('E2N1', {
+        droppedEnergy: [],
         find: () => {
             state.findCalls++;
             return [];
@@ -352,7 +353,7 @@ function runNonSkPickup() {
     rooms.E2N1 = remote;
     const memory = {colony: 'E1N1', other: {remoteRoom: 'E2N1', pickupX: 10, pickupY: 10}};
     const creep = makeCreep(remote, memory, 20, 20, makeStore(0, 50));
-    const ctx = {creep: creep, room: remote, store: creep.store, memory: memory};
+    const ctx = Object.assign(Object.create(Role.prototype), {creep: creep, room: remote, store: creep.store, memory: memory});
     return Role.prototype.findResource.call(ctx);
 }
 runNonSkPickup();
@@ -377,7 +378,7 @@ function runNonSkNearPickup() {
     rooms.E2N1 = remote;
     const memory = {colony: 'E1N1', other: {remoteRoom: 'E2N1', pickupX: 10, pickupY: 10}};
     const creep = makeCreep(remote, memory, 11, 11, makeStore(0, 50));
-    const ctx = {creep: creep, room: remote, store: creep.store, memory: memory};
+    const ctx = Object.assign(Object.create(Role.prototype), {creep: creep, room: remote, store: creep.store, memory: memory});
     return Role.prototype.findResource.call(ctx);
 }
 const nonSkNearResult = runNonSkNearPickup();
@@ -403,7 +404,7 @@ function runSkPickup() {
     rooms.E2N1 = remote;
     const memory = {colony: 'E1N1', other: {remoteRoom: 'E2N1', pickupX: 10, pickupY: 10}};
     const creep = makeCreep(remote, memory, 20, 20, makeStore(0, 50));
-    const ctx = {creep: creep, room: remote, store: creep.store, memory: memory};
+    const ctx = Object.assign(Object.create(Role.prototype), {creep: creep, room: remote, store: creep.store, memory: memory});
     return Role.prototype.findResource.call(ctx);
 }
 const skResult = runSkPickup();
