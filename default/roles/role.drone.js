@@ -876,10 +876,14 @@ function droneRoomFlags(room) {
 }
 
 function isRebuildBootstrap(creep, room) {
-    if (!room || !room.controller || !room.controller.my) return false;
+    if (!room) return false;
     if (creep.memory.destination && creep.memory.destination !== room.name) return false;
+    // An active rebuild aux target counts even before the claim lands:
+    // drones dispatched to the room must retreat from an armed hostile
+    // whether or not the controller is ours yet.
     const aux = Memory.auxiliaryTargets && Memory.auxiliaryTargets[room.name];
     if (aux && aux.type === 'rebuild') return true;
+    if (!room.controller || !room.controller.my) return false;
     return !!room.memory.buildersNeeded;
 }
 

@@ -738,12 +738,12 @@ function queueRebuildEscortsEveryTick() {
     const consider = (key, operation) => {
         if (!key || seen[key] || !operation || operation.type !== 'rebuild') return;
         seen[key] = true;
-        // Ensure one escort for any active rebuild that needs protection.
-        // Do not require a hostile signal at the exact dispatch tick: missing
-        // or stale intel must not prevent the basic escort queue from being
-        // created. Threat strength still comes from the hostile/intel checks
-        // in the full scan branch.
-        if (!rebuildNeedsEscort(key)) return;
+        // Ensure one escort for any active rebuild. Do not require a hostile
+        // signal at the exact dispatch tick: missing or stale intel must not
+        // prevent the basic escort queue from being created. Threat strength
+        // (duo/quad, boosts) still comes from the hostile/intel checks in
+        // the full scan branch; this only guarantees the basic one-creep
+        // guard, and the live/queued checks below keep it idempotent.
         if (rebuildEscortLiveIn(key)) return;
         if (rebuildGuardQueued(key)) return;
         const room = Game.rooms[key];
@@ -911,8 +911,11 @@ function globalCreepQueue() {
                         }
                     } else {
                         queueRebuildDrones(key, rebuildPriority);
+                        // No hostile signal: stand down only the threat-strength
+                        // squad. The basic one-creep escort stays queued (the
+                        // every-tick ensure created it); clearing it here on
+                        // stale intel left the rebuild room with no guard.
                         clearOpQueueRole('longbowSquad', key, 'rebuild');
-                        clearOpQueueRole('longbow', key, 'rebuild');
                     }
                 } else {
                     clearOpQueueRole('drone', key);
