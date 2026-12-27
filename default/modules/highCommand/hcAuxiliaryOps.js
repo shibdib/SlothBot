@@ -351,6 +351,19 @@ function rebuildShouldAbandon(room, op) {
     return true;
 }
 
+// A visible armed hostile in a room that still has drones needs a rebuild op
+// even when buildersNeeded is clear, so the escort can dispatch. Uses the
+// per-tick cached hostile count and the cached myCreeps array.
+function rebuildArmedWithDrones(room) {
+    if (!room || rebuildArmedHostileCount(room) <= 0) return false;
+    const creeps = Array.isArray(room.myCreeps) ? room.myCreeps : [];
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        if (c && c.memory && c.memory.role === 'drone') return true;
+    }
+    return false;
+}
+
 function auxEntryEligible(r, cache, roomName) {
     const name = roomName || (r && r.name);
     if (!name || !r || cache[name] || r.hostile) return false;
@@ -818,7 +831,8 @@ function auxiliaryOperations() {
     // gets its own mission so drones actually assign.
     for (const r of MY_ROOMS) {
         const room = Game.rooms[r];
-        if (!room || !room.memory.buildersNeeded) continue;
+        if (!room) continue;
+        if (!room.memory.buildersNeeded && !rebuildArmedWithDrones(room)) continue;
         const existing = cache[r];
         if (existing && existing.type === 'rebuild') continue;
         cache[r] = {tick: Game.time, type: 'rebuild', level: 1, priority: PRIORITIES.priority};
