@@ -66,7 +66,7 @@ function roomObstacleVersion(room) {
         if (!bump && typeof room.getEventLog === 'function') {
             const destroyed = typeof EVENT_OBJECT_DESTROYED !== 'undefined' ? EVENT_OBJECT_DESTROYED : 2;
             let log = null;
-            try { log = room.getEventLog(); } catch (e) { log = null; }
+            try { log = require('module.energyTracker').roomEventLog(room); } catch (e) { log = null; }
             if (log) for (let i = 0; i < log.length; i++) {
                 const ev = log[i];
                 if (ev && ev.event === destroyed && ev.data && ev.data.type !== 'creep') { bump = true; break; }
