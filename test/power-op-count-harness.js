@@ -289,25 +289,38 @@ function spawnQueued(role, len) {
 }
 
 // (12) Visual gating: queueing still works and no HUD draws when off.
+// Tested through getQueue, which calls displayQueue internally, so a
+// missing displayQueue export cannot silently skip this test.
 {
     begin();
+    if (!global.UNIT_COST) global.UNIT_COST = (body) => (body || []).length * 50;
+    let visualCalls = 0;
+    const room = {
+        name: HOME,
+        level: 8,
+        controller: {level: 8, my: true},
+        memory: {},
+        spawns: [],
+        energyAvailable: 1000,
+        energyCapacityAvailable: 10000,
+        find: () => [],
+        visual: {rect() { visualCalls++; }, text() { visualCalls++; }},
+    };
+    Game.rooms[HOME] = room;
+    spawnQueue.queueCreep(room, 3, {role: 'drone', misc: {}, other: {}, numberNeeded: 1});
+    assert(CREEP_QUEUES[HOME] && Object.keys(CREEP_QUEUES[HOME]).length > 0,
+        'visual test room has a queued entry');
     Memory.showSpawnQueue = false;
-    if (typeof spawnQueue.displayQueue === 'function') {
-        if (!global.UNIT_COST) global.UNIT_COST = (body) => (body || []).length * 50;
-        let visualCalls = 0;
-        const room = {
-            name: HOME,
-            level: 8,
-            spawns: [],
-            energyAvailable: 1000,
-            energyCapacityAvailable: 10000,
-            visual: {rect() { visualCalls++; }, text() { visualCalls++; }},
-        };
-        spawnQueue.displayQueue(room, [{body: ['move'], role: 'powerAttacker', remaining: 1, sortPriority: 1, operation: 'power'}]);
-        assert(visualCalls === 0, 'zero visual calls when showSpawnQueue is off, got ' + visualCalls);
-    } else {
-        console.log('SKIP visual gating in power harness: displayQueue not exported');
-    }
+    Game.time += 1;
+    spawnCounts.invalidateCreepCountCache();
+    spawnQueue.getQueue(room);
+    assert(visualCalls === 0, 'zero visual calls when showSpawnQueue is off, got ' + visualCalls);
+    Memory.showSpawnQueue = true;
+    Game.time += 1;
+    spawnCounts.invalidateCreepCountCache();
+    spawnQueue.getQueue(room);
+    assert(visualCalls > 0, 'visual calls draw when showSpawnQueue is on, got ' + visualCalls);
+    Memory.showSpawnQueue = false;
     ask('powerAttacker', 1);
     assert(queuedFor('powerAttacker') === 1, 'queueing still works with visuals off');
 }

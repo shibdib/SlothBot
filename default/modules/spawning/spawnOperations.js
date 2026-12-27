@@ -67,12 +67,14 @@ let assignedRoomCache = {tick: -1, results: {}};
 let waveBoostBodiesCache = {tick: -1, results: {}};
 let assignmentResolvedTick = -1;
 let globalOpsIndex = {tick: -1, byRoom: {}, shared: [], seen: {}};
+let globalCollectCache = {tick: -1, byRoom: {}};
 
 function invalidateAssignmentCaches() {
     assignedRoomCache = {tick: -1, results: {}};
     militaryLoadCache = {tick: -1, loads: null};
     waveBoostBodiesCache = {tick: -1, results: {}};
     globalOpsIndex = {tick: -1, byRoom: {}, shared: [], seen: {}};
+    globalCollectCache = {tick: -1, byRoom: {}};
 }
 
 function markAssignmentExclude(destination, roomName) {
@@ -378,18 +380,36 @@ function collectGlobalOperations(room) {
     const globalQueue = CREEP_QUEUES['global'];
     if (!globalQueue) return {};
     const index = ensureGlobalOpsIndex(globalQueue);
-    const out = {};
+    // Once per entry per tick: repeated getQueue calls for the same room
+    // in one tick must not re-run considerGlobalEntry (routeDistance,
+    // boost checks) for entries already considered. Keys indexed
+    // mid-tick are still considered on the next call for this room.
+    if (globalCollectCache.tick !== Game.time) {
+        globalCollectCache = {tick: Game.time, byRoom: {}};
+    }
+    let roomCache = globalCollectCache.byRoom[room.name];
+    if (!roomCache) {
+        roomCache = globalCollectCache.byRoom[room.name] = {considered: {}, accepted: {}};
+    }
     const considerKey = (key) => {
+        if (roomCache.considered[key]) return;
+        roomCache.considered[key] = true;
         // Re-read at use: never memoize accepted copies. An entry spawned
         // and cleared mid-tick must not be handed to a later room.
         const entry = globalQueue[key];
         if (!entry) return;
         const accepted = considerGlobalEntry(room, entry);
-        if (accepted) out[key] = accepted;
+        if (accepted) roomCache.accepted[key] = true;
     };
     const bucket = index.byRoom[room.name] || [];
     for (let i = 0; i < bucket.length; i++) considerKey(bucket[i]);
     for (let i = 0; i < index.shared.length; i++) considerKey(index.shared[i]);
+    const out = {};
+    for (const key in roomCache.accepted) {
+        const entry = globalQueue[key];
+        if (!entry) continue;
+        out[key] = {...entry};
+    }
     return out;
 }
 
