@@ -29,9 +29,20 @@ function cpuUsed() {
 let budgetTrippedTick = -1;
 let budgetTrippedValue = false;
 
+/** True during the backoff window that follows a mid-flood cut. */
+function floodBackoffActive() {
+    try {
+        return !!require('planState').floodBackedOff();
+    } catch (e) {
+        return false;
+    }
+}
+
 /** True while the tick CPU budget is spent. Fails open (no gate) if planState is absent. */
 function budgetTripped() {
     const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    // Checked before the per-tick cache so a cut mid-tick takes effect at once.
+    if (floodBackoffActive()) return true;
     if (budgetTrippedTick === now) return budgetTrippedValue;
     let value = false;
     try {
@@ -146,6 +157,7 @@ function terrainAccess(terrain, spec) {
         }
     }
     let nextId = 0;
+    let work = 0;
     for (let y = 0; y < 50; y++) {
         for (let x = 0; x < 50; x++) {
             const idx = y * 50 + x;
@@ -156,6 +168,12 @@ function terrainAccess(terrain, spec) {
             comp[idx] = id;
             let qi = 0;
             while (qi < q.length) {
+                // Checkpoint the component flood too. A cut returns an uncached,
+                // incomplete index, so no caller treats it as the real map.
+                if (++work % FLOOD_CHECKPOINT_NODES === 0 && floodCheckpointTripped()) {
+                    floodCutSeen = true;
+                    return {walls, comp: null, deferred: true};
+                }
                 const cx = q[qi++];
                 const cy = q[qi++];
                 for (let d = 0; d < OCT.length; d++) {
@@ -655,6 +673,9 @@ function reservePaths(terrain, hub, obstacles, spec) {
     const empty = {ok: false, failed: ['no-hub'], reserved: new Set(), groups: []};
     if (!terrain || !hub) return empty;
     const index = terrainAccess(terrain, spec);
+    if (index.deferred) {
+        return {ok: false, failed: ['cpu-cut'], reserved: new Set(), groups: [], deferred: true};
+    }
     const all = accessGroups(terrain, spec);
     // Open-terrain reachability is the cached component id. Only the obstacle
     // flood depends on this hub, and that result is cached by cachedAccess.
@@ -791,6 +812,11 @@ function keyPathsStayOpen(terrain, hub, obstacles, spec, slack) {
             emptyPath: new Set(), harvestPath: new Set(), plannedPath: new Set()};
     }
     const index = terrainAccess(terrain, spec);
+    if (index.deferred) {
+        floodCutSeen = false;
+        return {ok: true, failed: [], groups: [], deferred: true,
+            emptyPath: new Set(), harvestPath: new Set(), plannedPath: new Set()};
+    }
     const all = accessGroups(terrain, spec);
     const groups = [];
     for (let g = 0; g < all.length; g++) {
@@ -894,6 +920,7 @@ function exitKeyPaths(terrain, hub, spec) {
         if (hit) return hit;
     }
     const index = terrainAccess(terrain, spec);
+    if (index.deferred) return out;
     const all = accessGroups(terrain, spec);
     const groups = [];
     for (let g = 0; g < all.length; g++) {
