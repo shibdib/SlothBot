@@ -157,7 +157,6 @@ function terrainAccess(terrain, spec) {
         }
     }
     let nextId = 0;
-    let work = 0;
     for (let y = 0; y < 50; y++) {
         for (let x = 0; x < 50; x++) {
             const idx = y * 50 + x;
@@ -167,13 +166,10 @@ function terrainAccess(terrain, spec) {
             const q = [x, y];
             comp[idx] = id;
             let qi = 0;
+            // Not checkpointed: this labeling runs once per terrain and is cached
+            // for good. A cut here would discard the whole pass and restart it
+            // from scratch on every later tick, which costs more CPU overall.
             while (qi < q.length) {
-                // Checkpoint the component flood too. A cut returns an uncached,
-                // incomplete index, so no caller treats it as the real map.
-                if (++work % FLOOD_CHECKPOINT_NODES === 0 && floodCheckpointTripped()) {
-                    floodCutSeen = true;
-                    return {walls, comp: null, deferred: true};
-                }
                 const cx = q[qi++];
                 const cy = q[qi++];
                 for (let d = 0; d < OCT.length; d++) {

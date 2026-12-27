@@ -32,7 +32,10 @@ const stubs = {
         invalidateCreepCountCache: () => {},
     },
     spawnOperations: {
+        // Stubbed here; real once-per-tick routing in spawnOperations.js is
+        // covered by test/spawn-global-routing-harness.js.
         collectGlobalOperations: () => ({}),
+        considerGlobalEntry: (room, entry) => ({...entry}),
         releaseAssignmentIfStuck: () => {},
         generatedBodyMissingBoosts: () => false,
     },
@@ -175,6 +178,29 @@ const waveEntry = entryFor(blocked, 'longbowSquad');
 assert(waveEntry !== null, 'a re-asserted blocked waitFor wave survives the lease');
 assert(waveEntry && waveEntry.spawnBlocked !== undefined,
     'the surviving wave is the blocked one (spawnBlocked stamped)');
+
+// (e) Visual gating: zero room.visual calls when showSpawnQueue is off.
+// Tested through getQueue, which calls displayQueue internally, so a
+// missing displayQueue export cannot silently skip this test.
+{
+    let visualCalls = 0;
+    const vizRoom = makeRoom('E14S14');
+    vizRoom.energyAvailable = 1000;
+    vizRoom.energyCapacityAvailable = 10000;
+    vizRoom.visual = {rect() { visualCalls++; }, text() { visualCalls++; }};
+    Game.time = 2000;
+    spawnQueue.queueCreep(vizRoom, 3, {role: 'drone', misc: {}, other: {}, numberNeeded: 1});
+    assert(entryFor(vizRoom, 'drone') !== null, 'visual test room has a queued entry');
+    Memory.showSpawnQueue = false;
+    Game.time = 2001;
+    spawnQueue.getQueue(vizRoom);
+    assert(visualCalls === 0, 'getQueue makes zero visual calls when showSpawnQueue is off');
+    Memory.showSpawnQueue = true;
+    Game.time = 2002;
+    spawnQueue.getQueue(vizRoom);
+    assert(visualCalls > 0, 'getQueue draws when showSpawnQueue is on');
+    Memory.showSpawnQueue = false;
+}
 
 if (failed) {
     console.error(failed + ' failed');

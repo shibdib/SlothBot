@@ -187,15 +187,15 @@ function logPlannerYield(tag, roomName) {
     return true;
 }
 
-/**
- * Count and log a flood pass that stopped at a mid-flood CPU checkpoint. The
- * pass resumes from scratch on a later tick with a fresh budget.
- */
 // After a mid-flood cut, planner walks are deferred for this many ticks. Without
 // this, every tick restarts the same discarded flood and spends the budget again.
 const FLOOD_BACKOFF_TICKS = 10;
 let floodBackoffUntil = -1;
 
+/**
+ * Record a flood pass that stopped at a mid-flood CPU checkpoint and start the
+ * backoff window. The discarded walk restarts on a later tick, after the window.
+ */
 function noteFloodCut() {
     if (typeof Game !== 'undefined' && Game.time != null) {
         floodBackoffUntil = Game.time + FLOOD_BACKOFF_TICKS;

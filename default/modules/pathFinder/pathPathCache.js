@@ -14,6 +14,31 @@ const {STATE_STUCK, notePath} = require('pathState');
 const {getPathKey, reverseDirection, getShibMove} = require('pathUtils');
 const {directionBetween, exitDirectionTo, posAfterMove, onExitTile} = require('pathFormation');
 
+// Resolve the energy tracker once, lazily, instead of requiring it on every
+// roomObstacleVersion call (the rolled-back per-call require was hot-path
+// CPU) or capturing it at load time (a circular/partial load could capture
+// an empty exports object and then throw on every tick). Once resolved the
+// cached tracker is reused with no further require calls in the hot path.
+// Only a missing/unavailable tracker is guarded here; errors thrown by
+// tracker.roomEventLog itself surface to the caller instead of being
+// silently swallowed by a blanket catch.
+let cachedEnergyTracker = null;
+function resolveEnergyTracker() {
+    if (cachedEnergyTracker && typeof cachedEnergyTracker.roomEventLog === 'function') {
+        return cachedEnergyTracker;
+    }
+    try {
+        const tracker = require('module.energyTracker');
+        if (tracker && typeof tracker.roomEventLog === 'function') cachedEnergyTracker = tracker;
+    } catch (e) { /* tracker unavailable at load/first use: fall back below */ }
+    return cachedEnergyTracker;
+}
+function roomEventLog(room) {
+    const tracker = resolveEnergyTracker();
+    if (tracker) return tracker.roomEventLog(room);
+    return room.getEventLog();
+}
+
 // A remote haul out and back is often longer than 80 ticks. The structure
 // stamp still drops the entry when this room's obstacles change.
 const PATH_CACHE_TTL = 250;
@@ -65,8 +90,7 @@ function roomObstacleVersion(room) {
         let bump = rec.sig !== sig;
         if (!bump && typeof room.getEventLog === 'function') {
             const destroyed = typeof EVENT_OBJECT_DESTROYED !== 'undefined' ? EVENT_OBJECT_DESTROYED : 2;
-            let log = null;
-            try { log = room.getEventLog(); } catch (e) { log = null; }
+            const log = roomEventLog(room);
             if (log) for (let i = 0; i < log.length; i++) {
                 const ev = log[i];
                 if (ev && ev.event === destroyed && ev.data && ev.data.type !== 'creep') { bump = true; break; }
