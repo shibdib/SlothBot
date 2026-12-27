@@ -663,6 +663,7 @@ function pickActiveWave(items) {
 }
 
 function displayQueue(room, queue) {
+    if (!Memory.showSpawnQueue) return;
     const activeSpawns = room.spawns.filter((s) => s.spawning);
     if (!_.size(queue) && !activeSpawns.length) return;
 
