@@ -308,6 +308,10 @@ class RoleUpgrader {
         }
         if (fs) fs.mark('up.hk');
         if (!this.creep.memory.other) this.creep.memory.other = {};
+        if (this.tryParkedUpgrade()) {
+            if (fs) fs.mark('up.park');
+            return;
+        }
         const canStation = !!(this.link || this.container);
         // Early room (owned, no storage yet): a missing structure must never
         // retire or recycle an upgrader. It upgrades as a mobile creep instead
@@ -346,6 +350,43 @@ class RoleUpgrader {
             step = 'up.mob';
         }
         if (fs) fs.mark(step);
+    }
+
+    /**
+     * Fast path for an upgrader already parked on its stand. Stand, stall, dry
+     * and tow state was settled when inPosition was set, so it is not
+     * re-derived here. Returns false to fall through to the full path whenever
+     * a stand, stall, tow or bootstrap state may have changed.
+     */
+    tryParkedUpgrade() {
+        const creep = this.creep;
+        const other = creep.memory.other;
+        if (!creep.memory.inPosition) return false;
+        if (other.stallUntil || other.dryFallbackUntil) return false;
+        if (creep.memory.towDestination || creep.memory.towCreep) return false;
+        const ctrl = this.room.controller;
+        if (!ctrl || creep.pos.getRangeTo(ctrl) > 3) return false;
+        if (!this.canWithdrawHere()) return false;
+        if (this.bootSitesQueued()) return false;
+        if (standRecheckDue(creep)) return false;
+
+        other.stationary = true;
+        other.dryTicks = 0;
+        if (!creep.hasActiveBodyparts(MOVE)) other.noMove = true;
+        if (this.room.memory) this.room.memory.upgraderPadDownSince = undefined;
+
+        if ((creep.store[RESOURCE_ENERGY] || 0) > 0 && this.spendHeldNow()) return true;
+
+        const result = creep.upgradeController(ctrl);
+        if (result === OK) {
+            other.stallTicks = 0;
+            this.withdraw();
+        } else if (result === ERR_NOT_ENOUGH_RESOURCES) {
+            this.withdraw();
+        } else if (this.noteStandStall()) {
+            this.mobileUpgrading();
+        }
+        return true;
     }
 
     /** Stuck (0-MOVE/crawler) body above CULL_TTL_PROTECT ticks left is never recycled or culled. */
