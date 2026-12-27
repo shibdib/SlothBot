@@ -58,16 +58,33 @@ let supplyTick = -2;
 let supplyByRes = null;
 let pipelineTick = -2;
 let pipelineByRes = null;
+let fallTick = -2;
+let fallByKey = null;
 
 function currentTick() {
     return (typeof Game !== 'undefined' && Game.time) || 0;
 }
 
+let empireWideTick = -2;
+let empireWideByRes = null;
+
 // Commodity, boost and base mineral keeps read only empire-wide state.
 // Compressed commodities fall through to the per-terminal determineKeepAmount.
 function isEmpireWideKeep(resource) {
-    if (ALL_COMMODITIES.includes(resource) && !COMPRESSED_COMMODITIES.includes(resource)) return true;
-    return ALL_BOOSTS.includes(resource) || BASE_MINERALS.includes(resource);
+    const now = currentTick();
+    if (!empireWideByRes || empireWideTick !== now) {
+        empireWideTick = now;
+        empireWideByRes = Object.create(null);
+    }
+    if (empireWideByRes[resource] !== undefined) return empireWideByRes[resource];
+    let wide = false;
+    if (ALL_COMMODITIES.includes(resource) && !COMPRESSED_COMMODITIES.includes(resource)) {
+        wide = true;
+    } else {
+        wide = ALL_BOOSTS.includes(resource) || BASE_MINERALS.includes(resource);
+    }
+    empireWideByRes[resource] = wide;
+    return wide;
 }
 
 Object.assign(TerminalControl.prototype, {
@@ -105,10 +122,26 @@ Object.assign(TerminalControl.prototype, {
         if (keepTick !== now) {
             keepTick = now;
             keepByRes = Object.create(null);
+            fallTick = now;
+            fallByKey = Object.create(null);
         }
         if (keepByRes[resource] !== undefined) return keepByRes[resource];
+        const empireWide = isEmpireWideKeep(resource);
+        let fallKey = null;
+        if (!empireWide) {
+            fallKey = ((this.room && this.room.name) || '') + '|' + resource;
+            if (fallByKey && fallByKey[fallKey] !== undefined) return fallByKey[fallKey];
+        }
         const keep = this.computeEmpireKeep(resource);
-        if (isEmpireWideKeep(resource)) keepByRes[resource] = keep;
+        if (empireWide) {
+            keepByRes[resource] = keep;
+        } else if (fallKey !== null) {
+            if (!fallByKey || fallTick !== now) {
+                fallTick = now;
+                fallByKey = Object.create(null);
+            }
+            fallByKey[fallKey] = keep;
+        }
         return keep;
     },
 

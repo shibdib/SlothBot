@@ -292,10 +292,15 @@ const tests = [
     }],
 ];
 
-if (typeof describe === 'function' && typeof it === 'function') {
-    describe('siegeReserve feedstock sale gate and per-tick caching', () => {
+const nodeTest = (() => {
+    try { return require('node:test'); } catch (e) { return null; }
+})();
+const describeFn = typeof describe === 'function' ? describe : (nodeTest && nodeTest.describe);
+const itFn = typeof it === 'function' ? it : (nodeTest && nodeTest.it);
+if (typeof describeFn === 'function' && typeof itFn === 'function') {
+    describeFn('siegeReserve feedstock sale gate and per-tick caching', () => {
         for (const [name, fn] of tests) {
-            it(name, fn);
+            itFn(name, fn);
         }
     });
 } else {

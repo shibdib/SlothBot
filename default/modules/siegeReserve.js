@@ -591,6 +591,7 @@ function combatShortRooms() {
     const staging = stagingRooms();
     const names = (typeof MY_ROOMS !== 'undefined' && MY_ROOMS) || [];
     let stockOf = null;
+    const roots = combatRoots();
     for (let i = 0; i < names.length; i++) {
         const name = names[i];
         const room = typeof Game !== 'undefined' && Game.rooms && Game.rooms[name];
@@ -605,7 +606,6 @@ function combatShortRooms() {
             }
         }
         const have = stocksOf(name);
-        const roots = combatRoots();
         for (let r = 0; r < roots.length; r++) {
             const res = roots[r];
             const need = stockOf(res) || waveAmount(res);
@@ -721,9 +721,15 @@ function namedResource(key, fallback) {
     return fallback;
 }
 
+let leadTick = -2;
+let leadCache = null;
+
 // Heal, tough, ranged, attack, move, dismantle. Ahead of upgrade.
 function combatLeadList() {
-    return [
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (leadCache && leadTick === now) return leadCache;
+    leadTick = now;
+    leadCache = [
         namedResource('RESOURCE_CATALYZED_LEMERGIUM_ALKALIDE', 'XLHO2'),
         namedResource('RESOURCE_CATALYZED_GHODIUM_ALKALIDE', 'XGHO2'),
         namedResource('RESOURCE_CATALYZED_KEANIUM_ALKALIDE', 'XKHO2'),
@@ -731,6 +737,7 @@ function combatLeadList() {
         namedResource('RESOURCE_CATALYZED_ZYNTHIUM_ALKALIDE', 'XZHO2'),
         namedResource('RESOURCE_CATALYZED_ZYNTHIUM_ACID', 'XZH2O'),
     ];
+    return leadCache;
 }
 
 function combatPriorityActive(now) {
@@ -941,11 +948,24 @@ function feedstockSaleSet() {
     return feedSet;
 }
 
+let colonyProfileMod = null;
+function colonyProfile() {
+    if (colonyProfileMod) return colonyProfileMod;
+    try {
+        colonyProfileMod = require('module.colonyProfile');
+    } catch (e) {
+        return null;
+    }
+    return colonyProfileMod;
+}
+
 function roomIsLaunch(room) {
     if (!room) return false;
     if (room.memory && room.memory.forceRole === 'launch') return true;
+    const profile = colonyProfile();
+    if (!profile || typeof profile.isLaunchRoom !== 'function') return false;
     try {
-        return require('module.colonyProfile').isLaunchRoom(room);
+        return profile.isLaunchRoom(room);
     } catch (e) {
         return false;
     }

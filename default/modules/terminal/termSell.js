@@ -33,6 +33,18 @@ function cachedBoostSet() {
     return boostSetCache;
 }
 
+let hostileTick = -2;
+let hostileSet = null;
+function isHostileRoom(roomName) {
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (!hostileSet || hostileTick !== now) {
+        hostileTick = now;
+        hostileSet = new Set(typeof HOSTILES !== 'undefined' && HOSTILES ? HOSTILES : []);
+    }
+    const intel = typeof INTEL !== 'undefined' && INTEL ? INTEL[roomName] : null;
+    return !!(intel && intel.user && hostileSet.has(intel.user));
+}
+
 Object.assign(TerminalControl.prototype, {
 
     /**
@@ -163,7 +175,7 @@ Object.assign(TerminalControl.prototype, {
             }
             return f;
         };
-        const isHostile = roomName => INTEL[roomName] && HOSTILES.includes(INTEL[roomName].user);
+        const isHostile = isHostileRoom;
 
         const sortedKeys = Object.keys(terminal.store).sort((a, b) => {
             const rank = (r) => (r === RESOURCE_ENERGY ? 2 : r === RESOURCE_BATTERY ? 1 : 0);
@@ -365,7 +377,7 @@ Object.assign(TerminalControl.prototype, {
             if (factor <= 0) return energy;
             return Math.floor(energy / factor);
         };
-        const isHostile = roomName => INTEL[roomName] && HOSTILES.includes(INTEL[roomName].user);
+        const isHostile = isHostileRoom;
 
         const clampSendAmount = (sellAmount, resourceType, destRoomName, destFree) => {
             sellAmount = Math.min(sellAmount, destFree, 25000);
@@ -445,11 +457,12 @@ Object.assign(TerminalControl.prototype, {
             return false;
         };
 
+        let quickEnergyPrice = null;
         const findBestBuyer = (resourceType, sellAmount, candidates) => {
             const energy = terminal.store[RESOURCE_ENERGY] || 0;
             const floor = this.sellPriceFloor(resourceType);
             if (!candidates.length) return null;
-            let energyPrice = null;
+            let energyPrice = quickEnergyPrice;
             let best = null;
             let bestNet = MIN_QUICKSELL_PROFIT;
             for (let i = 0; i < candidates.length; i++) {
@@ -462,7 +475,7 @@ Object.assign(TerminalControl.prototype, {
                 const maxAff = factor <= 0 ? energy : Math.floor(energy / factor);
                 const amount = Math.min(sellAmount, o.remainingAmount, maxAff);
                 if (amount < FIRE_SALE_MIN) continue;
-                if (energyPrice === null) energyPrice = this.getEnergyValue(globalOrders);
+                if (energyPrice === null) { energyPrice = this.getEnergyValue(globalOrders); quickEnergyPrice = energyPrice; }
                 const net = amount * o.price - Math.ceil(amount * factor) * energyPrice;
                 if (net > bestNet) {
                     best = o;
