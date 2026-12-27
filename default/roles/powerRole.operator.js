@@ -58,6 +58,7 @@ const ECO_PLAN = [
     {power: PWR_OPERATE_POWER, max: 5},
     {power: PWR_OPERATE_EXTENSION, max: 5},
     {power: PWR_OPERATE_TOWER, max: 1},
+    {power: PWR_FORTIFY, max: 5},
     {power: PWR_REGEN_SOURCE, max: 5},
 ];
 
@@ -86,6 +87,7 @@ const GENERALIST_PLAN = [
     {power: PWR_OPERATE_TOWER, max: 1},
     {power: PWR_REGEN_MINERAL, max: 3},
     {power: PWR_OPERATE_LAB, max: 5},
+    {power: PWR_FORTIFY, max: 5},
 ];
 
 function ensureSpecialty(powerCreep) {
@@ -568,6 +570,70 @@ function tryTower(powerCreep) {
     }
 }
 
+function siegeHostileHere(room) {
+    const list = room && room.hostileCreeps;
+    if (!list || !list.length) return false;
+    for (let i = 0; i < list.length; i++) {
+        const hostile = list[i];
+        if (!hostile || !hostile.hasActiveBodyparts) continue;
+        try {
+            // ATTACK covers melee; WORK is the body part that dismantles structures.
+            if (hostile.hasActiveBodyparts(ATTACK) || hostile.hasActiveBodyparts(WORK)) return true;
+        } catch (e) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function pickThreatenedRampart(room) {
+    const ramparts = room.ramparts || [];
+    const hostiles = room.hostileCreeps || [];
+    let best = null;
+    let bestRange = Infinity;
+    let bestHits = Infinity;
+    for (let i = 0; i < ramparts.length; i++) {
+        const rampart = ramparts[i];
+        if (!rampart || !rampart.pos || !isMine(rampart)) continue;
+        if (powerEffectTicks(rampart, PWR_FORTIFY) > 0) continue;
+        let range = Infinity;
+        for (let j = 0; j < hostiles.length; j++) {
+            const hostile = hostiles[j];
+            if (!hostile || !hostile.pos) continue;
+            const r = rampart.pos.getRangeTo(hostile.pos);
+            if (r < range) range = r;
+        }
+        if (range === Infinity) continue;
+        const hits = rampart.hits || 0;
+        if (range < bestRange || (range === bestRange && hits < bestHits)) {
+            best = rampart;
+            bestRange = range;
+            bestHits = hits;
+        }
+    }
+    return best;
+}
+
+/**
+ * Fortify the owned rampart nearest to siege hostiles. Gated on power
+ * ownership, cooldown, and ops via canUse; movement to range is handled
+ * by abilitySwitch.
+ */
+function fortifyThreatenedRampart(powerCreep) {
+    try {
+        if (!canUse(powerCreep, PWR_FORTIFY)) return false;
+        const room = powerCreep.room;
+        if (!room || !room.ramparts || !room.ramparts.length) return false;
+        if (!siegeHostileHere(room)) return false;
+        const target = pickThreatenedRampart(room);
+        if (!target) return false;
+        powerCreep.say('FORTIFY', true);
+        return abilitySwitch(powerCreep, PWR_FORTIFY, target);
+    } catch (e) {
+        return false;
+    }
+}
+
 function tryExtensions(powerCreep) {
     if (!canUse(powerCreep, PWR_OPERATE_EXTENSION)) return false;
     const room = powerCreep.room;
@@ -795,6 +861,7 @@ function doEcoWork(powerCreep, generalist) {
     if (tryTower(powerCreep)) return true;
     if (trySpawn(powerCreep)) return true;
     if (topUpDefenseOps(powerCreep)) return true;
+    if (fortifyThreatenedRampart(powerCreep)) return true;
     if (shouldShelter(powerCreep) && shelterNow(powerCreep)) return true;
     if (tryOperatePower(powerCreep)) return true;
     if (trySource(powerCreep, pickRoomSource(powerCreep.room))) return true;
