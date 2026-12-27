@@ -512,7 +512,34 @@ function rebuildGuardQueued(key, soloOnly) {
     return false;
 }
 
+// True when a rebuild escort longbow is currently spawning in one of our rooms.
+// Spawning creeps have no room entry yet, so the spawn queue is the only signal.
+function rebuildEscortSpawning(roomName) {
+    let prefix = '';
+    try {
+        prefix = require('prototype.creep').roleNamePrefix('longbow');
+    } catch (e) {
+        return false;
+    }
+    const rooms = typeof MY_ROOMS !== 'undefined' && Array.isArray(MY_ROOMS) ? MY_ROOMS : [];
+    for (let i = 0; i < rooms.length; i++) {
+        const room = Game.rooms[rooms[i]];
+        if (!room || !room.spawns) continue;
+        for (let j = 0; j < room.spawns.length; j++) {
+            const s = room.spawns[j].spawning;
+            if (s && s.name && s.name.indexOf(prefix) === 0) return true;
+        }
+    }
+    return false;
+}
+
 function queueRebuildSquad(key, priority, plan) {
+    // No escort live or spawning: the solo longbow is the one direct path. A
+    // duo or quad only follows once that guard is in place. A wave request used
+    // to clear the solo entry first, so the solo never spawned.
+    if (plan.waitFor !== 1 && !rebuildEscortLiveIn(key) && !rebuildEscortSpawning(key)) {
+        plan = {waitFor: 1, canWin: true, boosted: false};
+    }
     if (plan.waitFor === 1) {
         // Single-hostile escort: one unboosted longbow, never mixed with a
         // boosted waitFor wave for the same dest/op. A boosted squad already

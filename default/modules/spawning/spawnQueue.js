@@ -271,6 +271,25 @@ function hasSuitableRebuildGuard(roomName) {
     return found;
 }
 
+// The rebuild guard is queued in one named home room (nearest owned room with a
+// spawn), so a single room's queue owns it and the lease refresh keeps it alive.
+function nearestSpawnHome(destination) {
+    const rooms = typeof MY_ROOMS !== 'undefined' && Array.isArray(MY_ROOMS) ? MY_ROOMS : [];
+    let best = null;
+    let bestDist = Infinity;
+    for (let i = 0; i < rooms.length; i++) {
+        const room = Game.rooms[rooms[i]];
+        if (!room || !room.controller || !room.controller.my) continue;
+        if (!room.spawns || !room.spawns.length) continue;
+        const dist = Game.map.getRoomLinearDistance(room.name, destination);
+        if (dist < bestDist) {
+            best = room;
+            bestDist = dist;
+        }
+    }
+    return best;
+}
+
 function ensureRebuildGuard(spawnInfo) {
     const destination = spawnInfo.destination;
     if (hasSuitableRebuildGuard(destination)) {
@@ -279,19 +298,28 @@ function ensureRebuildGuard(spawnInfo) {
         noteRebuildGuardSpawn(destination, 'live');
         return false;
     }
+    const home = nearestSpawnHome(destination);
+    if (!home) {
+        noteRebuildGuardSpawn(destination, 'no home spawn');
+        return false;
+    }
+    // One guard entry per destination: clear any duo/squad/solo rebuild entry,
+    // including the global bucket, before queuing the solo.
+    clearOpQueueRole('longbow', destination, 'rebuild');
+    clearOpQueueRole('longbowSquad', destination, 'rebuild');
     spawnInfo.other.reboot = spawnInfo.rebootCondition;
-    const queued = queueCreep(spawnInfo.room || spawnInfo.colony, spawnInfo.priority, {
-        role: spawnInfo.role,
+    const queued = queueCreep(home, spawnInfo.priority, {
+        role: 'longbow',
         destination: destination,
         other: spawnInfo.other,
-        misc: spawnInfo.misc,
-        operation: spawnInfo.operation,
+        misc: {boosts: []},
+        operation: 'rebuild',
         military: true,
         assignment: spawnInfo.assignment,
-        numberNeeded: spawnInfo.numberNeeded
-    }, true, spawnInfo.closestRoom);
-    noteRebuildGuardSpawn(destination, queued ? 'queued' : 'queue kept');
-    return queued !== undefined ? queued : true;
+        numberNeeded: 1
+    }, false, false);
+    noteRebuildGuardSpawn(destination, queued ? 'queued home ' + home.name : 'queue kept');
+    return queued;
 }
 
 function queueCreepIfNeeded(spawnInfo) {
@@ -540,6 +568,8 @@ function computeSortPriority(item, room) {
         && sortPriority < PRIORITIES.hauler) {
         sortPriority = PRIORITIES.hauler;
     }
+    // A rebuild solo guard is the first line of response; top priority.
+    if (item.operation === 'rebuild' && item.role === 'longbow') return 1;
     // A rebuild escort is the only thing that lets drones dispatch. Keep it
     // ahead of drones and remotes, and do not apply the siege multiplier that
     // would park it behind local economy and never spawn it.
@@ -613,6 +643,25 @@ function noteMilitarySpawn(info, reason) {
     stampSpawnWhy(info.destination, reason);
 }
 
+// True when the generated body is empty or costs more than the room can ever
+// afford. The rebuild guard then uses a small fixed body instead.
+function rebuildBodyNeedsFallback(room, info) {
+    const body = info && info.body;
+    if (!body || !body.length) return true;
+    return global.UNIT_COST(body) > room.energyCapacityAvailable;
+}
+
+// One RANGED_ATTACK/MOVE pair by default. While the room is in spawn recovery
+// or starved, size to energyAvailable so the guard does not block refill spawns.
+function rebuildFallbackBody(room, sized) {
+    const pairCost = BODYPART_COST[RANGED_ATTACK] + BODYPART_COST[MOVE];
+    let pairs = 1;
+    if (sized) pairs = Math.min(5, Math.max(1, Math.floor(room.energyAvailable / pairCost)));
+    const body = [];
+    for (let i = 0; i < pairs; i++) body.push(RANGED_ATTACK, MOVE);
+    return body;
+}
+
 function prepareQueueItems(merged, room) {
     const items = [];
     const recovery = roomInSpawnRecovery(room);
@@ -661,9 +710,12 @@ function prepareQueueItems(merged, room) {
         } else {
             const tBody = Game.cpu.getUsed();
             const gen = new generator(room.level, creep.role, room, creep);
-            const generatedInfo = gen.generateBody();
+            let generatedInfo = gen.generateBody();
             bodyCpu += Game.cpu.getUsed() - tBody;
             if (gen && gen._siegeFail) creep._siegeFail = gen._siegeFail;
+            if (rebuildGuard && creep.role === 'longbow' && rebuildBodyNeedsFallback(room, generatedInfo)) {
+                generatedInfo = {body: rebuildFallbackBody(room, recovery || starved), info: generatedInfo && generatedInfo.info};
+            }
             if (!generatedInfo || !generatedInfo.body || !generatedInfo.body.length) {
                 // The mineral is on its way to this pad. Unassigning here
                 // drops the only room the terminal can ship to.
