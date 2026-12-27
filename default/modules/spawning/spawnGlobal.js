@@ -22,6 +22,7 @@ const rebuildNeedsEscortDispatch = hcAuxiliaryOps.rebuildNeedsEscortDispatch || 
 const rebuildEscortCovered = hcAuxiliaryOps.rebuildEscortCovered || ((roomName) => !rebuildNeedsEscortDispatch(roomName));
 const rebuildEscortLiveIn = hcAuxiliaryOps.rebuildEscortLiveIn || (() => false);
 const rebuildArmedHostileCount = hcAuxiliaryOps.rebuildArmedHostileCount || (() => 0);
+const rebuildIntelHostile = hcAuxiliaryOps.rebuildIntelHostile || (() => false);
 const rebuildLacksDefense = hcAuxiliaryOps.rebuildLacksDefense || rebuildLacksDefenseLocal;
 // Mirrors the constant in hcAuxiliaryOps so one value decides both "safe for
 // drones" and "guard size".
@@ -318,7 +319,13 @@ function rebuildNeedsGuard(roomName) {
     if (roomName in rebuildNeedsGuardByRoom) return rebuildNeedsGuardByRoom[roomName];
     const intel = typeof INTEL !== 'undefined' ? INTEL[roomName] : null;
     let result = false;
-    if (intel && intel.threatLevel) {
+    // Fail-safe: any hostile intel field (power, threat, support request,
+    // recent armed sighting) or a visible armed hostile needs a guard,
+    // even if the colony profile looks quiet. Both checks are cheap /
+    // cached and run only on the global full scan.
+    if (rebuildIntelHostile(roomName) || rebuildArmedHostileCount(roomName) > 0) {
+        result = true;
+    } else if (intel && intel.threatLevel) {
         result = true;
     } else {
         let profile;
@@ -363,11 +370,18 @@ function rebuildGuardPlan(roomName) {
     const hostile = (intel && intel.hostilePower) || 0;
     const threat = (intel && intel.threatLevel) || 0;
     if (hostile > 0 && hostile <= REBUILD_TRIVIAL_HOSTILE && threat < 2) return {waitFor: 1, canWin: true, boosted: false};
-    if (rebuildArmedHostileCount(roomName) === 1) return {waitFor: 1, canWin: true, boosted: false};
+    const armedCount = rebuildArmedHostileCount(roomName);
+    if (armedCount === 1) return {waitFor: 1, canWin: true, boosted: false};
+    if (armedCount > 1) {
+        const armedPlan = planRebuildForce(roomName);
+        if (armedPlan.canWin) return armedPlan;
+        return {waitFor: 2, canWin: true, boosted: false};
+    }
     if (intel && intel.threatLevel) {
         const plan = planRebuildForce(roomName);
         if (plan.canWin) return plan;
     }
+    if (rebuildIntelHostile(roomName)) return {waitFor: 2, canWin: true, boosted: false};
     return {waitFor: 2, canWin: true, boosted: false};
 }
 
@@ -449,7 +463,8 @@ function rebuildBoostedSquadLive(key) {
     if (key in rebuildBoostedByRoom) return rebuildBoostedByRoom[key];
     let live = false;
     const room = Game.rooms[key];
-    const creeps = room && room.myCreeps || [];
+    const creeps = room && Array.isArray(room.myCreeps) ? room.myCreeps
+        : (room && typeof room.find === 'function' && typeof FIND_MY_CREEPS !== 'undefined' ? room.find(FIND_MY_CREEPS) : []);
     for (let i = 0; i < creeps.length; i++) {
         const c = creeps[i];
         if (!c.memory || c.memory.role !== 'longbowSquad') continue;
@@ -489,7 +504,10 @@ function queueRebuildSquad(key, priority, plan) {
         // it; otherwise drop every queued squad entry so the solo is the
         // only rebuild escort in the queue. boosts: [] keeps tryToBoost
         // from holding the solo at a lab for opportunistic boosts.
-        if (rebuildBoostedSquadLive(key)) {
+        // Only sticky when the boosted creep is effective cover. A boosted
+        // creep whose weapons are gone (or badly damaged) is not counted
+        // by rebuildEscortLiveIn and must not suppress the solo escort.
+        if (rebuildBoostedSquadLive(key) && rebuildEscortLiveIn(key)) {
             clearOpQueueRole('longbow', key, 'rebuild');
             return;
         }
@@ -800,7 +818,7 @@ function globalCreepQueue() {
                     const hostileInRoom = hostilePower > 0 || (rebuildIntel && (rebuildIntel.threatLevel || 0) > 0);
                     // Scan armed hostiles once per dispatch, not once per check.
                     const armedCount = rebuildArmedHostileCount(key);
-                    const needsGuard = hostileInRoom || rebuildNeedsGuard(key) || rebuildLacksDefense(key) || armedCount > 0 || rebuildNeedsEscortDispatch(key);
+                    const needsGuard = hostileInRoom || rebuildIntelHostile(key) || rebuildNeedsGuard(key) || rebuildLacksDefense(key) || armedCount > 0 || rebuildNeedsEscortDispatch(key);
                     if (operation.waitFor) delete operation.waitFor;
                     if (needsGuard) {
                         queueRebuildSquad(key, Math.min(priority + 1, rebuildPriority), rebuildGuardPlan(key));
@@ -843,24 +861,31 @@ function globalCreepQueue() {
                         // with no live escort/tower cover must still draw a
                         // guard. An un-winnable estimate must not leave the
                         // rebuild room with no response at all.
-                        const needsResponse = rebuildArmedHostileCount(key) > 0
-                            || rebuildNeedsEscortDispatch(key);
+                        // Fail-safe: unsafe already means hostile evidence
+                        // (visible armed, hostile intel, or a strong threat
+                        // estimate). If no live escort is in the room, queue
+                        // a guard regardless of tower/intel predicates and
+                        // regardless of the canWin estimate -- an un-winnable
+                        // estimate must never produce queued=null.
+                        const needsResponse = !rebuildEscortLiveIn(key);
                         if (needsResponse) {
                             if (operation.cannotHold) delete operation.cannotHold;
-                            const fallback = {waitFor: 2, canWin: true, boosted: false};
+                            const fallback = rebuildArmedHostileCount(key) === 1
+                                ? {waitFor: 1, canWin: true, boosted: false}
+                                : {waitFor: 2, canWin: true, boosted: false};
                             operation.waitFor = fallback.waitFor;
                             clearOpQueueRole('longbowSquad', key, 'rebuild');
                             clearOpQueueRole('longbow', key, 'rebuild');
                             queueRebuildSquad(key, priority, fallback);
                             logRebuildHold(operation,
-                                `Rebuild in ${roomLink(key)} held — sending unboosted duo to secure.`);
+                                `Rebuild in ${roomLink(key)} held — sending unboosted ${fallback.waitFor === 1 ? 'longbow' : 'duo'} to secure.`);
                         } else {
                             clearOpQueueRole('longbowSquad', key, 'rebuild');
                             clearOpQueueRole('longbow', key, 'rebuild');
                             if (operation.waitFor) delete operation.waitFor;
-                            if (!operation.cannotHold) operation.cannotHold = Game.time;
+                            if (operation.cannotHold) delete operation.cannotHold;
                             logRebuildHold(operation,
-                                `Rebuild in ${roomLink(key)} cannot be secured by a duo/quad.`);
+                                `Rebuild in ${roomLink(key)} held by live escort.`);
                             if (!rebuildRoom) {
                                 queueCreepIfNeeded({
                                     role: 'scout',

@@ -128,7 +128,13 @@ function rebuildEscortLive(room) {
         if (rebuildEscortByRoom[room.name] !== undefined) return rebuildEscortByRoom[room.name];
     }
     let live = false;
-    const creeps = room.myCreeps || [];
+    // Fall back to a find only when the cached myCreeps array is absent
+    // (e.g. dojo rooms without the prototype cache). The per-tick cache
+    // above bounds this to once per room per tick, so drones asking every
+    // tick do not repeat the scan -- the per-creep findInRange that caused
+    // the bucket rollback is not reintroduced here.
+    const creeps = Array.isArray(room.myCreeps) ? room.myCreeps
+        : (typeof room.find === 'function' && typeof FIND_MY_CREEPS !== 'undefined' ? room.find(FIND_MY_CREEPS) : []);
     for (let i = 0; i < creeps.length; i++) {
         const c = creeps[i];
         if (!c || c.spawning || !c.memory || c.memory.recycling) continue;
@@ -159,7 +165,11 @@ function rebuildArmedHostileCount(roomOrName) {
     rebuildLiveCaches();
     if (rebuildArmedByRoom[room.name] !== undefined) return rebuildArmedByRoom[room.name];
     let count = 0;
-    const hostiles = room.hostileCreeps || [];
+    // Same cached fallback as rebuildEscortLive: hostileCreeps is a
+    // framework cache in live play; when it is absent (dojo), a single
+    // cached find per room per tick is the only reliable armed signal.
+    const hostiles = Array.isArray(room.hostileCreeps) ? room.hostileCreeps
+        : (typeof room.find === 'function' && typeof FIND_HOSTILE_CREEPS !== 'undefined' ? room.find(FIND_HOSTILE_CREEPS) : []);
     for (let i = 0; i < hostiles.length; i++) {
         const body = hostiles[i].body || [];
         for (let j = 0; j < body.length; j++) {
@@ -180,7 +190,15 @@ function roomHasTowerDefense(room) {
         found = true;
     } else {
         const cost = typeof TOWER_ENERGY_COST !== 'undefined' ? TOWER_ENERGY_COST : 10;
-        const towers = room.towers || [];
+        let towers = Array.isArray(room.towers) ? room.towers : null;
+        if (!towers) {
+            towers = [];
+            const structs = Array.isArray(room.structures) ? room.structures
+                : (typeof room.find === 'function' && typeof FIND_STRUCTURES !== 'undefined' ? room.find(FIND_STRUCTURES) : []);
+            for (let i = 0; i < structs.length; i++) {
+                if (structs[i].structureType === STRUCTURE_TOWER) towers.push(structs[i]);
+            }
+        }
         for (let i = 0; i < towers.length; i++) {
             const t = towers[i];
             if (t && t.my && t.store && (t.store[RESOURCE_ENERGY] || 0) >= cost) { found = true; break; }
@@ -212,8 +230,12 @@ function rebuildSafeForDrones(roomName) {
     const room = Game.rooms[roomName];
     if (room) {
         if (rebuildEscortLive(room)) return true;
-        if (roomHasTowerDefense(room)) return true;
+        // Visible armed hostile: tower cover alone does not make drones
+        // safe (aligned with spawnGlobal confirmedCover, which also
+        // requires armedCount === 0 for tower cover). Hold drones and
+        // let the escort dispatch in spawnGlobal handle the hostile.
         if (rebuildArmedHostileCount(room) > 0) return false;
+        if (roomHasTowerDefense(room)) return true;
     }
     // No live escort/tower cover in view (or no view at all): hostile intel
     // alone holds the drones. Blind dispatch was the exposed-arrival race:
@@ -224,9 +246,12 @@ function rebuildSafeForDrones(roomName) {
 function rebuildNeedsEscortDispatch(roomName) {
     const room = Game.rooms[roomName];
     if (room && rebuildEscortLive(room)) return false;
+    // Visible armed hostile needs an escort even if a tower is present:
+    // intel/tower predicates must not suppress the fail-safe dispatch.
+    // Tower cover only suppresses intel-only dispatch below.
+    if (room && rebuildArmedHostileCount(room) > 0) return true;
     if (room && roomHasTowerDefense(room)) return false;
     if (rebuildIntelHostile(roomName)) return true;
-    if (room && rebuildArmedHostileCount(room) > 0) return true;
     return false;
 }
 
@@ -261,7 +286,8 @@ function rebuildLacksDefense(roomName) {
     const room = Game.rooms[roomName];
     let lacks;
     if (room && room.controller) {
-        const structures = room.structures || [];
+        const structures = Array.isArray(room.structures) ? room.structures
+            : (typeof room.find === 'function' && typeof FIND_STRUCTURES !== 'undefined' ? room.find(FIND_STRUCTURES) : []);
         const cost = typeof TOWER_ENERGY_COST !== 'undefined' ? TOWER_ENERGY_COST : 10;
         let tower = false;
         for (let i = 0; i < structures.length; i++) {
@@ -283,6 +309,10 @@ function rebuildLacksDefense(roomName) {
 function rebuildSafeCompute(roomName) {
     const room = Game.rooms[roomName];
     if (room && room.controller && room.controller.my && room.controller.safeMode) return true;
+    // Visible armed hostile with no live escort is unsafe even when intel
+    // hostilePower/threatLevel is absent or stale. Both helpers are
+    // cached per tick, and this compute itself is cached by rebuildIsSafe.
+    if (room && rebuildArmedHostileCount(room) > 0 && !rebuildEscortLive(room)) return false;
     const intel = typeof INTEL !== 'undefined' ? INTEL[roomName] : null;
     if (!intel) return true;
     const hostile = intel.hostilePower || 0;
@@ -844,6 +874,9 @@ module.exports = {
     rebuildEscortCovered,
     rebuildEscortLiveIn,
     rebuildLacksDefense,
+    rebuildIntelHostile,
+    rebuildEscortLive,
+    roomHasTowerDefense,
     REBUILD_TRIVIAL_HOSTILE,
 
 };
