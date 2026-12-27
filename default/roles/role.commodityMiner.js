@@ -61,8 +61,14 @@ class RoleCommodityMiner {
         // Set dropoff, resolved from the destination so the value does not depend on the current room
         this.creep.memory.closestRoom = this.creep.memory.closestRoom || findClosestOwnedRoom(this.creep.memory.destination, false, 4) || this.creep.memory.colony;
 
-        // Set tick cutoff
-        if (!this.creep.memory.tickCutoff) this.creep.memory.tickCutoff = (Game.map.getRoomLinearDistance(this.creep.memory.closestRoom, this.creep.memory.destination) + 3) * 50;
+        // Set tick cutoff. Without a resolvable dropoff room there is no distance to measure, so retire the creep first.
+        if (!this.creep.memory.tickCutoff) {
+            if (!this.creep.memory.closestRoom) {
+                this.creep.recycleCreep();
+                return true;
+            }
+            this.creep.memory.tickCutoff = (Game.map.getRoomLinearDistance(this.creep.memory.closestRoom, this.creep.memory.destination) + 3) * 50;
+        }
 
         // Old age and work/carry part check. One retire rule: deliver a carried load, otherwise recycle.
         // The cutoff is inclusive. A creep with cargo but no active CARRY waits for the cutoff instead of being recycled early.

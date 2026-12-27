@@ -367,6 +367,23 @@ assert(ordered.order.length === 0, 'ordered cargo+carry above cutoff makes no de
 assert(ordered.ctx.creep.returned === 0, 'ordered cargo+carry above cutoff never returns');
 assert(ordered.ctx.creep.recycled === 0, 'ordered cargo+carry above cutoff never recycles');
 
+// (s) Regression: a destination is set but no dropoff room can be resolved
+// (findClosestOwnedRoom returns nothing and colony is unset). Without the
+// guard, getRoomLinearDistance receives an undefined room and throws. With
+// the guard, the creep is recycled before any distance math runs.
+reset();
+ctx = makeLifeCtx({ticksToLive: 1400, cargo: 0, carry: true});
+delete ctx.creep.memory.colony;
+const savedFindClosest = global.findClosestOwnedRoom;
+global.findClosestOwnedRoom = function () { return undefined; };
+out = run(ctx);
+global.findClosestOwnedRoom = savedFindClosest;
+assert(!out.threw, 'unresolvable dropoff room does not throw');
+assert(out.result === true, 'unresolvable dropoff room returns true');
+assert(ctx.creep.recycled === 1, 'unresolvable dropoff room recycles');
+assert(linearCalls === 0, 'unresolvable dropoff room does not call getRoomLinearDistance');
+assert(ctx.creep.memory.tickCutoff === undefined, 'unresolvable dropoff room leaves tickCutoff unset');
+
 // Use exitCode rather than process.exit(): on Windows, piped stdout is
 // asynchronous, and an immediate process.exit() can drop the final result
 // line before the build gate captures it.
