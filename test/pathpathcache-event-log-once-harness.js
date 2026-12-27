@@ -32,7 +32,7 @@ function makeRoom() {
     return room;
 }
 
-function loadPathCache(game, energyTracker) {
+function loadPathCache(game, energyTracker, trackerFactory) {
     const modules = {
         'tools.profiler': {registerFN: (fn) => fn},
         pathState: {STATE_STUCK: 3, notePath: () => {}},
@@ -54,6 +54,7 @@ function loadPathCache(game, energyTracker) {
         module,
         exports: module.exports,
         require(name) {
+            if (name === 'module.energyTracker' && trackerFactory) return trackerFactory();
             if (!(name in modules)) throw new Error('unexpected require: ' + name);
             return modules[name];
         },
@@ -108,11 +109,98 @@ function testDestroyedCreepDoesNotBump() {
     assert.strictEqual(v, 0, 'a destroyed creep must not bump the obstacle version');
 }
 
+function testPartialTrackerAtLoadRecoversLazily() {
+    const game = {time: 99, cpu: {getUsed: () => 0}};
+    const tracker = makeEnergyTracker(game);
+    let trackerRequires = 0;
+    const pc = loadPathCache(game, tracker, () => {
+        trackerRequires++;
+        return trackerRequires === 1 ? {} : tracker;
+    });
+    const room = makeRoom();
+    pc.roomObstacleVersion(room);
+    game.time = 100;
+    assert.strictEqual(pc.roomObstacleVersion(room), 0, 'partial tracker: version must not throw');
+    assert.strictEqual(room.reads, 1, 'partial tracker: fallback reads the log once');
+    game.time = 101;
+    room.events = [{event: 2, data: {type: 'extension'}}];
+    tracker.roomEventLog(room);
+    assert.strictEqual(pc.roomObstacleVersion(room), 1, 'partial tracker: destroyed structure must bump once tracker resolves');
+    assert.strictEqual(room.reads, 2, 'partial tracker: single read per tick after resolution (tracker-first)');
+    game.time = 102;
+    room.events = [{event: 2, data: {type: 'creep'}}];
+    assert.strictEqual(pc.roomObstacleVersion(room), 1, 'partial tracker: destroyed creep must not bump');
+    tracker.roomEventLog(room);
+    assert.strictEqual(room.reads, 3, 'partial tracker: single read per tick after resolution (version-first)');
+}
+
+function testTrackerRequireFailureAtLoadDoesNotCrashModule() {
+    const game = {time: 99, cpu: {getUsed: () => 0}};
+    const tracker = makeEnergyTracker(game);
+    let trackerRequires = 0;
+    const pc = loadPathCache(game, tracker, () => {
+        trackerRequires++;
+        if (trackerRequires === 1) throw new Error('tracker not loaded yet');
+        return tracker;
+    });
+    const room = makeRoom();
+    pc.roomObstacleVersion(room);
+    game.time = 100;
+    assert.strictEqual(pc.roomObstacleVersion(room), 0, 'tracker require failure: must not throw');
+    assert.strictEqual(room.reads, 1, 'tracker require failure: fallback reads once');
+    game.time = 101;
+    room.events = [{event: 2, data: {type: 'extension'}}];
+    assert.strictEqual(pc.roomObstacleVersion(room), 1, 'tracker require failure: bump after tracker resolves');
+    tracker.roomEventLog(room);
+    assert.strictEqual(room.reads, 2, 'tracker require failure: single read after resolution');
+}
+
+function testTrackerErrorSurfaces() {
+    const game = {time: 99, cpu: {getUsed: () => 0}};
+    const tracker = {
+        roomEventLog(room) {
+            throw new Error('boom from tracker');
+        },
+    };
+    const pc = loadPathCache(game, tracker);
+    const room = makeRoom();
+    pc.roomObstacleVersion(room);
+    game.time = 100;
+    assert.throws(() => pc.roomObstacleVersion(room), /boom from tracker/,
+        'tracker errors must surface, not be silently swallowed');
+}
+
+function testNoRequireInHotPathAfterResolution() {
+    const game = {time: 99, cpu: {getUsed: () => 0}};
+    const tracker = makeEnergyTracker(game);
+    let trackerRequires = 0;
+    const pc = loadPathCache(game, tracker, () => {
+        trackerRequires++;
+        return tracker;
+    });
+    const room = makeRoom();
+    pc.roomObstacleVersion(room);
+    game.time = 100;
+    pc.roomObstacleVersion(room);
+    const afterFirstRead = trackerRequires;
+    assert.ok(afterFirstRead >= 1, 'tracker should be resolved on first event-log read');
+    game.time = 101;
+    pc.roomObstacleVersion(room);
+    game.time = 102;
+    pc.roomObstacleVersion(room);
+    assert.strictEqual(trackerRequires, afterFirstRead,
+        'no per-call require in the hot path after the tracker is resolved');
+}
+
 const tests = [
     testSingleReadTrackerFirst,
     testSingleReadVersionFirst,
     testDestroyedStructureStillBumps,
     testDestroyedCreepDoesNotBump,
+    testPartialTrackerAtLoadRecoversLazily,
+    testTrackerRequireFailureAtLoadDoesNotCrashModule,
+    testTrackerErrorSurfaces,
+    testNoRequireInHotPathAfterResolution,
 ];
 
 let failed = 0;
