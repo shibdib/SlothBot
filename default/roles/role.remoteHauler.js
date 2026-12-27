@@ -34,6 +34,14 @@ const {stepInlandOffExit} = require('pathFormation');
 const lootValue = require('lootValue');
 const remoteCpu = require('remoteCpu');
 const skThreat = require('skThreat');
+// Stateless public-say gate (Memory.sayDebug only). Fall back to a no-op if a
+// stubbed harness cannot resolve publicSay, so loading a role never throws.
+let publicStatusSay;
+try {
+    publicStatusSay = require('publicSay');
+} catch (e) {
+    publicStatusSay = function () {};
+}
 
 class RoleRemoteHauler {
     constructor(creep) {
@@ -155,7 +163,7 @@ class RoleRemoteHauler {
         if (this.store[RESOURCE_ENERGY] && this.room.name === this.memory.colony) {
             this.creep.opportunisticFill();
         }
-        this.creep.say(ICONS.haul2, true);
+        publicStatusSay(this.creep, ICONS.haul2);
         return false;
     }
 
