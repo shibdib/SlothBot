@@ -445,10 +445,9 @@ Object.assign(TerminalControl.prototype, {
             return false;
         };
 
-        const findBestBuyer = (resourceType, sellAmount) => {
+        const findBestBuyer = (resourceType, sellAmount, candidates) => {
             const energy = terminal.store[RESOURCE_ENERGY] || 0;
             const floor = this.sellPriceFloor(resourceType);
-            const candidates = ordersFor(resourceType, ORDER_BUY, true);
             if (!candidates.length) return null;
             let energyPrice = null;
             let best = null;
@@ -476,9 +475,8 @@ Object.assign(TerminalControl.prototype, {
         const saleCtx = this.sellMarketContext(terminal.room);
         const fireRatio = fireSaleFloorRatio(pressureDepth(saleCtx.fullness, saleCtx.pressureLine));
 
-        const findAnyBuyer = (resourceType) => {
+        const findAnyBuyer = (resourceType, candidates) => {
             const floor = this.sellPriceFloor(resourceType, fireRatio);
-            const candidates = ordersFor(resourceType, ORDER_BUY, true);
             let best = null;
             let bestPrice = -Infinity;
             for (let i = 0; i < candidates.length; i++) {
@@ -546,12 +544,13 @@ Object.assign(TerminalControl.prototype, {
             const marketAmount = dumpAmount;
             if (marketAmount < FIRE_SALE_MIN) continue;
 
-            // 3) Profitable market sale.
-            const profitable = findBestBuyer(resourceType, marketAmount);
+            // 3) Profitable market sale. One order-book read serves both tiers.
+            const candidates = ordersFor(resourceType, ORDER_BUY, true);
+            const profitable = findBestBuyer(resourceType, marketAmount, candidates);
             if (profitable && handleSale(profitable, marketAmount, resourceType, false)) return true;
 
             // 4) Fire sale — last resort.
-            const anyBuyer = findAnyBuyer(resourceType);
+            const anyBuyer = findAnyBuyer(resourceType, candidates);
             if (anyBuyer && handleSale(anyBuyer, marketAmount, resourceType, true)) return true;
         }
         return false;

@@ -199,13 +199,24 @@ function publish(next) {
     dropHoldCaches();
 }
 
+let termKeepMod = null;
+function termKeep() {
+    if (termKeepMod) return termKeepMod;
+    try {
+        termKeepMod = require('termKeep');
+    } catch (e) {
+        return null;
+    }
+    return termKeepMod;
+}
+
 function stocksOf(name) {
     if (!name || typeof Game === 'undefined' || !Game.rooms) return {};
     const room = Game.rooms[name];
     if (!room) return {};
     let bag = {};
     try {
-        bag = require('termKeep').warehouseBag(room) || {};
+        bag = termKeep().warehouseBag(room) || {};
     } catch (e) {
         bag = {};
     }

@@ -2,6 +2,7 @@
 
 const assert = require('assert');
 const Module = require('module');
+const {describe, it, beforeEach, after} = require('node:test');
 
 // --- Mutable test state ---
 const state = {
