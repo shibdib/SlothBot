@@ -209,26 +209,20 @@ class RoleRemoteHauler {
         // destination) must not re-resolve or re-dump.
         if (this.memory._dropOffTick === Game.time) return;
 
-        // Minerals and boosts never dump into a link, tower, pad, or container.
         let dest = this.memory.storageDestination
             ? Game.getObjectById(this.memory.storageDestination)
             : null;
-        if (!lootValue.allowExitLink(this.store) && this.memory.storageDestination) {
-            const type = dest && dest.structureType;
-            if (!dest || (type !== STRUCTURE_TERMINAL && type !== STRUCTURE_STORAGE)) {
-                this.memory.storageDestination = undefined;
-                dest = null;
-            }
+        if (this.memory.energyDestination && !Game.getObjectById(this.memory.energyDestination)) {
+            this.memory.energyDestination = undefined;
         }
 
-        if (!Game.getObjectById(this.memory.energyDestination)) this.memory.energyDestination = undefined;
-
+        // One validity rule for cached target and picker: mineral cargo only
+        // goes to storage/terminal, and full targets are rejected immediately.
         const colonyRoom = Game.rooms[this.memory.colony] || this.room;
-        if (this.memory.storageDestination) {
-            if (!validDumpTarget(colonyRoom, dest, this.store, this.memory.exitLink)) {
-                this.memory.storageDestination = undefined;
-                dest = null;
-            }
+        if (this.memory.storageDestination
+            && !validDumpTarget(colonyRoom, dest, this.store, this.memory.exitLink)) {
+            this.memory.storageDestination = undefined;
+            dest = null;
         }
         if (fs) fs.mark('rh.dl.pre');
         if (!this.memory.storageDestination) {
@@ -1406,12 +1400,16 @@ function isRemoteDumpTarget(colony, dest, exitLinkId) {
  */
 function validDumpTarget(colony, dest, store, exitLinkId) {
     if (!dest || !dest.store || !isRemoteDumpTarget(colony, dest, exitLinkId)) return false;
+    const mineralCargo = !lootValue.allowExitLink(store);
+    if (mineralCargo && dest.structureType !== STRUCTURE_TERMINAL && dest.structureType !== STRUCTURE_STORAGE) {
+        return false;
+    }
     const energy = store[RESOURCE_ENERGY] || 0;
     if (dest.structureType === STRUCTURE_TOWER && store.getUsedCapacity() > energy) return false;
     // One validity rule for selector and cache: a full target is invalid, so
     // the picker never chooses a destination the cache check would reject.
     if (typeof dest.store.getFreeCapacity === 'function') {
-        const free = !lootValue.allowExitLink(store)
+        const free = mineralCargo
             ? dest.store.getFreeCapacity()
             : dest.store.getFreeCapacity(RESOURCE_ENERGY);
         if (!(free > 0)) return false;
@@ -1425,11 +1423,10 @@ function dumpTo(creep, dest) {
         return false;
     }
     const mineralCargo = !lootValue.allowExitLink(creep.store);
-    if (!mineralCargo && dest.store.getFreeCapacity(RESOURCE_ENERGY) <= 0) {
-        delete creep.memory.storageDestination;
-        return false;
-    }
-    if (mineralCargo && dest.store.getFreeCapacity() <= 0) {
+    const free = mineralCargo
+        ? dest.store.getFreeCapacity()
+        : dest.store.getFreeCapacity(RESOURCE_ENERGY);
+    if (free <= 0) {
         delete creep.memory.storageDestination;
         return false;
     }
@@ -1592,8 +1589,6 @@ function dropOff(creep) {
         const destIsPad = pad && dest && dest.id === pad.id;
         const destIsWarehouse = warehouse && dest && dest.id === warehouse.id;
         const keep = dest
-            && dest.store
-            && dest.store.getFreeCapacity(RESOURCE_ENERGY) > 0
             && validDumpTarget(colony, dest, creep.store, memory.exitLink)
             && !(destIsPad && !preferPad)
             && !(destIsWarehouse && preferPad);

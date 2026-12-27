@@ -26,6 +26,9 @@ const state = {
     warehouseCalls: 0,
     transferResult: 0,
     transfers: 0,
+    lastTransferDest: null,
+    lastTransferResource: null,
+    falsyObjectLookups: 0,
     findCalls: 0,
     withdrawCalls: 0,
 };
@@ -38,7 +41,10 @@ const Game = {
     creeps: {},
     cpu: {getUsed: () => 0},
     map: {getRoomLinearDistance: () => 1},
-    getObjectById: (id) => (id && objects[id]) || null,
+    getObjectById: (id) => {
+        if (!id) state.falsyObjectLookups++;
+        return (id && objects[id]) || null;
+    },
 };
 
 function RoomPosition(x, y, roomName) {
@@ -75,8 +81,10 @@ function makeCreep(room, memory, x, y, store) {
         pos: pos,
         memory: memory,
         store: store,
-        transfer() {
+        transfer(dest, resourceType) {
             state.transfers++;
+            state.lastTransferDest = dest && dest.id;
+            state.lastTransferResource = resourceType;
             return state.transferResult;
         },
         withdrawResource() {
@@ -169,6 +177,9 @@ function runDeliver(opts) {
     Game.time += 1;
     state.warehouseCalls = 0;
     state.transfers = 0;
+    state.lastTransferDest = null;
+    state.lastTransferResource = null;
+    state.falsyObjectLookups = 0;
     state.transferResult = opts.transferResult || 0;
     objects = {};
     const colony = makeRoom('E1N1');
@@ -195,6 +206,7 @@ function runDeliver(opts) {
 let r = runDeliver({warehouseFree: 1000});
 check(r.warehouseCalls === 1, 'fresh pick resolves the warehouse once, got ' + r.warehouseCalls);
 check(r.transfers === 1, 'fresh pick dumps once when the warehouse has room, got ' + r.transfers);
+check(state.falsyObjectLookups === 0, 'deliverResource does not call getObjectById with unset energyDestination, got ' + state.falsyObjectLookups);
 
 // Fresh pick, destination full: one lookup, no transfer, cached target cleared.
 r = runDeliver({warehouseFree: 0});
@@ -228,6 +240,9 @@ function runDeliverTwice(opts) {
     Game.time += 1;
     state.warehouseCalls = 0;
     state.transfers = 0;
+    state.lastTransferDest = null;
+    state.lastTransferResource = null;
+    state.falsyObjectLookups = 0;
     state.transferResult = opts.transferResult || 0;
     objects = {};
     const colony = makeRoom('E1N1');
@@ -266,6 +281,59 @@ check(r.transfers === 0, 'double-call same tick with failed lookup does not tran
 r = runDeliverTwice({warehouseFree: 0, cached: 'S1'});
 check(r.warehouseCalls === 1, 'double-call same tick with cached full destination resolves warehouse once, got ' + r.warehouseCalls);
 check(r.transfers === 0, 'double-call same tick with cached full destination does not transfer');
+
+r = runDeliverTwice({warehouseFree: 1000, transferResult: -8});
+check(r.warehouseCalls === 1, 'double-call same tick after ERR_FULL resolves warehouse once, got ' + r.warehouseCalls);
+check(r.transfers === 1, 'double-call same tick after ERR_FULL transfers once, got ' + r.transfers);
+check(r.memory.storageDestination === undefined, 'ERR_FULL clears cached storageDestination');
+
+// Mineral cargo rejects a cached exit link via the unified validDumpTarget and dumps to storage.
+function runMineralWithExitLink() {
+    Game.time += 1;
+    state.warehouseCalls = 0;
+    state.transfers = 0;
+    state.lastTransferDest = null;
+    state.lastTransferResource = null;
+    state.transferResult = 0;
+    objects = {};
+    const colony = makeRoom('E1N1');
+    rooms.E1N1 = colony;
+    const warehouse = {
+        id: 'S1',
+        structureType: 'storage',
+        my: true,
+        store: makeStore(0, 1000),
+    };
+    const link = {
+        id: 'L1',
+        structureType: 'link',
+        my: true,
+        store: makeStore(0, 800),
+    };
+    colony.storage = warehouse;
+    objects.S1 = warehouse;
+    objects.L1 = link;
+    const mineralStore = {H: 50};
+    Object.defineProperties(mineralStore, {
+        getUsedCapacity: {value: () => 50},
+        getFreeCapacity: {value: () => 0},
+        getCapacity: {value: () => 50},
+    });
+    const memory = {colony: 'E1N1', exitLink: 'L1', storageDestination: 'L1', other: {}};
+    const creep = makeCreep(colony, memory, 25, 25, mineralStore);
+    const ctx = {creep: creep, room: colony, store: creep.store, memory: memory};
+    const origAllow = lootValue.allowExitLink;
+    lootValue.allowExitLink = (store) => store.getUsedCapacity() === (store.energy || 0);
+    try {
+        Role.prototype.deliverResource.call(ctx);
+    } finally {
+        lootValue.allowExitLink = origAllow;
+    }
+    return {transfers: state.transfers, dest: state.lastTransferDest, resource: state.lastTransferResource};
+}
+const mineralResult = runMineralWithExitLink();
+check(mineralResult.transfers === 1 && mineralResult.dest === 'S1' && mineralResult.resource === 'H',
+    'mineral cargo rejects cached exitLink and dumps to storage');
 
 // Non-SK pickup reads room.droppedEnergy only, never a raw find.
 function runNonSkPickup() {
