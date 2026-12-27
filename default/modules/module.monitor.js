@@ -1285,6 +1285,7 @@ module.exports = {
     remoteWhy,
     empireFromMemory,
     roomCpuAvg,
+    mergeStaff,
 };
 
 if (typeof Game === 'undefined' && typeof require !== 'undefined' && require.main === module) {
