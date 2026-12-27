@@ -895,15 +895,20 @@ const rebuildHostileByRoom = {};
 // Do not add per-drone FIND_HOSTILE_CREEPS scans in houseKeeping: that cost
 // rolled back PR #607 on the CPU bucket floor. Use this cache instead.
 function rebuildArmedHostiles(room) {
-    if (rebuildHostileTick !== Game.time) {
-        rebuildHostileTick = Game.time;
-        for (const key in rebuildHostileByRoom) delete rebuildHostileByRoom[key];
+    if (!room) return [];
+    const cacheable = !!room.name;
+    if (cacheable) {
+        if (rebuildHostileTick !== Game.time) {
+            rebuildHostileTick = Game.time;
+            for (const key in rebuildHostileByRoom) delete rebuildHostileByRoom[key];
+        }
+        const cached = rebuildHostileByRoom[room.name];
+        if (cached) return cached;
     }
-    const cached = rebuildHostileByRoom[room.name];
-    if (cached) return cached;
     const armed = [];
     const cachedHostiles = room.hostileCreeps;
-    const hostiles = Array.isArray(cachedHostiles) ? cachedHostiles : room.find(FIND_HOSTILE_CREEPS);
+    const hostiles = Array.isArray(cachedHostiles) ? cachedHostiles
+        : (typeof room.find === 'function' && typeof FIND_HOSTILE_CREEPS !== 'undefined' ? room.find(FIND_HOSTILE_CREEPS) : []);
     for (let i = 0; i < hostiles.length; i++) {
         const body = hostiles[i].body || [];
         for (let j = 0; j < body.length; j++) {
@@ -914,7 +919,7 @@ function rebuildArmedHostiles(room) {
             }
         }
     }
-    rebuildHostileByRoom[room.name] = armed;
+    if (cacheable) rebuildHostileByRoom[room.name] = armed;
     return armed;
 }
 
@@ -934,21 +939,29 @@ const rebuildEscortByRoom = {};
 // Friendly armed creeps in a room, read once per tick and shared by every
 // rebuild drone there (same pattern as rebuildArmedHostiles).
 function rebuildArmedFriendlies(room) {
-    if (rebuildEscortTick !== Game.time) {
-        rebuildEscortTick = Game.time;
-        for (const key in rebuildEscortByRoom) delete rebuildEscortByRoom[key];
+    if (!room) return [];
+    const cacheable = !!room.name;
+    if (cacheable) {
+        if (rebuildEscortTick !== Game.time) {
+            rebuildEscortTick = Game.time;
+            for (const key in rebuildEscortByRoom) delete rebuildEscortByRoom[key];
+        }
+        const cached = rebuildEscortByRoom[room.name];
+        if (cached) return cached;
     }
-    const cached = rebuildEscortByRoom[room.name];
-    if (cached) return cached;
     const armed = [];
-    const creeps = room.myCreeps || [];
+    const creeps = Array.isArray(room.myCreeps) ? room.myCreeps
+        : (typeof room.find === 'function' && typeof FIND_MY_CREEPS !== 'undefined' ? room.find(FIND_MY_CREEPS) : []);
     for (let i = 0; i < creeps.length; i++) {
         const c = creeps[i];
         if (!c || c.spawning || !c.memory || c.memory.recycling) continue;
         if (c.memory.role !== 'longbow' && c.memory.role !== 'longbowSquad') continue;
-        if (c.hasActiveBodyparts(ATTACK) || c.hasActiveBodyparts(RANGED_ATTACK)) armed.push(c);
+        // Match rebuildEscortLive: badly damaged escorts and non-ranged creeps
+        // cannot provide range-3 cover for the drones.
+        if (c.hits < c.hitsMax * 0.5) continue;
+        if (c.hasActiveBodyparts(RANGED_ATTACK)) armed.push(c);
     }
-    rebuildEscortByRoom[room.name] = armed;
+    if (cacheable) rebuildEscortByRoom[room.name] = armed;
     return armed;
 }
 
@@ -1018,6 +1031,7 @@ function rebuildStepAway(creep, threats) {
     for (let dir = 1; dir <= 8; dir++) {
         const pos = creep.pos.getAdjacentPosition(dir);
         if (!pos) continue;
+        if (pos.x <= 0 || pos.x >= 49 || pos.y <= 0 || pos.y >= 49) continue;
         if (pos.checkForWall && pos.checkForWall()) continue;
         if (pos.checkForObstacleStructure && pos.checkForObstacleStructure()) continue;
         let minRange = 99;
