@@ -881,8 +881,8 @@ Creep.prototype.holdRangedWork = function (target, range = 3) {
     if (this.memory && this.memory.moveBlocked === Game.time) return false;
     if (this.pos.getRangeTo(target) > range) return false;
     const room = this.room;
+    if (!isHaulTrafficTile(this.pos, room)) return false;
     const area = rangedWorkArea(room, this.pos);
-    if (!isHaulTrafficTile(this.pos, room, area)) return false;
 
     let bestDir = 0;
     let bestScore = rangedWorkParkScore(this.pos, target, room, this.id, area);
