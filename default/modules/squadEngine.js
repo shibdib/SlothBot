@@ -2147,6 +2147,104 @@ function destGeometry(members, cross, goalRoom) {
     return g;
 }
 
+function destCostFor(destRoom, f) {
+    if (!destRoom || !f) return null;
+    const leaderRoom = f.leader && f.leader.room;
+    if (!leaderRoom || destRoom === leaderRoom) return f.costAt || null;
+    if (f.costAtFar && ((f.cross && f.cross.to === destRoom) || f.goalRoom === destRoom)) {
+        return f.costAtFar;
+    }
+    return null;
+}
+
+function destSlideCandidates(inward) {
+    if (inward === 1) return [2, 8, 3, 7];
+    if (inward === 5) return [4, 6, 3, 7];
+    if (inward === 3) return [2, 4, 1, 5];
+    if (inward === 7) return [8, 6, 1, 5];
+    return [];
+}
+
+function destStepDir(m, inward, list, costAt, claimed, out) {
+    if (!inward) return 0;
+    const nx = m.x + DX[inward];
+    const ny = m.y + DY[inward];
+    const directOpen = nx >= 0 && ny >= 0 && nx <= 49 && ny <= 49
+        && !onEdge(nx, ny)
+        && !edgeExitStep(m.x, m.y, inward)
+        && (!costAt || costAt(nx, ny) < BLOCKED);
+    if (directOpen && !(claimed && claimed[nx + ',' + ny] && claimed[nx + ',' + ny] !== m.name)) {
+        return inward;
+    }
+    const cands = destSlideCandidates(inward);
+    for (let pass = 0; pass < 2; pass++) {
+        for (let i = 0; i < cands.length; i++) {
+            const d = cands[i];
+            const tx = m.x + DX[d];
+            const ty = m.y + DY[d];
+            if (tx < 1 || ty < 1 || tx > 48 || ty > 48) continue;
+            if (costAt && costAt(tx, ty) >= BLOCKED) continue;
+            const key = tx + ',' + ty;
+            if (claimed && claimed[key] && claimed[key] !== m.name) continue;
+            const occ = memberOn(list, m.room, tx, ty);
+            if (occ && occ.name !== m.name) {
+                if (pass === 0) continue;
+                const os = out && out[occ.name];
+                const leaves = !!(os && os.dir && (occ.x + DX[os.dir] !== tx || occ.y + DY[os.dir] !== ty));
+                if (!leaves) continue;
+            }
+            return d;
+        }
+    }
+    return 0;
+}
+
+function resolveDestIntents(list, geom, costAt, fallbackFn) {
+    const out = Object.create(null);
+    const destRoom = (geom.info && geom.info.to) || (geom.noInfo && geom.room) || '';
+    if (!destRoom || !geom.inward) return out;
+    const claimed = Object.create(null);
+    const blocked = [];
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m || m.room !== destRoom) continue;
+        const intent = destBodyIntent(m, geom);
+        if (!intent) continue;
+        if (intent.action === 'inland' && intent.reason === 'roll-in' && costAt) {
+            const nx = m.x + DX[intent.dir];
+            const ny = m.y + DY[intent.dir];
+            const open = nx >= 0 && ny >= 0 && nx <= 49 && ny <= 49
+                && !onEdge(nx, ny)
+                && !edgeExitStep(m.x, m.y, intent.dir)
+                && costAt(nx, ny) < BLOCKED;
+            if (!open) {
+                blocked.push(m);
+                continue;
+            }
+            claimed[nx + ',' + ny] = m.name;
+        }
+        out[m.name] = intent;
+    }
+    for (let i = 0; i < blocked.length; i++) {
+        const m = blocked[i];
+        const dir = destStepDir(m, geom.inward, list, costAt, claimed, out);
+        if (dir) {
+            claimed[(m.x + DX[dir]) + ',' + (m.y + DY[dir])] = m.name;
+            out[m.name] = {dir: dir, source: 'pack', action: 'inland', reason: dir === geom.inward ? 'roll-in' : 'roll-slide'};
+        } else {
+            out[m.name] = holdIntent('blocked');
+        }
+    }
+    if (fallbackFn) {
+        for (let i = 0; i < list.length; i++) {
+            const m = list[i];
+            if (!m || m.room !== destRoom || out[m.name]) continue;
+            out[m.name] = fallbackFn(m);
+        }
+    }
+    return out;
+}
+
 function destBodyIntent(m, g) {
     if (!m || !g) return null;
     if (g.info && g.info.to) {
@@ -2285,26 +2383,31 @@ function deriveRoll(members, facts) {
     }
     const geom = destGeometry(list, nextCross, goalRoom);
     const destRoom = (geom.info && geom.info.to) || (geom.noInfo && geom.room) || '';
-    const destIntents = Object.create(null);
-    for (let i = 0; i < list.length; i++) {
-        const m = list[i];
-        if (!m || !destRoom || m.room !== destRoom) continue;
-        destIntents[m.name] = destBodyIntent(m, geom) || copyIntent(f.proposed && f.proposed[m.name]);
-    }
+    const destCost = destCostFor(destRoom, f);
+    const destIntents = resolveDestIntents(
+        list,
+        geom,
+        destCost,
+        tired ? null : function (m) { return copyIntent(f.proposed && f.proposed[m.name]); }
+    );
     const blocked = !!(nextCross && nextCross.blocked && !nextCross.forced);
     const intents = Object.create(null);
     for (let i = 0; i < list.length; i++) {
         const m = list[i];
         if (!m) continue;
         if (tired) {
-            const dest = destBodyIntent(m, geom);
+            const dest = destIntents[m.name];
             if (dest) intents[m.name] = dest;
             // Only a dest-room body on the arrival edge steps inland. A
             // non-dest body standing on the old room's exit tile must hold:
             // stepping "inland" there walks it back out of the crossing,
             // which oscillated the roll at the door and stalled the quad.
             else if (destRoom && m.room === destRoom && onEdge(m.x, m.y) && (m.fatigue || 0) === 0) {
-                intents[m.name] = inlandIntent(m, 'roll-in');
+                const inward = geom.inward || inlandDir(m.x, m.y);
+                const ed = destStepDir(m, inward, list, destCost, null, destIntents);
+                intents[m.name] = ed
+                    ? {dir: ed, source: 'pack', action: 'inland', reason: ed === inward ? 'roll-in' : 'roll-slide'}
+                    : holdIntent('blocked');
             } else {
                 intents[m.name] = holdIntent('tired', m.fatigue);
             }
@@ -2342,6 +2445,17 @@ function deriveCatchup(members, facts) {
     const into = fromRoom ? exitToward(fromRoom, want) : null;
     const arrival = into ? {dir: into.dir, from: fromRoom, to: want} : f.cross;
     const geom = destGeometry(list, arrival, want);
+    const destCost = destCostFor(want, f);
+    const destIntents = resolveDestIntents(list, geom, destCost, function (m) {
+        if (onEdge(m.x, m.y) && (m.fatigue || 0) === 0) {
+            const inward = geom.inward || inlandDir(m.x, m.y);
+            const ed = destStepDir(m, inward, list, destCost, null, null);
+            return ed
+                ? {dir: ed, source: 'pack', action: 'inland', reason: ed === inward ? 'stay' : 'roll-slide'}
+                : holdIntent('blocked');
+        }
+        return holdIntent('room', m.fatigue || 0);
+    });
     const intents = Object.create(null);
     for (let i = 0; i < list.length; i++) {
         const m = list[i];
@@ -2357,10 +2471,7 @@ function deriveCatchup(members, facts) {
                 : holdIntent('catchup');
             continue;
         }
-        const dest = destBodyIntent(m, geom);
-        intents[m.name] = dest || (onEdge(m.x, m.y) && (m.fatigue || 0) === 0
-            ? inlandIntent(m, 'stay')
-            : holdIntent('room', m.fatigue || 0));
+        intents[m.name] = destIntents[m.name] || holdIntent('room', m.fatigue || 0);
     }
     return {intents: intents, cross: f.cross};
 }
@@ -2374,14 +2485,23 @@ function deriveForm(members, facts) {
     const dest = f.dest;
     const here = list[0] && list[0].room;
     const geom = destGeometry(list, f.cross, here || f.goalRoom || f.safeRoom);
+    const destRoom = (geom.info && geom.info.to) || (geom.noInfo && geom.room) || here || '';
+    const destCost = destCostFor(destRoom, f);
+    const destIntents = resolveDestIntents(list, geom, destCost);
     const draft = Object.create(null);
     for (let i = 0; i < list.length; i++) {
         const m = list[i];
         if (!m) continue;
-        const fromDest = destBodyIntent(m, geom);
-        let step = fromDest || copyIntent(f.proposed && f.proposed[m.name]);
+        const fromDest = destIntents[m.name];
+        let step = (fromDest && fromDest.reason !== 'blocked')
+            ? fromDest
+            : copyIntent(f.proposed && f.proposed[m.name]);
         if (onEdge(m.x, m.y) && (m.fatigue || 0) === 0 && (!step || !step.dir)) {
-            step = inlandIntent(m, 'roll-in');
+            const inward = geom.inward || inlandDir(m.x, m.y);
+            const ed = destStepDir(m, inward, list, destCost, null, destIntents);
+            step = ed
+                ? {dir: ed, source: 'pack', action: 'inland', reason: ed === inward ? 'roll-in' : 'roll-slide'}
+                : holdIntent('blocked');
         }
         const dir = step && step.dir || 0;
         if (dest && m.room !== dest && landsOnExit(m, dir)) step = holdIntent('stage');
@@ -3998,7 +4118,7 @@ function columnReady(members, tiles, room, inward, intents) {
     if ((occ.fatigue || 0) > 0) return false;
     const step = intents[occ.name];
     const dir = step && step.dir || 0;
-    return dir === inward;
+    return dir === inward || (dir > 0 && step && step.reason === 'roll-slide');
 }
 
 // Terrain only. A creep standing on open ground is not a wall, so a drone
@@ -5206,9 +5326,14 @@ function plan(input) {
         source = 'reform';
         shape = 'pack';
         choke = false;
-        phase.phase = 'travel';
-        phase.why = 'reform';
-        phase.changed = true;
+        // Keep low-tower arrival reform in 'reform' while still on the door
+        // band (depth < 3) so stepPhase and plan() cannot alternate between
+        // 'reform' and 'travel' every tick.
+        if (!(o.lowTowerTransit && facts.inDest && facts.edgeDepth < 3)) {
+            phase.phase = 'travel';
+            phase.why = 'reform';
+            phase.changed = true;
+        }
         cross = null;
     }
     const inlandDepth = phase.phase === 'regroup' ? 2 : 3;

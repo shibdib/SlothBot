@@ -458,6 +458,7 @@ function testWiring() {
     assert(roleSrc.indexOf('lowTowerTransitReleaseReady') !== -1, 'role releases low-tower transit only when the full quad is together inland');
     assert(roleSrc.indexOf('transitState(op, dest, plain)') !== -1, 'role uses the single authoritative siegeLowTower transitState decision');
     assert(roleSrc.indexOf('if (this.lowTowerTransit()) return false;') !== -1, 'role follower does not solo shibMove during engine-owned low-tower transit');
+    assert(roleSrc.indexOf('return !this.lowTowerTransitReleaseReady(wave, dest);') === -1, 'role does not invert missing-op release check into a held transit');
     assert(roleSrc.indexOf('fullSquad.length === 4') !== -1, 'a committed low-tower quad does not flip on a transient forecast; only the two-strike sweep escalates');
 
     const boostSrc = read('default/modules/highCommand/hcSiegeBoost.js');
@@ -588,6 +589,14 @@ function testTransitHeld() {
     assert(lt.transitHeld(heldOp, 'W0N4') === true, 'transit: without members the committed op stays held until noteTransitReleased');
     lt.noteTransitReleased(heldOp);
     assert(lt.transitHeld(heldOp, 'W0N4') === false, 'transit: noteTransitReleased clears the hold for the sweep');
+    // Missing/aborted op: single entry point returns not-held and not-released
+    // so neither role nor engine keeps holding a squad whose op is gone.
+    delete Memory.targetRooms.W0N4;
+    const missing = lt.transitDecision('W0N4', split);
+    assert(missing.held === false && missing.released === false, 'transit: missing op is neither held nor released');
+    Memory.targetRooms.W0N4 = op;
+    const dec = lt.transitDecision('W0N4', split);
+    assert(dec.held === false && dec.released === true, 'transit: released op stays released via transitDecision');
     // Sticky cover snapshot (restored expectation): a transient live
     // recovery must not flip a committed uncovered snapshot, and a
     // transient spike must not flip a covered one. Only the two-strike
@@ -641,7 +650,82 @@ testSiegeAffordable();
 testTargets();
 testWiring();
 testConfirmedEscalation();
+function testLowTowerBlockedEntry() {
+    const engine = require(abs('default/modules/squadEngine.js'));
+    // W0N4:25,47 is blocked (wall/rampart). Arrival-roll bodies at 25,48/26,48
+    // with mates on 25,49/26,49 must slide around 25,47 instead of issuing a
+    // doomed north step into the blocked tile and bouncing 25,49 <-> 25,0.
+    const members = [
+        {name: 'a', room: 'W0N4', x: 25, y: 48, leader: true, fatigue: 0},
+        {name: 'b', room: 'W0N4', x: 26, y: 48, leader: false, fatigue: 0},
+        {name: 'c', room: 'W0N4', x: 25, y: 49, leader: false, fatigue: 0},
+        {name: 'd', room: 'W0N4', x: 26, y: 49, leader: false, fatigue: 0},
+    ];
+    const costAt = (x, y) => (x === 25 && y === 47 ? engine.BLOCKED : engine.PLAIN);
+    const intents = {
+        a: {dir: 1, source: 'pack', action: 'inland'},
+        b: {dir: 1, source: 'pack', action: 'inland'},
+        c: {dir: 1, source: 'pack', action: 'inland'},
+        d: {dir: 1, source: 'pack', action: 'inland'},
+    };
+    engine.squadStep(intents, members, {
+        cross: {dir: 1, along: 25, from: 'W0N3', to: 'W0N4'},
+        goalRoom: 'W0N4',
+        dest: 'W0N4',
+        leader: members[0],
+        costAt: costAt,
+    });
+    assert(intents.a.dir && intents.a.dir !== 1 && intents.a.reason === 'roll-slide',
+        'blocked entry: body at 25,48 slides around blocked 25,47, got ' + JSON.stringify(intents.a));
+    assert(intents.b.dir === 1,
+        'blocked entry: open neighbor 26,48 still steps north to 26,47, got ' + JSON.stringify(intents.b));
+    assert(intents.c.dir === 1,
+        'blocked entry: trailing 25,49 steps into vacated 25,48, got ' + JSON.stringify(intents.c));
+    assert(intents.d.dir === 1,
+        'blocked entry: trailing 26,49 steps into vacated 26,48, got ' + JSON.stringify(intents.d));
+    const dx = [0, 0, 1, 1, 1, 0, -1, -1, -1];
+    const dy = [0, -1, -1, 0, 1, 1, 1, 0, -1];
+    const dests = Object.create(null);
+    for (let i = 0; i < members.length; i++) {
+        const m = members[i];
+        const d = intents[m.name].dir;
+        const tx = m.x + dx[d];
+        const ty = m.y + dy[d];
+        assert(costAt(tx, ty) < engine.BLOCKED, 'blocked entry: ' + m.name + ' lands on open tile ' + tx + ',' + ty);
+        assert(!dests[tx + ',' + ty], 'blocked entry: no collision on ' + tx + ',' + ty);
+        dests[tx + ',' + ty] = m.name;
+    }
+    // Same check when the blocked tile sits in costAtFar (leader still in W0N3).
+    const splitMembers = [
+        {name: 'a', room: 'W0N4', x: 25, y: 48, leader: false, fatigue: 0},
+        {name: 'b', room: 'W0N4', x: 26, y: 48, leader: false, fatigue: 0},
+        {name: 'c', room: 'W0N4', x: 25, y: 49, leader: false, fatigue: 0},
+        {name: 'd', room: 'W0N3', x: 26, y: 0, leader: true, fatigue: 0},
+    ];
+    const splitIntents = {
+        a: {dir: 1, source: 'pack', action: 'inland'},
+        b: {dir: 1, source: 'pack', action: 'inland'},
+        c: {dir: 1, source: 'pack', action: 'inland'},
+        d: {dir: 1, source: 'pack', action: 'cross'},
+    };
+    engine.squadStep(splitIntents, splitMembers, {
+        cross: {dir: 1, along: 25, from: 'W0N3', to: 'W0N4'},
+        goalRoom: 'W0N4',
+        dest: 'W0N4',
+        leader: splitMembers[3],
+        costAt: () => engine.PLAIN,
+        costAtFar: costAt,
+    });
+    assert(splitIntents.a.dir && splitIntents.a.dir !== 1 && splitIntents.a.reason === 'roll-slide',
+        'blocked split entry: 25,48 slides around blocked 25,47 using costAtFar, got ' + JSON.stringify(splitIntents.a));
+    assert(splitIntents.c.dir === 1,
+        'blocked split entry: 25,49 moves into vacated 25,48, got ' + JSON.stringify(splitIntents.c));
+    assert(splitIntents.d.dir === 1,
+        'blocked split entry: trailing W0N3:26,0 still crosses north, got ' + JSON.stringify(splitIntents.d));
+}
+
 testTransitHeld();
+testLowTowerBlockedEntry();
 testCoverCache();
 
 Module.prototype.require = origRequire;

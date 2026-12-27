@@ -282,17 +282,15 @@ class RoleLongbowSquad {
         try {
             const lt = require('siegeLowTower');
             const op = (typeof Memory !== 'undefined' && Memory && Memory.targetRooms) ? Memory.targetRooms[dest] : null;
-            if (lt && op && typeof lt.transitState === 'function') {
-                const plain = [];
-                for (let i = 0; i < wave.length; i++) {
-                    const m = wave[i];
-                    if (!m || !m.pos) return false;
-                    plain.push({room: m.pos.roomName, x: m.pos.x, y: m.pos.y});
-                }
-                return lt.transitState(op, dest, plain).held;
+            if (!lt || !op || typeof lt.transitState !== 'function') return false;
+            const plain = [];
+            for (let i = 0; i < wave.length; i++) {
+                const m = wave[i];
+                if (!m || !m.pos) return false;
+                plain.push({room: m.pos.roomName, x: m.pos.x, y: m.pos.y});
             }
-        } catch (e) { /* fall through to the wrapper below */ }
-        return !this.lowTowerTransitReleaseReady(wave, dest);
+            return lt.transitState(op, dest, plain).held;
+        } catch (e) { return false; }
     }
 
     // Contest bodies with no destination: park in the idle pool or recycle.

@@ -199,6 +199,16 @@ function transitState(op, dest, members) {
     return {held: true, released: false};
 }
 
+// Single entry point for role.longbowSquad and squadEngine when looking up
+// the op by destination room. Missing/aborted ops return {held: false,
+// released: false} so neither caller can keep holding after op removal.
+function transitDecision(dest, members) {
+    if (!dest || typeof Memory === 'undefined' || !Memory || !Memory.targetRooms) {
+        return {held: false, released: false};
+    }
+    return transitState(Memory.targetRooms[dest], dest, members);
+}
+
 function transitHeld(op, dest, members) {
     return transitState(op, dest, members).held;
 }
@@ -427,6 +437,7 @@ module.exports = {
     TRANSIT_INLAND_DEPTH: TRANSIT_INLAND_DEPTH,
     transitReleaseReady: transitReleaseReady,
     transitState: transitState,
+    transitDecision: transitDecision,
     transitHeld: transitHeld,
     noteTransitReleased: noteTransitReleased,
 };
