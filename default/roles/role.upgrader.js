@@ -92,28 +92,31 @@ const PAD_STALL_FALLBACK_TICKS = 20;
 // Consecutive ticks a spend hold may idle a creep that already carries energy.
 // After this, the hold releases so the controller keeps progressing.
 const SPEND_HOLD_MAX_TICKS = 10;
-// Immobile or crawling upgraders with more ticks to live than this are never
-// recycled or culled: they need a tow, and killing them stalls the controller.
+// Normal-sized upgraders with more ticks to live than this are never
+// surplus-culled: the spawn energy is already spent, and killing one just
+// forces a replacement. Tiny leftover bodies are still culled.
 const CULL_TTL_PROTECT = 500;
+// Bodies at or below this WORK count are tiny leftovers (reboot eggs) and
+// stay cullable even above CULL_TTL_PROTECT.
+const CULL_TINY_WORK = 4;
 
 /**
- * True when the body cannot reach the controller on its own (no active MOVE,
- * or MOVE below even the road full-speed ratio) and still has more than
- * CULL_TTL_PROTECT ticks to live. A healthy mobile body is never protected,
- * so a genuinely surplus upgrader still retires. A missing ticksToLive
- * (spawning, mock) is never protected.
+ * True when a normal-sized upgrader (more than CULL_TINY_WORK WORK parts) has
+ * more than CULL_TTL_PROTECT ticks to live. Such a body is never surplus-culled:
+ * the spawn energy is already spent and killing it just forces a replacement.
+ * Tiny leftover bodies stay cullable, and a missing ticksToLive (spawning,
+ * mock) is never protected.
  */
 function upgraderProtectedFromCull(creep) {
     if (!creep) return false;
     const ttl = creep.ticksToLive;
     if (typeof ttl !== 'number' || ttl <= CULL_TTL_PROTECT) return false;
     if (typeof creep.getActiveBodyparts !== 'function') {
+        // Mock without body-part counts: fall back to the old immobile check.
         return !creep.hasActiveBodyparts(MOVE);
     }
-    const move = creep.getActiveBodyparts(MOVE) || 0;
-    if (move <= 0) return true;
-    const nonMove = (creep.getActiveBodyparts(WORK) || 0) + (creep.getActiveBodyparts(CARRY) || 0);
-    return nonMove > 0 && move * 2 < nonMove;
+    const work = creep.getActiveBodyparts(WORK) || 0;
+    return work > CULL_TINY_WORK;
 }
 
 function roomHasDrone(room) {
@@ -189,7 +192,7 @@ function getUpgraderRetireState(room) {
     if (over) {
         for (let i = 0; i < pack.length; i++) {
             const w = pack[i].getActiveBodyparts(WORK);
-            if (w <= 4 || (bestLiveWork >= 8 && w < bestLiveWork * 0.5)) {
+            if (w <= CULL_TINY_WORK || (bestLiveWork >= 8 && w < bestLiveWork * 0.5)) {
                 hasLeftover = true;
                 break;
             }
@@ -206,8 +209,8 @@ function getUpgraderRetireState(room) {
         });
         for (let i = plan.count; i < pack.length; i++) {
             const c = pack[i];
-            // Never cull an immobile/crawling body with >500 ticks to live;
-            // it needs a tow (shouldRetire also guards this).
+            // Never cull a normal-sized body with >500 ticks to live;
+            // tiny leftovers are still culled (shouldRetire also guards this).
             if (upgraderProtectedFromCull(c)) continue;
             cull[c.id] = true;
         }
@@ -365,8 +368,9 @@ class RoleUpgrader {
     }
 
     housekeeping() {
-        // A protected body (TTL > 500) is never surplus-recycled, even if an
-        // external planner marked it recycling while it was over plan count.
+        // A protected normal-sized body (TTL > 500) is never surplus-recycled,
+        // even if an external planner marked it recycling while it was over
+        // plan count.
         if (this.protectedFromCull() && this.creep.memory && this.creep.memory.recycling) {
             this.creep.memory.recycling = undefined;
         }
@@ -392,11 +396,11 @@ class RoleUpgrader {
         if (state.cull[this.creep.id]) return true;
         // Rebuild is short on funding: only the keeper stays on the controller.
         if (state.rebuildStarved && this.creep.id !== state.rebuildKeep) return true;
-        // Reboot leftovers (2–3W) only, and only once a full body is live.
-        // Suiciding the only parked upgrader the tick spawn fill hits 85%
-        // is the RCL7 "upgrade a few ticks then die" loop.
+        // Reboot leftovers (<= CULL_TINY_WORK WORK) only, and only once a full
+        // body is live. Suiciding the only parked upgrader the tick spawn fill
+        // hits 85% is the RCL7 "upgrade a few ticks then die" loop.
         const work = this.creep.getActiveBodyparts(WORK);
-        return !!(state.cullReboot && work <= 4 && state.bestLiveWork > work);
+        return !!(state.cullReboot && work <= CULL_TINY_WORK && state.bestLiveWork > work);
     }
 
     /**
@@ -442,8 +446,8 @@ class RoleUpgrader {
             this.mobileUpgrading();
             return;
         }
-        // TTL > 500: never recycle. The mobile path publishes a tow for a
-        // 0-MOVE body and keeps a crawler moving toward the controller.
+        // Normal-sized TTL > 500: never recycle. The mobile path publishes a
+        // tow for a 0-MOVE body and keeps a crawler moving toward the controller.
         if (this.protectedFromCull()) {
             this.mobileUpgrading();
             return;
@@ -636,9 +640,9 @@ class RoleUpgrader {
 
     /**
      * A 0-MOVE upgrader cannot walk to the controller. Ask a hauler to tow it
-     * by publishing a tow destination, and clear it once in range. The body is
-     * protected from culling while TTL > 500, so towing is the only way it
-     * becomes useful again. A crawler (MOVE below even the road full-speed
+     * by publishing a tow destination, and clear it once in range. A normal-sized
+     * body is protected from culling while TTL > 500, so towing is the only way
+     * it becomes useful again. A crawler (MOVE below even the road full-speed
      * ratio) also publishes a tow destination, but returns false so it keeps
      * crawling toward the controller instead of idling for a truck.
      */
