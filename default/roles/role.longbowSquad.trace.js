@@ -4,6 +4,13 @@
 // creep cannot remember last tick's room.
 const dbgTrack = Object.create(null);
 
+// Lazy, cached siegeSquad handle. Resolved on first use, not per call.
+let siegeShapeCache = null;
+function siegeShape() {
+    if (!siegeShapeCache) siegeShapeCache = require('siegeSquad');
+    return siegeShapeCache;
+}
+
 function trackDbg(creep) {
     const id = (creep && (creep.id || creep.name)) || '';
     let rec = dbgTrack[id];
@@ -11,7 +18,7 @@ function trackDbg(creep) {
     if (!creep || !creep.pos || typeof Game === 'undefined') return rec;
     const now = {x: creep.pos.x, y: creep.pos.y, room: creep.pos.roomName};
     if (rec.tick !== Game.time) {
-        const shape = require('siegeSquad');
+        const shape = siegeShape();
         // now is last tick's end position. Compare the move to that, not to
         // the sample from two ticks ago.
         rec.moved = shape.posChanged(rec.pos, now);
@@ -29,7 +36,7 @@ function trackDbg(creep) {
                 via: rec.via || '',
             };
             rec.stuckStreak = 0;
-        } else if (rec.labWait && require('siegeSquad').boostsPending(creep.memory)) {
+        } else if (rec.labWait && siegeShape().boostsPending(creep.memory)) {
             rec.stuckStreak = 0;
         } else if (rec.hadMove && rec.lastRc === 0 && !(rec.lastFat > 0) && rec.pos && !shape.posChanged(rec.pos, now)) {
             if (rec.tileBlocked && !rec.swap) {
