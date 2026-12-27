@@ -541,13 +541,17 @@ function prepareQueueItems(merged, room) {
             // Haul mode already queued a remote hauler for a miner on a pad.
             // Dropping it here left that pad full while the spawn sat idle.
             const remoteHaul = creep.role === 'remoteHauler';
-            if (creep.operation || (!isRecoverySpawnRole(creep.role) && !remoteHaul)) {
+            // A rebuild escort is the only thing that makes drone dispatch safe.
+            // Recovery must not drop it, even though it carries an operation key.
+            const rebuildGuard = creep.operation === 'rebuild'
+                && (creep.role === 'longbow' || creep.role === 'longbowSquad');
+            if (!rebuildGuard && (creep.operation || (!isRecoverySpawnRole(creep.role) && !remoteHaul))) {
                 if (creep.operation === 'roomDenial' || creep.operation === 'stronghold') {
                     stampSpawnWhy(creep.destination, 'recovery skip ' + creep.role);
                 }
                 continue;
             }
-            if (!remoteHaul && creep.destination && creep.destination !== room.name) continue;
+            if (!remoteHaul && !rebuildGuard && creep.destination && creep.destination !== room.name) continue;
         }
         // Lab tech and reserver bodies are larger than a short bank. They
         // wait until a hauler can fill the room.
