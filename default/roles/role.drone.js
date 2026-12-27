@@ -57,6 +57,8 @@ class RoleDrone {
         // REBUILD_FLEE_RANGE is clear or an escort is adjacent.
         // Armed-hostile list is cached per tick and shared by every drone in the room.
         // Skip the bootstrap check and range checks entirely when the room is clear.
+        // CPU: the armed-hostile list is read from the per-tick room cache. Do not
+        // add a per-drone FIND_HOSTILE_CREEPS scan here (PR #607 rollback).
         const isRebuild = isRebuildBootstrap(this.creep, this.room);
         const armedInRoom = isRebuild ? rebuildArmedHostiles(this.room).length > 0 : false;
         if (isRebuild && (armedInRoom || this.creep.memory.retreating)) {

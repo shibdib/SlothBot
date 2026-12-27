@@ -495,8 +495,9 @@ function clearUnboostedRebuildSquad(key) {
     }
 }
 
-// True when a rebuild guard (solo or squad) for this room is already queued.
-function rebuildGuardQueued(key) {
+// True when a rebuild guard for this room is already queued. With soloOnly,
+// only a queued solo longbow counts.
+function rebuildGuardQueued(key, soloOnly) {
     if (typeof CREEP_QUEUES === 'undefined' || !CREEP_QUEUES) return false;
     for (const bucketName in CREEP_QUEUES) {
         const cache = CREEP_QUEUES[bucketName];
@@ -504,7 +505,8 @@ function rebuildGuardQueued(key) {
         for (const id in cache) {
             const entry = cache[id];
             if (!entry || entry.operation !== 'rebuild' || entry.destination !== key) continue;
-            if (entry.role === 'longbow' || entry.role === 'longbowSquad') return true;
+            if (entry.role === 'longbow') return true;
+            if (!soloOnly && entry.role === 'longbowSquad') return true;
         }
     }
     return false;
@@ -744,7 +746,11 @@ function queueRebuildEscortsEveryTick() {
         // the full scan branch; this only guarantees the basic one-creep
         // guard, and the live/queued checks below keep it idempotent.
         if (rebuildEscortLiveIn(key)) return;
-        if (rebuildGuardQueued(key)) return;
+        // An armed hostile in the room needs a solo longbow even when a boosted
+        // squad is queued: that squad can stall without lab stock, and the solo
+        // is what engages the harasser. queueRebuildSquad clears the stale squad.
+        const armedNow = rebuildArmedHostileCount(key) > 0;
+        if (armedNow ? rebuildGuardQueued(key, true) : rebuildGuardQueued(key)) return;
         const room = Game.rooms[key];
         let priority = operation.priority != null ? operation.priority : 2;
         if (room && room.spawns && room.spawns.length === 0) priority = Math.min(priority, 1);
