@@ -72,11 +72,8 @@ class RolePowerHauler {
         if (this.room.name !== this.creep.memory.closestRoom) {
             return this.creep.shibMove(new RoomPosition(25, 25, this.creep.memory.closestRoom), {range: 23});
         }
-        const spawn = _.find(this.room.impassibleStructures, (s) =>
-            s.structureType === STRUCTURE_POWER_SPAWN &&
-            s.store.getFreeCapacity(RESOURCE_POWER) > 0
-        );
-        const deliver = spawn || this.room.terminal || this.room.storage;
+        const carriedPower = this.creep.store[RESOURCE_POWER] || 0;
+        const deliver = pickPowerDropTarget(this.room, carriedPower);
         if (deliver) {
             switch (this.creep.transfer(deliver, RESOURCE_POWER)) {
                 case OK:
@@ -85,9 +82,46 @@ class RolePowerHauler {
                 case ERR_NOT_IN_RANGE:
                     this.creep.shibMove(deliver);
                     break;
+                case ERR_FULL: {
+                    const fallback = pickPowerDropTarget(this.room, carriedPower, deliver);
+                    if (fallback) {
+                        if (this.creep.pos.isNearTo(fallback)) {
+                            this.creep.transfer(fallback, RESOURCE_POWER);
+                        } else {
+                            this.creep.shibMove(fallback);
+                        }
+                    }
+                    break;
+                }
             }
         }
     }
+}
+
+/**
+ * Pick where to drop carried power in a room.
+ * Prefers a power spawn that fits the whole load, then terminal, then storage,
+ * and only then a partially free power spawn.
+ * @param {Room} room
+ * @param {number} carried power units currently carried
+ * @returns {Structure|null}
+ */
+function pickPowerDropTarget(room, carried, exclude) {
+    if (!room) return null;
+    const load = carried > 0 ? carried : 1;
+    const freePower = (s) => (s && s.store ? s.store.getFreeCapacity(RESOURCE_POWER) : 0);
+    const fits = (s) => !!s && freePower(s) >= load;
+    const spawns = _.filter(room.impassibleStructures || [], (s) =>
+        s.structureType === STRUCTURE_POWER_SPAWN && freePower(s) > 0 && s !== exclude
+    );
+    const hubs = [room.terminal, room.storage].filter((s) => s !== exclude);
+    const ordered = [
+        ...spawns.filter(fits),
+        ...hubs.filter(fits),
+        ...spawns.filter((s) => !fits(s)),
+        ...hubs.filter((s) => !!s && !fits(s)),
+    ];
+    return _.find(ordered, (s) => !!s && freePower(s) > 0) || null;
 }
 
 function findPowerLoot(room) {
@@ -120,5 +154,6 @@ function findPowerLoot(room) {
     return best;
 }
 
+RolePowerHauler.pickPowerDropTarget = pickPowerDropTarget;
 profiler.registerClass(RolePowerHauler, 'PowerHauler');
 module.exports = RolePowerHauler;

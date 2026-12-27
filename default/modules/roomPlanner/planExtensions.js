@@ -1025,9 +1025,50 @@ function placeFromCandidates(room, positions, limit) {
     return placed;
 }
 
+/** Walkable tiles kept free of spawn-adjacent extensions so the spawn keeps exits. */
+const SPAWN_EXIT_RESERVE = 2;
+
+/**
+ * Usable exit tiles next to a spawn: not terrain wall, not occupied by a
+ * non-road/non-rampart structure or site. Returns up to SPAWN_EXIT_RESERVE tiles.
+ * @param {Room} room
+ * @param {RoomPosition} origin spawn position
+ * @returns {{x:number,y:number}[]}
+ */
+function spawnExitTiles(room, origin) {
+    const terrain = Game.map.getRoomTerrain(room.name);
+    const blocked = new Set();
+    const markBlocked = (list) => {
+        const items = list || [];
+        for (let i = 0; i < items.length; i++) {
+            const o = items[i];
+            if (!o || !o.pos) continue;
+            if (o.structureType === STRUCTURE_ROAD || o.structureType === STRUCTURE_RAMPART) continue;
+            blocked.add(o.pos.x + ',' + o.pos.y);
+        }
+    };
+    markBlocked(room.structures);
+    markBlocked(room.constructionSites);
+
+    const exits = [];
+    for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) {
+            if (!dx && !dy) continue;
+            const x = origin.x + dx;
+            const y = origin.y + dy;
+            if (x < 2 || x > 47 || y < 2 || y > 47) continue;
+            if (terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
+            if (blocked.has(x + ',' + y)) continue;
+            exits.push({x, y});
+        }
+    }
+    return exits.slice(0, SPAWN_EXIT_RESERVE);
+}
+
 /**
  * Fallback near-hub flood (same idea as planExtensions.findExtensionCandidatesNearHub).
  * Kept local so we do not depend on a non-exported helper.
+ * Reserved spawn exits are never returned as extension candidates.
  */
 function findSpawnAdjacentExtensionCandidates(room) {
     const spawn = (room.spawns && room.spawns[0])
@@ -1040,6 +1081,7 @@ function findSpawnAdjacentExtensionCandidates(room) {
     const extensions = [];
     const visited = new Set([`${origin.x},${origin.y}`]);
     const queue = [{x: origin.x, y: origin.y}];
+    const reserved = new Set(spawnExitTiles(room, origin).map(t => t.x + ',' + t.y));
     const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]];
     while (queue.length && extensions.length < 20) {
         const cur = queue.shift();
@@ -1052,6 +1094,7 @@ function findSpawnAdjacentExtensionCandidates(room) {
             if (terrain.get(nx, ny) === TERRAIN_MASK_WALL) continue;
             queue.push({x: nx, y: ny});
             const pos = new RoomPosition(nx, ny, room.name);
+            if (reserved.has(key)) continue;
             if (pos.getRangeTo(origin) > 6) continue;
             if (dynamic && hub && !isHubRelativeExtensionParity(hub, nx, ny)) continue;
             if (classifyExtensionTile(room, pos) !== 'ok') continue;
@@ -1636,4 +1679,6 @@ module.exports = Object.assign({}, geom, {
     ensureDynamicSpecialStructures,
     freeSiteSlotsForExtensions,
     retireOffPlanFastfillExtensions,
+    spawnExitTiles,
+    findSpawnAdjacentExtensionCandidates,
 });

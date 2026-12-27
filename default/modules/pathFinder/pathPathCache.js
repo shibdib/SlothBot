@@ -239,14 +239,12 @@ function indexSuffixes(entry, from, to, weight) {
     let bucket = CACHE.PATH_SUFFIX[sk];
     if (!bucket) bucket = CACHE.PATH_SUFFIX[sk] = Object.create(null);
     let pos = {x: from.x, y: from.y, roomName: from.roomName};
-    for (let i = 0; i <= entry.path.length; i++) {
+    for (let i = 0; i < entry.path.length; i++) {
         // Border tiles are indexed too. The bucket key includes the room name,
         // so a creep on an edge still finds the rest of the path after a room transition.
-        // The final tile (index path.length) is indexed with an empty remaining suffix.
         if (pos.x >= 0 && pos.x <= 49 && pos.y >= 0 && pos.y <= 49) {
             bucket[pos.roomName + ':' + (pos.x * 50 + pos.y)] = {k: entry.key, i: i, t: entry.tick};
         }
-        if (i === entry.path.length) break;
         pos = posAfterMove(pos, parseInt(entry.path[i], 10));
         if (!pos) break;
     }
@@ -297,7 +295,7 @@ function suffixPath(creep, to, weight) {
     const ref = bucket && bucket[creep.pos.roomName + ':' + (creep.pos.x * 50 + creep.pos.y)];
     const entry = ref && CACHE.PATH_CACHE[ref.k];
     if (!entry || entry.tick !== ref.t || !entry.key || !entry.path) return null;
-    if (ref.i > entry.path.length) return null;
+    if (ref.i >= entry.path.length) return null;
     const otherRoom = entry.fromRoom !== creep.pos.roomName;
     if (!entryLive(entry)) return null;
     if (entry.incomplete && !incompleteReusable(creep)) return null;
@@ -328,7 +326,7 @@ function getPath(creep, from, to, pathInfo) {
         return cached.path;
     }
     const suffix = (creep.pos && creep.room) ? suffixPath(creep, to, weight) : null;
-    if (suffix !== null) {
+    if (suffix) {
         notePath('cacheHits');
         notePath('suffixHits');
         return suffix;

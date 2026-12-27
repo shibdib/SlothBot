@@ -23,17 +23,23 @@ function cpuUsed() {
     return typeof Game !== 'undefined' && Game.cpu && Game.cpu.getUsed ? Game.cpu.getUsed() : 0;
 }
 
-/**
- * True while the tick CPU budget is spent. Re-read on every call so a planner
- * step never acts on a stale decision. Fails open (no gate) if planState is absent.
- */
+let budgetTrippedTick = -1;
+let budgetTrippedValue = false;
+
+/** True while the tick CPU budget is spent. Fails open (no gate) if planState is absent. */
 function budgetTripped() {
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (budgetTrippedTick === now) return budgetTrippedValue;
+    let value = false;
     try {
         const ps = require('planState');
-        return !!ps.cpuBudgetExhausted(ps.CPU_RESERVE_BFS);
+        value = ps.cpuBudgetExhausted(ps.CPU_RESERVE_BFS);
     } catch (e) {
-        return false;
+        value = false;
     }
+    budgetTrippedTick = now;
+    budgetTrippedValue = value;
+    return value;
 }
 
 function keyOf(x, y) {

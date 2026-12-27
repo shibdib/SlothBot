@@ -151,6 +151,11 @@ function incRemoveContribution(name, dirtyKeys) {
 }
 
 
+// Count entries are plain, stable-shaped data objects. Do not reintroduce PR
+// #759's Object.create/shared-prototype getters: that layout regressed the CPU
+// bucket and was rolled back. Hot readers derive TTL from minExpiry - Game.time;
+// existing entries are mutated in place and new entries use one plain literal.
+
 // TTLs are kept as absolute expiry ticks (Game.time + ttl), so a key's entry
 // never needs a per-tick decrement. Ordering by expiry equals ordering by ttl
 // within one tick.
@@ -189,20 +194,36 @@ function incRecomputeKey(key) {
         delete cache.counts[key];
         return;
     }
-    // minTTL / minTTLAtDest are derived on read from the absolute expiry, so
-    // nothing is decremented per tick.
+    // Entries are plain data. Remaining TTL is derived by readers from the
+    // absolute expiry (minExpiry - Game.time), so no getter closures are
+    // allocated per recompute and no per-tick decrement is needed.
+    // Reuse the existing entry in place when present: PR #759's
+    // Object.create(COUNT_ENTRY_PROTO) + prototype getters allocated a new
+    // prototype-chained object on every recompute and regressed the CPU
+    // bucket below its steady floor, and a fresh literal per recompute
+    // still costs an allocation. Mutating the stable-shaped plain object
+    // avoids both; unchanged values are a no-op.
+    const existing = cache.counts[key];
+    if (existing) {
+        if (existing.count === count && existing.minExpiry === minExpiry
+            && existing.bodyLen === bodyLen
+            && existing.minExpiryAtDest === minExpiryAtDest
+            && existing.bodyLenAtDest === bodyLenAtDest) {
+            return;
+        }
+        existing.count = count;
+        existing.minExpiry = minExpiry;
+        existing.bodyLen = bodyLen;
+        existing.minExpiryAtDest = minExpiryAtDest;
+        existing.bodyLenAtDest = bodyLenAtDest;
+        return;
+    }
     cache.counts[key] = {
         count: count,
         minExpiry: minExpiry,
         bodyLen: bodyLen,
         minExpiryAtDest: minExpiryAtDest,
-        bodyLenAtDest: bodyLenAtDest,
-        get minTTL() {
-            return this.minExpiry === Infinity ? Infinity : this.minExpiry - Game.time;
-        },
-        get minTTLAtDest() {
-            return this.minExpiryAtDest === Infinity ? Infinity : this.minExpiryAtDest - Game.time;
-        }
+        bodyLenAtDest: bodyLenAtDest
     };
 }
 
@@ -630,6 +651,17 @@ function replacementLeadTime(role, bodyLen, origin, destination) {
     return spawnTime + travel + REPLACEMENT_BUFFER + pull;
 }
 
+// Remaining TTL of a count entry, derived from its absolute expiry. Entries
+// stay plain data (no getters, no shared prototype), so readers go through
+// these helpers instead of a minTTL property.
+function countEntryTTL(entry) {
+    return entry.minExpiry === Infinity ? Infinity : entry.minExpiry - Game.time;
+}
+
+function countEntryTTLAtDest(entry) {
+    return entry.minExpiryAtDest === Infinity ? Infinity : entry.minExpiryAtDest - Game.time;
+}
+
 function creepExpiringSoon(room = undefined, role, destination = undefined, operation = undefined, colony = undefined, assignment = undefined, waitFor = undefined, loadout = undefined) {
     updateCreepCountCache();
     const key = countLookupKey(role, room, destination, operation, colony, assignment, waitFor, loadout);
@@ -647,14 +679,14 @@ function creepExpiringSoon(room = undefined, role, destination = undefined, oper
     }
 
     // Expiry is absolute, so remaining TTL is expiry minus the current tick.
-    let ttl = data.minExpiry - Game.time;
+    let ttl = countEntryTTL(data);
     let bodyLen = data.bodyLen;
     if (role === 'reserver' || role === 'remoteHarvester' || role === 'reactorClaimer') {
         // Don't stack a second walker while the live one is still in transit.
         // reactorClaimer lives 600; hops*50 lead time is >600 so every
         // fresh body looked "expiring" and a second one queued on the pad.
         if (data.minExpiryAtDest === Infinity) return false;
-        ttl = data.minExpiryAtDest - Game.time;
+        ttl = countEntryTTLAtDest(data);
         bodyLen = data.bodyLenAtDest || bodyLen;
     }
 
@@ -736,6 +768,8 @@ module.exports = {
     getColonyRemoteCreepScan,
     primeCreepCounts,
     creepExpiringSoon,
+    countEntryTTL,
+    countEntryTTLAtDest,
     replacementLeadTime,
     getBodyAbilityPower,
     haulerCarryCapacity,

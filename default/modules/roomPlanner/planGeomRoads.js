@@ -287,6 +287,9 @@ function computeRoadPlanStillComplete(room) {
     const layer = getPersistedRoadLayer(room);
     const extra = layer && layer.extra;
     if (!extra || !extra.complete || !extra.obstacleSig) return false;
+    // A planner revision bump must go through the full check. Without this the
+    // fast path kept a stale plan "complete" and skipped the rebuild.
+    if (extra.planRev !== OWNED_ROAD_PLAN_REV) return false;
     if (extra.obstacleSig !== roadObstacleStamp(room)) return false;
     if (packedOwnedRoadsNeedPlacement(room)) return false;
     if (!ownedRoadNetIsSpineOnly(room) && hasOffPlanOwnedRoads(room)) return false;
@@ -1556,7 +1559,11 @@ function collectExitKeyPathGoals(room, allowFlood) {
         if (terrain.get(0, i) !== wall) exits[7] = true;
         if (terrain.get(49, i) !== wall) exits[3] = true;
     }
-    if (!Object.keys(exits).length) return out;
+    if (!Object.keys(exits).length) {
+        // No open exit sides (terrain never changes): cache the empty result.
+        EXIT_KEY_PATH_CACHE[ekKey] = out;
+        return out;
+    }
     // Out of CPU: skip the flood and report nothing. Nothing is stored, so the
     // next tick with budget computes and caches the real result.
     if (plannerCpuLow()) return out;
@@ -1570,9 +1577,10 @@ function collectExitKeyPathGoals(room, allowFlood) {
         });
         room._exitKeyPathTick = Game.time;
         room._exitKeyPaths = paths;
-        if (paths && Game.cpu.getUsed() < Game.cpu.tickLimit * PLANNER_CPU_YIELD) {
-            EXIT_KEY_PATH_CACHE[ekKey] = paths;
-        }
+        // The flood finished, so the result is complete. Cache it even when the
+        // flood itself spent the tick budget; skipping the cache here made every
+        // later tick redo the same flood and drain the bucket.
+        if (paths) EXIT_KEY_PATH_CACHE[ekKey] = paths;
         return paths;
     } catch (e) {
         return out;
