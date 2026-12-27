@@ -166,10 +166,13 @@ function rebuildArmedHostileCount(roomOrName) {
     if (rebuildArmedByRoom[room.name] !== undefined) return rebuildArmedByRoom[room.name];
     let count = 0;
     // Same cached fallback as rebuildEscortLive: hostileCreeps is a
-    // framework cache in live play; when it is absent (dojo), a single
-    // cached find per room per tick is the only reliable armed signal.
-    const hostiles = Array.isArray(room.hostileCreeps) ? room.hostileCreeps
-        : (typeof room.find === 'function' && typeof FIND_HOSTILE_CREEPS !== 'undefined' ? room.find(FIND_HOSTILE_CREEPS) : []);
+    // framework cache in live play; when it is absent or empty (dojo /
+    // cache miss), a single cached find per room per tick is the only
+    // reliable armed signal. Bounded by the per-tick cache above, so this
+    // is one room scan per rebuild room per tick, not a per-creep scan.
+    const cachedHostiles = Array.isArray(room.hostileCreeps) ? room.hostileCreeps : null;
+    const hostiles = cachedHostiles && cachedHostiles.length ? cachedHostiles
+        : (typeof room.find === 'function' && typeof FIND_HOSTILE_CREEPS !== 'undefined' ? room.find(FIND_HOSTILE_CREEPS) : (cachedHostiles || []));
     for (let i = 0; i < hostiles.length; i++) {
         const body = hostiles[i].body || [];
         for (let j = 0; j < body.length; j++) {

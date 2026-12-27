@@ -721,7 +721,11 @@ function queueRebuildEscortsEveryTick() {
     const consider = (key, operation) => {
         if (!key || seen[key] || !operation || operation.type !== 'rebuild') return;
         seen[key] = true;
-        if (rebuildArmedHostileCount(key) <= 0) return;
+        // Independent of current visibility: a visible armed hostile or
+        // hostile intel both require a guard. Without this, a rebuild room
+        // whose hostile is only known from intel (or whose room cache is
+        // empty) never queued an escort.
+        if (rebuildArmedHostileCount(key) <= 0 && !rebuildIntelHostile(key)) return;
         if (rebuildEscortLiveIn(key)) return;
         if (rebuildGuardQueued(key)) return;
         const room = Game.rooms[key];
@@ -736,7 +740,9 @@ function queueRebuildEscortsEveryTick() {
             const key = MY_ROOMS[i];
             if (seen[key]) continue;
             const room = Game.rooms[key];
-            if (!room || !room.memory || !room.memory.buildersNeeded) continue;
+            const mem = (room && room.memory)
+                || (typeof Memory !== 'undefined' && Memory.rooms && Memory.rooms[key]);
+            if (!mem || !mem.buildersNeeded) continue;
             consider(key, {type: 'rebuild'});
         }
     }
