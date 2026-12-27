@@ -565,8 +565,36 @@ class RoleUpgrader {
         return false;
     }
 
+    /**
+     * A 0-MOVE upgrader cannot walk to the controller. Ask a hauler to tow it
+     * by publishing a tow destination, and clear it once in range. The body is
+     * protected from culling while TTL > 500, so towing is the only way it
+     * becomes useful again.
+     */
+    requestTowIfImmobile() {
+        if (this.creep.hasActiveBodyparts(MOVE)) return false;
+        const ctrl = this.room.controller;
+        if (!ctrl) return false;
+        if (this.creep.pos.getRangeTo(ctrl) <= 3) {
+            if (this.creep.memory.towDestination) clearTrailerTowState(this.creep);
+            return false;
+        }
+        const pad = this.link || this.container;
+        const dest = pad ? pad.pos : ctrl.pos;
+        const cur = this.creep.memory.towDestination;
+        if (!cur || cur.x !== dest.x || cur.y !== dest.y || cur.roomName !== dest.roomName) {
+            this.creep.memory.towDestination = {x: dest.x, y: dest.y, roomName: dest.roomName};
+        }
+        return true;
+    }
+
     mobileUpgrading() {
         if (this.spendHeldNow()) {
+            this.creep.idleFor(5);
+            return;
+        }
+        if (this.requestTowIfImmobile()) {
+            this.creep.memory.other.stationary = undefined;
             this.creep.idleFor(5);
             return;
         }

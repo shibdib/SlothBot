@@ -630,6 +630,39 @@ function upgradeDumpBacklog(room) {
 }
 
 /**
+ * True when an immobile (0-MOVE) upgrader cannot do its job: it is off the
+ * controller pad, or it is on a dry pad with no energy to upgrade. Such a
+ * body is protected from culling while TTL > 500, so the room must plan a
+ * second, walking upgrader instead of waiting for it to die.
+ */
+function immobileUpgraderNeedsHelp(room) {
+    if (!room) return false;
+    if (room._immobileUpgraderHelpTick === Game.time) return room._immobileUpgraderHelp;
+    let result = false;
+    if (roomHasOffPadImmobileUpgrader(room)) {
+        result = true;
+    } else {
+        const creeps = room.myCreeps || [];
+        const ctrl = room.controller;
+        const link = liveControllerLink(room);
+        const container = liveControllerContainer(room);
+        const padEnergy = ((link && link.store && link.store[RESOURCE_ENERGY]) || 0)
+            + ((container && container.store && container.store[RESOURCE_ENERGY]) || 0);
+        for (let i = 0; i < creeps.length; i++) {
+            const c = creeps[i];
+            if (!c || c.spawning || !c.memory || c.memory.role !== 'upgrader' || c.memory.recycling) continue;
+            if (c.getActiveBodyparts && c.getActiveBodyparts(MOVE) > 0) continue;
+            const inRange = ctrl && c.pos.getRangeTo(ctrl) <= 3;
+            if (!inRange) { result = true; break; }
+            if (padEnergy <= 0 && (c.store[RESOURCE_ENERGY] || 0) <= 0) { result = true; break; }
+        }
+    }
+    room._immobileUpgraderHelpTick = Game.time;
+    room._immobileUpgraderHelp = result;
+    return result;
+}
+
+/**
  * How many upgraders a room should run. Prefer one fed body; extras only when
  * the room is at/above target so the pad/link is actually being filled.
  * Funnel used to treat warehouse/1500 as WORK and pack 4 on an empty RCL4
@@ -637,9 +670,13 @@ function upgradeDumpBacklog(room) {
  */
 function planUpgraderNeed(room, flow = {}) {
     ensureBootstrapExtensionSites(room);
+    const stuckBump = (plan) => {
+        if (immobileUpgraderNeedsHelp(room)) plan.count = Math.max(plan.count, 2);
+        return plan;
+    };
     const rcl = (room.controller && room.controller.level) || room.level || 0;
     const maxWork = maxStationaryUpgraderWork(room);
-    if (rcl >= 8) return {count: 1, maxWork, backlog: 0};
+    if (rcl >= 8) return stuckBump({count: 1, maxWork, backlog: 0});
     if (rcl >= 2 && bootstrapEconomy(room)) {
         // Two mobile, self-fetching bodies keep build/upgrade WORK moving even
         // when no pad feed exists. These are not parked pad consumers; normal
@@ -651,18 +688,18 @@ function planUpgraderNeed(room, flow = {}) {
     const container = liveControllerContainer(room);
     const hasLink = !!liveControllerLink(room);
     const backlog = upgradeDumpBacklog(room);
-    if (!container && !hasLink) return {count: 1, maxWork, backlog};
+    if (!container && !hasLink) return stuckBump({count: 1, maxWork, backlog});
 
     const stands = upgradeStandCount(room, container, hasLink);
     // Keep one parked 5W so the controller still ticks. Extra bodies used to
     // eat the harvest that should finish RCL3 extensions and the first tower.
     if (roomNeedsRcl3StructureDump(room)) {
-        return {count: 1, maxWork, backlog};
+        return stuckBump({count: 1, maxWork, backlog});
     }
 
     const funnel = isFunnelUpgradeRoom(room);
     if (funnel && funnelSpendHeld(room)) {
-        return {count: 1, maxWork: 1, backlog};
+        return stuckBump({count: 1, maxWork: 1, backlog});
     }
     const state = bodyEnergyState(room);
     const preStorage = preStorageRoom(room);
@@ -670,14 +707,14 @@ function planUpgraderNeed(room, flow = {}) {
 
     if (preStorage) {
         const padBusy = padEnergy >= 200 || backlog >= DUMP_BACKLOG_SPAWN;
-        if (!padBusy) return {count: 1, maxWork, backlog};
-        return {count: Math.min(3, Math.max(2, stands)), maxWork, backlog};
+        if (!padBusy) return stuckBump({count: 1, maxWork, backlog});
+        return stuckBump({count: Math.min(3, Math.max(2, stands)), maxWork, backlog});
     }
     // Warehouse rooms: one body until spawn is fed and we are at stockpile
     // target. Pre-RCL7 still parks one; the body is sized from accrual, not
     // the 5W drip cap. Funnel stock/tick used to skip this and idle a 4-pack.
     if (spawnEnergyHungry(room) || (state < 2 && !funnel)) {
-        return {count: 1, maxWork, backlog};
+        return stuckBump({count: 1, maxWork, backlog});
     }
 
     const spareIncome = flow.spareIncome || 0;
@@ -713,7 +750,7 @@ function planUpgraderNeed(room, flow = {}) {
         packCap = require('module.colonyProfile').funnelUpgraderPackCap(state, hasLink, empireCpuRatio());
     }
     count = Math.min(count, stands, packCap);
-    return {count, maxWork, backlog};
+    return stuckBump({count, maxWork, backlog});
 }
 
 function sourceOpenSlots(source) {
@@ -994,10 +1031,10 @@ function buildUpgrader(gen) {
         work = Math.max(1, Math.min(surplusWork, affordable));
         carry = work >= 5 ? 4 : 1;
         move = 0;
-        const weight = work + carry;
-        if (weight > 2 && (roomHasOffPadImmobileUpgrader(gen.room) || !roomCanTowWeight(gen.room, weight))) {
-            ({work, move} = walkingUpgraderSize(gen.room, gen.energyAmount || 0, work, carry));
-        }
+        // Always give MOVE: a 0-MOVE body spawned at the spawn cannot reach
+        // the controller unless a tow truck is free, and a stuck body is
+        // protected from culling (TTL > 500), which stalls the room.
+        ({work, move} = walkingUpgraderSize(gen.room, gen.energyAmount || 0, work, carry));
     } else if (hasLink || hasContainer) {
         carry = upgraderCarryCount(gen.room, gen.energyAmount);
         const affordableWork = maxStationaryUpgraderWork(gen.room, gen.energyAmount);
@@ -1071,12 +1108,10 @@ function buildUpgrader(gen) {
 
         work = Math.max(Math.min(work, 49), 1);
         move = 0;
-        // Same gate as harvesters: do not stack 0-MOVE waiters on spawn, and
-        // walk when no shuttle/hauler can pull this body even empty.
-        if (gen.room.controller.level < 8
-            && (roomHasOffPadImmobileUpgrader(gen.room) || !roomCanTowWeight(gen.room, work))) {
-            ({work, move} = walkingUpgraderSize(gen.room, gen.energyAmount || 0, work, carry));
-        }
+        // Always walk: a 0-MOVE upgrader spawned at the spawn cannot reach
+        // the controller without a tow, and a stuck body is protected from
+        // culling (TTL > 500), which leaves the room with no working upgrader.
+        ({work, move} = walkingUpgraderSize(gen.room, gen.energyAmount || 0, work, carry));
     } else {
         // RCL1-2 bootstrap: no pad yet. Spend the budget on WORK so the
         // controller actually moves. At RCL1 keep the body cheap (1W1C1M) so
