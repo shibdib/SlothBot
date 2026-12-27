@@ -169,6 +169,7 @@ function makePos(room, x, y) {
             return d ? makePos(room, x + d[0], y + d[1]) : null;
         },
         checkForRoad() {
+            room.roadChecks = (room.roadChecks || 0) + 1;
             return room.roads.has(`${x},${y}`);
         },
         checkForWall() {
@@ -214,6 +215,7 @@ function makeRoom(opts) {
         hostileCreeps: [],
         memory: {},
         lookAtAreaCalls: 0,
+        roadChecks: 0,
         lookAtArea(top, left, bottom, right) {
             room.lookAtAreaCalls++;
             const out = [];
@@ -268,6 +270,14 @@ function makeCreep(room, x, y) {
     };
     creep.clearShibMove = () => {};
     creep.shibMove = () => true;
+    creep._holdCalls = 0;
+    const protoHold = creep.holdRangedWork;
+    if (typeof protoHold === 'function') {
+        creep.holdRangedWork = function (...args) {
+            this._holdCalls++;
+            return protoHold.apply(this, args);
+        };
+    }
     return creep;
 }
 
@@ -285,7 +295,7 @@ function runYieldScenario(ticks) {
         results.push(creep.holdRangedWork(target, 3));
         lookScans.push(room.lookAtAreaCalls - before);
     }
-    return {results, lookScans, moves: creep.moves.slice(), room, creep};
+    return {results, lookScans, moves: creep.moves.slice(), room, creep, roadChecks: room.roadChecks || 0, holdCalls: creep._holdCalls || 0};
 }
 
 // Same layout driven through the real waller continueWall path.
@@ -319,7 +329,7 @@ function runWallerScenario(ticks) {
         results.push(waller.continueWall(false));
         lookScans.push(room.lookAtAreaCalls - before);
     }
-    return {results, lookScans, moves: creep.moves.slice(), repairs: creep.repairs, room, creep};
+    return {results, lookScans, moves: creep.moves.slice(), repairs: creep.repairs, room, creep, roadChecks: room.roadChecks || 0, holdCalls: creep._holdCalls || 0};
 }
 
 test('harness: a creep on a road yields once over 10 ticks and stops rescanning', () => {
@@ -327,6 +337,7 @@ test('harness: a creep on a road yields once over 10 ticks and stops rescanning'
     assert.equal(run.results[0], true);
     assert.equal(run.moves.length, 1);
     assert.deepEqual(run.lookScans.slice(1), new Array(9).fill(0));
+    assert.ok(run.roadChecks <= 1, `roadChecks=${run.roadChecks}`);
 });
 
 module.exports = {

@@ -23,4 +23,15 @@ test('creep on a road yields once, then does not re-run move or scan over 10 tic
         assert.equal(run.lookScans[i], 0, `tick ${i} lookAtArea scans`);
     }
     assert.equal(run.moves.length, 1);
+    assert.ok(run.roadChecks <= 1, `roadChecks=${run.roadChecks}`);
+});
+
+test('waller does not re-run holdRangedWork after yielding off the road', () => {
+    const run = world.runWallerScenario(10);
+    assert.deepEqual(run.results, new Array(10).fill(true));
+    assert.equal(run.repairs, 10);
+    assert.equal(run.moves.length, 1);
+    assert.equal(run.holdCalls, 1);
+    assert.deepEqual(run.lookScans.slice(1), new Array(9).fill(0));
+    assert.ok(run.roadChecks <= 1, `roadChecks=${run.roadChecks}`);
 });

@@ -874,12 +874,47 @@ function rangedWorkParkScore(pos, target, room, ignoreId, area) {
  * In-range repair/build: drop leftover path so traffic does not wait for a
  * move that will never happen, then step off roads/apron toward the target.
  */
+// After a successful yield move, remember the destination tile for this
+// target. Later ticks at that tile skip even the single-tile road check
+// (and waller/drone callers skip re-entering holdRangedWork at all via
+// hasRangedYieldFor), so a parked repairer does not rescan its 3x3.
+const RANGED_YIELD_MEMO = Object.create(null);
+const RANGED_YIELD_DIRS = {
+    1: [0, -1], 2: [1, -1], 3: [1, 0], 4: [1, 1],
+    5: [0, 1], 6: [-1, 1], 7: [-1, 0], 8: [-1, -1],
+};
+
+function rangedYieldTargetKey(target) {
+    if (!target) return '';
+    if (target.id) return target.id;
+    const p = target.pos || target;
+    return (p.roomName || '') + ':' + p.x + ',' + p.y;
+}
+
+function rangedYieldMemoFor(creep, target) {
+    if (!creep || !creep.name || !target || !creep.pos) return null;
+    const memo = RANGED_YIELD_MEMO[creep.name];
+    if (!memo) return null;
+    return memo.targetKey === rangedYieldTargetKey(target)
+        && creep.pos.x === memo.x && creep.pos.y === memo.y ? memo : null;
+}
+
+Creep.prototype.hasRangedYieldFor = function (target) {
+    return !!rangedYieldMemoFor(this, target);
+};
+
+Creep.prototype.onHaulTrafficTile = function () {
+    if (!this.pos || !this.room) return false;
+    return isHaulTrafficTile(this.pos, this.room);
+};
+
 Creep.prototype.holdRangedWork = function (target, range = 3) {
     clearShibMove(this);
     if (!target || !target.pos) return false;
     if (this.fatigue > 0) return false;
     if (this.memory && this.memory.moveBlocked === Game.time) return false;
     if (this.pos.getRangeTo(target) > range) return false;
+    if (rangedYieldMemoFor(this, target)) return false;
     const room = this.room;
     if (!isHaulTrafficTile(this.pos, room)) return false;
     const area = rangedWorkArea(room, this.pos);
@@ -896,9 +931,24 @@ Creep.prototype.holdRangedWork = function (target, range = 3) {
         }
     }
     if (!bestDir) return false;
+    // Destination before move: real Screeps pos updates next tick, test
+    // doubles update immediately — either way this is the tile we land on.
+    let destX = this.pos.x;
+    let destY = this.pos.y;
+    const destPos = this.pos.getAdjacentPosition ? this.pos.getAdjacentPosition(bestDir) : null;
+    if (destPos) {
+        destX = destPos.x;
+        destY = destPos.y;
+    } else if (RANGED_YIELD_DIRS[bestDir]) {
+        destX += RANGED_YIELD_DIRS[bestDir][0];
+        destY += RANGED_YIELD_DIRS[bestDir][1];
+    }
     const result = this.move(bestDir);
     if (result === OK) {
         markMoveBlocked(this);
+        if (this.name) {
+            RANGED_YIELD_MEMO[this.name] = {targetKey: rangedYieldTargetKey(target), x: destX, y: destY};
+        }
         return true;
     }
     return false;
@@ -2354,7 +2404,7 @@ Creep.prototype.builderFunction = function () {
                 if (isNearRoomSource(this)) this.moveRandom();
                 else if (construction.structureType === STRUCTURE_RAMPART
                     || construction.structureType === STRUCTURE_WALL) {
-                    this.holdRangedWork(construction, 3);
+                    if (!rangedYieldMemoFor(this, construction)) this.holdRangedWork(construction, 3);
                 } else {
                     clearShibMove(this);
                 }
@@ -2381,7 +2431,7 @@ Creep.prototype.builderFunction = function () {
                 if (isNearRoomSource(this)) this.moveRandom();
                 else if (construction.structureType === STRUCTURE_RAMPART
                     || construction.structureType === STRUCTURE_WALL) {
-                    this.holdRangedWork(construction, 3);
+                    if (!rangedYieldMemoFor(this, construction)) this.holdRangedWork(construction, 3);
                 } else {
                     clearShibMove(this);
                 }
