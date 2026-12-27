@@ -3577,7 +3577,7 @@ function alignWalkFor(walk, inland, depth, dir) {
     return fn;
 }
 
-function scriptedCross(members, dir, along, fromRoom, toRoom, costAt, saved, costAtFar, forced, holdTicks, alignCost) {
+function scriptedCross(members, dir, along, fromRoom, toRoom, costAt, saved, costAtFar, forced, holdTicks, alignCost, doneOnArrive) {
     let bodyNote = '';
     const arrived = [];
     const here = [];
@@ -3587,11 +3587,12 @@ function scriptedCross(members, dir, along, fromRoom, toRoom, costAt, saved, cos
         if (m.room === toRoom) arrived.push(m);
         else if (m.room === fromRoom) here.push(m);
     }
-    // The cross is complete once every body is in the destination room.
-    // Inland depth/formation after arrival is reform/transitState's job,
-    // not the cross's: looping a uniform cross dir here issued pack moves
-    // into a blocked inland tile forever (squad-still at the entry ring).
-    if (arrived.length === members.length) {
+    // Default: wait until the square is off the arrival ring so the
+    // rolling inland chain can finish. Low-tower transit (doneOnArrive)
+    // ends the cross as soon as every body is in dest: inland depth and
+    // formation after that are reform/transitState's job, and looping a
+    // uniform cross dir here packed into a blocked inland tile forever.
+    if (arrived.length === members.length && (doneOnArrive || offRing(arrived))) {
         return {done: true, along: along, dir: dir, from: fromRoom, to: toRoom};
     }
     const packed = here.length === members.length
@@ -4945,7 +4946,7 @@ function plan(input) {
     if (!gap && !duo && members.length === 4 && !facts.pullback && o.intent !== 'pullback') {
         const latched = !giveUp && sq.cross && sq.cross.from && sq.cross.to && sq.cross.along != null;
         if (latched) {
-            cross = scriptedCross(members, sq.cross.dir, sq.cross.along, sq.cross.from, sq.cross.to, costAt, sq.reform, o.costAtFar, !!sq.cross.forced, sq.fatigueHold || 0, travelCost);
+            cross = scriptedCross(members, sq.cross.dir, sq.cross.along, sq.cross.from, sq.cross.to, costAt, sq.reform, o.costAtFar, !!sq.cross.forced, sq.fatigueHold || 0, travelCost, !!o.lowTowerTransit);
             if (cross) {
                 cross.forced = !!sq.cross.forced;
                 cross.scan = sq.cross.scan || '';
@@ -4953,7 +4954,7 @@ function plan(input) {
         } else if (hop && nearLeave && square) {
             const along = exitAlong != null ? exitAlong : null;
             if (along != null) {
-                cross = scriptedCross(members, hop.dir, along, here, neighborRoom(here, hop.dir), costAt, giveUp ? null : sq.reform, o.costAtFar, !!(portal && portal.forced), sq.fatigueHold || 0, travelCost);
+                cross = scriptedCross(members, hop.dir, along, here, neighborRoom(here, hop.dir), costAt, giveUp ? null : sq.reform, o.costAtFar, !!(portal && portal.forced), sq.fatigueHold || 0, travelCost, !!o.lowTowerTransit);
                 if (cross) {
                     cross.forced = !!(portal && portal.forced);
                     cross.scan = portal && portal.scan || '';
