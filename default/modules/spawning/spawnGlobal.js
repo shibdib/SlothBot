@@ -736,9 +736,14 @@ function queueRebuildEscortsEveryTick() {
     const aux = (typeof Memory !== 'undefined' && Memory.auxiliaryTargets) || {};
     const targets = (typeof Memory !== 'undefined' && Memory.targetRooms) || {};
     const seen = Object.create(null);
+    // Quiet rebuild rooms re-check every 5 ticks. The queue lease is 200 ticks
+    // and the full scan keeps the rest in sync. An armed hostile keeps the
+    // every-tick response, so the per-tick CPU cost only applies when needed.
+    const throttled = typeof Game !== 'undefined' && Game.time % 5 !== 0;
     const consider = (key, operation) => {
         if (!key || seen[key] || !operation || operation.type !== 'rebuild') return;
         seen[key] = true;
+        if (throttled && rebuildArmedHostileCount(key) === 0) return;
         // Ensure one escort for any active rebuild. Do not require a hostile
         // signal at the exact dispatch tick: missing or stale intel must not
         // prevent the basic escort queue from being created. Threat strength

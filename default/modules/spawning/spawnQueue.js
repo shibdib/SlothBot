@@ -540,6 +540,12 @@ function computeSortPriority(item, room) {
         && sortPriority < PRIORITIES.hauler) {
         sortPriority = PRIORITIES.hauler;
     }
+    // A rebuild escort is the only thing that lets drones dispatch. Keep it
+    // ahead of drones and remotes, and do not apply the siege multiplier that
+    // would park it behind local economy and never spawn it.
+    if (item.operation === 'rebuild' && (item.role === 'longbow' || item.role === 'longbowSquad')) {
+        return Math.max(1, Math.round(Math.min(sortPriority, PRIORITIES.hauler + 0.25) * 10) / 10);
+    }
     const waitForWave = isWaitForLongbowWave(item);
     const destOp = item.destination
         && ((Memory.targetRooms && Memory.targetRooms[item.destination])
