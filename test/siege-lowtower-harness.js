@@ -922,6 +922,81 @@ function testLowTowerNoProgressReform() {
     delete global.SIEGE_LOWTOWER_ENABLED;
 }
 
+function testSpawnRampartEntryLane() {
+    reset();
+    global.SIEGE_LOWTOWER_ENABLED = true;
+    const shape = require(abs('default/modules/siegeSquad.js'));
+    assert(typeof shape.quadFootprintClear === 'function', 'entry lane: quadFootprintClear exists');
+    assert(typeof shape.entryLaneClear === 'function', 'entry lane: entryLaneClear exists');
+    assert(typeof shape.pickEntryLane === 'function', 'entry lane: pickEntryLane exists');
+    assert(typeof shape.tileStructuresBlocked === 'function', 'entry lane: tileStructuresBlocked exists');
+    const spawnRampart = [
+        {structureType: 'rampart', my: false, isPublic: false, pos: {x: 25, y: 47}},
+        {structureType: 'spawn', my: false, pos: {x: 25, y: 47}},
+    ];
+    assert(shape.tileStructuresBlocked(spawnRampart) === true, 'entry lane: spawn under a hostile rampart blocks the tile');
+    assert(shape.stepStructureBlocked(spawnRampart[0]) === true, 'entry lane: hostile rampart blocks a step');
+    const blockedFar = (x, y) => (x === 25 || x === 26) && y === 47;
+    assert(shape.entryLaneClear(1, 25, null, blockedFar, 3) === false, 'entry lane: lane 25-26 blocked at depth 2 in dest');
+    assert(shape.entryLaneClear(1, 27, null, blockedFar, 3) === true, 'entry lane: lane 27-28 clear to transit depth');
+    const lane = shape.pickEntryLane(1, 25, null, blockedFar, 3);
+    assert(lane !== null && lane !== 25 && lane !== 24, 'entry lane: picker avoids the spawn/rampart lane, got ' + lane);
+    assert(shape.quadFootprintClear(25, 48, (x, y) => x === 26 && y === 48) === false, 'entry lane: 2x2 footprint blocked by one tile');
+    assert(shape.quadFootprintClear(27, 48, (x, y) => x === 26 && y === 48) === true, 'entry lane: neighbouring 2x2 footprint clear');
+    const op = {type: 'roomDenial', lowTower: 1, committed: 1, waves: 0};
+    lt.noteTransitReleased(op);
+    assert(op.transitReleased === 1, 'per-wave: release stamps the current wave');
+    op.waves = 1;
+    const split = [
+        {room: 'W0N4', x: 24, y: 49}, {room: 'W0N4', x: 25, y: 49},
+        {room: 'W0N1', x: 24, y: 0}, {room: 'W0N1', x: 25, y: 0},
+    ];
+    assert(lt.transitState(op, 'W0N4', split).held === true, 'per-wave: new wave is held despite prior wave release');
+    assert(!op.transitReleased, 'per-wave: stale release is cleared for the new wave');
+    const engine = require(abs('default/modules/squadEngine.js'));
+    const members = [
+        {name: 'a', room: 'W0N3', x: 25, y: 0, leader: true, fatigue: 0},
+        {name: 'b', room: 'W0N3', x: 26, y: 0, leader: false, fatigue: 0},
+        {name: 'c', room: 'W0N4', x: 25, y: 48, leader: false, fatigue: 0},
+        {name: 'd', room: 'W0N4', x: 26, y: 48, leader: false, fatigue: 0},
+    ];
+    const blockedTiles = Object.create(null);
+    for (let x = 24; x <= 27; x++) blockedTiles[x + ',47'] = 1;
+    blockedTiles['24,48'] = 1;
+    blockedTiles['27,48'] = 1;
+    const costAt = (x, y) => (blockedTiles[x + ',' + y] ? engine.BLOCKED : engine.PLAIN);
+    const intents = {
+        a: {dir: 1, source: 'pack', action: 'cross'},
+        b: {dir: 1, source: 'pack', action: 'cross'},
+        c: {dir: 1, source: 'pack', action: 'inland'},
+        d: {dir: 1, source: 'pack', action: 'inland'},
+    };
+    engine.squadStep(intents, members, {
+        cross: {dir: 1, along: 25, from: 'W0N3', to: 'W0N4'},
+        goalRoom: 'W0N4',
+        dest: 'W0N4',
+        leader: members[0],
+        costAt: costAt,
+        costAtFar: costAt,
+    });
+    assert(intents.c.dir === 0, '2+2 split: dest front body holds before blocked inland lane, got ' + JSON.stringify(intents.c));
+    assert(intents.d.dir === 0, '2+2 split: dest front body d holds, got ' + JSON.stringify(intents.d));
+    const dx = [0, 0, 1, 1, 1, 0, -1, -1, -1];
+    const dy = [0, -1, -1, 0, 1, 1, 1, 0, -1];
+    for (let i = 0; i < members.length; i++) {
+        const m = members[i];
+        const d = intents[m.name].dir || 0;
+        if (!d) continue;
+        let tx = m.x + dx[d];
+        let ty = m.y + dy[d];
+        let troom = m.room;
+        if (ty < 0) { ty = 49; troom = 'W0N4'; }
+        if (ty > 49) { ty = 0; troom = 'W0N3'; }
+        assert(!(troom === 'W0N4' && blockedTiles[tx + ',' + ty]), '2+2 split: no body steps onto blocked lane tile ' + tx + ',' + ty);
+    }
+    delete global.SIEGE_LOWTOWER_ENABLED;
+}
+
 testTransitHeld();
 testLowTowerBlockedEntry();
 testCoverCache();
@@ -929,6 +1004,7 @@ testCommittedTransitCascade();
 testCatchupBlockedStep();
 testTowerlessAndStaleCover();
 testLowTowerNoProgressReform();
+testSpawnRampartEntryLane();
 
 Module.prototype.require = origRequire;
 

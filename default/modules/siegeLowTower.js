@@ -144,6 +144,7 @@ function stamp(op, intel, dest) {
     if (op.lowTower) return true;
     if (applies(op, intel, dest)) {
         op.lowTower = 1;
+        clearTransitReleased(op);
         op.boostTier = 'none';
         op.boosts = undefined;
         op.optionalBoosts = undefined;
@@ -209,12 +210,39 @@ function transitReleaseReady(members, dest) {
     return (maxX - minX) === 1 && (maxY - minY) === 1;
 }
 
+function transitWaveKey(op) {
+    if (!op) return '';
+    return String(op.waves || 0) + '|' + String(op.launchTick || 0) + '|' + String(op.waveTick || op.committedTick || '');
+}
+
+function clearTransitReleased(op) {
+    if (!op) return false;
+    op.transitReleased = undefined;
+    op.transitReleasedWave = undefined;
+    return true;
+}
+
+// A new wave launch owns its own release state. Clearing here (and
+// keying the stamp by wave in transitState) stops a prior wave's
+// transitReleased from releasing a later wave at the border.
+function noteWaveLaunched(op, now) {
+    if (!op) return false;
+    clearTransitReleased(op);
+    op.lowTowerStrike = 0;
+    op.lowTowerClean = 0;
+    if (now != null && op.launchTick == null) op.launchTick = now;
+    op.transitWave = transitWaveKey(op);
+    return true;
+}
+
 // The single authoritative transit decision for a committed low-tower
 // quad, consumed by both role.longbowSquad and squadEngine. Held from
 // commit until transitReleaseReady (full quad in dest, safely inland
 // depth>=TRANSIT_INLAND_DEPTH, formed square), then released
-// monotonically via op.transitReleased: once released, a later split or
-// ring read never re-holds it, so role and engine cannot alternate.
+// monotonically via op.transitReleased for that wave only: once
+// released, a later split or ring read never re-holds that wave, so
+// role and engine cannot alternate. A new wave (waves/launchTick
+// changed) ignores the prior stamp and is held again.
 // With members, a remnant (<4 live) is not held: it falls back to normal
 // retreat/remnant handling. Without members, the stamp decides.
 // Sustained tower/cover failure is confirmed only by abortReason()'s
@@ -222,7 +250,14 @@ function transitReleaseReady(members, dest) {
 function transitState(op, dest, members) {
     if (!op || op.type !== 'roomDenial' || !op.lowTower) return {held: false, released: false};
     if (!isCommitted(op)) return {held: false, released: false};
-    if (op.transitReleased) return {held: false, released: true};
+    if (op.transitReleased) {
+        if (op.transitReleasedWave != null && op.transitReleasedWave !== transitWaveKey(op)) {
+            op.transitReleased = undefined;
+            op.transitReleasedWave = undefined;
+        } else {
+            return {held: false, released: true};
+        }
+    }
     if (members) {
         if (members.length !== QUAD) return {held: false, released: false};
         if (transitReleaseReady(members, dest)) {
@@ -251,6 +286,7 @@ function transitHeld(op, dest, members) {
 function noteTransitReleased(op) {
     if (!op) return false;
     op.transitReleased = 1;
+    op.transitReleasedWave = transitWaveKey(op);
     return true;
 }
 
@@ -530,4 +566,7 @@ module.exports = {
     transitDecision: transitDecision,
     transitHeld: transitHeld,
     noteTransitReleased: noteTransitReleased,
+    transitWaveKey: transitWaveKey,
+    clearTransitReleased: clearTransitReleased,
+    noteWaveLaunched: noteWaveLaunched,
 };

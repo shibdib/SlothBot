@@ -99,6 +99,12 @@ assert.strictEqual(r.moves[0].o && r.moves[0].o.forceSolo, true, 'the straggler 
 r = run('lowtower no-progress', {gap: 3, creepRoom: 'W0N4', leaderRoom: 'W0N1', edgeDepth: 0, lowTower: true, leaderSq: {forceReform: 1, noProgress: 5}});
 assert.strictEqual(r.ret, false, 'low-tower no-progress: follower does not solo shibMove while engine forces reform');
 assert.strictEqual(r.moves.length, 0, 'low-tower no-progress: engine is the only move issuer');
+
+// Low-tower straggler: engine-owned catch-up, never a solo shibMove that
+// splits the 2x2 at the border, even without the no-progress counter.
+r = run('lowtower straggler', {gap: 3, creepRoom: 'W0N4', leaderRoom: 'W0N1', edgeDepth: 0, lowTower: true});
+assert.strictEqual(r.ret, false, 'low-tower straggler: follower does not solo shibMove');
+assert.strictEqual(r.moves.length, 0, 'low-tower straggler: engine is the only move issuer');
 global.Memory.targetRooms = {};
 
 console.log('catchup-route-harness: PASS');

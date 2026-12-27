@@ -393,7 +393,8 @@ function stepPhase(sq, facts, time) {
     if (f.transit && (next === 'retreat' || next === 'regroup' || next === 'engage' || next === 'assemble' || next === 'travel')) {
         if (f.split || f.onEdge || f.nearExit) next = 'exit-cross';
         else if (f.inDest && (f.edgeDepth || 0) < 3) next = 'reform';
-        else next = f.square ? 'travel' : 'reform';
+        else if (f.square && f.footprintClear !== false) next = 'travel';
+        else next = 'reform';
         why = 'lowtower-transit';
     }
 
@@ -1472,10 +1473,16 @@ function pairFits(costAt, dir, along, costAtFar) {
     if (!tileOpen(costAt, a.bx, a.by) || !tileOpen(costAt, b.bx, b.by)) return false;
     if (!costAtFar) return true;
     if (!tileOpen(costAtFar, a.fx, a.fy) || !tileOpen(costAtFar, b.fx, b.fy)) return false;
+    // One lane rule: both columns clear from the far edge to transit
+    // depth (depth 1 and 2 here, so the square can step to depth 3).
     const left = farInland(dir, along, 1);
     const right = farInland(dir, along + 1, 1);
     if (!left || !right) return false;
-    return tileOpen(costAtFar, left.x, left.y) && tileOpen(costAtFar, right.x, right.y);
+    if (!tileOpen(costAtFar, left.x, left.y) || !tileOpen(costAtFar, right.x, right.y)) return false;
+    const left2 = farInland(dir, along, 2);
+    const right2 = farInland(dir, along + 1, 2);
+    if (!left2 || !right2) return false;
+    return tileOpen(costAtFar, left2.x, left2.y) && tileOpen(costAtFar, right2.x, right2.y);
 }
 
 // Steps of one body's roll. Exit entry from inside the room is 0. The
@@ -3012,6 +3019,10 @@ function laneReject(costAt, costAtFar, dir, along) {
         const right = farInland(dir, along + 1, 1);
         if (left) note('land', costAtFar, left.x, left.y);
         if (right) note('land', costAtFar, right.x, right.y);
+        const left2 = farInland(dir, along, 2);
+        const right2 = farInland(dir, along + 1, 2);
+        if (left2) note('land2', costAtFar, left2.x, left2.y);
+        if (right2) note('land2', costAtFar, right2.x, right2.y);
     }
     return bits.join(' ');
 }
@@ -5114,7 +5125,12 @@ function plan(input) {
     let cross = null;
     let fileCross = null;
     let narrow = false;
-    const gap = !duo ? findGap(members, costAt, goal) : null;
+    const lowTowerEarly = !!(o.lowTower || o.lowTowerTransit || (o.dest && lowTowerDest(o.dest)));
+    let gap = !duo ? findGap(members, costAt, goal) : null;
+    // Low-tower waves do not drop to file at a narrow lane: that split
+    // the quad 2+2 at the border. They hold/reform as a packed square
+    // on a clear lane instead (see the narrow branch below).
+    if (lowTowerEarly) gap = null;
     let routeX = leader ? leader.x : 0;
     let routeY = leader ? leader.y : 0;
     if (leader) {
@@ -5200,15 +5216,31 @@ function plan(input) {
             reformSave = {along: cross.along, dir: cross.dir, ax: cross.along, ay: 0, assign: cross.assign};
         }
     } else if (narrow && nearLeave) {
-        const filed = fileIntents(members, leader, goal, costAt);
-        intents = filed.intents;
-        incomplete = filed.incomplete;
-        source = 'file';
-        shape = 'file';
-        choke = true;
-        phase.phase = 'travel';
-        phase.why = 'choke';
-        phase.changed = true;
+        if (lowTowerEarly) {
+            // No clear 2-wide lane: hold the packed square at the door
+            // instead of filing into a 2+2 split. The role attacks the
+            // lane blocker while the square holds; a clear lane is
+            // picked again next tick.
+            for (let i = 0; i < members.length; i++) {
+                const m = members[i];
+                if (m) intents[m.name] = {dir: 0, source: 'hold', action: 'hold', reason: 'lane-blocked'};
+            }
+            source = 'hold';
+            shape = 'pack';
+            phase.phase = 'reform';
+            phase.why = 'lane-blocked';
+            phase.changed = true;
+        } else {
+            const filed = fileIntents(members, leader, goal, costAt);
+            intents = filed.intents;
+            incomplete = filed.incomplete;
+            source = 'file';
+            shape = 'file';
+            choke = true;
+            phase.phase = 'travel';
+            phase.why = 'choke';
+            phase.changed = true;
+        }
     } else if ((phase.phase === 'regroup' || ((phase.phase === 'reform' || reformHere) && !(square && o.committed && o.colony && here === o.colony))) && !gaveUp) {
         const inlandDepth = phase.phase === 'regroup' ? 2 : 3;
         const squared = squareInland(sameRoom, travelCost, inlandDepth, sq.reform, anchorOpts);
@@ -5994,14 +6026,11 @@ function attackStepBlocker(creep, structure) {
 function stepBlockedAt(creep, dir, costAt) {
     const open = {blocked: false, reason: '', by: ''};
     if (!creep || !creep.pos || !dir) return open;
-    if (!lowTowerDest(creep.memory && creep.memory.destination)) {
-        const nx0 = creep.pos.x + DX[dir];
-        const ny0 = creep.pos.y + DY[dir];
-        if (!edgeExitStep(creep.pos.x, creep.pos.y, dir) && costAt && costAt(nx0, ny0) >= BLOCKED) {
-            return {blocked: true, reason: 'wall', by: 'terrain'};
-        }
-        return open;
-    }
+    // One footprint rule for every wave: terrain walls, obstacle
+    // structures and hostile ramparts block a step (siegeSquad
+    // stepStructureBlocked / squadStepBlocked). Low-tower waves used
+    // to be the only ones checked here, so a spawn under a rampart
+    // at the entry was issued as a doomed move every tick.
     if (!_siegeSquad || typeof _siegeSquad.squadStepBlocked !== 'function') {
         const nx0 = creep.pos.x + DX[dir];
         const ny0 = creep.pos.y + DY[dir];

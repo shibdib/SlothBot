@@ -1129,6 +1129,116 @@ function markWaveReleased(mates) {
     return marked;
 }
 
+function tileStructuresBlocked(structures) {
+    const list = structures || [];
+    for (let i = 0; i < list.length; i++) {
+        if (stepStructureBlocked(list[i])) return true;
+    }
+    return false;
+}
+
+// The one footprint rule: a 2x2 is clear only when every tile passes
+// the same blocked test (terrain wall, obstacle structure, hostile
+// rampart, or a creep that is not leaving, via the caller's callback).
+function quadFootprintClear(ax, ay, blocked) {
+    if (typeof blocked !== 'function') return true;
+    for (let dy = 0; dy <= 1; dy++) {
+        for (let dx = 0; dx <= 1; dx++) {
+            if (blocked(ax + dx, ay + dy)) return false;
+        }
+    }
+    return true;
+}
+
+function entryLaneTiles(dir, along, depth) {
+    const d = depth > 0 ? depth : 3;
+    const near = [];
+    const far = [];
+    if (dir === 1 || dir === 5) {
+        const cols = [along, along + 1];
+        for (let i = 0; i < cols.length; i++) {
+            if (dir === 1) {
+                near.push({x: cols[i], y: 0});
+                near.push({x: cols[i], y: 1});
+                far.push({x: cols[i], y: 49});
+                for (let k = 1; k < d; k++) far.push({x: cols[i], y: 49 - k});
+            } else {
+                near.push({x: cols[i], y: 49});
+                near.push({x: cols[i], y: 48});
+                far.push({x: cols[i], y: 0});
+                for (let k = 1; k < d; k++) far.push({x: cols[i], y: k});
+            }
+        }
+    } else if (dir === 3 || dir === 7) {
+        const rows = [along, along + 1];
+        for (let i = 0; i < rows.length; i++) {
+            if (dir === 3) {
+                near.push({x: 49, y: rows[i]});
+                near.push({x: 48, y: rows[i]});
+                far.push({x: 0, y: rows[i]});
+                for (let k = 1; k < d; k++) far.push({x: k, y: rows[i]});
+            } else {
+                near.push({x: 0, y: rows[i]});
+                near.push({x: 1, y: rows[i]});
+                far.push({x: 49, y: rows[i]});
+                for (let k = 1; k < d; k++) far.push({x: 49 - k, y: rows[i]});
+            }
+        }
+    }
+    return {near: near, far: far};
+}
+
+function entryLaneClear(dir, along, blockedNear, blockedFar, depth) {
+    if (!dir || along == null) return false;
+    const lane = entryLaneTiles(dir, along, depth);
+    if (blockedNear) {
+        for (let i = 0; i < lane.near.length; i++) {
+            if (blockedNear(lane.near[i].x, lane.near[i].y)) return false;
+        }
+    }
+    if (blockedFar) {
+        for (let i = 0; i < lane.far.length; i++) {
+            if (blockedFar(lane.far[i].x, lane.far[i].y)) return false;
+        }
+    }
+    return true;
+}
+
+function laneBlockedTiles(dir, along, blockedNear, blockedFar, depth) {
+    const out = [];
+    if (!dir || along == null) return out;
+    const lane = entryLaneTiles(dir, along, depth);
+    if (blockedNear) {
+        for (let i = 0; i < lane.near.length; i++) {
+            const t = lane.near[i];
+            if (blockedNear(t.x, t.y)) out.push({x: t.x, y: t.y, side: 'near'});
+        }
+    }
+    if (blockedFar) {
+        for (let i = 0; i < lane.far.length; i++) {
+            const t = lane.far[i];
+            if (blockedFar(t.x, t.y)) out.push({x: t.x, y: t.y, side: 'far'});
+        }
+    }
+    return out;
+}
+
+function pickEntryLane(dir, prefer, blockedNear, blockedFar, depth) {
+    if (!dir) return null;
+    const aim = prefer != null ? prefer : 25;
+    let best = null;
+    let bestD = 1e9;
+    for (let along = 0; along <= 48; along++) {
+        if (!entryLaneClear(dir, along, blockedNear, blockedFar, depth)) continue;
+        const d = Math.abs(along + 0.5 - aim);
+        if (d < bestD) {
+            bestD = d;
+            best = along;
+        }
+    }
+    return best;
+}
+
 // Pure pad picker for low-tower muster. Spiral from origin; strictest
 // level first: full 3x3 open, far from spawns and labs. Relaxes only
 // when no strict pad exists in range. blocked/spawnDist/labDist are
@@ -1172,6 +1282,7 @@ function pickLowTowerPad(origin, blocked, spawnDist, labDist) {
                     const y = oy + dy;
                     if (sd(x, y) < level.spawn) continue;
                     if (ld(x, y) < level.lab) continue;
+                    if (!quadFootprintClear(x, y, blocked)) continue;
                     if (level.open) {
                         if (!open3x3(x, y)) continue;
                     } else if (ringWalkable(x, y) < level.minRing) {
@@ -1598,6 +1709,12 @@ module.exports = {
     splitWave: splitWave,
     markWaveReleased: markWaveReleased,
     pickLowTowerPad: pickLowTowerPad,
+    tileStructuresBlocked: tileStructuresBlocked,
+    quadFootprintClear: quadFootprintClear,
+    entryLaneTiles: entryLaneTiles,
+    entryLaneClear: entryLaneClear,
+    laneBlockedTiles: laneBlockedTiles,
+    pickEntryLane: pickEntryLane,
     retreatLatch: retreatLatch,
     survivorRecycle: survivorRecycle,
     dojoFault: dojoFault,

@@ -2852,6 +2852,7 @@ class RoleLongbowSquad {
         if (live && dest && this.lowTowerWave(creep)) {
             try {
                 const lt = require('siegeLowTower');
+                if (typeof lt.noteWaveLaunched === 'function') lt.noteWaveLaunched(live, Game.time);
                 if (typeof lt.latchCover === 'function') {
                     lt.latchCover(live, typeof INTEL !== 'undefined' ? INTEL[dest] : null, dest);
                 }
@@ -3684,6 +3685,11 @@ class RoleLongbowSquad {
         // (lowtower-1-def) and left the follower bouncing at the door.
         if (this.lowTowerTransit()) return false;
         if (this.lowTowerNoProgress(leader)) return false;
+        // Low-tower waves are engine-owned even when transit has been
+        // released for a prior wave: a solo shibMove here splits the
+        // 2x2 at the border (2+2). The engine catch-up mode moves
+        // stragglers toward the goal room instead.
+        if (this.lowTowerWave(creep)) return false;
         const gap = Game.map.getRoomLinearDistance(creep.pos.roomName, leader.pos.roomName);
         // Dojo SB-24: a follower on the arrival edge of the leader's own room
         // took this solo walk as well as the engine's pack move the same tick
@@ -4949,6 +4955,11 @@ class RoleLongbowSquad {
         const rampart = typeof STRUCTURE_RAMPART !== 'undefined' ? STRUCTURE_RAMPART : 'rampart';
         const spawn = typeof STRUCTURE_SPAWN !== 'undefined' ? STRUCTURE_SPAWN : 'spawn';
         if (type !== rampart && type !== spawn && type !== 'rampart' && type !== 'spawn') return true;
+        // Low-tower entry: a rampart (even over a spawn) that blocks the
+        // 2x2 lane must be attackable by the packed quad, otherwise the
+        // wave holds at the door forever dealing 0. Boosted waves keep
+        // the matched-T3 gate below.
+        if (this.lowTowerWave(creep) && (type === rampart || type === 'rampart')) return true;
         const id = structure.id || ((structure.pos && structure.pos.x) + ',' + (structure.pos && structure.pos.y));
         if (!creep._chip || creep._chip.tick !== Game.time) creep._chip = {tick: Game.time, map: Object.create(null)};
         if (creep._chip.map[id] != null) return creep._chip.map[id];
