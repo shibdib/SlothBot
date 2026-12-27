@@ -58,7 +58,7 @@ const ECO_PLAN = [
     {power: PWR_OPERATE_POWER, max: 5},
     {power: PWR_OPERATE_EXTENSION, max: 5},
     {power: PWR_OPERATE_TOWER, max: 1},
-    {power: PWR_FORTIFY, max: 5},
+    {power: PWR_FORTIFY, max: 2},
     {power: PWR_REGEN_SOURCE, max: 5},
 ];
 
@@ -87,7 +87,7 @@ const GENERALIST_PLAN = [
     {power: PWR_OPERATE_TOWER, max: 1},
     {power: PWR_REGEN_MINERAL, max: 3},
     {power: PWR_OPERATE_LAB, max: 5},
-    {power: PWR_FORTIFY, max: 5},
+    {power: PWR_FORTIFY, max: 2},
 ];
 
 function ensureSpecialty(powerCreep) {
@@ -570,25 +570,23 @@ function tryTower(powerCreep) {
     }
 }
 
-function siegeHostileHere(room) {
-    const list = room && room.hostileCreeps;
-    if (!list || !list.length) return false;
-    for (let i = 0; i < list.length; i++) {
-        const hostile = list[i];
-        if (!hostile || !hostile.hasActiveBodyparts) continue;
-        try {
-            // ATTACK covers melee; WORK is the body part that dismantles structures.
-            if (hostile.hasActiveBodyparts(ATTACK) || hostile.hasActiveBodyparts(WORK)) return true;
-        } catch (e) {
-            return true;
-        }
+// A hostile can damage a rampart now only with ATTACK or WORK within range 1,
+// or RANGED_ATTACK within range 3. Anything else (healers, distant invaders,
+// scouts) is not a reason to spend FORTIFY.
+function hostileCanDamageRampart(hostile, range) {
+    if (range > 3) return false;
+    try {
+        if (range <= 1 && (hostile.hasActiveBodyparts(ATTACK) || hostile.hasActiveBodyparts(WORK))) return true;
+        return hostile.hasActiveBodyparts(RANGED_ATTACK);
+    } catch (e) {
+        return range <= 1;
     }
-    return false;
 }
 
 function pickThreatenedRampart(room) {
     const ramparts = room.ramparts || [];
     const hostiles = room.hostileCreeps || [];
+    if (!ramparts.length || !hostiles.length) return null;
     let best = null;
     let bestRange = Infinity;
     let bestHits = Infinity;
@@ -601,7 +599,8 @@ function pickThreatenedRampart(room) {
             const hostile = hostiles[j];
             if (!hostile || !hostile.pos) continue;
             const r = rampart.pos.getRangeTo(hostile.pos);
-            if (r < range) range = r;
+            if (r >= range || r > 3) continue;
+            if (hostileCanDamageRampart(hostile, r)) range = r;
         }
         if (range === Infinity) continue;
         const hits = rampart.hits || 0;
@@ -624,7 +623,6 @@ function fortifyThreatenedRampart(powerCreep) {
         if (!canUse(powerCreep, PWR_FORTIFY)) return false;
         const room = powerCreep.room;
         if (!room || !room.ramparts || !room.ramparts.length) return false;
-        if (!siegeHostileHere(room)) return false;
         const target = pickThreatenedRampart(room);
         if (!target) return false;
         powerCreep.say('FORTIFY', true);
@@ -861,8 +859,10 @@ function doEcoWork(powerCreep, generalist) {
     if (tryTower(powerCreep)) return true;
     if (trySpawn(powerCreep)) return true;
     if (topUpDefenseOps(powerCreep)) return true;
-    if (fortifyThreatenedRampart(powerCreep)) return true;
-    if (shouldShelter(powerCreep) && shelterNow(powerCreep)) return true;
+    // Sheltering wins over the walk to a rampart. Fortify only when not sheltering.
+    const sheltering = shouldShelter(powerCreep);
+    if (sheltering && shelterNow(powerCreep)) return true;
+    if (!sheltering && fortifyThreatenedRampart(powerCreep)) return true;
     if (tryOperatePower(powerCreep)) return true;
     if (trySource(powerCreep, pickRoomSource(powerCreep.room))) return true;
     if (tryExtensions(powerCreep)) return true;
