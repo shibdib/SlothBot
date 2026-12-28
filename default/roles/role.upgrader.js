@@ -56,11 +56,28 @@ const SURPLUS_GRACE = 50;
 const retireCache = {};
 const retireBuiltAt = {};
 
-function standRecheckDue(creep) {
-    const n = creep.name;
+// Name hashes never change, so parked upgraders do not re-hash every tick.
+const NAME_HASH = Object.create(null);
+let nameHashCount = 0;
+const NAME_HASH_MAX = 2000;
+
+function nameHash(n) {
+    const known = NAME_HASH[n];
+    if (known !== undefined) return known;
     let h = 0;
     for (let i = 0; i < n.length; i++) h = (h + n.charCodeAt(i) * (i + 1)) | 0;
-    return (Game.time + (h >>> 0)) % 100 === 0;
+    h = h >>> 0;
+    if (nameHashCount >= NAME_HASH_MAX) {
+        for (const key in NAME_HASH) delete NAME_HASH[key];
+        nameHashCount = 0;
+    }
+    NAME_HASH[n] = h;
+    nameHashCount++;
+    return h;
+}
+
+function standRecheckDue(creep) {
+    return (Game.time + nameHash(creep.name)) % 100 === 0;
 }
 
 /**
@@ -209,9 +226,8 @@ function getUpgraderRetireState(room) {
         });
         for (let i = plan.count; i < pack.length; i++) {
             const c = pack[i];
-            // Never cull a normal-sized body with >500 ticks to live;
-            // tiny leftovers are still culled (shouldRetire also guards this).
-            if (upgraderProtectedFromCull(c)) continue;
+            // Surplus culls ignore the no-MOVE TTL protection, so an over-plan
+            // parked body is freed. Pad-rebuild and no-MOVE recycle still protect.
             cull[c.id] = true;
         }
     }
@@ -366,23 +382,38 @@ class RoleUpgrader {
         if (creep.memory.towDestination || creep.memory.towCreep) return false;
         const ctrl = this.room.controller;
         if (!ctrl || creep.pos.getRangeTo(ctrl) > 3) return false;
-        if (!this.canWithdrawHere()) return false;
+        const hasEnergy = (creep.store[RESOURCE_ENERGY] || 0) > 0;
+        const canFeed = this.canWithdrawHere();
+        const hasMove = creep.hasActiveBodyparts(MOVE);
+        if (!canFeed && !hasEnergy) {
+            // A 0-MOVE upgrader parked at its work stand cannot walk to fetch
+            // energy. Keep it parked and stationary instead of dropping
+            // inPosition into dry-fallback / stand-reselect churn.
+            if (!hasMove && this.atWorkStand()) {
+                other.stationary = true;
+                other.noMove = true;
+                other.dryTicks = 0;
+                if (this.room.memory) this.room.memory.upgraderPadDownSince = undefined;
+                return true;
+            }
+            return false;
+        }
         if (this.bootSitesQueued()) return false;
         if (standRecheckDue(creep)) return false;
 
         other.stationary = true;
         other.dryTicks = 0;
-        if (!creep.hasActiveBodyparts(MOVE)) other.noMove = true;
+        if (!hasMove) other.noMove = true;
         if (this.room.memory) this.room.memory.upgraderPadDownSince = undefined;
 
-        if ((creep.store[RESOURCE_ENERGY] || 0) > 0 && this.spendHeldNow()) return true;
+        if (hasEnergy && this.spendHeldNow()) return true;
 
         const result = creep.upgradeController(ctrl);
         if (result === OK) {
             other.stallTicks = 0;
-            this.withdraw();
+            if (canFeed) this.withdraw();
         } else if (result === ERR_NOT_ENOUGH_RESOURCES) {
-            this.withdraw();
+            if (canFeed) this.withdraw();
         } else if (this.noteStandStall()) {
             this.mobileUpgrading();
         }
@@ -409,14 +440,8 @@ class RoleUpgrader {
     }
 
     housekeeping() {
-        // A protected normal-sized body (TTL > 500) is never surplus-recycled,
-        // even if an external planner marked it recycling while it was over
-        // plan count.
-        if (this.protectedFromCull() && this.creep.memory && this.creep.memory.recycling) {
-            this.creep.memory.recycling = undefined;
-        }
         // Retire before boost so a surplus body does not eat minerals and then suicide.
-        if (this.shouldRetire() && !this.protectedFromCull()) {
+        if (this.shouldRetire()) {
             if (!this.creep.hasActiveBodyparts(MOVE)) this.creep.suicide();
             else this.creep.recycleCreep();
             return true;
@@ -430,7 +455,12 @@ class RoleUpgrader {
         if ((this.creep.ticksToLive || 1500) < 200) return false;
         // A fresh body is never surplus-culled; the spawn energy is already spent.
         if (this.isYoung()) return false;
-        if (this.protectedFromCull()) return false;
+        // Surplus and rebuild-starved culls ignore the no-MOVE TTL protection (see
+        // getUpgraderRetireState): this path intentionally does not check
+        // protectedFromCull(), so a surplus 0-MOVE body is freed after
+        // SURPLUS_GRACE instead of accumulating. Pad-rebuild and the
+        // no-MOVE recycle in performRoleActions still protect, where
+        // recycling would just churn a replacement.
         // Bootstrap: no retire or cull while the feed and extensions are still coming up.
         if (bootstrapEconomy(this.room)) return false;
         const state = getUpgraderRetireState(this.room);
@@ -501,8 +531,9 @@ class RoleUpgrader {
         }
         // Spawn already dropped the slot while the pad is down. Killing a
         // 0-MOVE that can still praise (or be towed to range) just opens a gap.
+        // Never call shibMove on a 0-MOVE body — it cannot walk and only burns pathfinder CPU.
         if (!this.creep.hasActiveBodyparts(MOVE)) {
-            if (!inRange && controller) this.creep.shibMove(controller, {range: 3});
+            if (!inRange && controller) this.requestTowIfImmobile();
             return;
         }
         this.creep.recycleCreep();
@@ -546,11 +577,22 @@ class RoleUpgrader {
             }
             return this.mobileUpgrading();
         }
-        if (!this.creep.hasActiveBodyparts(MOVE)) this.creep.memory.other.noMove = true;
+        const hasMove = this.creep.hasActiveBodyparts(MOVE);
+        if (!hasMove) this.creep.memory.other.noMove = true;
         const other = this.creep.memory.other;
         const canFeed = this.canWithdrawHere();
         const inUpgradeRange = this.creep.pos.getRangeTo(this.room.controller) <= 3;
         const hasEnergy = (this.creep.store[RESOURCE_ENERGY] || 0) > 0;
+        // On a stand next to the link or container: wait here when dry instead of reselecting.
+        const onSourceStand = this.atWorkStand();
+        if (!hasMove && onSourceStand && !hasEnergy && !canFeed) {
+            // 0-MOVE on its work stand with an empty pad cannot walk to fetch
+            // energy; stay parked and skip dry-fallback / shibMove churn.
+            other.dryTicks = 0;
+            if (!this.creep.memory.inPosition) this.parkAtStand(this.creep.pos);
+            else other.stationary = true;
+            return;
+        }
         const padHasEnergy = !!((this.link && this.link.store && (this.link.store[RESOURCE_ENERGY] || 0) > 0)
             || (this.container && this.container.store && (this.container.store[RESOURCE_ENERGY] || 0) > 0));
         // Stay in mobile energy sourcing until the creep actually fetches energy,
@@ -579,13 +621,12 @@ class RoleUpgrader {
             other.dryFallbackEmptyPad = !padHasEnergy;
             return this.mobileUpgrading();
         }
-        // On a stand next to the link or container: wait here when dry instead of reselecting.
-        const onSourceStand = inUpgradeRange && ((!!this.link && this.creep.pos.isNearTo(this.link))
-            || (!!this.container && this.creep.pos.isNearTo(this.container)));
         // Only the link-adjacent tiles can withdraw. A funnel pack of 20 still
         // upgrades from the other range-3 tiles. Clearing inPosition on !canFeed
         // made those bodies shibMove every tick (up@room:62).
-        const blockingStand = this.link && cachedLinkUpgradeStandPenalty(this.room, this.creep.pos) <= -40;
+        // A 0-MOVE body cannot step off a blocking stand on its own; unparking it
+        // here would spin findUpgradePosition + shibMove every tick.
+        const blockingStand = hasMove && this.link && cachedLinkUpgradeStandPenalty(this.room, this.creep.pos) <= -40;
         if (this.creep.memory.inPosition && (!inUpgradeRange || blockingStand || (!onSourceStand && !hasEnergy))) {
             this.creep.memory.inPosition = undefined;
         }
@@ -596,10 +637,11 @@ class RoleUpgrader {
         } else {
             this.creep.memory.other.stationary = undefined;
             // Already able to work: lock this tile so leftover dest cannot
-            // keep a truck. Spawn waiters are out of range and still path.
-            if (inUpgradeRange && (hasEnergy || canFeed || onSourceStand) && !blockingStand) {
+            // keep a truck. A 0-MOVE body not yet on its work stand must keep
+            // its towDestination and simply spend carried energy while waiting.
+            if (inUpgradeRange && !blockingStand && (onSourceStand || (hasMove && (hasEnergy || canFeed)))) {
                 this.parkAtStand(this.creep.pos);
-            } else if (!this.creep.memory.inPosition || standRecheckDue(this.creep) || blockingStand) {
+            } else if (hasMove && (!this.creep.memory.inPosition || standRecheckDue(this.creep) || blockingStand)) {
                 const targetPos = this.findUpgradePosition();
                 if (targetPos) {
                     if (!this.tryOccupyStand(targetPos)) return;
@@ -623,6 +665,7 @@ class RoleUpgrader {
             // Stand keeps failing: it was dropped above; work mobile for a window.
             return this.mobileUpgrading();
         } else if (result === ERR_NOT_IN_RANGE) {
+            if (!hasMove) return;
             const stand = this.creep.memory.upgradeStandPos || this.creep.memory.linkUpgradePos;
             if (stand) {
                 return this.creep.shibMove(new RoomPosition(stand.x, stand.y, stand.roomName || this.room.name), {range: 0});
@@ -687,13 +730,75 @@ class RoleUpgrader {
      * ratio) also publishes a tow destination, but returns false so it keeps
      * crawling toward the controller instead of idling for a truck.
      */
+    /** Tow onto the picked free stand when one exists, else the pad or controller tile. */
+    towTargetPos(pad, ctrl) {
+        const stand = this.creep.memory.upgradeStandPos || this.creep.memory.linkUpgradePos;
+        if (stand && stand.x != null) {
+            return {x: stand.x, y: stand.y, roomName: stand.roomName || this.room.name};
+        }
+        if (pad) {
+            // Pick a free stand once; findUpgradePosition remembers it, so
+            // later ticks reuse it without rescanning pad tiles (CPU).
+            // Towing to the pad tile itself can never succeed for a link
+            // (structure tile) and may be out of controller range for a
+            // container. Failed picks are throttled via the creep heap.
+            const heap = (typeof global !== 'undefined' && global.creepHeap)
+                ? global.creepHeap(this.creep.name) : null;
+            const now = (typeof Game !== 'undefined' && Game) ? Game.time : undefined;
+            const recentlyFailed = heap && heap.standPickFailTick != null && now != null
+                && now - heap.standPickFailTick < 20;
+            if (!recentlyFailed) {
+                const picked = this.findUpgradePosition();
+                if (picked) {
+                    return {x: picked.x, y: picked.y, roomName: picked.roomName || this.room.name};
+                }
+                if (heap && now != null) heap.standPickFailTick = now;
+            }
+        }
+        return pad ? pad.pos : ctrl.pos;
+    }
+
+    /**
+     * One work-position predicate: in controller range and next to a link
+     * or container, on a usable stand. Cheap on purpose: a remembered
+     * stand the creep is occupying is trusted (validated when picked,
+     * rechecked periodically in stationaryUpgrading); otherwise the tile
+     * is validated with link/containerStandValid. Result is cached per
+     * creep per tick so tow + parking checks do not revalidate twice.
+     * No pad: never at work (mobile/bootstrap path handles it).
+     */
+    atWorkStand() {
+        const creep = this.creep;
+        const ctrl = this.room && this.room.controller;
+        if (!ctrl || !creep.pos) return false;
+        const tick = (typeof Game !== 'undefined' && Game) ? Game.time : undefined;
+        const padId = (this.link && this.link.id) || (this.container && this.container.id) || '';
+        const key = tick + '|' + creep.pos.x + ',' + creep.pos.y + ','
+            + (creep.pos.roomName || this.room.name) + '|' + padId;
+        if (creep._atWorkStandKey === key) return creep._atWorkStand;
+        let result = false;
+        if (creep.pos.getRangeTo(ctrl) <= 3) {
+            const stand = creep.memory && (creep.memory.upgradeStandPos || creep.memory.linkUpgradePos);
+            const pad = this.link || this.container;
+            if (stand && creep.pos.x === stand.x && creep.pos.y === stand.y) {
+                result = !!pad && creep.pos.isNearTo(pad);
+            } else if (this.link && creep.pos.isNearTo(this.link)) {
+                result = this.linkStandValid(creep.pos);
+            } else if (this.container && creep.pos.isNearTo(this.container)) {
+                result = this.containerStandValid(creep.pos);
+            }
+        }
+        creep._atWorkStandKey = key;
+        creep._atWorkStand = result;
+        return result;
+    }
+
     requestTowIfImmobile() {
         const ctrl = this.room.controller;
         if (!ctrl) return false;
         const pad = this.link || this.container;
         const inRange = this.creep.pos.getRangeTo(ctrl) <= 3;
-        const nearPad = !pad || this.creep.pos.isNearTo(pad);
-        const atWorkPos = inRange && nearPad;
+        const atWorkPos = this.atWorkStand();
         const moveParts = this.creep.getActiveBodyparts
             ? (this.creep.getActiveBodyparts(MOVE) || 0)
             : (this.creep.hasActiveBodyparts(MOVE) ? 1 : 0);
@@ -702,7 +807,7 @@ class RoleUpgrader {
                 ? ((this.creep.getActiveBodyparts(WORK) || 0) + (this.creep.getActiveBodyparts(CARRY) || 0))
                 : 0;
             if (nonMove > 0 && moveParts * 2 < nonMove && !atWorkPos) {
-                const dest = pad ? pad.pos : ctrl.pos;
+                const dest = this.towTargetPos(pad, ctrl);
                 const cur = this.creep.memory.towDestination;
                 if (!cur || cur.x !== dest.x || cur.y !== dest.y || cur.roomName !== dest.roomName) {
                     this.creep.memory.towDestination = {x: dest.x, y: dest.y, roomName: dest.roomName};
@@ -716,7 +821,7 @@ class RoleUpgrader {
             if (this.creep.memory.towDestination) clearTrailerTowState(this.creep);
             return false;
         }
-        const dest = pad ? pad.pos : ctrl.pos;
+        const dest = this.towTargetPos(pad, ctrl);
         const cur = this.creep.memory.towDestination;
         if (!cur || cur.x !== dest.x || cur.y !== dest.y || cur.roomName !== dest.roomName) {
             this.creep.memory.towDestination = {x: dest.x, y: dest.y, roomName: dest.roomName};
@@ -735,6 +840,9 @@ class RoleUpgrader {
             this.creep.idleFor(5);
             return;
         }
+        const moveParts = this.creep.getActiveBodyparts
+            ? (this.creep.getActiveBodyparts(MOVE) || 0)
+            : (this.creep.hasActiveBodyparts(MOVE) ? 1 : 0);
         // Bootstrap extension queue first: carried energy builds the RCL2
         // extensions that raise capacity (and thus upgrader WORK), instead
         // of being spent upgrading at the 300-capacity ceiling.
@@ -765,7 +873,13 @@ class RoleUpgrader {
             // upgrader work the controller container/link without parking.
             this.creep.memory.other.stationary = undefined;
             this.withdraw();
-        } else if (this.creep.memory.energyDestination || this.creep.locateEnergy()) {
+        } else if (moveParts === 0) {
+            // 0-MOVE body waiting for energy or a tow: never chase energy it cannot walk to.
+            // No locateEnergy() scan and no shibMove pathfind here; idleFor
+            // holds (prototype.creep) so the role is skipped most ticks.
+            this.creep.memory.other.stationary = undefined;
+            this.creep.idleFor(5);
+        } else if (moveParts > 0 && (this.creep.memory.energyDestination || this.creep.locateEnergy())) {
             this.creep.memory.other.stationary = undefined;
             this.creep.withdrawResource();
         } else if (this.link && this.link.store && this.link.store[RESOURCE_ENERGY] > 0) {
@@ -860,7 +974,9 @@ class RoleUpgrader {
                 this.noteStandStall();
             }
         }
-        this.creep.shibMove(targetPos, {range: 0});
+        if (this.creep.hasActiveBodyparts(MOVE)) {
+            this.creep.shibMove(targetPos, {range: 0});
+        }
         // Upgrading and moving are compatible in the same tick: do not skip
         // spending carried energy while stepping onto the stand.
         return inRange && (this.creep.store[RESOURCE_ENERGY] || 0) > 0;
