@@ -1248,7 +1248,8 @@ function idleOffExitFirst(creep) {
 Creep.prototype.idleFor = function (ticks = 0) {
     if (this.hits < this.hitsMax && this.hasActiveBodyparts(HEAL)) return this.heal(this);
     if (ticks > 0) {
-        idleOffExitFirst(this);
+        // A 0-MOVE body cannot step off an exit. Skip that step and keep the idle hold.
+        if (this.hasActiveBodyparts(MOVE)) idleOffExitFirst(this);
         const startHeap = creepIdleState(this);
         if (startHeap.idle === undefined) startHeap.idleHits = this.hits;
         this.idle = Game.time + ticks;

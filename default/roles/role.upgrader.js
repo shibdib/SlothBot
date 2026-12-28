@@ -209,9 +209,8 @@ function getUpgraderRetireState(room) {
         });
         for (let i = plan.count; i < pack.length; i++) {
             const c = pack[i];
-            // Never cull a normal-sized body with >500 ticks to live;
-            // tiny leftovers are still culled (shouldRetire also guards this).
-            if (upgraderProtectedFromCull(c)) continue;
+            // Surplus culls ignore the no-MOVE TTL protection, so an over-plan
+            // parked body is freed. Pad-rebuild and no-MOVE recycle still protect.
             cull[c.id] = true;
         }
     }
@@ -409,14 +408,8 @@ class RoleUpgrader {
     }
 
     housekeeping() {
-        // A protected normal-sized body (TTL > 500) is never surplus-recycled,
-        // even if an external planner marked it recycling while it was over
-        // plan count.
-        if (this.protectedFromCull() && this.creep.memory && this.creep.memory.recycling) {
-            this.creep.memory.recycling = undefined;
-        }
         // Retire before boost so a surplus body does not eat minerals and then suicide.
-        if (this.shouldRetire() && !this.protectedFromCull()) {
+        if (this.shouldRetire()) {
             if (!this.creep.hasActiveBodyparts(MOVE)) this.creep.suicide();
             else this.creep.recycleCreep();
             return true;
@@ -430,7 +423,8 @@ class RoleUpgrader {
         if ((this.creep.ticksToLive || 1500) < 200) return false;
         // A fresh body is never surplus-culled; the spawn energy is already spent.
         if (this.isYoung()) return false;
-        if (this.protectedFromCull()) return false;
+        // Surplus and rebuild-starved culls ignore the no-MOVE TTL protection (see
+        // getUpgraderRetireState). Pad-rebuild and no-MOVE recycle paths still check it.
         // Bootstrap: no retire or cull while the feed and extensions are still coming up.
         if (bootstrapEconomy(this.room)) return false;
         const state = getUpgraderRetireState(this.room);
@@ -687,12 +681,22 @@ class RoleUpgrader {
      * ratio) also publishes a tow destination, but returns false so it keeps
      * crawling toward the controller instead of idling for a truck.
      */
+    /** Tow onto the picked free stand when one exists, else the pad or controller tile. */
+    towTargetPos(pad, ctrl) {
+        const stand = this.creep.memory.upgradeStandPos || this.creep.memory.linkUpgradePos;
+        if (stand && stand.x != null) {
+            return {x: stand.x, y: stand.y, roomName: stand.roomName || this.room.name};
+        }
+        return pad ? pad.pos : ctrl.pos;
+    }
+
     requestTowIfImmobile() {
         const ctrl = this.room.controller;
         if (!ctrl) return false;
         const pad = this.link || this.container;
         const inRange = this.creep.pos.getRangeTo(ctrl) <= 3;
-        const nearPad = !pad || this.creep.pos.isNearTo(pad);
+        const nearPad = !pad || (!!this.link && this.creep.pos.isNearTo(this.link))
+            || (!!this.container && this.creep.pos.isNearTo(this.container));
         const atWorkPos = inRange && nearPad;
         const moveParts = this.creep.getActiveBodyparts
             ? (this.creep.getActiveBodyparts(MOVE) || 0)
@@ -702,7 +706,7 @@ class RoleUpgrader {
                 ? ((this.creep.getActiveBodyparts(WORK) || 0) + (this.creep.getActiveBodyparts(CARRY) || 0))
                 : 0;
             if (nonMove > 0 && moveParts * 2 < nonMove && !atWorkPos) {
-                const dest = pad ? pad.pos : ctrl.pos;
+                const dest = this.towTargetPos(pad, ctrl);
                 const cur = this.creep.memory.towDestination;
                 if (!cur || cur.x !== dest.x || cur.y !== dest.y || cur.roomName !== dest.roomName) {
                     this.creep.memory.towDestination = {x: dest.x, y: dest.y, roomName: dest.roomName};
@@ -716,7 +720,7 @@ class RoleUpgrader {
             if (this.creep.memory.towDestination) clearTrailerTowState(this.creep);
             return false;
         }
-        const dest = pad ? pad.pos : ctrl.pos;
+        const dest = this.towTargetPos(pad, ctrl);
         const cur = this.creep.memory.towDestination;
         if (!cur || cur.x !== dest.x || cur.y !== dest.y || cur.roomName !== dest.roomName) {
             this.creep.memory.towDestination = {x: dest.x, y: dest.y, roomName: dest.roomName};
@@ -765,6 +769,10 @@ class RoleUpgrader {
             // upgrader work the controller container/link without parking.
             this.creep.memory.other.stationary = undefined;
             this.withdraw();
+        } else if (!this.creep.hasActiveBodyparts(MOVE)) {
+            // 0-MOVE body waiting for energy or a tow: never chase energy it cannot walk to.
+            this.creep.memory.other.stationary = undefined;
+            this.creep.idleFor(5);
         } else if (this.creep.memory.energyDestination || this.creep.locateEnergy()) {
             this.creep.memory.other.stationary = undefined;
             this.creep.withdrawResource();
