@@ -380,7 +380,14 @@ function queueRebuildGuardFallback(spawnInfo, homeRoom) {
     const other = Object.assign({}, spawnInfo.other || {});
     if (spawnInfo.rebootCondition !== undefined) other.reboot = spawnInfo.rebootCondition;
     const misc = Object.assign({}, spawnInfo.misc || {});
-    if (!misc.boosts) misc.boosts = [];
+    misc.boosts = [];
+    // Mark by construction: prepareQueueItems forces the small unboosted
+    // fallback body for soloGuard entries instead of the generator body
+    // that the missing-boosts gate dropped. closestRoom=true so the
+    // consumer treats this cross-room destination as assignable to the
+    // chosen home spawn (the solo call site passes closestRoom=false
+    // for the direct-spawn path, which must not leak into the queue).
+    misc.soloGuard = true;
     // queueCreep dedupes by cacheKey and refreshes the lease on re-assert,
     // so repeated calls while the spawns stay busy keep one entry alive
     // instead of stacking duplicates or losing the request.
@@ -393,7 +400,7 @@ function queueRebuildGuardFallback(spawnInfo, homeRoom) {
         military: true,
         assignment: spawnInfo.assignment,
         numberNeeded: 1
-    }, false, spawnInfo.closestRoom);
+    }, false, true);
 }
 
 function ensureRebuildGuard(spawnInfo) {
@@ -552,6 +559,12 @@ function expireStaleRoomQueue(roomName) {
     for (const key in cache) {
         const e = cache[key];
         if (!e) continue;
+        // A rebuild guard persists until a suitable guard is live or
+        // spawning (ensureRebuildGuard clears it then). The producer is
+        // blocked by the queued check in spawnGlobal while this entry
+        // exists, so expiring it on the normal lease would drop the
+        // request before the consumer ever spawns it.
+        if (e.operation === 'rebuild' && (e.role === 'longbow' || e.role === 'longbowSquad')) continue;
         if (Game.time - (e.seen || e.cached || 0) > QUEUE_LEASE_TICKS) delete cache[key];
     }
 }
@@ -846,6 +859,20 @@ function prepareQueueItems(merged, room) {
 
         const cacheKey = creep.cacheKey || key;
         const waitForWave = isWaitForLongbowWave(creep);
+        // Solo rebuild guard is unboosted by construction. The generator's
+        // full longbow body (and its neededBoosts) made prepareQueueItems
+        // drop the entry on the missing-boosts gate every rebuild: the
+        // consumer then spawned economy work on the freed spawn, so the
+        // producer-side direct spawn in ensureRebuildGuard never saw an
+        // idle spawn. Force the small fallback body and clear boosts so
+        // the prepared item is spawnable at top priority (250 energy).
+        const soloGuard = rebuildGuard && creep.role === 'longbow'
+            && !(creep.misc && creep.misc.waitFor > 1)
+            && (!creep.misc || creep.misc.soloGuard || !creep.misc.boosts || !creep.misc.boosts.length);
+        if (rebuildGuard) {
+            const raw = rawQueueEntry(cacheKey);
+            if (raw) raw.seen = Game.time;
+        }
         let body;
         if (waitForWave && creep.waveBody && creep.waveBody.length) {
             body = creep.waveBody.slice();
@@ -856,8 +883,10 @@ function prepareQueueItems(merged, room) {
             let generatedInfo = gen.generateBody();
             bodyCpu += Game.cpu.getUsed() - tBody;
             if (gen && gen._siegeFail) creep._siegeFail = gen._siegeFail;
-            if (rebuildGuard && creep.role === 'longbow' && rebuildBodyNeedsFallback(room, generatedInfo)) {
-                generatedInfo = {body: rebuildFallbackBody(room, recovery || starved), info: generatedInfo && generatedInfo.info};
+            if (soloGuard) {
+                generatedInfo = {body: rebuildFallbackBody(room, false), info: {}};
+            } else if (rebuildGuard && creep.role === 'longbow' && rebuildBodyNeedsFallback(room, generatedInfo)) {
+                generatedInfo = {body: rebuildFallbackBody(room, recovery || starved), info: {}};
             }
             if (!generatedInfo || !generatedInfo.body || !generatedInfo.body.length) {
                 // The mineral is on its way to this pad. Unassigning here
@@ -885,7 +914,8 @@ function prepareQueueItems(merged, room) {
                 creep.neededBoosts = generatedInfo.info.neededBoosts;
             }
         }
-        if (generatedBodyMissingBoosts(room, body, creep)) {
+        if (soloGuard) delete creep.neededBoosts;
+        if (!soloGuard && generatedBodyMissingBoosts(room, body, creep)) {
             if (rebuildGuard) stampSpawnWhy(creep.destination, 'rebuild guard dropped boosts');
             if (creep.operation === 'roomDenial' || creep.operation === 'stronghold') {
                 stampSpawnWhy(creep.destination, 'missing boosts ' + (creep.role || ''));
