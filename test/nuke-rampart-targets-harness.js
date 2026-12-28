@@ -185,6 +185,21 @@ try {
         );
     });
 
+    check('done-when: tower@2 and lab@1 included, storage@4 excluded via handleNukeAttack', () => {
+        placedSites.length = 0;
+        createSiteResult = () => OK;
+        const room = makeRoom({
+            nukes: [{pos: {x: 25, y: 25}, timeToLand: 500, launchRoomName: 'W2N2'}],
+            towers: [structure('tower', 27, 25)],
+            labs: [structure('lab', 25, 26)],
+            storage: structure('storage', 29, 25),
+        });
+        new DefenseManager(room).handleNukeAttack(true);
+        const placed = placedSites.map((s) => `${s.x}x${s.y}`).sort();
+        assert.deepStrictEqual(placed, ['25x26', '27x25']);
+        assert.ok(!placed.includes('29x25'), 'storage at range 4 must not get a rampart');
+    });
+
     check('handleNukeAttack stops early on ERR_FULL and respects placeRamparts=false', () => {
         placedSites.length = 0;
         createSiteResult = () => OK;
