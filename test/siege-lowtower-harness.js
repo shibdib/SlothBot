@@ -1252,6 +1252,74 @@ function testDestCombatAndDoor() {
     }
     assert(openNorth, 'open dest pad: file toward destSpawn even when a 2x2 route is open, intents='
         + openPad.map((m) => m.name + ':' + (stepOf(openWalk, m.name).dir || 0)).join(' '));
+
+    // 57eb80d8 0-def: run() had no mem.target (hostileStructures empty /
+    // vision=none), so o.goal was missing. dest-file toward default 25,25
+    // must still walk, and forceReform must not park the pad.
+    const noGoalPad = [
+        {name: 'a', room: 'W0N4', x: 25, y: 45, leader: true, fatigue: 0},
+        {name: 'b', room: 'W0N4', x: 27, y: 45, leader: false, fatigue: 0},
+        {name: 'c', room: 'W0N4', x: 27, y: 46, leader: false, fatigue: 0},
+        {name: 'd', room: 'W0N4', x: 26, y: 46, leader: false, fatigue: 0},
+    ];
+    const noGoalPlan = engine.plan({
+        members: noGoalPad,
+        time: 51020,
+        sq: {phase: 'reform', why: 'inland', shape: 'pack', forceReform: 1, noProgress: 8, posKey: 'stuck'},
+        committed: true,
+        dest: 'W0N4',
+        goalRoom: 'W0N4',
+        lowTower: true,
+        costAt: function () { return engine.PLAIN; },
+        doorCost: function () { return engine.PLAIN; },
+    });
+    assert(!noGoalPlan.sq.forceReform,
+        'no-target dest pad: forceReform does not park the arrival pad when o.goal is missing');
+    let noGoalNorth = false;
+    for (let i = 0; i < noGoalPad.length; i++) {
+        const dir = stepOf(noGoalPlan, noGoalPad[i].name).dir || 0;
+        if (DY[dir] < 0) noGoalNorth = true;
+        assert(dir !== 5, 'no-target dest pad: nobody reverses south, ' + noGoalPad[i].name + '=' + dir);
+    }
+    assert(noGoalNorth, 'no-target dest pad: file toward destSpawn without o.goal, intents='
+        + noGoalPad.map((m) => m.name + ':' + (stepOf(noGoalPlan, m.name).dir || 0)).join(' '));
+    let walkedNoGoal = noGoalPad.map((m) => ({name: m.name, room: m.room, x: m.x, y: m.y, leader: m.leader, fatigue: 0}));
+    let sqNoGoal = {phase: 'reform', why: 'inland', shape: 'pack', forceReform: 1, noProgress: 8};
+    const startNoGoalY = walkedNoGoal.reduce((s, m) => s + m.y, 0);
+    for (let tick = 0; tick < 12; tick++) {
+        const planned = engine.plan({
+            members: walkedNoGoal,
+            time: 51021 + tick,
+            sq: sqNoGoal,
+            committed: true,
+            dest: 'W0N4',
+            goalRoom: 'W0N4',
+            lowTower: true,
+            costAt: function () { return engine.PLAIN; },
+            doorCost: function () { return engine.PLAIN; },
+        });
+        sqNoGoal = planned.sq || sqNoGoal;
+        assert(!sqNoGoal.forceReform, 'no-target dest pad: forceReform stays off while walking, tick=' + tick);
+        for (let i = 0; i < walkedNoGoal.length; i++) {
+            const dir = stepOf(planned, walkedNoGoal[i].name).dir || 0;
+            if (!dir) continue;
+            walkedNoGoal[i].x += DX[dir];
+            walkedNoGoal[i].y += DY[dir];
+        }
+    }
+    const endNoGoalY = walkedNoGoal.reduce((s, m) => s + m.y, 0);
+    assert(endNoGoalY < startNoGoalY, 'no-target dest pad: squad y decreases toward destSpawn without o.goal, startY='
+        + startNoGoalY + ' endY=' + endNoGoalY + ' pos=' + walkedNoGoal.map((m) => m.x + ',' + m.y).join(' '));
+
+    const offCenter = {id: 'spawn-nothing', structureType: 'spawn', my: false, pos: {x: 20, y: 20, roomName: 'W0N4'}};
+    const visRoom = {
+        name: 'W0N4',
+        hostileStructures: [],
+        find: function () { return [offCenter]; },
+    };
+    const picked = engine.destCombatTarget(visRoom);
+    assert(picked && picked.id === 'spawn-nothing',
+        'destCombatTarget: live FIND_STRUCTURES spawn is used when hostileStructures is empty');
     let walked = openPad.map((m) => ({name: m.name, room: m.room, x: m.x, y: m.y, leader: m.leader, fatigue: 0}));
     let sqWalk = {phase: 'reform', why: 'inland', shape: 'pack'};
     const startY = walked.reduce((s, m) => s + m.y, 0);

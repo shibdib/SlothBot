@@ -331,6 +331,19 @@ check('recordQuadMove does no bookkeeping outside window (debug off, uncommitted
     assertEqual(traceCalls, 0, 'trackDbg called outside window');
 });
 
+check('inQuadTraceWindow stays open in dest after commit+100', () => {
+    global.Memory.dojoDebug = false;
+    global.Game.time = 1029;
+    const creep = makeCreep();
+    creep.memory.destination = 'W0N4';
+    creep.pos.roomName = 'W0N4';
+    creep.memory.misc.commitTick = 770;
+    const role = makeRole(creep);
+    role.isSquadCommitted = () => true;
+    role.quadLeader = () => creep;
+    assert(role.inQuadTraceWindow(creep), 'dest-room trace window still open 259 ticks after commit');
+});
+
 check('recordQuadMove still traces inside window', () => {
     global.Memory.dojoDebug = false;
     global.Game.time = 3100;

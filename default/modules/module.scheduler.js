@@ -195,6 +195,11 @@ function ownedIntelDue(roomName, intel, now, life) {
  */
 function remoteIntelDue(room, intel, now) {
     if (room && (roomHasHostiles(room) || roomHasInvaderCore(room))) return true;
+    // A siege dest with our bodies in it is live vision even with eDef=0.
+    // Skipping cacheRoomIntel here left INTEL stale and the op line
+    // reporting vision=none while the quad stood in W0N4.
+    if (room && room.name && typeof Memory !== 'undefined' && Memory
+        && Memory.targetRooms && Memory.targetRooms[room.name]) return true;
     if (intel && (
         (intel.threatLevel || 0) > 0
         || ((intel.invaderTTL || 0) > now)

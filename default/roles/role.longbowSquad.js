@@ -77,6 +77,8 @@ function quadTraceActive(creep) {
     const misc = creep.memory.misc;
     if (!misc || !(misc.waitFor > 1)) return false;
     if (!(creep.memory.initialFormUp || misc.sealed)) return false;
+    const dest = creep.memory.destination;
+    if (dest && creep.pos && creep.pos.roomName === dest) return true;
     if (misc.commitTick != null && typeof Game !== 'undefined'
         && Game.time - misc.commitTick >= 100) return false;
     return true;
@@ -771,7 +773,11 @@ class RoleLongbowSquad {
         const book = (leader && leader.memory) || creep.memory;
         if (!book.misc) book.misc = {};
         if (!book.misc.commitTick) book.misc.commitTick = Game.time;
-        return Game.time - book.misc.commitTick < 100;
+        if (Game.time - book.misc.commitTick < 100) return true;
+        // Keep dest-room decisions in the ring buffer. The 100-tick window
+        // ended in W0N2 (~t865) so 0-def stalls at y=45 never showed up.
+        const dest = book.destination || creep.memory.destination;
+        return !!(dest && creep.pos && creep.pos.roomName === dest);
     }
 
     // Read the wave without touching squadMembers. getSquad rewrites that list.
@@ -1643,8 +1649,15 @@ class RoleLongbowSquad {
             const bunker = creep.pickStrongholdTarget();
             if (bunker) creep.memory.target = bunker.id;
             else if (creep.memory.target) creep.memory.target = undefined;
-        } else if (this.room.hostileCreeps.length || this.room.hostileStructures.length) {
-            const hostile = creep.findClosestEnemy(false, false);
+        } else {
+            let hostile = null;
+            if (this.room.hostileCreeps.length || this.room.hostileStructures.length) {
+                hostile = creep.findClosestEnemy(false, false);
+            }
+            if (!hostile && creep.memory.destination === creep.room.name) {
+                try { hostile = require('squadEngine').destCombatTarget(this.room || creep.room); }
+                catch (e) { hostile = null; }
+            }
             if (hostile) creep.memory.target = hostile.id;
             else if (creep.memory.target) creep.memory.target = undefined;
         }
@@ -5266,6 +5279,12 @@ class RoleLongbowSquad {
             && (focus.pos.roomName === creep.room.name || (dest && focus.pos.roomName === dest));
 
         const hostiles = this.room.hostileCreeps.concat(this.room.hostileStructures || []);
+        if (dest && creep.room && creep.room.name === dest) {
+            try {
+                const spawn = require('squadEngine').destCombatTarget(creep.room);
+                if (spawn && spawn.pos && hostiles.indexOf(spawn) < 0) hostiles.push(spawn);
+            } catch (e) { /* dest spawn look must not skip the shot */ }
+        }
         const inRange = [];
         for (const h of hostiles) {
             if (h instanceof Structure && (h.my || (h.owner && h.owner.username === MY_USERNAME))) continue;

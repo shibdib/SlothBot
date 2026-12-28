@@ -5763,6 +5763,22 @@ function plan(input) {
             phase.why = 'dest-file';
             phase.changed = true;
             gap = {room: here, horizontal: true, line: leader.y, open: leader.x};
+            let filedStep = false;
+            for (let i = 0; i < sameRoom.length; i++) {
+                const step = intents[sameRoom[i].name];
+                if (step && step.dir) filedStep = true;
+            }
+            // searchPath can return dir 0 (walled 25,25, incomplete FILE).
+            // A greedy step toward destSpawn still leaves the arrival pad.
+            if (!filedStep && goal) {
+                for (let i = 0; i < sameRoom.length; i++) {
+                    const m = sameRoom[i];
+                    const dir = toward(m.x, m.y, goal.x, goal.y, costAt, false);
+                    intents[m.name] = dir
+                        ? {dir: dir, source: 'file', action: 'dest', reason: 'toward'}
+                        : {dir: 0, source: 'hold', action: 'hold', reason: 'dest'};
+                }
+            }
         }
     }
     // A formed square in open ground takes one delta, or it holds.
@@ -5899,7 +5915,9 @@ function plan(input) {
     }
     let forceReform = !!(lowTowerPlan && o.committed && !squareNow && sameRoom.length === 4 && !split
         && (sq.forceReform || noProgress >= 5));
-    if (forceReform && o.goal && o.goal.range > 0 && here === o.dest) forceReform = false;
+    // Dest combat uses the local goal (default 25,25 r3 when mem.target is
+    // missing). Checking o.goal left forceReform parking the pad.
+    if (forceReform && here === o.dest && goal && goal.range > 0) forceReform = false;
     if (forceReform && noFatigueNow) {
         const packedForce = assembleSquad(sameRoom, goal, travelCost, sq.reform, anchorOpts);
         if (packedForce && packedForce.intents) {
@@ -6634,6 +6652,38 @@ function noteTransitReleasedLocal(dest) {
     } catch (e) { /* the op flag is advisory for the sweep guard */ }
 }
 
+// Live dest spawn/tower for the engine goal. hostileStructures and
+// FIND_HOSTILE_SPAWNS drop ownerless / non-OwnedStructure spawns, which
+// left dest-file without a target (dojo vision=none, destSpawn 5000).
+function destCombatTarget(room) {
+    if (!room) return null;
+    const now = typeof Game !== 'undefined' && Game ? Game.time : null;
+    if (now != null && room._destCombatTick === now) return room._destCombatTarget || null;
+    const spawnType = typeof STRUCTURE_SPAWN !== 'undefined' ? STRUCTURE_SPAWN : 'spawn';
+    const towerType = typeof STRUCTURE_TOWER !== 'undefined' ? STRUCTURE_TOWER : 'tower';
+    let found = null;
+    try {
+        const native = room.__nativeFind || room.find;
+        if (typeof native === 'function') {
+            const kind = typeof FIND_STRUCTURES !== 'undefined' ? FIND_STRUCTURES : 107;
+            const list = native.call(room, kind) || [];
+            for (let i = 0; i < list.length && !found; i++) {
+                const s = list[i];
+                if (s && s.structureType === spawnType && !s.my && s.pos) found = s;
+            }
+            for (let i = 0; i < list.length && !found; i++) {
+                const s = list[i];
+                if (s && s.structureType === towerType && !s.my && s.pos) found = s;
+            }
+        }
+    } catch (e) { found = null; }
+    if (now != null) {
+        room._destCombatTick = now;
+        room._destCombatTarget = found;
+    }
+    return found;
+}
+
 function lowTowerDest(dest) {
     if (!dest) return '';
     try {
@@ -6737,6 +6787,12 @@ function run(role) {
     if (committed && inDest && !retreating && !latch && !remnant) {
         let target = null;
         if (mem.target && typeof Game !== 'undefined' && Game.getObjectById) target = Game.getObjectById(mem.target);
+        if (!target || !target.pos || target.pos.roomName !== creep.pos.roomName) {
+            try {
+                target = destCombatTarget(creep.room || (typeof Game !== 'undefined' && Game.rooms && Game.rooms[dest]));
+            } catch (e) { target = null; }
+            if (target && target.id) mem.target = target.id;
+        }
         if (target && target.pos && target.pos.roomName === creep.pos.roomName) {
             range = 3;
             if (role.siegeCloseRange) {
@@ -7518,4 +7574,5 @@ module.exports = {
     openCost: openCost,
     defenseIntents: defenseIntents,
     run: run,
+    destCombatTarget: destCombatTarget,
 };
