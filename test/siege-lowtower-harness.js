@@ -1177,6 +1177,135 @@ function testDefendedEntryLane() {
     delete global.SIEGE_LOWTOWER_ENABLED;
 }
 
+function testDestCombatAndDoor() {
+    reset();
+    global.SIEGE_LOWTOWER_ENABLED = true;
+    Memory.targetRooms.W0N4 = {type: 'roomDenial', lowTower: 1, committed: 1};
+    INTEL.W0N4 = mkIntel(0);
+    const engine = require(abs('default/modules/squadEngine.js'));
+    engine.resetHeap();
+    const DX = [0, 0, 1, 1, 1, 0, -1, -1, -1];
+    const DY = [0, -1, -1, 0, 1, 1, 1, 0, -1];
+    const stepOf = function (planned, name) {
+        return (planned.intents && planned.intents[name]) || {dir: 0};
+    };
+
+    // 0-def freeze: all four inland of the door, ramparts gone, 2x2 blocked
+    // ahead. File toward destSpawn instead of sitting at y=45-46.
+    const frozen = [
+        {name: 'a', room: 'W0N4', x: 27, y: 45, leader: true, fatigue: 0},
+        {name: 'b', room: 'W0N4', x: 27, y: 46, leader: false, fatigue: 0},
+        {name: 'c', room: 'W0N4', x: 26, y: 46, leader: false, fatigue: 0},
+        {name: 'd', room: 'W0N4', x: 25, y: 45, leader: false, fatigue: 0},
+    ];
+    const bunker = function (x, y) {
+        return (y === 40 && x !== 26) ? engine.BLOCKED : engine.PLAIN;
+    };
+    const advance = engine.plan({
+        members: frozen,
+        time: 51000,
+        sq: {phase: 'engage', why: 'target', shape: 'pack'},
+        committed: true,
+        dest: 'W0N4',
+        goalRoom: 'W0N4',
+        goal: {x: 25, y: 25, range: 3},
+        lowTower: true,
+        costAt: bunker,
+        doorCost: bunker,
+    });
+    let anyNorth = false;
+    let anyReverse = false;
+    for (let i = 0; i < frozen.length; i++) {
+        const dir = stepOf(advance, frozen[i].name).dir || 0;
+        if (DY[dir] < 0) anyNorth = true;
+        if (dir === 5) anyReverse = true;
+    }
+    assert(anyNorth, 'dest inland combat: at least one body steps toward destSpawn, intents='
+        + frozen.map((m) => m.name + ':' + (stepOf(advance, m.name).dir || 0)).join(' '));
+    assert(!anyReverse, 'dest inland combat: nobody reverses south through the door');
+
+    // 1-def 2+2: dest pair on the arrival exit, near pair still in W0N3.
+    // Dest inland is walled. Near must finish the cross; dest must not
+    // reverse into W0N3.
+    const split = [
+        {name: 'a', room: 'W0N3', x: 26, y: 1, leader: true, fatigue: 0},
+        {name: 'b', room: 'W0N3', x: 27, y: 1, leader: false, fatigue: 0},
+        {name: 'c', room: 'W0N4', x: 26, y: 49, leader: false, fatigue: 0},
+        {name: 'd', room: 'W0N4', x: 27, y: 49, leader: false, fatigue: 0},
+    ];
+    const apron = function (x, y) {
+        return ((x >= 24 && x <= 28) && (y === 47 || y === 48)) ? engine.BLOCKED : engine.PLAIN;
+    };
+    const crossing = engine.plan({
+        members: split,
+        time: 51001,
+        sq: {phase: 'exit-cross', why: 'cross', shape: 'pack',
+            cross: {dir: 1, along: 26, from: 'W0N3', to: 'W0N4'}},
+        committed: true,
+        dest: 'W0N4',
+        goalRoom: 'W0N4',
+        lowTower: true,
+        lowTowerTransit: true,
+        costAt: function () { return engine.PLAIN; },
+        costAtFar: apron,
+        doorCost: function () { return engine.PLAIN; },
+        doorCostFar: apron,
+        costAtFrom: function () { return engine.PLAIN; },
+    });
+    const nearA = stepOf(crossing, 'a').dir || 0;
+    const nearB = stepOf(crossing, 'b').dir || 0;
+    assert(nearA === 1 || nearB === 1,
+        '2+2 dest-inland-blocked: near pair still crosses north, got a=' + nearA + ' b=' + nearB
+        + ' c=' + JSON.stringify(stepOf(crossing, 'c')) + ' d=' + JSON.stringify(stepOf(crossing, 'd')));
+    assert((stepOf(crossing, 'c').dir || 0) !== 5 && (stepOf(crossing, 'd').dir || 0) !== 5,
+        '2+2 dest-inland-blocked: dest bodies do not reverse south through the door');
+
+    // stage4: all four have entered dest on y=48-49. Nobody steps back
+    // through the exit into W0N3.
+    const arrived = [
+        {name: 'a', room: 'W0N4', x: 26, y: 48, leader: true, fatigue: 0},
+        {name: 'b', room: 'W0N4', x: 27, y: 48, leader: false, fatigue: 0},
+        {name: 'c', room: 'W0N4', x: 26, y: 49, leader: false, fatigue: 0},
+        {name: 'd', room: 'W0N4', x: 27, y: 49, leader: false, fatigue: 0},
+    ];
+    const door = engine.plan({
+        members: arrived,
+        time: 51002,
+        sq: {phase: 'exit-cross', why: 'cross', shape: 'pack',
+            cross: {dir: 1, along: 26, from: 'W0N3', to: 'W0N4'}},
+        committed: true,
+        dest: 'W0N4',
+        goalRoom: 'W0N4',
+        goal: {x: 25, y: 25, range: 3},
+        lowTower: true,
+        costAt: function () { return engine.PLAIN; },
+        doorCost: function () { return engine.PLAIN; },
+    });
+    for (let i = 0; i < arrived.length; i++) {
+        const m = arrived[i];
+        const dir = stepOf(door, m.name).dir || 0;
+        assert(dir !== 5, 'dest arrival: ' + m.name + ' at ' + m.x + ',' + m.y
+            + ' does not reverse south, got ' + JSON.stringify(stepOf(door, m.name)));
+        if (dir) {
+            const ny = m.y + DY[dir];
+            assert(ny >= 0 && ny <= 49, 'dest arrival: ' + m.name + ' stays in dest, ny=' + ny);
+        }
+    }
+    const rewritten = {
+        a: {dir: 1, source: 'pack', action: 'inland'},
+        b: {dir: 1, source: 'pack', action: 'inland'},
+        c: {dir: 5, source: 'pack', action: 'cross'},
+        d: {dir: 5, source: 'pack', action: 'cross'},
+    };
+    engine.keepInDest(rewritten, arrived, 'W0N4', false);
+    assert((rewritten.c.dir || 0) !== 5 && rewritten.c.reason === 'keep-dest',
+        'keepInDest: y=49 dir 5 is rewritten inland/hold, got ' + JSON.stringify(rewritten.c));
+    assert((rewritten.d.dir || 0) !== 5 && rewritten.d.reason === 'keep-dest',
+        'keepInDest: y=49 mate dir 5 is rewritten, got ' + JSON.stringify(rewritten.d));
+    assert((rewritten.a.dir || 0) === 1, 'keepInDest: inland dest step is left alone');
+    delete global.SIEGE_LOWTOWER_ENABLED;
+}
+
 testTransitHeld();
 testTransitRecovery();
 testLowTowerBlockedEntry();
@@ -1187,6 +1316,7 @@ testTowerlessAndStaleCover();
 testLowTowerNoProgressReform();
 testSpawnRampartEntryLane();
 testDefendedEntryLane();
+testDestCombatAndDoor();
 
 function testBlockedRecovery() {
     reset();

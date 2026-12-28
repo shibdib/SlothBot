@@ -417,9 +417,25 @@ function outwardDir(x, y) {
     return 0;
 }
 
-// Away from the nearest edge. 0 once the tile is 3 inland.
-// Goal is this room. Do not step onto an exit tile. Off an exit-adjacent
-// tile, inland comes before any other step.
+// Committed dest combat never steps back through an exit. stage4 oscillate
+// was two bodies on y=49 taking dir 5 into W0N3 after all four had entered.
+function keepInDest(intents, members, dest, retreating) {
+    if (retreating || !dest || !intents) return intents;
+    const list = members || [];
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m || m.room !== dest) continue;
+        const step = intents[m.name];
+        const dir = step && step.dir || 0;
+        if (!dir || !edgeExitStep(m.x, m.y, dir)) continue;
+        const back = inlandDir(m.x, m.y);
+        intents[m.name] = back
+            ? {dir: back, source: 'pack', action: 'inland', reason: 'keep-dest'}
+            : {dir: 0, source: 'hold', action: 'hold', reason: 'keep-dest'};
+    }
+    return intents;
+}
+
 function stayInGoalRoom(intents, members) {
     const list = members || [];
     let touch = false;
@@ -456,6 +472,9 @@ function stayInGoalRoom(intents, members) {
     }
 }
 
+// Away from the nearest edge. 0 once the tile is 3 inland.
+// Goal is this room. Do not step onto an exit tile. Off an exit-adjacent
+// tile, inland comes before any other step.
 function inlandDir(x, y) {
     const top = y;
     const bottom = 49 - y;
@@ -2172,7 +2191,7 @@ function destSlideCandidates(inward) {
     return [];
 }
 
-function destStepDir(m, inward, list, costAt, claimed, out) {
+function destStepDir(m, inward, list, costAt, claimed, out, allowEdge) {
     if (!inward) return 0;
     const nx = m.x + DX[inward];
     const ny = m.y + DY[inward];
@@ -2189,7 +2208,10 @@ function destStepDir(m, inward, list, costAt, claimed, out) {
             const d = cands[i];
             const tx = m.x + DX[d];
             const ty = m.y + DY[d];
-            if (tx < 1 || ty < 1 || tx > 48 || ty > 48) continue;
+            const inlandTile = tx >= 1 && ty >= 1 && tx <= 48 && ty <= 48;
+            const edgeSlide = !!(allowEdge && onEdge(m.x, m.y) && tx >= 0 && ty >= 0 && tx <= 49 && ty <= 49
+                && onEdge(tx, ty) && !edgeExitStep(m.x, m.y, d));
+            if (!inlandTile && !edgeSlide) continue;
             if (costAt && costAt(tx, ty) >= BLOCKED) continue;
             const key = tx + ',' + ty;
             if (claimed && claimed[key] && claimed[key] !== m.name) continue;
@@ -2234,7 +2256,7 @@ function resolveDestIntents(list, geom, costAt, fallbackFn) {
     }
     for (let i = 0; i < blocked.length; i++) {
         const m = blocked[i];
-        const dir = destStepDir(m, geom.inward, list, costAt, claimed, out);
+        const dir = destStepDir(m, geom.inward, list, costAt, claimed, out, geom.outside);
         if (dir) {
             claimed[(m.x + DX[dir]) + ',' + (m.y + DY[dir])] = m.name;
             out[m.name] = {dir: dir, source: 'pack', action: 'inland', reason: dir === geom.inward ? 'roll-in' : 'roll-slide'};
@@ -2449,9 +2471,19 @@ function deriveRoll(members, facts) {
             intents[m.name] = destIntents[m.name];
             continue;
         }
+        // Dest inland blocked: still finish the near-side cross once anyone
+        // is already in dest. Holding the near pair here is the 2+2 door
+        // stall (lowtower-1-def dealt=0). Only hold before the first body
+        // lands, so nobody walks onto a walled dest exit.
         if (blocked) {
-            intents[m.name] = holdIntent('blocked');
-            continue;
+            let destHas = false;
+            for (let j = 0; j < list.length; j++) {
+                if (list[j] && destRoom && list[j].room === destRoom) destHas = true;
+            }
+            if (!destHas) {
+                intents[m.name] = holdIntent('blocked');
+                continue;
+            }
         }
         const proposed = f.proposed && f.proposed[m.name];
         const held = columnHoldIntent(m, list, proposed, nextCross, destIntents, goalRoom);
@@ -4267,13 +4299,17 @@ function memberOn(members, room, x, y) {
 
 // The rear lands on the arrival edge, directly behind a partner who is
 // already one rank inland. That inland hold is the parking spot, not a block.
-// Only a body still standing on the edge itself closes the exit.
+// A dest body already standing on the arrival exit is across: it does not
+// close the near-side door (lowtower-1-def 2+2 split).
 function columnReady(members, tiles, room, inward, intents) {
     if (!tiles || !tiles.length) return true;
     const edge = tiles[0];
     const occ = memberOn(members, room, edge.x, edge.y);
     if (!occ) return true;
     if ((occ.fatigue || 0) > 0) return false;
+    // A dest body already on the arrival exit is across. It does not close
+    // the near-side door: holding the near pair here is the 2+2 split.
+    if (onEdge(occ.x, occ.y)) return true;
     const step = intents[occ.name];
     const dir = step && step.dir || 0;
     return dir === inward || (dir > 0 && step && step.reason === 'roll-slide');
@@ -5052,6 +5088,13 @@ function plan(input) {
                 goal.x = clear.x;
                 goal.y = clear.y;
                 goal.range = 0;
+            } else if (!destArrivalDir(members, here)) {
+                // Already inland with no combat target: close on the bunker
+                // instead of sitting on the arrival pad (lowtower-0-def freeze
+                // after ramparts die, destSpawn still at 5000).
+                goal.x = 25;
+                goal.y = 25;
+                goal.range = 3;
             }
         }
     }
@@ -5207,10 +5250,10 @@ function plan(input) {
     let narrow = false;
     const lowTowerEarly = lowTowerPlan;
     let gap = !duo ? findGap(members, costAt, goal) : null;
-    // Low-tower waves do not drop to file at a narrow lane: that split
-    // the quad 2+2 at the border. They hold/reform as a packed square
-    // on a clear lane instead (see the narrow branch below).
-    if (lowTowerEarly) gap = null;
+    // Low-tower waves do not drop to file at a narrow door lane: that
+    // split the quad 2+2 at the border. Dest inland combat may still file
+    // through a bunker the 2x2 cannot fit (lowtower-0-def freeze at y=45).
+    if (lowTowerEarly && !(here === o.dest && minDepth >= 3)) gap = null;
     let routeX = leader ? leader.x : 0;
     let routeY = leader ? leader.y : 0;
     if (leader) {
@@ -5244,6 +5287,10 @@ function plan(input) {
     // Only drop a cross that would leave the goal room once the whole squad
     // is already inside it. A roll that is still split has to finish.
     if (everyoneHere && sq.cross && sq.cross.to && sq.cross.to !== here) sq.cross = undefined;
+    // Low-tower dest combat: once all four are in dest the cross is done.
+    // Keeping it latched left them in exit-cross on the arrival ring and
+    // let a reverse dir 5 fire after they had already entered (stage4).
+    if (lowTowerPlan && everyoneHere && o.dest && here === o.dest && sq.cross) sq.cross = undefined;
     if (!gap && !duo && members.length === 4 && !facts.pullback && o.intent !== 'pullback') {
         const latched = !giveUp && sq.cross && sq.cross.from && sq.cross.to && sq.cross.along != null;
         // Dest vision (or the first bodies across) can show the latched
@@ -5275,7 +5322,7 @@ function plan(input) {
             }
         }
         if (latched) {
-            cross = scriptedCross(members, sq.cross.dir, sq.cross.along, sq.cross.from, sq.cross.to, costAt, sq.reform, o.costAtFar, !!sq.cross.forced, sq.fatigueHold || 0, travelCost, !!o.lowTowerTransit);
+            cross = scriptedCross(members, sq.cross.dir, sq.cross.along, sq.cross.from, sq.cross.to, costAt, sq.reform, o.costAtFar, !!sq.cross.forced, sq.fatigueHold || 0, travelCost, !!lowTowerPlan);
             if (cross) {
                 cross.forced = !!sq.cross.forced;
                 cross.scan = sq.cross.scan || '';
@@ -5283,7 +5330,7 @@ function plan(input) {
         } else if (hop && nearLeave && square) {
             const along = exitAlong != null ? exitAlong : null;
             if (along != null) {
-                cross = scriptedCross(members, hop.dir, along, here, neighborRoom(here, hop.dir), costAt, giveUp ? null : sq.reform, o.costAtFar, !!(portal && portal.forced), sq.fatigueHold || 0, travelCost, !!o.lowTowerTransit);
+                cross = scriptedCross(members, hop.dir, along, here, neighborRoom(here, hop.dir), costAt, giveUp ? null : sq.reform, o.costAtFar, !!(portal && portal.forced), sq.fatigueHold || 0, travelCost, !!lowTowerPlan);
                 if (cross) {
                     cross.forced = !!(portal && portal.forced);
                     cross.scan = portal && portal.scan || '';
@@ -5652,6 +5699,22 @@ function plan(input) {
     if (!gaveUp && !split && !gap && !stayFile && !choke && sameRoom.length === 4 && !isSquare(sameRoom) && (!cross || cross.done)) {
         ensureSlotSteps(intents, sameRoom, reformSave && reformSave.assign, travelCost);
     }
+    // Dest inland combat: a 2x2 cannot fit through the bunker. File toward
+    // the spawn instead of holding the pad at y=45 (lowtower-0-def freeze).
+    if (lowTowerPlan && here === o.dest && !split && goal && goal.range > 0
+        && !routeOpen && sameRoom.length === 4 && minDepth >= 3 && (!cross || cross.done)) {
+        const filed = fileIntents(members, leader, goal, costAt);
+        tightenFile(filed.intents, members, goal, costAt);
+        intents = filed.intents;
+        incomplete = filed.incomplete;
+        source = 'file';
+        shape = 'file';
+        choke = true;
+        phase.phase = 'travel';
+        phase.why = 'dest-file';
+        phase.changed = true;
+        gap = {room: here, horizontal: true, line: leader.y, open: leader.x};
+    }
     // A formed square in open ground takes one delta, or it holds.
     // A file through a gap is allowed to use a different step per body.
     if (!cross && phase.phase !== 'exit-cross') {
@@ -5812,6 +5875,7 @@ function plan(input) {
             }
         }
     }
+    keepInDest(intents, members, o.dest, !!(o.retreating || o.latch));
     const packDist = slotDistance(members, (cross && cross.assign) || (reformSave && reformSave.assign));
     const samePos = sq.posKey != null && posKey === sq.posKey;
     const packStuck = packDist != null && sq.packDist != null && packDist >= sq.packDist;
@@ -6254,6 +6318,9 @@ function issueOne(creep, dir, source, costAt) {
                 },
             });
         }
+        const destName = creep.memory && creep.memory.destination;
+        const inDest = !!(destName && creep.pos.roomName === destName);
+        if (fb && fb !== dir && inDest && edgeExitStep(creep.pos.x, creep.pos.y, fb)) fb = 0;
         if (fb && fb !== dir) {
             dbg('move', {
                 name: creep.name,
@@ -7385,6 +7452,7 @@ module.exports = {
     catchUpSquare: catchUpSquare,
     stepPhase: stepPhase,
     plan: plan,
+    keepInDest: keepInDest,
     fatigueAfterStep: fatigueAfterStep,
     chooseIntent: chooseIntent,
     pullbackPark: pullbackPark,
