@@ -1055,14 +1055,19 @@ function roomSourceKeepersLive(room) {
     return !!(sks && sks.length);
 }
 
+let _idleSiegeSquad = null;
+
 function readIdle(creep, heap) {
         if (heap.idle === undefined) return 0;
         // A squad body must reach its role. Idle used to move it back to the
         // boost pad and then skip the squad step entirely.
-        if (creep.memory && (require('siegeSquad').squadOwnsBody(creep.memory) || require('siegeSquad').boostsPending(creep.memory))) {
-            delete heap.idle;
-            delete heap.idleSet;
-            return 0;
+        if (creep.memory) {
+            if (!_idleSiegeSquad) _idleSiegeSquad = require('siegeSquad');
+            if (_idleSiegeSquad.squadOwnsBody(creep.memory) || _idleSiegeSquad.boostsPending(creep.memory)) {
+                delete heap.idle;
+                delete heap.idleSet;
+                return 0;
+            }
         }
 
         const now = Game.time;
@@ -1262,13 +1267,20 @@ Creep.prototype.idleFor = function (ticks = 0) {
     if (this.hits < this.hitsMax && this.hasActiveBodyparts(HEAL)) return this.heal(this);
     if (ticks > 0) {
         // A 0-MOVE body cannot step off an exit. Skip that step and keep the idle hold.
-        if (this.hasActiveBodyparts(MOVE)) idleOffExitFirst(this);
+        const hasMove = this.hasActiveBodyparts(MOVE);
+        if (hasMove) idleOffExitFirst(this);
         const startHeap = creepIdleState(this);
         if (startHeap.idle === undefined) startHeap.idleHits = this.hits;
         this.idle = Game.time + ticks;
         clearShibMove(this);
         const heap = creepIdleState(this);
-        delete heap.idleSet;
+        // 0-MOVE upgraders have no idle step-off to run; marking idleSet now
+        // lets economyIdleSkip skip the getter on the very next tick.
+        if (!hasMove && !this.className && this.memory && this.memory.role === 'upgrader') {
+            heap.idleSet = true;
+        } else {
+            delete heap.idleSet;
+        }
     } else {
         const heap = creepIdleState(this);
         clearIdle(this);
