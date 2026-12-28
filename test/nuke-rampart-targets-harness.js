@@ -75,5 +75,134 @@ check('duplicate tiles are returned once', () => {
     assert.deepStrictEqual(out, [{x: 26, y: 25}]);
 });
 
+// Integration tests for DefenseManager.prototype.handleNukeAttack
+const Module = require('module');
+
+global.OK = 0;
+global.ERR_FULL = -8;
+global.FIND_NUKES = 117;
+global.CREEP_LIFE_TIME = 1500;
+global.ATTACK = 'attack';
+global.RANGED_ATTACK = 'ranged_attack';
+global.HEAL = 'heal';
+global.WORK = 'work';
+global.CLAIM = 'claim';
+global.STRUCTURE_SPAWN = 'spawn';
+global.STRUCTURE_STORAGE = 'storage';
+global.STRUCTURE_TERMINAL = 'terminal';
+global.STRUCTURE_FACTORY = 'factory';
+global.STRUCTURE_POWER_SPAWN = 'powerSpawn';
+global.STRUCTURE_EXTENSION = 'extension';
+global.STRUCTURE_TOWER = 'tower';
+global.STRUCTURE_LAB = 'lab';
+global.STRUCTURE_RAMPART = 'rampart';
+global.Game = {time: 1000, rooms: {}, creeps: {}};
+global.INTEL = {};
+global.RoomPosition = class RoomPosition {
+    constructor(x, y, roomName) {
+        this.x = x;
+        this.y = y;
+        this.roomName = roomName;
+    }
+};
+
+const placedSites = [];
+let createSiteResult = () => OK;
+
+const nukeTargetsPath = path.join(__dirname, '..', 'default', 'modules', 'module.nukeTargets.js');
+const defensePath = path.join(__dirname, '..', 'default', 'modules', 'module.defense.js');
+const stubs = {
+    'tools.profiler': {registerClass() {}},
+    'module.towerController': {towerController() {}, noteIncomingDamage() {}, combatProfile() { return {}; }},
+    'hcNukes': {addToMad() {}},
+    'spawnFlow': {getFlowContext() { return {}; }, noteNukeRepair() {}, clearNukeRepair() {}},
+    'module.notifications': {notify() {}, formatElapsed() { return '0m'; }, compactNumber(n) { return String(n); }},
+    'module.threatDecay': {
+        readThreat() { return 0; },
+        threatHolds() { return false; },
+        threatClear() { return true; },
+        assistStillNeeded() { return false; },
+        ASSIST_UNSEEN_TICKS: 100,
+    },
+    'module.homeDefense': {},
+    'planUtils': {
+        tryCreateConstructionSite(pos, type) {
+            const res = createSiteResult(pos, type);
+            placedSites.push({x: pos.x, y: pos.y, type, res});
+            return res;
+        },
+    },
+};
+
+const origLoad = Module._load;
+Module._load = function (request, parent, isMain) {
+    if (request === 'module.nukeTargets') return origLoad.call(this, nukeTargetsPath, parent, isMain);
+    if (Object.prototype.hasOwnProperty.call(stubs, request)) return stubs[request];
+    return origLoad.call(this, request, parent, isMain);
+};
+
+try {
+    const DefenseManager = require(defensePath);
+
+    const makeRoom = (opts = {}) => ({
+        name: 'W1N1',
+        memory: {},
+        storage: opts.storage || null,
+        terminal: null,
+        factory: null,
+        powerSpawn: null,
+        spawns: opts.spawns || [],
+        labs: opts.labs || [],
+        towers: opts.towers || [],
+        ramparts: opts.ramparts || [],
+        constructionSites: opts.constructionSites || [],
+        myCreeps: [],
+        find(type) {
+            return type === FIND_NUKES ? (opts.nukes || []) : [];
+        },
+    });
+
+    check('DefenseManager re-exports nukeRampartTargets', () => {
+        assert.strictEqual(DefenseManager.nukeRampartTargets, nukeRampartTargets);
+    });
+
+    check('handleNukeAttack places ramparts on tower@2 and lab@1, excludes storage@4', () => {
+        placedSites.length = 0;
+        createSiteResult = () => OK;
+        const room = makeRoom({
+            nukes: [{pos: {x: 25, y: 25}, timeToLand: 500, launchRoomName: 'W2N2'}],
+            towers: [structure('tower', 27, 25)],
+            labs: [structure('lab', 26, 26)],
+            storage: structure('storage', 29, 25),
+        });
+        assert.strictEqual(new DefenseManager(room).handleNukeAttack(true), true);
+        assert.deepStrictEqual(
+            placedSites.map((s) => ({x: s.x, y: s.y, type: s.type})),
+            [
+                {x: 27, y: 25, type: STRUCTURE_RAMPART},
+                {x: 26, y: 26, type: STRUCTURE_RAMPART},
+            ]
+        );
+    });
+
+    check('handleNukeAttack stops early on ERR_FULL and respects placeRamparts=false', () => {
+        placedSites.length = 0;
+        createSiteResult = () => OK;
+        const room = makeRoom({
+            nukes: [{pos: {x: 25, y: 25}, timeToLand: 500, launchRoomName: 'W2N2'}],
+            towers: [structure('tower', 27, 25)],
+            labs: [structure('lab', 26, 26)],
+        });
+        new DefenseManager(room).handleNukeAttack(false);
+        assert.strictEqual(placedSites.length, 0);
+
+        createSiteResult = () => ERR_FULL;
+        new DefenseManager(room).handleNukeAttack(true);
+        assert.strictEqual(placedSites.length, 1);
+    });
+} finally {
+    Module._load = origLoad;
+}
+
 console.log(`${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);
