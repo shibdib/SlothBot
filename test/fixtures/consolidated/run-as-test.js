@@ -1,0 +1,19 @@
+'use strict';
+// Helper for consolidated harnesses: runs a fixture harness as if it lived in
+// test/, so its __dirname-relative paths to default/ resolve unchanged.
+// Usage: node [-r ./test/screeps-resolve.js] test/fixtures/consolidated/run-as-test.js <fixture file> <name as in test/>
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const Module = require('module');
+const file = process.argv[2];
+const asName = process.argv[3];
+const testDir = path.resolve(__dirname, '..', '..');
+const filename = path.join(testDir, asName);
+const src = fs.readFileSync(file, 'utf8');
+const fn = vm.runInThisContext(
+    '(function (exports, require, module, __filename, __dirname) {\n' + src + '\n})',
+    {filename}
+);
+const mod = {exports: {}};
+fn(mod.exports, Module.createRequire(filename), mod, filename, testDir);

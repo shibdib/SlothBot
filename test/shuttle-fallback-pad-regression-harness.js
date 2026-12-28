@@ -3,7 +3,7 @@
  * re-point to a room container that holds energy, and must only clear its
  * assignment when no such container exists.
  *
- * Run: node test/shuttle-fallback-pad-regression.js
+ * Run: node -r ./test/screeps-resolve.js test/shuttle-fallback-pad-regression-harness.js
  */
 'use strict';
 
@@ -20,7 +20,8 @@ const code = fs.readFileSync(SHUTTLE_FILE, 'utf8');
 function pos(x, y) {
     return {
         x, y,
-        getRangeTo(o) { return Math.max(Math.abs(this.x - o.x), Math.abs(this.y - o.y)); },
+        // Structures and creeps carry their coordinates on .pos; plain positions do not.
+        getRangeTo(o) { const t = o && o.pos ? o.pos : o; return Math.max(Math.abs(this.x - t.x), Math.abs(this.y - t.y)); },
         isNearTo(o) { return this.getRangeTo(o) <= 1; },
         lookFor() { return []; },
     };
@@ -135,10 +136,13 @@ test('assignment is cleared only after NO_PAD_LIMIT ticks with no energy anywher
     const r = runShuttle({padEnergy: 0, fallbackEnergy: 0});
     const limit = r.RoleShuttle.NO_PAD_LIMIT;
     assert.strictEqual(typeof limit, 'number');
-    for (let i = 1; i < limit; i++) {
+    // runShuttle already ran the first no-pad tick, so ticks 2..limit-1 follow.
+    assert.strictEqual(r.creep.memory.noPadTicks, 1, 'first tick counts one no-pad tick');
+    for (let tick = 2; tick < limit; tick++) {
         new r.RoleShuttle(r.creep);
-        assert.strictEqual(r.creep.memory.assignment, 'srcA', 'cleared early on tick ' + i);
+        assert.strictEqual(r.creep.memory.assignment, 'srcA', 'cleared early on tick ' + tick);
     }
+    assert.strictEqual(r.creep.memory.noPadTicks, limit - 1, 'counter reaches limit - 1 before clearing');
     new r.RoleShuttle(r.creep);
     assert.strictEqual(r.creep.memory.assignment, undefined);
     assert.strictEqual(r.creep.memory.noPadTicks, 0);
