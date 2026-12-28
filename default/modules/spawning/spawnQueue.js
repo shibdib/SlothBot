@@ -19,12 +19,26 @@ const BREACH_REFILL_ROLES = {hauler: true, shuttle: true, stationaryHarvester: t
 // Waller is a wall-builder. It dies at once under fire, so it is not defence.
 const BREACH_EXCLUDED_ROLES = {waller: true};
 
+// Breach state is read by both the queue signature and body prep. Memoize it
+// per room per tick so the defense lookup runs once instead of on every call.
+let breachCacheTick = -1;
+const breachCache = {};
+
 function homeBreachedNow(room) {
-    try {
-        return !!require('module.defense').homeUnderBreach(room);
-    } catch (e) {
-        return false;
+    if (breachCacheTick !== Game.time) {
+        breachCacheTick = Game.time;
+        for (const key in breachCache) delete breachCache[key];
     }
+    const key = room.name;
+    if (breachCache[key] !== undefined) return breachCache[key];
+    let breached = false;
+    try {
+        breached = !!require('module.defense').homeUnderBreach(room);
+    } catch (e) {
+        breached = false;
+    }
+    breachCache[key] = breached;
+    return breached;
 }
 
 function breachAllows(creep, room) {
@@ -302,6 +316,10 @@ function rebuildGuardHome(destination) {
     let nearestDist = Infinity;
     let queueHome = null;
     let queueDist = Infinity;
+    // Nearest room with an idle spawn. The escort is queued here first so a
+    // spawn that can start it now is the one that consumes the entry.
+    let idleHome = null;
+    let idleDist = Infinity;
     for (let i = 0; i < rooms.length; i++) {
         const room = Game.rooms[rooms[i]];
         if (!room || !room.controller || !room.controller.my) continue;
@@ -323,13 +341,17 @@ function rebuildGuardHome(destination) {
         }
         if (!idleSpawn) continue;
         anyIdle = true;
+        if (dist < idleDist) {
+            idleDist = dist;
+            idleHome = room;
+        }
         if ((room.energyAvailable || 0) < 200) continue;
         if (dist < bestDist) {
             best = {room, spawn: idleSpawn};
             bestDist = dist;
         }
     }
-    return {home: best, anyIdle, nearestEnergy, queueHome};
+    return {home: best, anyIdle, nearestEnergy, queueHome: idleHome || queueHome};
 }
 
 function queueRebuildGuardFallback(spawnInfo, homeRoom) {
