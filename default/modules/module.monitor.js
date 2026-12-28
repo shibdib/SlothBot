@@ -951,6 +951,11 @@ function remoteParked(name) {
         if (saved && saved.parked && saved.parked[name]) return true;
     } catch (e) { /* optional */
     }
+    // refresh() never writes saved.parked, so also ask the budget whether a hold or CPU drop is live.
+    try {
+        if (require('remoteBudget').netHeld(name)) return true;
+    } catch (e) { /* optional: not resolvable in node harnesses */
+    }
     return !!remoteSkipReason(name);
 }
 

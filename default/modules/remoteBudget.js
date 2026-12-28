@@ -1110,8 +1110,16 @@ function collectRows(prev) {
         const now = (typeof Game !== 'undefined' && Game.time) || 0;
         const hold = holdOf(name);
         const parked = holdParked(hold, now);
-        const life = skLifeOf(name);
+        let life = skLifeOf(name);
         let firstHarvest = life && life.firstHarvestTick;
+        // An unheld room with no hold is only a candidate: nothing staffs it until the
+        // set admits it. Judging it on the staffing timeout parked it for good, and a
+        // parked room is never selected, so it was never staffed. Drop any stale stamp.
+        const candidate = !!o.unheld && !hold;
+        if (candidate && life && !firstHarvest) {
+            writeSkLife(name, null);
+            life = null;
+        }
         const keeper = o.keeper != null ? !!o.keeper : !!(mining && mining.isKeeperYieldRoom(name));
         const isStaffed = !!staffed[name];
         const staffable = isStaffed || harvesterQueuedFor(name, now);
@@ -1131,8 +1139,8 @@ function collectRows(prev) {
         const measured = !!(fullTicks && stat.energyTicks >= MIN_SAMPLE && windowMature(stat));
         const keeperMeasured = !keeper || harvestReady;
         const staffing = !!(keeper && !firstHarvest && !blocked && !parked);
-        if (staffing) beginStaffing(name, now);
-        const lifeNow = staffing ? (skLifeOf(name) || life) : life;
+        if (staffing && !candidate) beginStaffing(name, now);
+        const lifeNow = (staffing && !candidate) ? (skLifeOf(name) || life) : life;
         // Cost with no delivery, even when energyTicks never fill. Keepers
         // only after harvest so a guard-only ramp is not floor-judged.
         const dead = !!(deadWindow(stat, fullTicks && keeperMeasured, isStaffed, keeper)
@@ -1175,7 +1183,7 @@ function collectRows(prev) {
             staffing: staffing,
             staffingSince: lifeNow && lifeNow.staffingSince,
             staffTimeout: keeper ? skStaffTimeout(name, colony) : 0,
-            windowTicks: rawStat ? rawStat.ticks : 0,
+            windowTicks: (candidate && staffing) ? 0 : (rawStat ? rawStat.ticks : 0),
             windowNet: rawStat ? rawStat.net : 0,
             delivered: rawStat ? rawStat.delivered : 0,
             firstHarvestTick: firstHarvest,
