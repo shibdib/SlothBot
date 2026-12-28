@@ -257,16 +257,26 @@ function rebuiltRoom() {
     assert.strictEqual(roads.mayRemoveBuilt(room, newSpawn, 'fastfill-replace'), false);
 
     // C. storage/terminal: not while they hold anything
+    // With the real CONTROLLER_STRUCTURES the storage/terminal gate first waits for the
+    // planned extensions to be built and for the terminal to stand on the new plan
+    // (extensions-first, terminal-first). Model a rebuilt room that is past both steps
+    // so these checks exercise the stock hold they are about.
+    room.constructionSites = room.constructionSites || [];
+    room.extensions = stampExt.slice(0, 40).map((p) => obj('extension', p.x, p.y));
+    const onPlanTerminal = obj('terminal', room.memory.rebuild.hub.x + 1, room.memory.rebuild.hub.y - 1,
+        {store: {energy: 0, getUsedCapacity: () => 0}});
+    room.terminal = onPlanTerminal;
     assert.ok(['not-empty', 'evacuating'].indexOf(gate(oldStorage).why) !== -1, 'stock holds the storage: ' + gate(oldStorage).why);
     assert.strictEqual(doc.shouldKeepEconomyAnchor(room, oldStorage, 'fastfill-replace'), true,
         'fastfill-replace no longer bypasses the anchor check');
     oldStorage.store.getUsedCapacity = () => 0;
     assert.strictEqual(gate(oldStorage).ok, true, 'empty storage may go');
     const term = obj('terminal', 30, 30, {store: {energy: 5000, getUsedCapacity: undefined}});
-    room.terminal = term;
     assert.strictEqual(gate(term).ok, false, 'terminal contents counted from the store map');
     term.store.energy = 0;
     assert.strictEqual(gate(term).ok, true);
+    // room.terminal stays the on-plan terminal: an off-plan one would hold the storage
+    // behind terminal-first before the stock check runs.
     // stock above the evacuation residue stays held even in a room that cannot
     // evacuate (no terminal to ship from) unless allowDemolish says so
     oldStorage.store.getUsedCapacity = () => 5000;
@@ -277,6 +287,7 @@ function rebuiltRoom() {
     oldStorage.store.getUsedCapacity = () => 0;
 
     // C. towers: held until a built on-plan tower exists
+    room.controller.level = 8;
     room.towers = [oldTower];
     assert.strictEqual(gate(oldTower).ok, false);
     assert.strictEqual(gate(oldTower).why, 'no-built-replacement-tower');
@@ -403,6 +414,7 @@ function rebuiltRoom() {
     room.spawns = [oldSpawn, newSpawn];
     assert.strictEqual(gate(oldSpawn).ok, true, 'built on-plan dynamic spawn releases the old one');
     assert.strictEqual(gate(newSpawn).ok, false);
+    room.terminal = obj('terminal', hub.x - 1, hub.y, {store: {energy: 0, getUsedCapacity: () => 0}});
     assert.strictEqual(gate(oldStorage).ok, true, 'empty off-plan storage may go');
     oldStorage.store.getUsedCapacity = () => 9000;
     assert.strictEqual(gate(oldStorage).ok, false, 'stocked storage held');
