@@ -531,13 +531,17 @@ function rebuildGuardQueued(key, soloOnly) {
 
 // True when a rebuild escort longbow is currently spawning in one of our rooms.
 // Spawning creeps have no room entry yet, so the spawn queue is the only signal.
+let rebuildEscortPrefix = null;
+
 function rebuildEscortSpawning(roomName) {
-    let prefix = '';
-    try {
-        prefix = require('prototype.creep').roleNamePrefix('longbow');
-    } catch (e) {
-        return false;
+    if (rebuildEscortPrefix === null) {
+        try {
+            rebuildEscortPrefix = require('prototype.creep').roleNamePrefix('longbow');
+        } catch (e) {
+            return false;
+        }
     }
+    const prefix = rebuildEscortPrefix;
     const rooms = typeof MY_ROOMS !== 'undefined' && Array.isArray(MY_ROOMS) ? MY_ROOMS : [];
     for (let i = 0; i < rooms.length; i++) {
         const room = Game.rooms[rooms[i]];

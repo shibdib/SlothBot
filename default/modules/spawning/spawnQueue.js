@@ -287,7 +287,25 @@ function hasSuitableRebuildGuard(roomName) {
 
 // The rebuild guard is queued in one named home room (nearest owned room with a
 // spawn), so a single room's queue owns it and the lease refresh keeps it alive.
+let rebuildGuardSpawningTick = -1;
+const rebuildGuardSpawningByDest = Object.create(null);
+
+// Per-tick memo: the every-tick escort pass and ensureRebuildGuard both ask
+// this for the same destination, and the spawn scan does not change within a
+// tick except for the guard ensureRebuildGuard itself starts (recorded below).
 function rebuildGuardSpawning(destination) {
+    if (rebuildGuardSpawningTick !== Game.time) {
+        rebuildGuardSpawningTick = Game.time;
+        for (const k in rebuildGuardSpawningByDest) delete rebuildGuardSpawningByDest[k];
+    }
+    const cacheKey = destination || '';
+    if (cacheKey in rebuildGuardSpawningByDest) return rebuildGuardSpawningByDest[cacheKey];
+    const found = rebuildGuardSpawningScan(destination);
+    rebuildGuardSpawningByDest[cacheKey] = found;
+    return found;
+}
+
+function rebuildGuardSpawningScan(destination) {
     const rooms = typeof MY_ROOMS !== 'undefined' && Array.isArray(MY_ROOMS) ? MY_ROOMS : [];
     for (let i = 0; i < rooms.length; i++) {
         const room = Game.rooms[rooms[i]];
@@ -434,6 +452,9 @@ function ensureRebuildGuard(spawnInfo) {
     if (spawnInfo.assignment) memory.assignment = spawnInfo.assignment;
     const err = spawn.spawnCreep(name, body, {memory});
     if (err === OK) {
+        // Record the new guard so later same-tick checks see it as spawning
+        // and do not start a duplicate.
+        rebuildGuardSpawningByDest[destination || ''] = name;
         noteRebuildGuardSpawn(destination, 'spawning ' + name);
         return true;
     }
