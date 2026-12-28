@@ -20,16 +20,106 @@ const {
 
 const TerminalControl = require('termClass');
 
+// Cache module lookups: computeSellableAmount runs per terminal per
+// resource per tick, and a bare require() on every call was a measurable
+// part of the bucket drop. Loaders only cache on success.
+let siegeReserveMod = null;
+function getSiegeReserve() {
+    if (siegeReserveMod) return siegeReserveMod;
+    try {
+        siegeReserveMod = require('siegeReserve');
+    } catch (e) {
+        return null;
+    }
+    return siegeReserveMod;
+}
+
+let reactionGovernorMod = null;
+function getReactionGovernor() {
+    if (reactionGovernorMod) return reactionGovernorMod;
+    try {
+        reactionGovernorMod = require('module.reactionGovernor');
+    } catch (e) {
+        return null;
+    }
+    return reactionGovernorMod;
+}
+
 // Keep in sync with PARK_STORAGE_FREE_MIN in termTransfers. A core or hub
 // only counts as a warehouse while its storage has this much free space.
 const PARK_STORAGE_FREE_MIN = 0.2;
+
+// Empire-wide keep and supply numbers are the same for every terminal in a
+// tick. Memo them per resource so N terminals do not re-walk every room.
+// The lab pipeline is deliberately not memoized: lab itemNeeded / neededBoost
+// and room producingBoost can change inside a tick, and a stale reserve would
+// oversell. computeSellableAmount skips the walk when there is no headroom.
+let keepTick = -2;
+let keepByRes = null;
+let supplyTick = -2;
+let supplyByRes = null;
+let fallTick = -2;
+let fallByKey = null;
+
+function currentTick() {
+    return (typeof Game !== 'undefined' && Game.time) || 0;
+}
+
+let boostSetTick = -2;
+let boostSetCache = null;
+function cachedBoostSet() {
+    if (typeof ALL_BOOSTS === 'undefined' || !ALL_BOOSTS) return null;
+    const now = currentTick();
+    if (!boostSetCache || boostSetTick !== now) {
+        boostSetTick = now;
+        boostSetCache = new Set(ALL_BOOSTS);
+    }
+    return boostSetCache;
+}
+
+let compressedSetTick = -2;
+let compressedSetCache = null;
+function cachedCompressedSet() {
+    if (typeof COMPRESSED_COMMODITIES === 'undefined' || !COMPRESSED_COMMODITIES) return null;
+    const now = currentTick();
+    if (!compressedSetCache || compressedSetTick !== now) {
+        compressedSetTick = now;
+        compressedSetCache = new Set(COMPRESSED_COMMODITIES);
+    }
+    return compressedSetCache;
+}
+
+let empireWideTick = -2;
+let empireWideByRes = null;
+
+// Commodity, boost and base mineral keeps read only empire-wide state.
+// Compressed commodities fall through to the per-terminal determineKeepAmount.
+function isEmpireWideKeep(resource) {
+    const now = currentTick();
+    if (!empireWideByRes || empireWideTick !== now) {
+        empireWideTick = now;
+        empireWideByRes = Object.create(null);
+    }
+    if (empireWideByRes[resource] !== undefined) return empireWideByRes[resource];
+    const compressed = cachedCompressedSet();
+    const boosts = cachedBoostSet();
+    let wide = false;
+    if (ALL_COMMODITIES.includes(resource) && !(compressed && compressed.has(resource))) {
+        wide = true;
+    } else {
+        wide = !!(boosts && boosts.has(resource)) || BASE_MINERALS.includes(resource);
+    }
+    empireWideByRes[resource] = wide;
+    return wide;
+}
 
 Object.assign(TerminalControl.prototype, {
 
     // Loose G (and melt, while nukers are short) needed to fill empty nukers.
     nukerResourceKeep(resource) {
         try {
-            const siege = require('siegeReserve');
+            const siege = getSiegeReserve();
+            if (!siege) return 0;
             const g = typeof RESOURCE_GHODIUM !== 'undefined' ? RESOURCE_GHODIUM : 'G';
             const melt = typeof RESOURCE_GHODIUM_MELT !== 'undefined' ? RESOURCE_GHODIUM_MELT : 'ghodium_melt';
             if (resource !== g && resource !== melt) return 0;
@@ -54,6 +144,30 @@ Object.assign(TerminalControl.prototype, {
     },
 
     getEmpireKeepAmount(resource) {
+        const now = currentTick();
+        if (keepTick !== now || fallTick !== now) {
+            keepTick = now;
+            keepByRes = Object.create(null);
+            fallTick = now;
+            fallByKey = Object.create(null);
+        }
+        if (keepByRes[resource] !== undefined) return keepByRes[resource];
+        const empireWide = isEmpireWideKeep(resource);
+        let fallKey = null;
+        if (!empireWide && this.room && this.room.name) {
+            fallKey = this.room.name + '|' + resource;
+            if (fallByKey[fallKey] !== undefined) return fallByKey[fallKey];
+        }
+        const keep = this.computeEmpireKeep(resource);
+        if (empireWide) {
+            keepByRes[resource] = keep;
+        } else if (fallKey !== null) {
+            fallByKey[fallKey] = keep;
+        }
+        return keep;
+    },
+
+    computeEmpireKeep(resource) {
         // Take the highest applicable floor. A low ledger demand must not
         // wipe out combat, lab, or nuker reserves.
         let keep = this.nukerResourceKeep(resource) || 0;
@@ -78,12 +192,12 @@ Object.assign(TerminalControl.prototype, {
             // reservations), not above 50k–100k times every launch room.
             // Precursors of an open T3 stay unsold until that gap is covered.
             try {
-                const gov = require('module.reactionGovernor');
-                if (gov.isCombatResource(resource)) {
+                const gov = getReactionGovernor();
+                if (gov && gov.isCombatResource(resource)) {
                     const combat = gov.combatSellKeep(resource) || 0;
                     if (combat > keep) keep = combat;
                 }
-                if (gov.intermediateInDemand(resource)) {
+                if (gov && gov.intermediateInDemand(resource)) {
                     const reserve = gov.intermediateReserve(resource) || 0;
                     if (reserve > keep) keep = reserve;
                 }
@@ -97,7 +211,26 @@ Object.assign(TerminalControl.prototype, {
         return Math.max(keep, this.determineKeepAmount(resource) || 0);
     },
 
+    // Read live, never memoized: lab memory changes within a tick.
+    // computeSellableAmount skips this walk when there is no headroom
+    // above the keep floor.
     empireLabPipelineReserve(resource) {
+        return this.computeLabPipeline(resource);
+    },
+
+    empireEffectiveSupply(resource) {
+        const now = currentTick();
+        if (supplyTick !== now) {
+            supplyTick = now;
+            supplyByRes = Object.create(null);
+        }
+        if (supplyByRes[resource] !== undefined) return supplyByRes[resource];
+        const total = getEffectiveSupply(resource);
+        supplyByRes[resource] = total;
+        return total;
+    },
+
+    computeLabPipeline(resource) {
         let reserve = 0;
         for (const name of MY_ROOMS) {
             const room = Game.rooms[name];
@@ -123,41 +256,48 @@ Object.assign(TerminalControl.prototype, {
         if (!inTerminal) return 0;
         let feedReserve = 0;
         try {
-            const siege = require('siegeReserve');
+            const siege = getSiegeReserve();
             // Empire stock below the finite feedstock reserve is not for sale.
-            if (siege.blockHealFeedSale(resource)) return 0;
-            if (typeof siege.feedstockReserve === 'function') {
-                feedReserve = siege.feedstockReserve(resource) || 0;
-            }
+            // feedstockReserve is tick-cached, so this is one lookup per resource.
+            // Pass the reserve in so blockHealFeedSale does not look it up again.
+            feedReserve = siege && typeof siege.feedstockReserve === 'function'
+                ? (siege.feedstockReserve(resource) || 0)
+                : 0;
+            if (feedReserve > 0 && siege && siege.blockHealFeedSale(resource, feedReserve)) return 0;
             // Melt is a compressed commodity and would otherwise skip the
             // empire-keep path below. Do not sell G or melt while nukers are short.
-            if (siege.nukerGhodiumMeltBlocked && siege.nukerGhodiumMeltBlocked()) {
-                const g = typeof RESOURCE_GHODIUM !== 'undefined' ? RESOURCE_GHODIUM : 'G';
-                const melt = typeof RESOURCE_GHODIUM_MELT !== 'undefined' ? RESOURCE_GHODIUM_MELT : 'ghodium_melt';
-                if (resource === g || resource === melt) return 0;
+            const g = typeof RESOURCE_GHODIUM !== 'undefined' ? RESOURCE_GHODIUM : 'G';
+            const melt = typeof RESOURCE_GHODIUM_MELT !== 'undefined' ? RESOURCE_GHODIUM_MELT : 'ghodium_melt';
+            if ((resource === g || resource === melt)
+                && siege && siege.nukerGhodiumMeltBlocked && siege.nukerGhodiumMeltBlocked()) {
+                return 0;
             }
         } catch (e) { /* sale gate optional */
         }
         if (!empireCanSell(resource)) return 0;
 
-        if (COMPRESSED_COMMODITIES.includes(resource)) {
+        const compressed = cachedCompressedSet();
+        if (compressed && compressed.has(resource)) {
             return compressedSellableUnits(resource, inTerminal);
         }
 
         const empireKeep = this.getEmpireKeepAmount(resource);
-        const pipeline = this.empireLabPipelineReserve(resource);
-        const total = getEffectiveSupply(resource);
+        const total = this.empireEffectiveSupply(resource);
         const keepFloor = Math.max(empireKeep, feedReserve);
+        // No headroom above the floor means no surplus whatever the pipeline
+        // needs, so skip the room and lab walk.
+        const pipeline = total - keepFloor > 0 ? this.empireLabPipelineReserve(resource) : 0;
         const surplus = Math.max(0, total - keepFloor - pipeline);
         let sell = Math.min(inTerminal, surplus);
         // Do not list a launch room's working pile, a live reservation, or
         // the last batch of an intermediate an open T3 still needs.
-        const isBoost = typeof ALL_BOOSTS !== 'undefined' && ALL_BOOSTS.includes(resource);
+        const boosts = cachedBoostSet();
+        const isBoost = !!(boosts && boosts.has(resource));
         if (sell > 0 && (isCombatT3Boost(resource) || isBoost)) {
             try {
-                const gov = require('module.reactionGovernor');
-                const combat = gov.isCombatResource(resource);
-                if (combat || gov.intermediateInDemand(resource)) {
+                const gov = getReactionGovernor();
+                const combat = gov && gov.isCombatResource(resource);
+                if (combat || (gov && gov.intermediateInDemand(resource))) {
                     const room = terminal.room;
                     let floor = getRoomKeepAmount(room, resource) || 0;
                     if (combat) {
@@ -179,13 +319,14 @@ Object.assign(TerminalControl.prototype, {
      */
     hasSellableSurplus(terminal) {
         if (!terminal) return false;
+        const boosts = cachedBoostSet();
         for (const resource of Object.keys(terminal.store)) {
             if (resource === RESOURCE_OPS) continue;
             if (resource === RESOURCE_ENERGY || resource === RESOURCE_BATTERY) {
                 if (!this.allowEnergySell(terminal)) continue;
                 if (resource === RESOURCE_ENERGY && terminal.room.energyState < 3) continue;
             }
-            if ((!SELL_BOOSTS || terminal.room.level < 8) && ALL_BOOSTS.includes(resource)) continue;
+            if ((!SELL_BOOSTS || terminal.room.level < 8) && boosts && boosts.has(resource)) continue;
             if (this.computeSellableAmount(terminal, resource) >= 100) return true;
         }
         return false;

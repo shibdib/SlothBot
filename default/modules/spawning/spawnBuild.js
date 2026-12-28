@@ -360,6 +360,10 @@ function queueBodyCost(body) {
     return global.UNIT_COST ? global.UNIT_COST(body) : 0;
 }
 
+// Last tick a room ran BodyGenerator inside shrinkStalledBody. Later spawns in
+// the same tick reuse that result instead of regenerating the same bodies.
+const shrinkGenTick = Object.create(null);
+
 function skEnergyHold(queue, energyLeft) {
     if (!queue || !queue.length) return false;
     for (let i = 0; i < queue.length; i++) {
@@ -414,6 +418,8 @@ function shrinkStalledBody(room, queue, energyLeft, energyCapacity, spawned) {
 
     const budget = Math.floor(energyLeft / 50) * 50;
     if (budget < reboot) return null;
+    if (shrinkGenTick[room.name] === Game.time) return null;
+    shrinkGenTick[room.name] = Game.time;
     let attempts = 0;
     for (let i = 0; i < queue.length && attempts < 3; i++) {
         const item = queue[i];
@@ -438,6 +444,9 @@ function shrinkStalledBody(room, queue, energyLeft, energyCapacity, spawned) {
         if (nextCost > energyLeft || nextCost < reboot) continue;
         return {item: Object.assign({}, item, {body: generated.body}), cost: nextCost};
     }
+    // Every candidate failed to generate. Wait one stall window before retrying
+    // so BodyGenerator does not run on every tick for every free spawn.
+    if (attempts > 0) stall.since = Game.time;
     return null;
 }
 
@@ -458,6 +467,22 @@ function harvesterCountCached(room) {
         memo[room.name] = getCreepCount(room, 'stationaryHarvester');
     }
     return memo[room.name];
+}
+
+// A shuttle is only useful when there is energy to haul. When harvesters do
+// not yet cover every source, still allow the shuttle if an existing room
+// container already holds usable energy. Bounded to room.containers, no
+// broad search.
+const SHUTTLE_MIN_HAUL_ENERGY = 100;
+
+function shuttleHasHaulableEnergy(room) {
+    const containers = room.containers || [];
+    for (let i = 0; i < containers.length; i++) {
+        const c = containers[i];
+        if (!c || !c.store) continue;
+        if ((c.store.energy || 0) >= SHUTTLE_MIN_HAUL_ENERGY) return true;
+    }
+    return false;
 }
 
 function pickQueueItem(queue, energyLeft, energyCapacity, opts) {
@@ -486,7 +511,8 @@ function pickQueueItem(queue, energyLeft, energyCapacity, opts) {
         if (item.role === 'shuttle' && opts.room) {
             const sources = opts.room.sources || [];
             const needed = sources.length;
-            if (!needed || harvesterCountCached(opts.room) < needed) continue;
+            if (!needed) continue;
+            if (harvesterCountCached(opts.room) < needed && !shuttleHasHaulableEnergy(opts.room)) continue;
         }
         const left = (item.remaining || 1) - (spawned[item.cacheKey] || 0);
         if (left <= 0) continue;
@@ -517,7 +543,7 @@ function pickQueueItem(queue, energyLeft, energyCapacity, opts) {
 }
 
 function displayWaveHud(room, text) {
-    if (!text) return;
+    if (!text || !Memory.showSpawnQueue) return;
     room.visual.text(text, 35.2, 0.15, {
         color: '#ffcc66',
         align: 'left',

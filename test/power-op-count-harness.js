@@ -24,7 +24,10 @@ const stubs = {
         decayLevel: (level) => ({level: level}),
     },
     spawnOperations: {
+        // Stubbed here; real once-per-tick routing in spawnOperations.js is
+        // covered by test/spawn-global-routing-harness.js.
         collectGlobalOperations: () => ({}),
+        considerGlobalEntry: (room, entry) => ({...entry}),
         releaseAssignmentIfStuck: () => {},
         generatedBodyMissingBoosts: () => false,
     },
@@ -283,6 +286,43 @@ function spawnQueued(role, len) {
     addLive('powerHauler', 2, 1400, 20);
     ask('powerHauler', 2);
     assert(queuedFor('powerHauler') === 0, 'a full hauler set queues nothing');
+}
+
+// (12) Visual gating: queueing still works and no HUD draws when off.
+// Tested through getQueue, which calls displayQueue internally, so a
+// missing displayQueue export cannot silently skip this test.
+{
+    begin();
+    if (!global.UNIT_COST) global.UNIT_COST = (body) => (body || []).length * 50;
+    let visualCalls = 0;
+    const room = {
+        name: HOME,
+        level: 8,
+        controller: {level: 8, my: true},
+        memory: {},
+        spawns: [],
+        energyAvailable: 1000,
+        energyCapacityAvailable: 10000,
+        find: () => [],
+        visual: {rect() { visualCalls++; }, text() { visualCalls++; }},
+    };
+    Game.rooms[HOME] = room;
+    spawnQueue.queueCreep(room, 3, {role: 'drone', misc: {}, other: {}, numberNeeded: 1});
+    assert(CREEP_QUEUES[HOME] && Object.keys(CREEP_QUEUES[HOME]).length > 0,
+        'visual test room has a queued entry');
+    Memory.showSpawnQueue = false;
+    Game.time += 1;
+    spawnCounts.invalidateCreepCountCache();
+    spawnQueue.getQueue(room);
+    assert(visualCalls === 0, 'zero visual calls when showSpawnQueue is off, got ' + visualCalls);
+    Memory.showSpawnQueue = true;
+    Game.time += 1;
+    spawnCounts.invalidateCreepCountCache();
+    spawnQueue.getQueue(room);
+    assert(visualCalls > 0, 'visual calls draw when showSpawnQueue is on, got ' + visualCalls);
+    Memory.showSpawnQueue = false;
+    ask('powerAttacker', 1);
+    assert(queuedFor('powerAttacker') === 1, 'queueing still works with visuals off');
 }
 
 if (failed) {

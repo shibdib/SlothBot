@@ -592,7 +592,8 @@ function boostedOnBreach(room, hostiles) {
     return false;
 }
 
-const breachCache = Object.create(null);
+let breachTick = -1;
+let breachCache = Object.create(null);
 
 /**
  * Room-level breach predicate, computed once per tick per room.
@@ -602,10 +603,14 @@ const breachCache = Object.create(null);
 function homeUnderBreach(room) {
     if (!room) return false;
     const now = Game.time;
+    if (breachTick !== now) {
+        breachTick = now;
+        breachCache = Object.create(null);
+    }
     const hit = breachCache[room.name];
-    if (hit && hit.tick === now) return hit.value;
+    if (hit !== undefined) return hit;
     const value = computeHomeUnderBreach(room);
-    breachCache[room.name] = {tick: now, value};
+    breachCache[room.name] = value;
     return value;
 }
 

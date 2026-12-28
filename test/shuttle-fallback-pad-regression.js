@@ -242,6 +242,7 @@ function loadSpawnBuild(harvesterCount) {
         spawnHub: {spawnDirectionsForRole: () => null, hubSlotSpawnDirection: () => null},
         idleReuse: {tryReassignIdle: () => false, REASSIGNED: 'reassigned'},
         termKeep: {warehouseAmount: () => 0},
+        bodyEconomic: {assessSourceHaulBacklog: () => ({haulUrgent: false}), hubManagerNeedsBiggerBody: () => false},
     };
     const sandbox = {
         module: {exports: {}},
@@ -281,6 +282,33 @@ test('shuttle is picked once stationary harvesters cover every source', () => {
     const pick = sb.pickQueueItem(shuttleQueue(), 1000, 1300, {spawned: {}, room, spawn: null});
     assert.ok(pick.item, 'shuttle should be picked');
     assert.strictEqual(pick.item.role, 'shuttle');
+});
+
+test('shuttle is picked when a source container holds energy even with fewer harvesters than sources', () => {
+    const sb = loadSpawnBuild(1);
+    const room = {
+        name: 'E2N27',
+        sources: [{id: 'srcA'}, {id: 'srcB'}],
+        containers: [{id: 'padS', structureType: 'container', store: {energy: 654}}],
+    };
+    const pick = sb.pickQueueItem(shuttleQueue(), 1000, 1300, {spawned: {}, room, spawn: null});
+    assert.ok(pick.item, 'shuttle should be picked when a container holds energy');
+    assert.strictEqual(pick.item.role, 'shuttle');
+});
+
+test('E2N27: unassigned shuttle with fewer harvesters is picked and hauls from the south container', () => {
+    const sb = loadSpawnBuild(1);
+    const room = {
+        name: 'E2N27',
+        sources: [{id: 'srcA'}, {id: 'srcB'}],
+        containers: [{id: 'padS', structureType: 'container', store: {energy: 654}}],
+    };
+    const pick = sb.pickQueueItem(shuttleQueue(), 1000, 1300, {spawned: {}, room, spawn: null});
+    assert.ok(pick.item, 'shuttle should be picked');
+    const r = runShuttle({unassigned: true, missingPad: true, fallbackEnergy: 654});
+    assert.strictEqual(r.creep.memory.assignment, 'srcA');
+    assert.strictEqual(r.creep.memory.energyDestination, 'padS');
+    assert.deepStrictEqual(r.calls, ['withdrawResource']);
 });
 
 if (failures) {
