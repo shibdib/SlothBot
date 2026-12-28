@@ -152,10 +152,31 @@ module.exports.towerController = function (room) {
         let attacked = false;
         // Safemode blocks hostile actions, not tower shots. Healers still soak
         // and drain energy, so do not chase kills — a defender cleans up.
-        if (cache.hasHostiles && !ownSafeModeActive(room)) {
+        const attackAllowed = cache.hasHostiles && !ownSafeModeActive(room);
+        // An injured combat creep gets one reserved tower to heal it, unless the
+        // best shot is a kill. The attack choice then uses only the other towers.
+        let healTower = null;
+        let healTargets = null;
+        let attackTowers = towers;
+        if (attackAllowed) {
             noteEdgeDancers(room, cache.hostiles);
             noteHealerFocus(room, cache.hostiles);
-            const pick = findBestTarget(room, towers, cache.hostiles, roomDrain, room.friendlyCreeps);
+            const emergency = cache.injuredFriendlies.length
+                ? combatFriendlies(selectHealCandidates(cache.injuredFriendlies, true))
+                : [];
+            if (emergency.length) {
+                const probe = findBestTarget(room, towers, cache.hostiles, roomDrain, room.friendlyCreeps, true);
+                if (!probe || probe.mode !== 'kill') {
+                    healTower = pickHealTower(towers, emergency[0]);
+                    if (healTower) {
+                        healTargets = emergency;
+                        attackTowers = towers.filter(t => t !== healTower);
+                    }
+                }
+            }
+        }
+        if (attackAllowed && attackTowers.length) {
+            const pick = findBestTarget(room, attackTowers, cache.hostiles, roomDrain, room.friendlyCreeps);
             if (pick && pick.target) {
                 const baited = pick.mode !== 'kill' && maybeBait(room, towers, pick);
                 if (baited) {
@@ -179,7 +200,9 @@ module.exports.towerController = function (room) {
         // Heal beats repair, but not attack. While hostiles are in the room, topping a
         // combat creep to full is how invader pairs live — the friendly cannot break
         // their heal and the towers are not shooting. Emergency-only in combat.
-        if (!attacked && cache.injuredFriendlies.length) {
+        if (healTower) {
+            fireHealShots([healTower], healTargets);
+        } else if (!attacked && cache.injuredFriendlies.length) {
             const healCandidates = selectHealCandidates(cache.injuredFriendlies, cache.hasHostiles);
             if (healCandidates.length) fireHealShots(towers, healCandidates);
         }
@@ -343,6 +366,22 @@ function nearestRepairTarget(tower, list, claimed) {
         }
     }
     return best || fallback;
+}
+
+/** Tower with the shortest range to the target that still has energy for a heal. */
+function pickHealTower(towers, target) {
+    let best = null;
+    let bestRange = Infinity;
+    for (let i = 0; i < towers.length; i++) {
+        const tower = towers[i];
+        if ((tower.store[RESOURCE_ENERGY] || 0) < TOWER_ENERGY_COST) continue;
+        const range = tower.pos.getRangeTo(target);
+        if (range < bestRange) {
+            bestRange = range;
+            best = tower;
+        }
+    }
+    return best;
 }
 
 function ownSafeModeActive(room) {
@@ -783,7 +822,7 @@ function fireBait(towers, eligible, split) {
     return fired;
 }
 
-function findBestTarget(room, towers, hostiles, roomDrain, friendlies) {
+function findBestTarget(room, towers, hostiles, roomDrain, friendlies, dryRun) {
     const currentTime = Game.time;
     const storageLow = !room.energyState;
     const book = focusBook(room);
@@ -900,6 +939,7 @@ function findBestTarget(room, towers, hostiles, roomDrain, friendlies) {
     } else if (bestDefend) {
         chosen = {target: bestDefend, expectProgress: bestDefendNet > 0, mode: 'defend', heal: 0, ally: 0, eligible};
     }
+    if (dryRun) return chosen;
     book.previous = previous;
     if (chosen) {
         book.focus = {
