@@ -333,6 +333,8 @@ function testMoveGuards() {
     assert(shape.dojoFault({kind: 'gap', rooms: 3, ticks: 1}) === 'squad-far', 'three rooms from the leader is an assertion');
     assert(shape.dojoFault({kind: 'gap', rooms: 2, ticks: 51}) === 'squad-lag', 'two rooms for 51 ticks is an assertion');
     assert(shape.dojoFault({kind: 'still', committed: true, ticks: 25}) === 'squad-still', '25 ticks without a step is an assertion');
+    assert(shape.dojoFault({kind: 'still', committed: true, ticks: 25, combat: true}) === '',
+        'standing in dest to shoot is not squad-still');
     assert(shape.dojoFault({kind: 'flip', transitions: 5}) === 'phase-flip', 'five retreat/enter flips is an assertion');
     const wrapped = [{via: 'move', nested: true}, {via: 'shibMove', nested: false}];
     assert(shape.engineIntentCount(wrapped) === 1, 'a shibMove and its inner move are one engine intent');

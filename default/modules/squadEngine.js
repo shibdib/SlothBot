@@ -3073,6 +3073,68 @@ function findPortal(costAt, dir, prefer, costAtFar, savedAlong, skip) {
     return {width: 0, dir: dir, scan: text};
 }
 
+// Terrain-only near grid so dest-side structure blocks can pick a 2-wide
+// inland lane without needing the from-room door tiles this tick.
+function openPlain() {
+    return PLAIN;
+}
+
+// Which dest edge the squad is sitting on. Needs two bodies on that edge
+// so a mid-room fight does not look like an arrival.
+function destArrivalDir(members, room) {
+    let n = 0;
+    let s = 0;
+    let e = 0;
+    let w = 0;
+    const list = members || [];
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m || (room && m.room !== room)) continue;
+        if (m.y <= 1) n++;
+        if (m.y >= 48) s++;
+        if (m.x <= 1) w++;
+        if (m.x >= 48) e++;
+    }
+    const best = Math.max(n, s, e, w);
+    if (best < 2) return 0;
+    if (s === best) return 1;
+    if (n === best) return 5;
+    if (w === best) return 3;
+    if (e === best) return 7;
+    return 0;
+}
+
+// 2-wide dest lane whose inland depth-1/2 tiles are open. skip drops a
+// spawn/rampart column the squad already latched.
+function destClearAlong(dir, prefer, destCost, skip) {
+    if (!dir) return null;
+    const portal = findPortal(openPlain, dir, prefer != null ? prefer : 25, destCost, null, skip);
+    return portal && portal.along != null ? portal.along : null;
+}
+
+// Inland depth-3 tile of a clear dest lane, so a squad on the arrival ring
+// walks around a blocked spawn apron instead of reforming on it.
+function destClearGoal(members, room, destCost) {
+    const dir = destArrivalDir(members, room);
+    if (!dir) return null;
+    let prefer = 0;
+    let n = 0;
+    const horizontal = dir === 1 || dir === 5;
+    const list = members || [];
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m || m.room !== room) continue;
+        prefer += horizontal ? m.x : m.y;
+        n++;
+    }
+    prefer = n ? prefer / n : 25;
+    const along = destClearAlong(dir, prefer, destCost, null);
+    if (along == null) return null;
+    const tile = farInland(dir, along, 3);
+    if (!tile) return null;
+    return {x: tile.x, y: tile.y, range: 0};
+}
+
 function memberAt(members, room, x, y) {
     for (let i = 0; i < members.length; i++) {
         const m = members[i];
@@ -4975,6 +5037,24 @@ function plan(input) {
             exitAlong = portal.along;
         }
     }
+    // All four already in dest on the arrival ring: walk to a 2-wide inland
+    // lane that is not spawn/rampart blocked. Leader-pos as the goal packed
+    // them onto the blocked apron (lowtower-1-def 0 damage, W0N3/W0N4 re-form).
+    const lowTowerPlan = !!(o.lowTower || o.lowTowerTransit || (o.dest && lowTowerDest(o.dest)));
+    if (lowTowerPlan && !o.goal && o.dest && here === o.dest && goalRoom === here) {
+        let nHere = 0;
+        for (let i = 0; i < members.length; i++) {
+            if (members[i] && members[i].room === here) nHere++;
+        }
+        if (nHere === 4) {
+            const clear = destClearGoal(members, here, o.doorCost || costAt);
+            if (clear) {
+                goal.x = clear.x;
+                goal.y = clear.y;
+                goal.range = 0;
+            }
+        }
+    }
     const facing = o.facing || 0;
     const duo = members.length !== 4;
     const square = isSquare(members);
@@ -5125,7 +5205,7 @@ function plan(input) {
     let cross = null;
     let fileCross = null;
     let narrow = false;
-    const lowTowerEarly = !!(o.lowTower || o.lowTowerTransit || (o.dest && lowTowerDest(o.dest)));
+    const lowTowerEarly = lowTowerPlan;
     let gap = !duo ? findGap(members, costAt, goal) : null;
     // Low-tower waves do not drop to file at a narrow lane: that split
     // the quad 2+2 at the border. They hold/reform as a packed square
@@ -5166,6 +5246,34 @@ function plan(input) {
     if (everyoneHere && sq.cross && sq.cross.to && sq.cross.to !== here) sq.cross = undefined;
     if (!gap && !duo && members.length === 4 && !facts.pullback && o.intent !== 'pullback') {
         const latched = !giveUp && sq.cross && sq.cross.from && sq.cross.to && sq.cross.along != null;
+        // Dest vision (or the first bodies across) can show the latched
+        // column is spawn/rampart. Keep using that along and the near pair
+        // holds forever while dest inland stays blocked (lowtower-1-def).
+        if (latched && lowTowerEarly) {
+            const fromCost = (here === sq.cross.from) ? (o.doorCost || costAt) : (o.costAtFrom || costAt);
+            const farCost = (here === sq.cross.to) ? costAt : (o.doorCostFar || o.costAtFar);
+            if (farCost && !pairFits(fromCost, sq.cross.dir, sq.cross.along, farCost)) {
+                let nextAlong = (exitAlong != null && exitAlong !== sq.cross.along) ? exitAlong : null;
+                if (nextAlong == null) {
+                    let prefer = sq.cross.along;
+                    const horizontal = sq.cross.dir === 1 || sq.cross.dir === 5;
+                    let sum = 0;
+                    let n = 0;
+                    for (let i = 0; i < members.length; i++) {
+                        if (!members[i] || members[i].room !== sq.cross.from) continue;
+                        sum += horizontal ? members[i].x : members[i].y;
+                        n++;
+                    }
+                    if (n) prefer = sum / n;
+                    const shifted = findPortal(fromCost, sq.cross.dir, prefer, farCost, null, sq.cross.along);
+                    if (shifted && shifted.along != null) nextAlong = shifted.along;
+                }
+                if (nextAlong != null) {
+                    sq.cross.along = nextAlong;
+                    exitAlong = nextAlong;
+                }
+            }
+        }
         if (latched) {
             cross = scriptedCross(members, sq.cross.dir, sq.cross.along, sq.cross.from, sq.cross.to, costAt, sq.reform, o.costAtFar, !!sq.cross.forced, sq.fatigueHold || 0, travelCost, !!o.lowTowerTransit);
             if (cross) {
@@ -5657,7 +5765,10 @@ function plan(input) {
     // on square-broken / reform-timeout. Force slot steps to a reachable
     // open 2x2 and keep forcing until the square forms. Low-tower only:
     // other waves keep the baseline plan behaviour exactly.
-    const lowTowerPlan = !!(o.lowTower || o.lowTowerTransit || (o.dest && lowTowerDest(o.dest)));
+    // Dest combat (a ranged goal) is the job — walking a 2x2 off the
+    // target stalls the kill (lowtower-0-def squad-still) and A-B-A-B
+    // oscillates after it (siege-stage4). A blocked dest square that
+    // cannot step without reversing through the door is the same stall.
     const squareNow = sameRoom.length === 4 && isSquare(sameRoom);
     const noFatigueNow = !anyFatigue(members);
     let noProgress = 0;
@@ -5670,22 +5781,35 @@ function plan(input) {
     }
     let forceReform = !!(lowTowerPlan && o.committed && !squareNow && sameRoom.length === 4 && !split
         && (sq.forceReform || noProgress >= 5));
+    if (forceReform && o.goal && o.goal.range > 0 && here === o.dest) forceReform = false;
     if (forceReform && noFatigueNow) {
         const packedForce = assembleSquad(sameRoom, goal, travelCost, sq.reform, anchorOpts);
         if (packedForce && packedForce.intents) {
+            let anyStep = false;
+            let reverse = false;
             for (let i = 0; i < sameRoom.length; i++) {
                 const m = sameRoom[i];
-                if (m && packedForce.intents[m.name]) intents[m.name] = packedForce.intents[m.name];
+                const dir = m && packedForce.intents[m.name] && packedForce.intents[m.name].dir || 0;
+                if (dir) anyStep = true;
+                if (m && dir && edgeExitStep(m.x, m.y, dir)) reverse = true;
             }
-            reformSave = {ax: packedForce.anchor.x, ay: packedForce.anchor.y, assign: packedForce.assign};
-            phase.phase = 'reform';
-            phase.why = 'no-progress';
-            phase.changed = true;
-            shape = 'pack';
-            source = 'reform';
-            choke = false;
-            dropStep = false;
-            keepOffSquad(intents, members);
+            if (anyStep && !reverse) {
+                for (let i = 0; i < sameRoom.length; i++) {
+                    const m = sameRoom[i];
+                    if (m && packedForce.intents[m.name]) intents[m.name] = packedForce.intents[m.name];
+                }
+                reformSave = {ax: packedForce.anchor.x, ay: packedForce.anchor.y, assign: packedForce.assign};
+                phase.phase = 'reform';
+                phase.why = 'no-progress';
+                phase.changed = true;
+                shape = 'pack';
+                source = 'reform';
+                choke = false;
+                dropStep = false;
+                keepOffSquad(intents, members);
+            } else {
+                forceReform = false;
+            }
         }
     }
     const packDist = slotDistance(members, (cross && cross.assign) || (reformSave && reformSave.assign));

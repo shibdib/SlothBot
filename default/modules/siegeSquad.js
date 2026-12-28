@@ -1478,6 +1478,8 @@ function dojoFault(view) {
         if (v.rooms > 2) return 'squad-far';
         if (v.rooms > 1 && v.ticks > 50) return 'squad-lag';
     } else if (v.kind === 'still') {
+        // Standing in dest to shoot is the job. 25 ticks of that is not a stall.
+        if (v.combat) return '';
         if (v.committed && v.ticks >= 25) return 'squad-still';
     } else if (v.kind === 'flip') {
         if (v.transitions > 4) return 'phase-flip';

@@ -1092,6 +1092,91 @@ function testSpawnRampartEntryLane() {
     delete global.SIEGE_LOWTOWER_ENABLED;
 }
 
+function testDefendedEntryLane() {
+    reset();
+    global.SIEGE_LOWTOWER_ENABLED = true;
+    Memory.targetRooms.W0N4 = {type: 'roomDenial', lowTower: 1, committed: 1};
+    INTEL.W0N4 = mkIntel(0);
+    const engine = require(abs('default/modules/squadEngine.js'));
+    engine.resetHeap();
+    const blockedFar = function (x, y) {
+        return ((x === 25 || x === 26) && (y === 47 || y === 48)) ? engine.BLOCKED : engine.PLAIN;
+    };
+    const open = function () { return engine.PLAIN; };
+    const split = [
+        {name: 'a', room: 'W0N3', x: 25, y: 0, leader: true, fatigue: 0},
+        {name: 'b', room: 'W0N3', x: 26, y: 0, leader: false, fatigue: 0},
+        {name: 'c', room: 'W0N4', x: 25, y: 48, leader: false, fatigue: 0},
+        {name: 'd', room: 'W0N4', x: 26, y: 48, leader: false, fatigue: 0},
+    ];
+    const shifted = engine.plan({
+        members: split,
+        time: 50000,
+        sq: {phase: 'exit-cross', why: 'cross', shape: 'pack',
+            cross: {dir: 1, along: 25, from: 'W0N3', to: 'W0N4'}},
+        committed: true,
+        dest: 'W0N4',
+        goalRoom: 'W0N4',
+        lowTower: true,
+        lowTowerTransit: true,
+        costAt: open,
+        costAtFar: blockedFar,
+        doorCost: open,
+        doorCostFar: blockedFar,
+        costAtFrom: open,
+    });
+    const along = shifted.sq && shifted.sq.cross && shifted.sq.cross.along;
+    assert(along != null && along !== 24 && along !== 25 && along !== 26,
+        'defended 2+2: latched spawn-lane along is dropped, got ' + along);
+    const destDir = function (name) {
+        return (shifted.intents && shifted.intents[name] && shifted.intents[name].dir) || 0;
+    };
+    assert(destDir('c') !== 5 && destDir('d') !== 5,
+        'defended 2+2: dest bodies do not reverse south through the door');
+
+    const ring = [
+        {name: 'a', room: 'W0N4', x: 25, y: 48, leader: true, fatigue: 0},
+        {name: 'b', room: 'W0N4', x: 26, y: 48, leader: false, fatigue: 0},
+        {name: 'c', room: 'W0N4', x: 25, y: 49, leader: false, fatigue: 0},
+        {name: 'd', room: 'W0N4', x: 26, y: 49, leader: false, fatigue: 0},
+    ];
+    const inland = engine.plan({
+        members: ring,
+        time: 50001,
+        sq: {phase: 'reform', why: 'lowtower-transit', shape: 'pack'},
+        committed: true,
+        dest: 'W0N4',
+        goalRoom: 'W0N4',
+        lowTower: true,
+        costAt: blockedFar,
+        doorCost: blockedFar,
+    });
+    assert(inland.goal && (inland.goal.x <= 23 || inland.goal.x >= 27),
+        'defended dest ring: goal leaves the spawn/rampart columns, got ' + (inland.goal && inland.goal.x + ',' + inland.goal.y));
+    assert(inland.goal && inland.goal.y <= 47,
+        'defended dest ring: goal is inland of the arrival edge, got y=' + (inland.goal && inland.goal.y));
+
+    const combat = engine.plan({
+        members: [
+            {name: 'a', room: 'W0N4', x: 25, y: 45, leader: true, fatigue: 0},
+            {name: 'b', room: 'W0N4', x: 27, y: 45, leader: false, fatigue: 0},
+            {name: 'c', room: 'W0N4', x: 25, y: 47, leader: false, fatigue: 0},
+            {name: 'd', room: 'W0N4', x: 27, y: 47, leader: false, fatigue: 0},
+        ],
+        time: 50002,
+        sq: {phase: 'engage', why: 'target', shape: 'pack', forceReform: 1, noProgress: 5, posKey: 'stuck'},
+        committed: true,
+        dest: 'W0N4',
+        goalRoom: 'W0N4',
+        goal: {x: 25, y: 25, range: 3},
+        lowTower: true,
+        costAt: open,
+    });
+    assert(!combat.sq.forceReform,
+        'defended dest combat: forceReform does not walk the squad off a ranged target');
+    delete global.SIEGE_LOWTOWER_ENABLED;
+}
+
 testTransitHeld();
 testTransitRecovery();
 testLowTowerBlockedEntry();
@@ -1101,6 +1186,7 @@ testCatchupBlockedStep();
 testTowerlessAndStaleCover();
 testLowTowerNoProgressReform();
 testSpawnRampartEntryLane();
+testDefendedEntryLane();
 
 function testBlockedRecovery() {
     reset();
