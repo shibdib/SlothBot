@@ -1104,7 +1104,20 @@ function readIdle(creep, heap) {
 
         // 0-MOVE off a work tile must keep running so they can request a tow.
         // idleFor used to park them on the spawn apron and block eggs.
+        // Exception: 0-MOVE upgraders. Their role publishes towDestination
+        // before calling idleFor(5) (requestTowIfImmobile), and the tow
+        // itself is driven by haulers, not by re-running the role. Holding
+        // idle here lets economyIdleSkip skip the getter on most ticks
+        // instead of re-running the full upgrader role (stand picks,
+        // pad scans) every tick for a creep that cannot move anyway.
+        // className is unset on real creeps, so this is the live path;
+        // test doubles with className set already held via the path below.
         if (!creep.className && !creep.hasActiveBodyparts(MOVE) && !isIdleParked(creep)) {
+            const role = creep.memory && creep.memory.role;
+            if (role === 'upgrader') {
+                heap.idleSet = true;
+                return heap.idle;
+            }
             clearIdle(creep);
             delete heap.idle;
             delete heap.idleSet;
