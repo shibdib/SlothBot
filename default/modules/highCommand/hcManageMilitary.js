@@ -612,6 +612,7 @@ function trimOutsideSiegeRing(activeSiege, warTargetUsers) {
             if (!op || op.manual || op.type !== 'roomDenial') continue;
             if (hasPendingNuke(op)) continue;
             if (isSectorCrushOp(op, key)) continue;
+            if (lowTowerApplies(op, key)) continue;
             const owner = INTEL[key] && intelOwner(INTEL[key]);
             // Threats and the defensive bubble stay, same as keepOffensiveOp.
             // Campaign membership is included in that check.
@@ -660,6 +661,7 @@ function trimExcessSieges(activeSiege) {
         if (!op || op.manual || op.type !== 'roomDenial') continue;
         if (hasPendingNuke(op)) continue;
         if (isSectorCrushOp(op, key)) continue;
+        if (lowTowerApplies(op, key)) continue;
         sieges.push({key, op, dist: empireDistance(key)});
     }
     sieges.sort((a, b) => {

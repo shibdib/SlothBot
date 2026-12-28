@@ -71,6 +71,7 @@ function reset() {
     delete global.SIEGE_LOWTOWER_ENABLED;
     delete global.SIEGE_LOWTOWER_CAP;
     delete global.SIEGE_ENABLED;
+    if (global.Memory) delete global.Memory.SIEGE_LOWTOWER_ENABLED;
     global.MAX_LEVEL = 8;
     global.FRIENDLIES = ['Ally'];
     global.NO_DIRECT_ATTACKS = [];
@@ -126,6 +127,12 @@ function testFlagOff() {
 
 function testEligibility() {
     reset();
+    global.SIEGE_LOWTOWER_ENABLED = 1;
+    assert(lt.enabled() === true, 'a truthy 1 turns the flag on');
+    delete global.SIEGE_LOWTOWER_ENABLED;
+    Memory.SIEGE_LOWTOWER_ENABLED = true;
+    assert(lt.enabled() === true, 'Memory.SIEGE_LOWTOWER_ENABLED turns the flag on');
+    delete Memory.SIEGE_LOWTOWER_ENABLED;
     global.SIEGE_LOWTOWER_ENABLED = true;
     assert(lt.enabled() === true, 'the global turns the flag on');
     assert(lt.eligible(mkIntel(1)) === true, 'one tower, dump 600: eligible');
@@ -338,6 +345,16 @@ function testPauseLoopAndConversion() {
     INTEL.W0N5 = mkIntel(2, {name: 'W0N5'});
     assert(lt.applies({type: 'roomDenial', lowTower: 1}, INTEL.W0N4, 'W0N4') === true, 'the pause loop spares an applying op');
     assert(lt.applies({type: 'roomDenial'}, INTEL.W0N5, 'W0N5') === false, 'the pause loop still deletes a two-tower roomDenial');
+    assert(lt.applies({type: 'roomDenial', lowTower: 1}, {name: 'W0N4', towers: 1}, 'W0N4') === true,
+        'a stamped op still applies when intel.owner is missing');
+    assert(lt.applies({type: 'roomDenial'}, {name: 'W0N4', towers: 1}, 'W0N4') === true,
+        'an unstamped 1-tower seeded op applies without owner so pause cannot op-vanish it');
+    assert(lt.applies({type: 'roomDenial'}, {name: 'W0N4', towers: 0}, 'W0N4') === true,
+        'an unstamped towerless seeded op applies without owner');
+    body.damage = null;
+    assert(lt.applies({type: 'roomDenial', lowTower: 1}, mkIntel(1), 'W0N4') === true,
+        'a stamped op still applies when the cover model fail-closes');
+    body.damage = 600;
 
     const op = {type: 'roomDenial'};
     const spawnRoom = {name: 'W0N4', hostileCreeps: [], find: (t) => (t === FIND_HOSTILE_SPAWNS ? [{}] : [])};
@@ -432,6 +449,7 @@ function testWiring() {
     const manage = read('default/modules/highCommand/hcManageMilitary.js');
     assert(manage.indexOf("'active roomDenial'") !== -1 && manage.indexOf('dropSiegeQueue(k)') !== -1, 'the pause loop is kept');
     assert(manage.indexOf('lowTowerApplies(t, k)') !== -1, 'the pause loop spares an applying op');
+    assert(manage.indexOf('if (lowTowerApplies(op, key)) continue;') !== -1, 'campaign trim and siege-limit trim spare applying low-tower ops');
     assert(manage.indexOf('sweepLowTower();') !== -1 && manage.indexOf('sweepLowTower();') < manage.indexOf("'active roomDenial'"), 'the sweep runs before the pause loop');
     assert(manage.indexOf('lt.sweep(Game.time)') !== -1, 'manageMilitary runs the sweep');
     assert(manage.indexOf('offensiveGate.applyDenialBackoff') !== -1 && manage.indexOf('stampOperationCooldown(key, target, true)') !== -1, 'a low-tower abort backs off and stamps the cooldown');
@@ -507,6 +525,8 @@ function testWiring() {
 
     const spawn = read('default/modules/spawning/spawnGlobal.js');
     assert(spawn.indexOf("require('siegeLowTower').applies(operation, rdIntel, key)") !== -1, 'the roomDenial case asks the low-tower module');
+    assert(spawn.indexOf('!lowTowerOp && (!intel || (intel.cached == null && !powerVisible))') !== -1,
+        'missing intel.cached does not skip a stage-2 roomDenial into scout-only');
     const start = spawn.indexOf('if (rdLow) {');
     const end = spawn.indexOf('} else if (rdTowers) {');
     assert(start !== -1 && end > start, 'the low-tower branch sits before the tower branch');
@@ -516,8 +536,11 @@ function testWiring() {
     assert(branch.indexOf('numberNeeded: 4,') !== -1 && branch.indexOf('misc: {waitFor: 4, boosts: []}') !== -1, 'the branch queues an unboosted quad');
     assert(branch.indexOf("role: 'longbowSquad'") !== -1, 'the quad is ranged longbowSquad');
     assert(branch.indexOf('militaryBudget.cappedWait(4, 4, ltGateOn)') !== -1 && branch.indexOf('ltCapped < 4') !== -1, 'a cap under four holds instead of shrinking');
-    assert(branch.indexOf('lastObservation') !== -1 && branch.indexOf('CREEP_LIFE_TIME') !== -1, 'an unseen destination is scouted, not sieged');
+    assert(branch.indexOf('rdIntel.lastObservation') === -1, 'an unseen destination no longer blocks the unboosted quad');
+    assert(branch.indexOf("ltLaunch !== 't3'") === -1, 'poke / T3 launch does not gate the unboosted quad');
+    assert(branch.indexOf('holdFreshWave') === -1, 'the unboosted quad is not CPU-gated');
     assert(branch.indexOf('siegeLaunchPlan(operation, key)') !== -1 && branch.indexOf("siegeWaveReady(key, 'roomDenial', 'ranged', 4);") !== -1, 'the branch keeps the launch plan and runs the wave check without gating the unboosted queue on it');
+    assert(branch.indexOf('rdIntel.safemode > Game.time') !== -1, 'active safemode still holds the unboosted quad');
     assert(branch.indexOf("mode: 'lowtower'") !== -1 && branch.indexOf('queueSiegeRemotePressure(key, priority)') !== -1, 'the branch notes the wave and keeps remote pressure');
     assert(branch.indexOf("'lowtower '") !== -1, 'the branch stamps a queue reason');
 }

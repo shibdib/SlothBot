@@ -616,7 +616,16 @@ function globalCreepQueue() {
         // Heavy `cached` often never lands (1 slot/tick, owned rooms first),
         // which used to queue a scout forever and skip the mining team.
         const powerVisible = operation.type === 'power' && intel && intel.power > Game.time;
-        if (operation.type !== 'rebuild' && (!intel || (intel.cached == null && !powerVisible))) {
+        let lowTowerOp = false;
+        try {
+            lowTowerOp = operation.type === 'roomDenial'
+                && require('siegeLowTower').applies(operation, intel, key);
+        } catch (e) {
+            lowTowerOp = false;
+        }
+        // Stage-2 already has 0–1 tower intel; waiting on `cached` queued
+        // a scout (waitFor=1) and never the unboosted quad.
+        if (operation.type !== 'rebuild' && !lowTowerOp && (!intel || (intel.cached == null && !powerVisible))) {
             queueCreepIfNeeded({
                 role: 'scout',
                 priority: PRIORITIES.high,
@@ -827,23 +836,21 @@ function globalCreepQueue() {
                             closestRoom: true
                         });
                     }
-                    // The tower count may be stale; look before committing a quad.
-                    const ltSeen = !!(rdIntel.lastObservation
-                        && Game.time - rdIntel.lastObservation < CREEP_LIFE_TIME);
+                    // Unboosted stage 2 does not wait for T3 minerals, a poke
+                    // (safeModeAvailable), or a recent dest look. Those gates
+                    // starved the quad (waitFor=1 scout-only) on the lowtower
+                    // dojos. Active safemode still holds. Military is never
+                    // CPU-throttled (DESIGN_INVARIANTS).
                     const ltGateOn = militaryBudget.blocked();
-                    const ltForming = militaryBudget.opCounts(key, 'roomDenial').forming;
-                    const ltHold = militaryBudget.holdFreshWave(ltGateOn, ltForming);
                     const ltCapped = militaryBudget.cappedWait(4, 4, ltGateOn);
                     const ltLaunch = siegeLaunchPlan(operation, key);
-                    if (!ltSeen) {
-                        ltNote('unseen towers=' + rdTowers);
-                        clearRoomDenialCombatQueue(key);
-                    } else if (ltLaunch !== 't3') {
-                        ltNote('launch=' + ltLaunch + ' towers=' + rdTowers);
+                    const ltSafe = ltLaunch === 'wait' && rdIntel && rdIntel.safemode > Game.time;
+                    if (ltSafe) {
+                        ltNote('launch=wait towers=' + rdTowers);
                         operation.holdSafe = 1;
-                        if (ltLaunch === 'wait' && rdIntel.safemode > Game.time) operation.t3At = rdIntel.safemode;
+                        operation.t3At = rdIntel.safemode;
                         clearRoomDenialCombatQueue(key);
-                    } else if (ltHold || ltCapped < 4) {
+                    } else if (ltCapped < 4) {
                         ltNote('held cap=' + ltCapped + ' towers=' + rdTowers);
                         operation.holdSafe = undefined;
                         operation.t3At = undefined;

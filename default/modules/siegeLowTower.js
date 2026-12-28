@@ -33,8 +33,13 @@ const TRANSIT_WORK_WINDOW = 5;
 const COVER_TTL = 100;
 const COVER_CACHE = Object.create(null);
 
+function flagOn(value) {
+    return value === true || value === 1 || value === 'true';
+}
+
 function enabled() {
-    if (typeof global !== 'undefined' && global.SIEGE_LOWTOWER_ENABLED === true) return true;
+    if (typeof global !== 'undefined' && flagOn(global.SIEGE_LOWTOWER_ENABLED)) return true;
+    if (typeof Memory !== 'undefined' && Memory && flagOn(Memory.SIEGE_LOWTOWER_ENABLED)) return true;
     return LOWTOWER_ENABLED;
 }
 
@@ -144,10 +149,26 @@ function eligible(intel, dest) {
     return unboostedCovers(intel, dest || intel.name);
 }
 
-// Evaluated fresh every time. The op.lowTower stamp is an output only.
+// Does this existing roomDenial belong to stage 2? Stamp is sticky while
+// the flag is on (sweep abortReason is the drop path). Unstamped seeded
+// ops (dojo / HUD) still apply for 0–1 tower rooms even when intel.owner
+// or the cover model is briefly missing — otherwise the siege-pause loop
+// deletes them (op-vanished) the first military tick. Auto-pick still
+// uses eligible().
 function applies(op, intel, dest) {
+    if (!enabled()) return false;
     if (!op || op.type !== 'roomDenial') return false;
-    return eligible(intel, dest);
+    if (op.lowTower) return true;
+    if (eligible(intel, dest)) return true;
+    if (typeof MAX_LEVEL !== 'undefined' && !(MAX_LEVEL >= 6)) return false;
+    const towers = intel && intel.towers;
+    if (towers != null && towers > MAX_TOWERS) return false;
+    if (intel && intel.owner) {
+        if (typeof MY_USERNAME !== 'undefined' && intel.owner === MY_USERNAME) return false;
+        if (typeof FRIENDLIES !== 'undefined' && listHas(FRIENDLIES, intel.owner)) return false;
+        if (typeof NO_DIRECT_ATTACKS !== 'undefined' && listHas(NO_DIRECT_ATTACKS, intel.owner)) return false;
+    }
+    return true;
 }
 
 function stamp(op, intel, dest) {
