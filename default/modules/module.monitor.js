@@ -127,6 +127,7 @@ function remoteWhy(row) {
         if ((row.haul || 0) <= 0 && row.covered === 0) pushWhy(hard, soft, 'noHauler', 2);
         else if (row.covered >= 0 && row.covered < row.total) pushWhy(hard, soft, 'noHauler', 1);
     }
+    // Parked or skipped remotes are not expected to mine or haul.
     const minersKnown = row.minerKnown !== false && !parked;
     if (minersKnown && row.total > 0 && row.active <= 0) pushWhy(hard, soft, 'sourceIdle', 2);
     else if (minersKnown && row.total > 0 && row.active < row.total) pushWhy(hard, soft, 'sourceIdle', 1);
@@ -969,6 +970,7 @@ function gatherRemotes() {
             let g = grouped[t.room];
             if (!g) g = grouped[t.room] = {owns: [], sources: [], seen: Object.create(null)};
             if (g.owns.indexOf(own) < 0) g.owns.push(own);
+            // Sources are merged across every colony that lists this remote, once each.
             if (t.source && !g.seen[t.source]) {
                 g.seen[t.source] = 1;
                 g.sources.push(t.source);
