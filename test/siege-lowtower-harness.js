@@ -1079,6 +1079,44 @@ testTowerlessAndStaleCover();
 testLowTowerNoProgressReform();
 testSpawnRampartEntryLane();
 
+function testBlockedRecovery() {
+    reset();
+    global.SIEGE_LOWTOWER_ENABLED = true;
+    const shape = require(abs('default/modules/siegeSquad.js'));
+    assert(shape.TRANSIT_BLOCKED_BOUND === 15, 'blocked recovery: shared bound is 15');
+    assert(shape.movementRecovery({held: true, blockedTicks: 14}).mode === 'transit', 'blocked recovery: under the bound stays held');
+    assert(shape.movementRecovery({held: true, blockedTicks: 15}).reason === 'blocked', 'blocked recovery: at the bound recovers');
+    assert(shape.movementRecovery({held: true, blockedTicks: 15, allFatigued: true}).mode === 'transit', 'blocked recovery: a fatigue wait is not a blocked stall');
+    const dest = 'W0N4';
+    const ring = [
+        {room: dest, x: 24, y: 48}, {room: dest, x: 25, y: 48},
+        {room: dest, x: 24, y: 47}, {room: dest, x: 25, y: 47},
+    ];
+    const t0 = 50000;
+    const op = {type: 'roomDenial', lowTower: 1, committed: 1};
+    let d = null;
+    for (let i = 0; i <= 14; i++) {
+        lt.noteBlocked(op, t0 + i);
+        d = lt.movementDecision(op, dest, ring, t0 + i);
+        assert(d.held === true, 'blocked recovery: held while blocked under the bound (i=' + i + '), got ' + JSON.stringify(d));
+    }
+    lt.noteBlocked(op, t0 + 15);
+    d = lt.movementDecision(op, dest, ring, t0 + 15);
+    assert(d.mode === 'recover' && d.reason === 'blocked' && d.released === true,
+        'blocked recovery: a blocked hold past the bound is released, got ' + JSON.stringify(d));
+
+    const worked = {type: 'roomDenial', lowTower: 1, committed: 1};
+    for (let i = 0; i <= 30; i++) {
+        lt.noteBlocked(worked, t0 + i);
+        if (i >= 12 && i <= 14) lt.noteWork(worked, t0 + i);
+        d = lt.movementDecision(worked, dest, ring, t0 + i);
+        assert(d.held === true, 'blocked recovery: chipping the blocker resets the clocks (i=' + i + '), got ' + JSON.stringify(d));
+    }
+    delete global.SIEGE_LOWTOWER_ENABLED;
+}
+
+testBlockedRecovery();
+
 Module.prototype.require = origRequire;
 
 if (failed) {

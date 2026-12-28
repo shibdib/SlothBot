@@ -24,6 +24,10 @@ const TRANSIT_INLAND_DEPTH = 3;
 const TRANSIT_STILL_BOUND = 25;
 const TRANSIT_SPLIT_BOUND = 60;
 const TRANSIT_MAX_BOUND = 300;
+// A blocked step that is not being chipped recovers sooner than a still quad.
+const TRANSIT_BLOCKED_BOUND = 15;
+// Work (a blocker chipped) this recently counts as progress, not a stall.
+const TRANSIT_WORK_WINDOW = 5;
 // Cover verdicts are cached per room (CPU): the planner and spawn loop ask
 // for the same room many times a tick. A tower-count change invalidates it.
 const COVER_TTL = 100;
@@ -231,6 +235,9 @@ function clearTransitReleased(op) {
     op.transitKey = undefined;
     op.transitStillSince = undefined;
     op.transitSplitSince = undefined;
+    op.transitWorkTick = undefined;
+    op.transitBlockedSince = undefined;
+    op.transitBlockedTick = undefined;
     return true;
 }
 
@@ -320,9 +327,19 @@ function movementDecision(op, dest, members, now) {
     const tired = helpers && typeof helpers.transitAllFatigued === 'function'
         ? helpers.transitAllFatigued(members) : false;
     if (op.transitSince == null) op.transitSince = t;
-    if (op.transitKey !== key || tired) {
+    // Chipping a blocker is progress: it resets both the still and the
+    // blocked clocks so a long rampart breach is never "recovered" away.
+    const working = op.transitWorkTick != null && t - op.transitWorkTick <= TRANSIT_WORK_WINDOW;
+    if (op.transitKey !== key || tired || working) {
         op.transitKey = key;
         op.transitStillSince = t;
+    }
+    let blockedTicks = 0;
+    if (working) {
+        op.transitBlockedSince = undefined;
+    } else if (op.transitBlockedTick != null && t - op.transitBlockedTick <= 2
+        && op.transitBlockedSince != null) {
+        blockedTicks = t - op.transitBlockedSince;
     }
     if (split) {
         if (op.transitSplitSince == null) op.transitSplitSince = t;
@@ -337,13 +354,15 @@ function movementDecision(op, dest, members, now) {
         verdict = helpers.movementRecovery({
             held: true, stillTicks: stillTicks, splitTicks: splitTicks,
             transitTicks: transitTicks, allFatigued: tired,
+            working: working, blockedTicks: blockedTicks,
         });
-    } else if (!tired && (stillTicks >= TRANSIT_STILL_BOUND
+    } else if (!tired && (blockedTicks >= TRANSIT_BLOCKED_BOUND || stillTicks >= TRANSIT_STILL_BOUND
         || splitTicks >= TRANSIT_SPLIT_BOUND || transitTicks >= TRANSIT_MAX_BOUND)) {
         verdict = {
             mode: 'recover',
-            reason: stillTicks >= TRANSIT_STILL_BOUND ? 'still'
-                : (splitTicks >= TRANSIT_SPLIT_BOUND ? 'split' : 'max-transit'),
+            reason: blockedTicks >= TRANSIT_BLOCKED_BOUND ? 'blocked'
+                : stillTicks >= TRANSIT_STILL_BOUND ? 'still'
+                    : (splitTicks >= TRANSIT_SPLIT_BOUND ? 'split' : 'max-transit'),
         };
     }
     if (verdict && verdict.mode === 'recover') {
@@ -358,6 +377,25 @@ function movementDecision(op, dest, members, now) {
         held: true, released: false, mode: 'transit', reason: 'held',
         stillTicks: stillTicks, splitTicks: splitTicks, transitTicks: transitTicks,
     };
+}
+
+// A body chipped the structure blocking the quad's next step. Progress.
+function noteWork(op, now) {
+    if (!op || now == null) return false;
+    op.transitWorkTick = now;
+    return true;
+}
+
+// A body's next step is blocked and it cannot chip the blocker. Callers note
+// this every tick it holds; a gap over two ticks restarts the clock.
+function noteBlocked(op, now) {
+    if (!op || now == null) return false;
+    if (op.transitBlockedSince == null || op.transitBlockedTick == null
+        || now - op.transitBlockedTick > 2) {
+        op.transitBlockedSince = now;
+    }
+    op.transitBlockedTick = now;
+    return true;
 }
 
 function transitState(op, dest, members, now) {
@@ -670,6 +708,9 @@ module.exports = {
     transitReleaseReady: transitReleaseReady,
     transitState: transitState,
     movementDecision: movementDecision,
+    noteWork: noteWork,
+    noteBlocked: noteBlocked,
+    TRANSIT_BLOCKED_BOUND: TRANSIT_BLOCKED_BOUND,
     TRANSIT_STILL_BOUND: TRANSIT_STILL_BOUND,
     TRANSIT_SPLIT_BOUND: TRANSIT_SPLIT_BOUND,
     TRANSIT_MAX_BOUND: TRANSIT_MAX_BOUND,

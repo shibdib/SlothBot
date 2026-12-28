@@ -1321,6 +1321,10 @@ function survivorRecycle(live, inHome, inDest) {
 const TRANSIT_STILL_BOUND = 25;
 const TRANSIT_SPLIT_BOUND = 60;
 const TRANSIT_MAX_BOUND = 300;
+// A held quad whose next step stays blocked (and is not being chipped) this
+// long is released into recovery. Shorter than the still bound on purpose:
+// bodies that wobble in place do not trip the still clock.
+const TRANSIT_BLOCKED_BOUND = 15;
 
 function transitRoomOf(m) {
     if (!m) return '';
@@ -1371,6 +1375,7 @@ function movementRecovery(view) {
     const v = view || {};
     if (!v.held) return {mode: 'normal', reason: 'not-held'};
     if (v.allFatigued) return {mode: 'transit', reason: 'fatigue-wait'};
+    if ((v.blockedTicks || 0) >= TRANSIT_BLOCKED_BOUND) return {mode: 'recover', reason: 'blocked'};
     if ((v.stillTicks || 0) >= TRANSIT_STILL_BOUND) return {mode: 'recover', reason: 'still'};
     if ((v.splitTicks || 0) >= TRANSIT_SPLIT_BOUND) return {mode: 'recover', reason: 'split'};
     if ((v.transitTicks || 0) >= TRANSIT_MAX_BOUND) return {mode: 'recover', reason: 'max-transit'};
@@ -1783,6 +1788,7 @@ module.exports = {
     TRANSIT_STILL_BOUND: TRANSIT_STILL_BOUND,
     TRANSIT_SPLIT_BOUND: TRANSIT_SPLIT_BOUND,
     TRANSIT_MAX_BOUND: TRANSIT_MAX_BOUND,
+    TRANSIT_BLOCKED_BOUND: TRANSIT_BLOCKED_BOUND,
     transitProgressKey: transitProgressKey,
     transitSplit: transitSplit,
     transitAllFatigued: transitAllFatigued,

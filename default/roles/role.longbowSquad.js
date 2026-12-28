@@ -350,6 +350,19 @@ class RoleLongbowSquad {
         } catch (e) { return null; }
     }
 
+    // Feed the shared bounded-recovery decision: a refused low-tower step is
+    // either work (the blocker is being chipped) or a pure blocked hold.
+    noteLowTowerStep(dest, chipped) {
+        if (!dest || typeof Memory === 'undefined' || !Memory || !Memory.targetRooms) return;
+        const op = Memory.targetRooms[dest];
+        if (!op) return;
+        try {
+            const lt = require('siegeLowTower');
+            if (chipped) lt.noteWork(op, Game.time);
+            else lt.noteBlocked(op, Game.time);
+        } catch (e) { /* advisory; the decision still works without it */ }
+    }
+
     // A committed low-tower straggler whose leader died (or whose
     // groupLeader went stale) must not fall through to solo fleeHome:
     // that shibMove competes with the engine catch-up and walks the
@@ -5492,9 +5505,13 @@ class RoleLongbowSquad {
         const blockedInfo = this.lowTowerWave(creep) ? this.landingBlockedForStep(creep, dir, next, leader) : null;
         if (blockedInfo && blockedInfo.blocked) {
             if (typeof Game !== 'undefined') creep._stepHeldTick = Game.time;
+            let chipped = false;
             if (blockedInfo.by === 'structure' && blockedInfo.structure) {
-                this.attackStepBlocker(creep, blockedInfo.structure);
+                chipped = this.attackStepBlocker(creep, blockedInfo.structure);
             }
+            // Chipping the blocker is progress; a pure hold feeds the bounded
+            // recovery clock in siegeLowTower.movementDecision.
+            this.noteLowTowerStep(dest, chipped);
             return true;
         }
         const issuer = creep._moveIssuer || '';
