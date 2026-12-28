@@ -86,6 +86,15 @@ function mkIntel(towers, extra) {
     return Object.assign({name: 'W0N4', owner: 'Enemy', towers: towers, level: 8, safemode: 0, lastObservation: 49990}, extra || {});
 }
 
+// Two committed strikes must be two independent intel observations.
+// Bump lastObservation between sweeps so a repeated read of the same
+// visit does not confirm (the debounce that stopped abort:cover at t970).
+function nextObs(intel) {
+    const row = intel || {};
+    row.lastObservation = (row.lastObservation == null ? 49990 : row.lastObservation) + 1;
+    return row;
+}
+
 const lt = require(MAP.siegeLowTower);
 global.__ltReset = lt._resetCacheForTest;
 const utils = require(MAP.hcUtils);
@@ -199,28 +208,34 @@ function testAbort() {
     const waved = {type: 'roomDenial', lowTower: 1, waves: 1};
     const inTransit = {type: 'roomDenial', lowTower: 1, launchTick: Game.time - 10};
     assert(lt.abortReason(waved, mkIntel(2), Game.time) === '', 'waves>0 is committed: tower growth waits one sweep');
-    assert(lt.abortReason(waved, mkIntel(2), Game.time) === 'towers', 'waves>0 aborts on the second sweep');
+    assert(lt.abortReason(waved, nextObs(mkIntel(2)), Game.time) === 'towers', 'waves>0 aborts on the second sweep');
     assert(lt.abortReason(committed, mkIntel(2), Game.time) === '', 'committed tower growth waits one sweep');
-    assert(lt.abortReason(committed, mkIntel(2), Game.time) === 'towers', 'committed tower growth aborts on the second sweep');
+    assert(lt.abortReason(committed, nextObs(mkIntel(2)), Game.time) === 'towers', 'committed tower growth aborts on the second sweep');
     assert(lt.abortReason(inTransit, mkIntel(2), Game.time) === '', 'a wave in transit (launchTick) waits one sweep');
-    assert(lt.abortReason(inTransit, mkIntel(2), Game.time) === 'towers', 'a wave in transit aborts on the second sweep');
+    assert(lt.abortReason(inTransit, nextObs(mkIntel(2)), Game.time) === 'towers', 'a wave in transit aborts on the second sweep');
     const coverOp = {type: 'roomDenial', lowTower: 1, committed: 1};
     body.damage = 900;
     assert(lt.abortReason(coverOp, mkIntel(1), Game.time) === '', 'committed cover fail waits one sweep');
-    assert(lt.abortReason(coverOp, mkIntel(1), Game.time) === 'cover', 'committed cover fail aborts on the second sweep');
+    assert(lt.abortReason(coverOp, nextObs(mkIntel(1)), Game.time) === 'cover', 'committed cover fail aborts on the second sweep');
     body.damage = 600;
     assert(lt.abortReason(coverOp, mkIntel(1), Game.time) === '', 'a healthy live re-read after a latched fail does not abort');
     assert(lt.abortReason(coverOp, mkIntel(1), Game.time) === '', 'second clean re-read clears the strike');
     body.damage = 900;
     assert(lt.abortReason(coverOp, mkIntel(1), Game.time) === '', 'a sustained live fail after recovery waits one sweep again');
-    assert(lt.abortReason(coverOp, mkIntel(1), Game.time) === 'cover', 'a sustained live fail confirms on the second sweep');
+    assert(lt.abortReason(coverOp, nextObs(mkIntel(1)), Game.time) === 'cover', 'a sustained live fail confirms on the second sweep');
 
     const okOp = {type: 'roomDenial', lowTower: 1, committed: 1};
     body.damage = 600;
     assert(lt.abortReason(okOp, mkIntel(1), Game.time) === '', 'committed covered dump does not abort');
     body.damage = 900;
     assert(lt.abortReason(okOp, mkIntel(1), Game.time) === '', 'a single transient hot dump does not abort a committed wave');
-    assert(lt.abortReason(okOp, mkIntel(1), Game.time) === 'cover', 'a sustained hot dump confirms and aborts a committed wave');
+    assert(lt.abortReason(okOp, nextObs(mkIntel(1)), Game.time) === 'cover', 'a sustained hot dump confirms and aborts a committed wave');
+
+    const sameObs = mkIntel(2);
+    const debounceOp = {type: 'roomDenial', lowTower: 1, committed: 1};
+    assert(lt.abortReason(debounceOp, sameObs, Game.time) === '', 'same observation: first strike waits');
+    assert(lt.abortReason(debounceOp, sameObs, Game.time) === '', 'same observation: a second sweep of the same visit does not confirm');
+    assert(lt.abortReason(debounceOp, nextObs(sameObs), Game.time) === 'towers', 'a new observation confirms the second strike');
     body.damage = 600;
 
     const strikeOp = {type: 'roomDenial', lowTower: 1, committed: 1};
@@ -281,6 +296,7 @@ function testEscalation() {
     body.damage = 900;
     global.SIEGE_ESCALATE = () => 'boosted';
     lt.sweep(Game.time);
+    nextObs(INTEL.W0N4);
     const out = lt.sweep(Game.time);
     assert(out.length === 1 && out[0].verdict === 'escalate:boosted',
         'sweep reports the escalation verdict, got ' + JSON.stringify(out));
@@ -437,7 +453,9 @@ function testWiring() {
     assert(ltSrc.indexOf('coverVerdict(intel, dest)') !== -1, 'latchCover takes a fresh snapshot at commit, never the cached planner verdict');
     assert(ltSrc.indexOf('transitReleaseReady(members, dest)') !== -1, 'siegeLowTower owns the transit release definition');
     assert(ltSrc.indexOf('TRANSIT_INLAND_DEPTH') !== -1, 'siegeLowTower defines the safely-inland depth for transit release');
-    assert(ltSrc.indexOf('function transitState(op, dest, members)') !== -1, 'siegeLowTower owns the single authoritative transitState decision');
+    assert(ltSrc.indexOf('function transitState(op, dest, members') !== -1, 'siegeLowTower owns the single authoritative transitState decision');
+    assert(ltSrc.indexOf('function movementDecision') !== -1, 'siegeLowTower owns the bounded movementDecision (transit hold vs recover)');
+    assert(ltSrc.indexOf('lowTowerStrikeObs') !== -1, 'two committed strikes require two independent intel observations');
     assert(ltSrc.indexOf('noteTransitReleased(op)') !== -1, 'transitState stamps release monotonically so role and engine cannot alternate');
     assert(ltSrc.indexOf('towerCount === 0') !== -1, 'towerless cover verdict ignores stale modeled damage');
     assert(ltSrc.indexOf('[siegeLowTower] strike') !== -1, 'siegeLowTower logs tower count, modeled damage, quad size and heal at each strike');
@@ -472,6 +490,8 @@ function testWiring() {
     assert(roleSrc.indexOf('fullSquad.length === 4') !== -1, 'a committed low-tower quad does not flip on a transient forecast; only the two-strike sweep escalates');
     assert(roleSrc.indexOf('lowTowerNoProgress') !== -1, 'role catchUpRoute respects the engine no-progress counter');
     assert(roleSrc.indexOf('this.lowTowerWave(creep) ? this.landingBlockedForStep') !== -1, 'role gates landingBlockedForStep behind low-tower waves');
+    assert(roleSrc.indexOf('lowTowerMovement') !== -1, 'role uses the shared movementDecision for hold/recover');
+    assert(roleSrc.indexOf('rejoinLowTowerSquad') !== -1, 'a committed low-tower straggler rejoins a live wave instead of fleeHome');
 
     const boostSrc = read('default/modules/highCommand/hcSiegeBoost.js');
     assert(boostSrc.indexOf("require('siegeLowTower').eligible(intel, intel.name)") !== -1, 'siegeAffordable skips the stock test for an eligible room');
@@ -511,6 +531,7 @@ function testConfirmedEscalation() {
     body.damage = 900;
     let out = lt.sweep(Game.time);
     assert(out.length === 0, 'confirmed escalation: first committed cover fail is transient, sweep reports nothing, got ' + JSON.stringify(out));
+    nextObs(INTEL.W0N4);
     out = lt.sweep(Game.time);
     assert(out.length === 1 && out[0].key === 'W0N4' && out[0].why === 'cover' && out[0].verdict === 'abort:cover',
         'confirmed escalation: second consecutive cover fail escalates via handoff to abort, got ' + JSON.stringify(out));
@@ -531,7 +552,7 @@ function testConfirmedEscalation() {
     assert(lt.latchedCover(latchOp, 'W0N4') === true, 'latchedCover freezes a covered commit snapshot: a transient live spike does not flip movement/retreat decisions');
     assert(latchOp.lowTowerLatched === 1, 'the covered commit snapshot is stable for movement decisions');
     assert(lt.abortReason(latchOp, INTEL.W0N4, Game.time) === '', 'abort sweep: first fresh cover fail waits (one strike)');
-    assert(lt.abortReason(latchOp, INTEL.W0N4, Game.time) === 'cover', 'abort sweep: second consecutive fresh cover fail confirms and reaches handoff');
+    assert(lt.abortReason(latchOp, nextObs(INTEL.W0N4), Game.time) === 'cover', 'abort sweep: second consecutive fresh cover fail confirms and reaches handoff');
     body.damage = 600;
     const recOp = {type: 'roomDenial', lowTower: 1, committed: 1};
     body.damage = 900;
@@ -556,7 +577,7 @@ function testConfirmedEscalation() {
     bodyRaw.damage = 900;
     assert(lt.unboostedCovers(INTEL.W0N4, 'W0N4') === true, 'fresh-read setup: cached verdict still holds inside the TTL');
     assert(lt.abortReason(freshOp, INTEL.W0N4, Game.time) === '', 'fresh abort read: first live fail waits despite the cached covered verdict');
-    assert(lt.abortReason(freshOp, INTEL.W0N4, Game.time) === 'cover', 'fresh abort read: second consecutive live fail confirms');
+    assert(lt.abortReason(freshOp, nextObs(INTEL.W0N4), Game.time) === 'cover', 'fresh abort read: second consecutive live fail confirms');
     bodyRaw.damage = 600;
     lt._resetCacheForTest();
     body.damage = 600;
@@ -620,6 +641,57 @@ function testTransitHeld() {
     body.damage = 600;
     assert(lt.latchedCover(sticky, 'W0N4') === false, 'sticky: live recovery does not flip the frozen snapshot');
     body.damage = 600;
+    delete global.SIEGE_LOWTOWER_ENABLED;
+}
+
+function testTransitRecovery() {
+    reset();
+    global.SIEGE_LOWTOWER_ENABLED = true;
+    const shape = require(abs('default/modules/siegeSquad.js'));
+    assert(typeof lt.movementDecision === 'function', 'transit recovery: movementDecision is exported');
+    assert(typeof shape.movementRecovery === 'function', 'transit recovery: siegeSquad owns the shared thresholds');
+    assert(shape.movementRecovery({held: true, stillTicks: 24}).mode === 'transit', 'transit recovery: under the still bound stays held');
+    assert(shape.movementRecovery({held: true, stillTicks: 25}).reason === 'still', 'transit recovery: still bound recovers');
+    assert(shape.movementRecovery({held: true, splitTicks: 60}).reason === 'split', 'transit recovery: split bound recovers');
+    assert(shape.movementRecovery({held: true, transitTicks: 300}).reason === 'max-transit', 'transit recovery: max transit recovers');
+    assert(shape.movementRecovery({held: true, stillTicks: 25, allFatigued: true}).mode === 'transit', 'transit recovery: fatigue wait is not a stall');
+
+    const dest = 'W0N4';
+    const packed = [
+        {room: 'W0N3', x: 25, y: 0, fatigue: 0},
+        {room: 'W0N3', x: 26, y: 0, fatigue: 0},
+        {room: 'W0N3', x: 25, y: 1, fatigue: 0},
+        {room: 'W0N3', x: 26, y: 1, fatigue: 0},
+    ];
+    const stillOp = {type: 'roomDenial', lowTower: 1, committed: 1};
+    let d = lt.movementDecision(stillOp, dest, packed, 50000);
+    assert(d.held === true && d.mode === 'transit', 'transit recovery: first packed tick is held, got ' + JSON.stringify(d));
+    d = lt.movementDecision(stillOp, dest, packed, 50000 + lt.TRANSIT_STILL_BOUND);
+    assert(d.mode === 'recover' && d.reason === 'still' && d.released === true,
+        'transit recovery: no progress for the still bound releases into recover, got ' + JSON.stringify(d));
+    assert(stillOp.transitReleased === 1, 'transit recovery: still recovery stamps release');
+
+    const tired = packed.map((m) => Object.assign({}, m, {fatigue: 5}));
+    const tiredOp = {type: 'roomDenial', lowTower: 1, committed: 1};
+    d = lt.movementDecision(tiredOp, dest, tired, 50000);
+    d = lt.movementDecision(tiredOp, dest, tired, 50000 + lt.TRANSIT_STILL_BOUND);
+    assert(d.held === true && d.mode === 'transit',
+        'transit recovery: an all-fatigued quad stays held, got ' + JSON.stringify(d));
+
+    const split = [
+        {room: 'W0N4', x: 24, y: 49, fatigue: 0}, {room: 'W0N4', x: 25, y: 49, fatigue: 0},
+        {room: 'W0N3', x: 24, y: 0, fatigue: 0}, {room: 'W0N3', x: 25, y: 0, fatigue: 0},
+    ];
+    const splitOp = {type: 'roomDenial', lowTower: 1, committed: 1};
+    d = lt.movementDecision(splitOp, dest, split, 50000);
+    assert(d.held === true, 'transit recovery: a split quad starts held');
+    // Move every tick so the still clock resets; the split clock must still fire.
+    for (let t = 1; t <= lt.TRANSIT_SPLIT_BOUND; t++) {
+        split[0].x = 24 + (t % 2);
+        d = lt.movementDecision(splitOp, dest, split, 50000 + t);
+    }
+    assert(d.mode === 'recover' && d.reason === 'split',
+        'transit recovery: a moving split past the bound recovers, got ' + JSON.stringify(d));
     delete global.SIEGE_LOWTOWER_ENABLED;
 }
 
@@ -857,7 +929,7 @@ function testTowerlessAndStaleCover() {
     assert(lt.abortReason(op, stale, Game.time) === '', 'stale intel: second stale read does not abort');
     const fresh = mkIntel(1);
     assert(lt.abortReason(op, fresh, Game.time) === '', 'fresh intel: first hot read waits one sweep');
-    assert(lt.abortReason(op, fresh, Game.time) === 'cover', 'fresh intel: second consecutive hot read confirms cover abort');
+    assert(lt.abortReason(op, nextObs(fresh), Game.time) === 'cover', 'fresh intel: second consecutive hot read confirms cover abort');
 
     // Missing intel: no abort, and latchedCover does not read uncovered.
     body.damage = 600;
@@ -998,6 +1070,7 @@ function testSpawnRampartEntryLane() {
 }
 
 testTransitHeld();
+testTransitRecovery();
 testLowTowerBlockedEntry();
 testCoverCache();
 testCommittedTransitCascade();
