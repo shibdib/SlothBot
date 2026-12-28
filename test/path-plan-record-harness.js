@@ -425,3 +425,35 @@ function makeCreep(name, roomName, x, y) {
 
 console.log(`path-plan-record-harness: ${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);
+
+// ---------------------------------------------------------------------------
+// Consolidated duplicate harnesses (SB-300 audit). Each original file is kept
+// verbatim under test/fixtures/consolidated/ (not a gate entry itself) and run
+// here as its own node process from test/, exactly as the gate ran it before,
+// so every original assertion still gates.
+// ---------------------------------------------------------------------------
+(function runConsolidatedHarnesses() {
+    const __cPath = require('path');
+    const __cSpawn = require('child_process').spawnSync;
+    const __cNames = ["pathmove-plan-record-harness.js","pathmove-plan-reuse-hardening-harness.js","shibmove-plan-record-harness.js","pathmove-plan-reuse-console-error-harness.js","shibmove-plan-reuse-regression-harness.js"];
+    const __cPreload = __cPath.join(__dirname, 'screeps-resolve.js');
+    const __cArgs = require('fs').existsSync(__cPreload) ? ['-r', __cPreload] : [];
+    let __cFailed = 0;
+    for (const __cName of __cNames) {
+        const __cFile = __cPath.join(__dirname, 'fixtures', 'consolidated', __cName);
+        const __cRunner = __cPath.join(__dirname, 'fixtures', 'consolidated', 'run-as-test.js');
+        const __cRes = __cSpawn(process.execPath, __cArgs.concat([__cRunner, __cFile, __cName]), {
+            cwd: __cPath.join(__dirname, '..'), encoding: 'utf8', timeout: 55000,
+        });
+        const __cOut = String(__cRes.stdout || '') + String(__cRes.stderr || '');
+        if (__cOut.trim()) console.log(__cOut.replace(/\s+$/, ''));
+        if (__cRes.status === 0 && !__cRes.error) {
+            console.log('PASS consolidated ' + __cName);
+        } else {
+            __cFailed++;
+            console.log('FAIL consolidated ' + __cName + ' (status ' + __cRes.status + (__cRes.error ? ', ' + __cRes.error.message : '') + ')');
+        }
+    }
+    if (__cFailed) process.exitCode = 1;
+    else console.log('consolidated harnesses ok (' + __cNames.length + ')');
+})();

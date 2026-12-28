@@ -151,7 +151,11 @@ const RoleUpgrader = sandbox.module.exports;
 
 new RoleUpgrader(creep);
 
-const forbidden = ['findUpgradePosition', 'cachedLinkUpgradeStandPenalty', 'nearestExtensionSite', 'bootstrapEconomy'];
+// bootstrapEconomy is deliberately not forbidden here: since the Dec 28 surplus-cull
+// change, housekeeping -> shouldRetire consults bootstrapEconomy on every tick for
+// bodies with 200..1450 TTL so bootstrap rooms never cull their upgraders. The
+// parked fast path itself must still skip stand re-derivation and site scans.
+const forbidden = ['findUpgradePosition', 'cachedLinkUpgradeStandPenalty', 'nearestExtensionSite'];
 for (const name of forbidden) {
     check(!calls.includes(name), 'parked tick does not call ' + name);
 }
