@@ -8,6 +8,7 @@ const {getFlowContext} = require('spawnFlow');
 const {notify, formatElapsed, compactNumber} = require('module.notifications');
 const {readThreat, threatHolds, threatClear, assistStillNeeded, ASSIST_UNSEEN_TICKS} = require('module.threatDecay');
 const homeDefense = require('module.homeDefense');
+const {nukeRampartTargets} = require('module.nukeTargets');
 const ROOM_STATE_CACHE = {};
 
 // Re-send an "ongoing attack" reminder at most this often (~3 hours real time)
@@ -246,6 +247,10 @@ class DefenseManager {
         addCrit(this.room.powerSpawn);
         const spawns = this.room.spawns || [];
         for (let i = 0; i < spawns.length; i++) addCrit(spawns[i]);
+        const labs = this.room.labs || [];
+        for (let i = 0; i < labs.length; i++) addCrit(labs[i]);
+        const roomTowers = this.room.towers || [];
+        for (let i = 0; i < roomTowers.length; i++) addCrit(roomTowers[i]);
 
         const covered = new Set();
         const ramparts = this.room.ramparts || [];
@@ -259,17 +264,13 @@ class DefenseManager {
             if (s && s.pos) covered.add(s.pos.x + 'x' + s.pos.y);
         }
 
-        for (let n = 0; n < nukes.length; n++) {
-            const nuke = nukes[n];
-            for (let s = 0; s < criticalStructures.length; s++) {
-                const structure = criticalStructures[s];
-                if (nuke.pos.getRangeTo(structure.pos) > 5) continue;
-                const key = structure.pos.x + 'x' + structure.pos.y;
-                if (covered.has(key)) continue;
-                const {tryCreateConstructionSite} = require('planUtils');
-                if (tryCreateConstructionSite(structure.pos, STRUCTURE_RAMPART) === OK) {
-                    covered.add(key);
-                }
+        const targets = nukeRampartTargets(nukes, criticalStructures, covered);
+        const {tryCreateConstructionSite} = require('planUtils');
+        for (let t = 0; t < targets.length; t++) {
+            const target = targets[t];
+            const pos = new RoomPosition(target.x, target.y, roomName);
+            if (tryCreateConstructionSite(pos, STRUCTURE_RAMPART) === OK) {
+                covered.add(target.x + 'x' + target.y);
             }
         }
         return true;
