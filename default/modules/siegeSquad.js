@@ -1314,6 +1314,69 @@ function survivorRecycle(live, inHome, inDest) {
     return live > 0 && live < 4 && !inHome && !inDest;
 }
 
+// Bounded low-tower transit recovery. Pure so siegeLowTower (the single
+// authoritative decision shared by squadEngine and role.longbowSquad) and
+// harnesses can use the same thresholds. A fatigue wait is progress, not
+// a stall: a heavy quad legitimately sits still while fatigue drains.
+const TRANSIT_STILL_BOUND = 25;
+const TRANSIT_SPLIT_BOUND = 60;
+const TRANSIT_MAX_BOUND = 300;
+
+function transitRoomOf(m) {
+    if (!m) return '';
+    if (m.pos && m.pos.roomName) return m.pos.roomName;
+    return m.room || '';
+}
+
+function transitProgressKey(members) {
+    const parts = [];
+    const list = members || [];
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m) continue;
+        const x = m.pos ? m.pos.x : m.x;
+        const y = m.pos ? m.pos.y : m.y;
+        parts.push(transitRoomOf(m) + ':' + x + ',' + y);
+    }
+    parts.sort();
+    return parts.join('|');
+}
+
+function transitSplit(members) {
+    const rooms = Object.create(null);
+    let n = 0;
+    const list = members || [];
+    for (let i = 0; i < list.length; i++) {
+        const room = transitRoomOf(list[i]);
+        if (!room || rooms[room]) continue;
+        rooms[room] = 1;
+        n++;
+    }
+    return n > 1;
+}
+
+function transitAllFatigued(members) {
+    let seen = false;
+    const list = members || [];
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m || typeof m.fatigue !== 'number') continue;
+        seen = true;
+        if (!(m.fatigue > 0)) return false;
+    }
+    return seen;
+}
+
+function movementRecovery(view) {
+    const v = view || {};
+    if (!v.held) return {mode: 'normal', reason: 'not-held'};
+    if (v.allFatigued) return {mode: 'transit', reason: 'fatigue-wait'};
+    if ((v.stillTicks || 0) >= TRANSIT_STILL_BOUND) return {mode: 'recover', reason: 'still'};
+    if ((v.splitTicks || 0) >= TRANSIT_SPLIT_BOUND) return {mode: 'recover', reason: 'split'};
+    if ((v.transitTicks || 0) >= TRANSIT_MAX_BOUND) return {mode: 'recover', reason: 'max-transit'};
+    return {mode: 'transit', reason: 'held'};
+}
+
 // A shibMove and the creep.move inside it are one engine intent.
 // A second bare move or a second shibMove in the same tick is another.
 // A move() that returned an error (ERR_TIRED and the rest) is not an
@@ -1717,6 +1780,13 @@ module.exports = {
     pickEntryLane: pickEntryLane,
     retreatLatch: retreatLatch,
     survivorRecycle: survivorRecycle,
+    TRANSIT_STILL_BOUND: TRANSIT_STILL_BOUND,
+    TRANSIT_SPLIT_BOUND: TRANSIT_SPLIT_BOUND,
+    TRANSIT_MAX_BOUND: TRANSIT_MAX_BOUND,
+    transitProgressKey: transitProgressKey,
+    transitSplit: transitSplit,
+    transitAllFatigued: transitAllFatigued,
+    movementRecovery: movementRecovery,
     dojoFault: dojoFault,
     engineIntent: engineIntent,
     watchBaseline: watchBaseline,

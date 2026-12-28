@@ -17,6 +17,13 @@ const QUAD = 4;
 // Safely inland for transit release: every body at least this many tiles
 // off every exit. Depth 2 is still the reform window on the door band.
 const TRANSIT_INLAND_DEPTH = 3;
+// Bounded transit recovery (mirrors siegeSquad, which is authoritative
+// when it loads): a committed quad that makes no progress, stays split
+// across rooms, or transits past the max bound is released into normal
+// engage/breach handling instead of holding forever.
+const TRANSIT_STILL_BOUND = 25;
+const TRANSIT_SPLIT_BOUND = 60;
+const TRANSIT_MAX_BOUND = 300;
 // Cover verdicts are cached per room (CPU): the planner and spawn loop ask
 // for the same room many times a tick. A tower-count change invalidates it.
 const COVER_TTL = 100;
@@ -219,6 +226,11 @@ function clearTransitReleased(op) {
     if (!op) return false;
     op.transitReleased = undefined;
     op.transitReleasedWave = undefined;
+    op.transitRecovered = undefined;
+    op.transitSince = undefined;
+    op.transitKey = undefined;
+    op.transitStillSince = undefined;
+    op.transitSplitSince = undefined;
     return true;
 }
 
@@ -247,26 +259,110 @@ function noteWaveLaunched(op, now) {
 // retreat/remnant handling. Without members, the stamp decides.
 // Sustained tower/cover failure is confirmed only by abortReason()'s
 // two-strike sweep, which stamps release on a confirmed abort.
-function transitState(op, dest, members) {
-    if (!op || op.type !== 'roomDenial' || !op.lowTower) return {held: false, released: false};
-    if (!isCommitted(op)) return {held: false, released: false};
+function transitClock(now) {
+    if (typeof now === 'number') return now;
+    try {
+        if (typeof Game !== 'undefined' && Game && typeof Game.time === 'number') return Game.time;
+    } catch (e) { /* no clock */ }
+    return null;
+}
+
+function transitMemberKeyFallback(members) {
+    const parts = [];
+    const list = members || [];
+    for (let i = 0; i < list.length; i++) {
+        const p = transitMemberPos(list[i]);
+        if (p) parts.push(p.room + ':' + p.x + ',' + p.y);
+    }
+    parts.sort();
+    return parts.join('|');
+}
+
+// The one authoritative movement decision for a committed low-tower quad,
+// shared by squadEngine and role.longbowSquad (both via transitState /
+// lowTowerMovement). Held transit suppresses transient tower/cover
+// rereads. The hold is bounded: no progress while unfatigued, a split
+// across rooms, or an over-long transit releases the wave into recovery
+// (normal engage/breach/catch-up) instead of issuing holds forever.
+// Genuine sustained tower-growth/cover failure still escalates/aborts
+// through abortReason()'s two-strike sweep, not through this release.
+function movementDecision(op, dest, members, now) {
+    if (!op || op.type !== 'roomDenial' || !op.lowTower) {
+        return {held: false, released: false, mode: 'normal', reason: 'not-lowtower'};
+    }
+    if (!isCommitted(op)) return {held: false, released: false, mode: 'normal', reason: 'not-committed'};
     if (op.transitReleased) {
         if (op.transitReleasedWave != null && op.transitReleasedWave !== transitWaveKey(op)) {
-            op.transitReleased = undefined;
-            op.transitReleasedWave = undefined;
+            clearTransitReleased(op);
         } else {
-            return {held: false, released: true};
+            const recovered = op.transitRecovered != null;
+            return {
+                held: false, released: true,
+                mode: recovered ? 'recover' : 'released',
+                reason: recovered ? 'still-recovery' : 'released',
+            };
         }
     }
-    if (members) {
-        if (members.length !== QUAD) return {held: false, released: false};
-        if (transitReleaseReady(members, dest)) {
-            noteTransitReleased(op);
-            return {held: false, released: true};
-        }
-        return {held: true, released: false};
+    if (!members) return {held: true, released: false, mode: 'transit', reason: 'no-members'};
+    if (members.length !== QUAD) return {held: false, released: false, mode: 'normal', reason: 'remnant'};
+    if (transitReleaseReady(members, dest)) {
+        noteTransitReleased(op);
+        return {held: false, released: true, mode: 'released', reason: 'inland-square'};
     }
-    return {held: true, released: false};
+    const t = transitClock(now);
+    if (t == null) return {held: true, released: false, mode: 'transit', reason: 'held'};
+    let helpers = null;
+    try { helpers = require('siegeSquad'); } catch (e) { helpers = null; }
+    const key = helpers && typeof helpers.transitProgressKey === 'function'
+        ? helpers.transitProgressKey(members) : transitMemberKeyFallback(members);
+    const split = helpers && typeof helpers.transitSplit === 'function'
+        ? helpers.transitSplit(members) : false;
+    const tired = helpers && typeof helpers.transitAllFatigued === 'function'
+        ? helpers.transitAllFatigued(members) : false;
+    if (op.transitSince == null) op.transitSince = t;
+    if (op.transitKey !== key || tired) {
+        op.transitKey = key;
+        op.transitStillSince = t;
+    }
+    if (split) {
+        if (op.transitSplitSince == null) op.transitSplitSince = t;
+    } else {
+        op.transitSplitSince = undefined;
+    }
+    const stillTicks = op.transitStillSince != null ? t - op.transitStillSince : 0;
+    const splitTicks = op.transitSplitSince != null ? t - op.transitSplitSince : 0;
+    const transitTicks = t - op.transitSince;
+    let verdict = null;
+    if (helpers && typeof helpers.movementRecovery === 'function') {
+        verdict = helpers.movementRecovery({
+            held: true, stillTicks: stillTicks, splitTicks: splitTicks,
+            transitTicks: transitTicks, allFatigued: tired,
+        });
+    } else if (!tired && (stillTicks >= TRANSIT_STILL_BOUND
+        || splitTicks >= TRANSIT_SPLIT_BOUND || transitTicks >= TRANSIT_MAX_BOUND)) {
+        verdict = {
+            mode: 'recover',
+            reason: stillTicks >= TRANSIT_STILL_BOUND ? 'still'
+                : (splitTicks >= TRANSIT_SPLIT_BOUND ? 'split' : 'max-transit'),
+        };
+    }
+    if (verdict && verdict.mode === 'recover') {
+        op.transitRecovered = t;
+        noteTransitReleased(op);
+        return {
+            held: false, released: true, mode: 'recover', reason: verdict.reason,
+            stillTicks: stillTicks, splitTicks: splitTicks, transitTicks: transitTicks,
+        };
+    }
+    return {
+        held: true, released: false, mode: 'transit', reason: 'held',
+        stillTicks: stillTicks, splitTicks: splitTicks, transitTicks: transitTicks,
+    };
+}
+
+function transitState(op, dest, members, now) {
+    const d = movementDecision(op, dest, members, now);
+    return {held: !!d.held, released: !!d.released};
 }
 
 // Single entry point for role.longbowSquad and squadEngine when looking up
@@ -395,11 +491,21 @@ function abortReason(op, intel, now) {
         if (op.lowTowerClean >= 2) {
             op.lowTowerStrike = 0;
             op.lowTowerClean = 0;
+            op.lowTowerStrikeObs = undefined;
         }
         return '';
     }
     if (!committed) return reason;
     op.lowTowerClean = 0;
+    // One intel observation counted on consecutive sweeps is not a
+    // sustained failure: two strikes must be two independent reads.
+    // Without this, a single transient cover spike aborted a healthy
+    // committed quad a few ticks after entry (abort:cover at t970).
+    const obs = intel && intel.lastObservation != null ? intel.lastObservation : null;
+    if (obs != null && op.lowTowerStrike > 0 && op.lowTowerStrikeObs === obs) {
+        return '';
+    }
+    op.lowTowerStrikeObs = obs;
     op.lowTowerStrike = (op.lowTowerStrike || 0) + 1;
     // Log every strike: tower count, modeled damage, live quad size and
     // heal separate a real cover failure (quad bled out, abort correct)
@@ -563,6 +669,10 @@ module.exports = {
     TRANSIT_INLAND_DEPTH: TRANSIT_INLAND_DEPTH,
     transitReleaseReady: transitReleaseReady,
     transitState: transitState,
+    movementDecision: movementDecision,
+    TRANSIT_STILL_BOUND: TRANSIT_STILL_BOUND,
+    TRANSIT_SPLIT_BOUND: TRANSIT_SPLIT_BOUND,
+    TRANSIT_MAX_BOUND: TRANSIT_MAX_BOUND,
     transitDecision: transitDecision,
     transitHeld: transitHeld,
     noteTransitReleased: noteTransitReleased,
