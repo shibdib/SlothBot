@@ -345,7 +345,23 @@ function rebuildNeedsGuard(roomName) {
 
 // No owned tower with energy and no safe mode we can pop: support drones have
 // nothing between them and an invader (E43S9 lost 9 drones to one invader).
+let rebuildLacksDefenseTick = -1;
+const rebuildLacksDefenseByRoom = Object.create(null);
+
+// Per-tick cache: the full scan asks this for every rebuild op, and the
+// structure walk does not change within a tick.
 function rebuildLacksDefense(roomName) {
+    if (rebuildLacksDefenseTick !== Game.time) {
+        rebuildLacksDefenseTick = Game.time;
+        for (const key in rebuildLacksDefenseByRoom) delete rebuildLacksDefenseByRoom[key];
+    }
+    if (roomName in rebuildLacksDefenseByRoom) return rebuildLacksDefenseByRoom[roomName];
+    const lacks = rebuildLacksDefenseCompute(roomName);
+    rebuildLacksDefenseByRoom[roomName] = lacks;
+    return lacks;
+}
+
+function rebuildLacksDefenseCompute(roomName) {
     const room = Game.rooms[roomName];
     if (room && room.controller) {
         const structures = room.structures || [];
