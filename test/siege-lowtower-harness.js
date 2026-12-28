@@ -1224,6 +1224,62 @@ function testDestCombatAndDoor() {
         + frozen.map((m) => m.name + ':' + (stepOf(advance, m.name).dir || 0)).join(' '));
     assert(!anyReverse, 'dest inland combat: nobody reverses south through the door');
 
+    // Dojo ed44a9a8 0-def: after ramparts die the 2x2 route is OPEN, so the
+    // old dest-file (`!routeOpen`) never ran and reform parked them at y=45.
+    const openPad = [
+        {name: 'a', room: 'W0N4', x: 27, y: 45, leader: true, fatigue: 0},
+        {name: 'b', room: 'W0N4', x: 27, y: 46, leader: false, fatigue: 0},
+        {name: 'c', room: 'W0N4', x: 26, y: 46, leader: false, fatigue: 0},
+        {name: 'd', room: 'W0N4', x: 25, y: 45, leader: false, fatigue: 0},
+    ];
+    const openWalk = engine.plan({
+        members: openPad,
+        time: 51010,
+        sq: {phase: 'reform', why: 'inland', shape: 'pack'},
+        committed: true,
+        dest: 'W0N4',
+        goalRoom: 'W0N4',
+        goal: {x: 25, y: 25, range: 3},
+        lowTower: true,
+        costAt: function () { return engine.PLAIN; },
+        doorCost: function () { return engine.PLAIN; },
+    });
+    let openNorth = false;
+    for (let i = 0; i < openPad.length; i++) {
+        const dir = stepOf(openWalk, openPad[i].name).dir || 0;
+        if (DY[dir] < 0) openNorth = true;
+        assert(dir !== 5, 'open dest pad: nobody reverses south, ' + openPad[i].name + '=' + dir);
+    }
+    assert(openNorth, 'open dest pad: file toward destSpawn even when a 2x2 route is open, intents='
+        + openPad.map((m) => m.name + ':' + (stepOf(openWalk, m.name).dir || 0)).join(' '));
+    let walked = openPad.map((m) => ({name: m.name, room: m.room, x: m.x, y: m.y, leader: m.leader, fatigue: 0}));
+    let sqWalk = {phase: 'reform', why: 'inland', shape: 'pack'};
+    const startY = walked.reduce((s, m) => s + m.y, 0);
+    for (let tick = 0; tick < 12; tick++) {
+        const planned = engine.plan({
+            members: walked,
+            time: 51011 + tick,
+            sq: sqWalk,
+            committed: true,
+            dest: 'W0N4',
+            goalRoom: 'W0N4',
+            goal: {x: 25, y: 25, range: 3},
+            lowTower: true,
+            costAt: function () { return engine.PLAIN; },
+            doorCost: function () { return engine.PLAIN; },
+        });
+        sqWalk = planned.sq || sqWalk;
+        for (let i = 0; i < walked.length; i++) {
+            const dir = stepOf(planned, walked[i].name).dir || 0;
+            if (!dir) continue;
+            walked[i].x += DX[dir];
+            walked[i].y += DY[dir];
+        }
+    }
+    const endY = walked.reduce((s, m) => s + m.y, 0);
+    assert(endY < startY, 'open dest pad: squad y decreases toward destSpawn over 12 ticks, startY='
+        + startY + ' endY=' + endY + ' pos=' + walked.map((m) => m.x + ',' + m.y).join(' '));
+
     // 1-def 2+2: dest pair on the arrival exit, near pair still in W0N3.
     // Dest inland is walled. Near must finish the cross; dest must not
     // reverse into W0N3.
@@ -1286,6 +1342,10 @@ function testDestCombatAndDoor() {
         const dir = stepOf(door, m.name).dir || 0;
         assert(dir !== 5, 'dest arrival: ' + m.name + ' at ' + m.x + ',' + m.y
             + ' does not reverse south, got ' + JSON.stringify(stepOf(door, m.name)));
+        if (m.y === 49) {
+            assert(dir === 1, 'dest arrival: y=49 must step inland off the exit (Screeps auto-transfers a hold), '
+                + m.name + '=' + JSON.stringify(stepOf(door, m.name)));
+        }
         if (dir) {
             const ny = m.y + DY[dir];
             assert(ny >= 0 && ny <= 49, 'dest arrival: ' + m.name + ' stays in dest, ny=' + ny);
@@ -1295,14 +1355,68 @@ function testDestCombatAndDoor() {
         a: {dir: 1, source: 'pack', action: 'inland'},
         b: {dir: 1, source: 'pack', action: 'inland'},
         c: {dir: 5, source: 'pack', action: 'cross'},
-        d: {dir: 5, source: 'pack', action: 'cross'},
+        d: {dir: 0, source: 'hold', action: 'hold'},
     };
-    engine.keepInDest(rewritten, arrived, 'W0N4', false);
-    assert((rewritten.c.dir || 0) !== 5 && rewritten.c.reason === 'keep-dest',
-        'keepInDest: y=49 dir 5 is rewritten inland/hold, got ' + JSON.stringify(rewritten.c));
-    assert((rewritten.d.dir || 0) !== 5 && rewritten.d.reason === 'keep-dest',
-        'keepInDest: y=49 mate dir 5 is rewritten, got ' + JSON.stringify(rewritten.d));
+    engine.keepInDest(rewritten, arrived, 'W0N4', false, 1);
+    assert((rewritten.c.dir || 0) === 1 && rewritten.c.reason === 'keep-dest',
+        'keepInDest: y=49 dir 5 is rewritten inland, got ' + JSON.stringify(rewritten.c));
+    assert((rewritten.d.dir || 0) === 1 && rewritten.d.reason === 'keep-dest',
+        'keepInDest: y=49 hold is rewritten inland (auto-transfer), got ' + JSON.stringify(rewritten.d));
     assert((rewritten.a.dir || 0) === 1, 'keepInDest: inland dest step is left alone');
+
+    // stage4 oscillate pack: rear pair standing on W0N3 y=0 while dest is at
+    // y=48. Holding on y=0 auto-transfers to W0N4 y=49 and bounces.
+    const bounce = [
+        {name: 'a', room: 'W0N3', x: 27, y: 0, leader: true, fatigue: 0},
+        {name: 'b', room: 'W0N3', x: 26, y: 0, leader: false, fatigue: 0},
+        {name: 'c', room: 'W0N4', x: 27, y: 48, leader: false, fatigue: 0},
+        {name: 'd', room: 'W0N4', x: 26, y: 48, leader: false, fatigue: 0},
+    ];
+    const staged = engine.plan({
+        members: bounce,
+        time: 51020,
+        sq: {phase: 'exit-cross', why: 'cross', shape: 'pack',
+            cross: {dir: 1, along: 26, from: 'W0N3', to: 'W0N4'}},
+        committed: true,
+        dest: 'W0N4',
+        goalRoom: 'W0N4',
+        lowTower: true,
+        lowTowerTransit: true,
+        costAt: function () { return engine.PLAIN; },
+        costAtFar: function () { return engine.PLAIN; },
+        doorCost: function () { return engine.PLAIN; },
+        doorCostFar: function () { return engine.PLAIN; },
+        costAtFrom: function () { return engine.PLAIN; },
+    });
+    const applyExit = function (m, dir) {
+        if (m.room === 'W0N4' && m.y === 49 && (!dir || DY[dir] > 0)) {
+            return {room: 'W0N3', x: m.x, y: 0};
+        }
+        if (m.room === 'W0N3' && m.y === 0 && (!dir || DY[dir] < 0)) {
+            return {room: 'W0N4', x: m.x, y: 49};
+        }
+        if (!dir) return {room: m.room, x: m.x, y: m.y};
+        return {room: m.room, x: m.x + DX[dir], y: m.y + DY[dir]};
+    };
+    for (let i = 0; i < bounce.length; i++) {
+        const m = bounce[i];
+        const dir = stepOf(staged, m.name).dir || 0;
+        if (m.y === 0 && m.room === 'W0N3') {
+            assert(dir !== 0, 'stage4 door: near body on y=0 must not hold (auto-transfer), '
+                + m.name + '=' + JSON.stringify(stepOf(staged, m.name)));
+        }
+        if (m.room === 'W0N4') {
+            assert(dir !== 5, 'stage4 door: dest body does not reverse south, '
+                + m.name + '=' + JSON.stringify(stepOf(staged, m.name)));
+        }
+        const next = applyExit(m, dir);
+        assert(!(m.room === 'W0N4' && next.room === 'W0N3'),
+            'stage4 door: dest body does not auto-transfer back to W0N3, '
+            + m.name + ' dir=' + dir + ' -> ' + next.room + ' ' + next.x + ',' + next.y);
+        assert(!(m.room === 'W0N3' && m.y === 0 && next.room === 'W0N3' && next.y === 0),
+            'stage4 door: near body leaves the W0N3 exit tile, '
+            + m.name + ' dir=' + dir);
+    }
     delete global.SIEGE_LOWTOWER_ENABLED;
 }
 

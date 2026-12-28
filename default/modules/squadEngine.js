@@ -417,21 +417,53 @@ function outwardDir(x, y) {
     return 0;
 }
 
-// Committed dest combat never steps back through an exit. stage4 oscillate
-// was two bodies on y=49 taking dir 5 into W0N3 after all four had entered.
-function keepInDest(intents, members, dest, retreating) {
+// Committed dest combat never ends the tick on an exit tile. Screeps
+// auto-transfers a body that stands on y=49 / y=0 even with dir 0, which
+// bounced the rear pair back into W0N3 (lowtower-1-def / stage4 oscillate).
+// Blocking dir 5 is not enough: they must step inland off the exit.
+function keepInDest(intents, members, dest, retreating, leaveDir) {
     if (retreating || !dest || !intents) return intents;
     const list = members || [];
     for (let i = 0; i < list.length; i++) {
         const m = list[i];
-        if (!m || m.room !== dest) continue;
+        if (!m) continue;
         const step = intents[m.name];
         const dir = step && step.dir || 0;
-        if (!dir || !edgeExitStep(m.x, m.y, dir)) continue;
-        const back = inlandDir(m.x, m.y);
-        intents[m.name] = back
-            ? {dir: back, source: 'pack', action: 'inland', reason: 'keep-dest'}
-            : {dir: 0, source: 'hold', action: 'hold', reason: 'keep-dest'};
+        if (m.room === dest && onEdge(m.x, m.y)) {
+            const nx = dir ? m.x + DX[dir] : m.x;
+            const ny = dir ? m.y + DY[dir] : m.y;
+            const offExit = !!(dir && !edgeExitStep(m.x, m.y, dir) && !onEdge(nx, ny)
+                && nx >= 0 && ny >= 0 && nx <= 49 && ny <= 49);
+            if (offExit) continue;
+            // A slide along the exit toward a clear inland column is progress.
+            // Rewriting it to a blocked inland step is the 1-def bounce.
+            const alongEdge = !!(dir && !edgeExitStep(m.x, m.y, dir) && onEdge(nx, ny)
+                && nx >= 0 && ny >= 0 && nx <= 49 && ny <= 49);
+            if (alongEdge) continue;
+            const back = inlandDir(m.x, m.y);
+            intents[m.name] = back
+                ? {dir: back, source: 'pack', action: 'inland', reason: 'keep-dest'}
+                : {dir: 0, source: 'hold', action: 'hold', reason: 'keep-dest'};
+            if (!back) continue;
+            const occ = memberOn(list, dest, m.x + DX[back], m.y + DY[back]);
+            if (!occ || occ.name === m.name) continue;
+            const os = intents[occ.name];
+            const od = os && os.dir || 0;
+            const leaves = !!(od && (occ.x + DX[od] !== m.x + DX[back] || occ.y + DY[od] !== m.y + DY[back]));
+            if (leaves) continue;
+            const push = inlandDir(occ.x, occ.y) || back;
+            if (push) {
+                intents[occ.name] = {dir: push, source: 'pack', action: 'inland', reason: 'keep-dest'};
+            }
+            continue;
+        }
+        // Near-side dest-ward exit: holding here auto-transfers into dest
+        // and then bounces (stage4 oscillate pack on y=0).
+        if (leaveDir && onEdge(m.x, m.y) && outwardDir(m.x, m.y) === leaveDir && m.room !== dest) {
+            if (!dir) {
+                intents[m.name] = {dir: leaveDir, source: 'pack', action: 'cross', reason: 'keep-dest'};
+            }
+        }
     }
     return intents;
 }
@@ -5699,28 +5731,51 @@ function plan(input) {
     if (!gaveUp && !split && !gap && !stayFile && !choke && sameRoom.length === 4 && !isSquare(sameRoom) && (!cross || cross.done)) {
         ensureSlotSteps(intents, sameRoom, reformSave && reformSave.assign, travelCost);
     }
-    // Dest inland combat: a 2x2 cannot fit through the bunker. File toward
-    // the spawn instead of holding the pad at y=45 (lowtower-0-def freeze).
+    // Dest inland combat: reform parks a 2x2 on the arrival pad (depth 3)
+    // even after ramparts die and the 2x2 route looks open. File toward
+    // destSpawn whenever we are out of range and not already a square
+    // walking there (lowtower-0-def freeze at y=45, dealt~11800, spawn 5000).
+    let destCombatOut = false;
     if (lowTowerPlan && here === o.dest && !split && goal && goal.range > 0
-        && !routeOpen && sameRoom.length === 4 && minDepth >= 3 && (!cross || cross.done)) {
-        const filed = fileIntents(members, leader, goal, costAt);
-        tightenFile(filed.intents, members, goal, costAt);
-        intents = filed.intents;
-        incomplete = filed.incomplete;
-        source = 'file';
-        shape = 'file';
-        choke = true;
-        phase.phase = 'travel';
-        phase.why = 'dest-file';
-        phase.changed = true;
-        gap = {room: here, horizontal: true, line: leader.y, open: leader.x};
+        && sameRoom.length === 4 && minDepth >= 3 && (!cross || cross.done)) {
+        let nearest = 99;
+        for (let i = 0; i < sameRoom.length; i++) {
+            const d = chebyshev(sameRoom[i].x, sameRoom[i].y, goal.x, goal.y);
+            if (d < nearest) nearest = d;
+        }
+        destCombatOut = nearest > (goal.range || 0);
+    }
+    if (destCombatOut) {
+        let anyStep = false;
+        for (let i = 0; i < sameRoom.length; i++) {
+            const step = intents[sameRoom[i].name];
+            if (step && step.dir) anyStep = true;
+        }
+        if (!anyStep || !square) {
+            const filed = fileIntents(members, leader, goal, costAt);
+            tightenFile(filed.intents, members, goal, costAt);
+            intents = filed.intents;
+            incomplete = filed.incomplete;
+            source = 'file';
+            shape = 'file';
+            choke = true;
+            phase.phase = 'travel';
+            phase.why = 'dest-file';
+            phase.changed = true;
+            gap = {room: here, horizontal: true, line: leader.y, open: leader.x};
+        }
     }
     // A formed square in open ground takes one delta, or it holds.
     // A file through a gap is allowed to use a different step per body.
     if (!cross && phase.phase !== 'exit-cross') {
         lockFormedSquare(intents, sameRoom, costAt, !!facts.pullback, goal);
     }
-    if (everyoneHere && !cross && phase.phase !== 'exit-cross') stayInGoalRoom(intents, members);
+    // All four in dest still on the arrival ring must inland even when
+    // stepPhase labels this exit-cross (anyEdge). Skipping stayInGoalRoom
+    // here left dest bodies holding on y=49, which Screeps bounces out.
+    if (everyoneHere && !cross && (phase.phase !== 'exit-cross' || (o.dest && here === o.dest))) {
+        stayInGoalRoom(intents, members);
+    }
     // Once anyone is across, the bodies still on the near side keep stepping.
     // bringIn used to hold them at y=47 after the rear pair had already left.
     if (o.intent === 'retreat' || o.retreating) {
@@ -5875,7 +5930,7 @@ function plan(input) {
             }
         }
     }
-    keepInDest(intents, members, o.dest, !!(o.retreating || o.latch));
+    keepInDest(intents, members, o.dest, !!(o.retreating || o.latch), leaveDir);
     const packDist = slotDistance(members, (cross && cross.assign) || (reformSave && reformSave.assign));
     const samePos = sq.posKey != null && posKey === sq.posKey;
     const packStuck = packDist != null && sq.packDist != null && packDist >= sq.packDist;
