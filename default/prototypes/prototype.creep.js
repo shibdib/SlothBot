@@ -1055,14 +1055,19 @@ function roomSourceKeepersLive(room) {
     return !!(sks && sks.length);
 }
 
+let _idleSiegeSquad = null;
+
 function readIdle(creep, heap) {
         if (heap.idle === undefined) return 0;
         // A squad body must reach its role. Idle used to move it back to the
         // boost pad and then skip the squad step entirely.
-        if (creep.memory && (require('siegeSquad').squadOwnsBody(creep.memory) || require('siegeSquad').boostsPending(creep.memory))) {
-            delete heap.idle;
-            delete heap.idleSet;
-            return 0;
+        if (creep.memory) {
+            if (!_idleSiegeSquad) _idleSiegeSquad = require('siegeSquad');
+            if (_idleSiegeSquad.squadOwnsBody(creep.memory) || _idleSiegeSquad.boostsPending(creep.memory)) {
+                delete heap.idle;
+                delete heap.idleSet;
+                return 0;
+            }
         }
 
         const now = Game.time;
@@ -1104,7 +1109,20 @@ function readIdle(creep, heap) {
 
         // 0-MOVE off a work tile must keep running so they can request a tow.
         // idleFor used to park them on the spawn apron and block eggs.
+        // Exception: 0-MOVE upgraders. Their role publishes towDestination
+        // before calling idleFor(5) (requestTowIfImmobile), and the tow
+        // itself is driven by haulers, not by re-running the role. Holding
+        // idle here lets economyIdleSkip skip the getter on most ticks
+        // instead of re-running the full upgrader role (stand picks,
+        // pad scans) every tick for a creep that cannot move anyway.
+        // className is unset on real creeps, so this is the live path;
+        // test doubles with className set already held via the path below.
         if (!creep.className && !creep.hasActiveBodyparts(MOVE) && !isIdleParked(creep)) {
+            const role = creep.memory && creep.memory.role;
+            if (role === 'upgrader') {
+                heap.idleSet = true;
+                return heap.idle;
+            }
             clearIdle(creep);
             delete heap.idle;
             delete heap.idleSet;
@@ -1248,13 +1266,24 @@ function idleOffExitFirst(creep) {
 Creep.prototype.idleFor = function (ticks = 0) {
     if (this.hits < this.hitsMax && this.hasActiveBodyparts(HEAL)) return this.heal(this);
     if (ticks > 0) {
-        idleOffExitFirst(this);
+        // A 0-MOVE upgrader cannot step off an exit and is towed into place.
+        // Skip that step and keep the idle hold. Other roles keep the step-off.
+        // MOVE is only read for upgraders, so other roles never evaluate it.
+        const holdUpgrader = !!(this.memory && this.memory.role === 'upgrader'
+            && !this.className && !this.hasActiveBodyparts(MOVE));
+        if (!holdUpgrader) idleOffExitFirst(this);
         const startHeap = creepIdleState(this);
         if (startHeap.idle === undefined) startHeap.idleHits = this.hits;
         this.idle = Game.time + ticks;
         clearShibMove(this);
         const heap = creepIdleState(this);
-        delete heap.idleSet;
+        // 0-MOVE upgraders have no idle step-off to run; marking idleSet now
+        // lets economyIdleSkip skip the getter on the very next tick.
+        if (holdUpgrader) {
+            heap.idleSet = true;
+        } else {
+            delete heap.idleSet;
+        }
     } else {
         const heap = creepIdleState(this);
         clearIdle(this);
