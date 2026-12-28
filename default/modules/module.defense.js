@@ -8,7 +8,6 @@ const {getFlowContext} = require('spawnFlow');
 const {notify, formatElapsed, compactNumber} = require('module.notifications');
 const {readThreat, threatHolds, threatClear, assistStillNeeded, ASSIST_UNSEEN_TICKS} = require('module.threatDecay');
 const homeDefense = require('module.homeDefense');
-const {nukeRampartTargets} = require('module.nukeTargets');
 const ROOM_STATE_CACHE = {};
 
 // Re-send an "ongoing attack" reminder at most this often (~3 hours real time)
@@ -264,13 +263,17 @@ class DefenseManager {
             if (s && s.pos) covered.add(s.pos.x + 'x' + s.pos.y);
         }
 
+        const {nukeRampartTargets} = require('module.nukeTargets');
         const targets = nukeRampartTargets(nukes, criticalStructures, covered);
         const {tryCreateConstructionSite} = require('planUtils');
         for (let t = 0; t < targets.length; t++) {
             const target = targets[t];
             const pos = new RoomPosition(target.x, target.y, roomName);
-            if (tryCreateConstructionSite(pos, STRUCTURE_RAMPART) === OK) {
+            const result = tryCreateConstructionSite(pos, STRUCTURE_RAMPART);
+            if (result === OK) {
                 covered.add(target.x + 'x' + target.y);
+            } else if (result === ERR_FULL) {
+                break;
             }
         }
         return true;
@@ -467,6 +470,13 @@ profiler.registerClass(DefenseManager, 'DefenseManager');
 module.exports = DefenseManager;
 module.exports.ramboAlreadySent = ramboAlreadySent;
 module.exports.homeUnderBreach = homeUnderBreach;
+// Lazy so loading this module does not pull in module.nukeTargets until needed.
+Object.defineProperty(module.exports, 'nukeRampartTargets', {
+    enumerable: true,
+    get() {
+        return require('module.nukeTargets').nukeRampartTargets;
+    },
+});
 
 const RAMBO_STAMP = 50;
 const PICKET_ORDER_TTL = 12;
