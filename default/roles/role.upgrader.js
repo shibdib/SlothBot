@@ -56,11 +56,28 @@ const SURPLUS_GRACE = 50;
 const retireCache = {};
 const retireBuiltAt = {};
 
-function standRecheckDue(creep) {
-    const n = creep.name;
+// Name hashes never change, so parked upgraders do not re-hash every tick.
+const NAME_HASH = Object.create(null);
+let nameHashCount = 0;
+const NAME_HASH_MAX = 2000;
+
+function nameHash(n) {
+    const known = NAME_HASH[n];
+    if (known !== undefined) return known;
     let h = 0;
     for (let i = 0; i < n.length; i++) h = (h + n.charCodeAt(i) * (i + 1)) | 0;
-    return (Game.time + (h >>> 0)) % 100 === 0;
+    h = h >>> 0;
+    if (nameHashCount >= NAME_HASH_MAX) {
+        for (const key in NAME_HASH) delete NAME_HASH[key];
+        nameHashCount = 0;
+    }
+    NAME_HASH[n] = h;
+    nameHashCount++;
+    return h;
+}
+
+function standRecheckDue(creep) {
+    return (Game.time + nameHash(creep.name)) % 100 === 0;
 }
 
 /**

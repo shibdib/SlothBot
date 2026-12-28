@@ -1266,9 +1266,12 @@ function idleOffExitFirst(creep) {
 Creep.prototype.idleFor = function (ticks = 0) {
     if (this.hits < this.hitsMax && this.hasActiveBodyparts(HEAL)) return this.heal(this);
     if (ticks > 0) {
-        // A 0-MOVE body cannot step off an exit. Skip that step and keep the idle hold.
-        const hasMove = this.hasActiveBodyparts(MOVE);
-        if (hasMove) idleOffExitFirst(this);
+        // A 0-MOVE upgrader cannot step off an exit and is towed into place.
+        // Skip that step and keep the idle hold. Other roles keep the step-off.
+        // MOVE is only read for upgraders, so other roles never evaluate it.
+        const holdUpgrader = !!(this.memory && this.memory.role === 'upgrader'
+            && !this.className && !this.hasActiveBodyparts(MOVE));
+        if (!holdUpgrader) idleOffExitFirst(this);
         const startHeap = creepIdleState(this);
         if (startHeap.idle === undefined) startHeap.idleHits = this.hits;
         this.idle = Game.time + ticks;
@@ -1276,7 +1279,7 @@ Creep.prototype.idleFor = function (ticks = 0) {
         const heap = creepIdleState(this);
         // 0-MOVE upgraders have no idle step-off to run; marking idleSet now
         // lets economyIdleSkip skip the getter on the very next tick.
-        if (!hasMove && !this.className && this.memory && this.memory.role === 'upgrader') {
+        if (holdUpgrader) {
             heap.idleSet = true;
         } else {
             delete heap.idleSet;
