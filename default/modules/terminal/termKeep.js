@@ -92,18 +92,11 @@ function warehouseBag(room) {
 
 function addStore(bag, store) {
     if (!store) return;
-    if (typeof store.keys === 'function') {
-        const keys = store.keys();
-        for (let i = 0; i < keys.length; i++) {
-            const amt = store[keys[i]];
-            if (typeof amt === 'number' && amt) bag[keys[i]] = (bag[keys[i]] || 0) + amt;
-        }
-        return;
-    }
-    for (const res in store) {
-        const amt = store[res];
+    const keys = Object.keys(store);
+    for (let i = 0; i < keys.length; i++) {
+        const amt = store[keys[i]];
         if (typeof amt !== 'number' || !amt) continue;
-        bag[res] = (bag[res] || 0) + amt;
+        bag[keys[i]] = (bag[keys[i]] || 0) + amt;
     }
 }
 

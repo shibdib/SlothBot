@@ -1369,22 +1369,112 @@ function spawnSkipsOut() {
     return out;
 }
 
+function collectCycle() {
+    const n = interval();
+    return Game.time - (Game.time % n);
+}
+
+function getDraft() {
+    const cycle = collectCycle();
+    if (!global._grafanaDraft || global._grafanaDraft.cycle !== cycle) {
+        global._grafanaDraft = {
+            cycle,
+            roles: null,
+            rooms: Object.create(null),
+            remotes: Object.create(null),
+            seenRemote: Object.create(null),
+            roomCursor: 0,
+            incomeSum: 0,
+            expenseSum: 0,
+            spareSum: 0,
+            stockSum: 0,
+            rawSum: 0,
+            lowPowerRooms: 0,
+            energyHole: resetAge() < postResetTicks(),
+            gapRooms: [],
+            offensiveGatedRooms: 0,
+            empireMinerals: Object.create(null),
+            empireAlerts: {
+                underAttack: 0, lowEnergy: 0, spawnIdle: 0, noStorage: 0,
+                controllerDowngrade: 0, nukeIncoming: 0, nukes: 0, downgradeRooms: 0,
+                hostiles: {invader: 0, player: 0, keeper: 0, roomsWithPlayers: 0},
+            },
+            remoteCount: 0,
+        };
+    }
+    return global._grafanaDraft;
+}
+
+function stepCollect() {
+    if (!enabled()) return false;
+    if (global.ticksSinceLastGlobalReset && global.ticksSinceLastGlobalReset() < 10) return false;
+    const slot = Game.time % interval();
+    if (slot === 6 || slot === 7) return false;
+    const t0 = Game.cpu && Game.cpu.getUsed ? Game.cpu.getUsed() : 0;
+    const cap = COLLECT_CPU_CAP;
+    const d = getDraft();
+    const owned = global.MY_ROOMS || [];
+    const win = getWin();
+    if (!d.roles) d.roles = collectRoles();
+    if (Game.cpu && Game.cpu.getUsed && Game.cpu.getUsed() - t0 > cap) return true;
+
+    let gateMod = null;
+    try {
+        gateMod = require('offensiveGate');
+    } catch (e) { /* boot */
+    }
+    const prev = global._grafanaPrev;
+    while (d.roomCursor < owned.length) {
+        if (Game.cpu && Game.cpu.getUsed && Game.cpu.getUsed() - t0 > cap) return true;
+        const name = owned[d.roomCursor++];
+        const rec = collectOwned(Game.rooms[name], name);
+        decorateOwned(rec, name, Game.rooms[name], win, d.roles.rooms[name], d.empireMinerals, prev, d.empireAlerts);
+        d.rooms[name] = rec;
+        d.incomeSum += rec.income || 0;
+        d.expenseSum += rec.expense || 0;
+        d.spareSum += rec.spare || 0;
+        d.stockSum += rec.stockEnergy || 0;
+        d.rawSum += rec.rawEnergy || 0;
+        if (hasEnergyGap(rec)) {
+            d.energyHole = true;
+            d.gapRooms.push(name);
+        }
+        if (rec.lowPower) d.lowPowerRooms++;
+        if (gateMod && Game.rooms[name]) {
+            if (!gateMod.roomEligible(gateMod.roomView(Game.rooms[name]))) d.offensiveGatedRooms++;
+        }
+        const list = global.ROOM_REMOTE_TARGETS && global.ROOM_REMOTE_TARGETS[name];
+        if (!list || d.remoteCount >= MAX_REMOTES) continue;
+        for (let j = 0; j < list.length; j++) {
+            if (d.remoteCount >= MAX_REMOTES) break;
+            const rName = list[j] && list[j].room;
+            if (!rName || d.seenRemote[rName] || d.rooms[rName]) continue;
+            d.seenRemote[rName] = 1;
+            d.remoteCount++;
+            d.remotes[rName] = collectRemote(rName);
+        }
+    }
+    return true;
+}
+
 function collect() {
     remoteHaulMap = null;
-    const rooms = Object.create(null);
-    const remotes = Object.create(null);
+    const d = global._grafanaDraft;
+    const useDraft = d && d.cycle === collectCycle() && d.roles && d.roomCursor > 0;
+    const rooms = useDraft ? d.rooms : Object.create(null);
+    const remotes = useDraft ? d.remotes : Object.create(null);
     const owned = global.MY_ROOMS || [];
-    const seenRemote = Object.create(null);
-    let remoteCount = 0;
-    let incomeSum = 0;
-    let expenseSum = 0;
-    let spareSum = 0;
-    let stockSum = 0;
-    let rawSum = 0;
-    let lowPowerRooms = 0;
-    let energyHole = resetAge() < postResetTicks();
-    const gapRooms = [];
-    let offensiveGatedRooms = 0;
+    const seenRemote = useDraft ? d.seenRemote : Object.create(null);
+    let remoteCount = useDraft ? d.remoteCount : 0;
+    let incomeSum = useDraft ? d.incomeSum : 0;
+    let expenseSum = useDraft ? d.expenseSum : 0;
+    let spareSum = useDraft ? d.spareSum : 0;
+    let stockSum = useDraft ? d.stockSum : 0;
+    let rawSum = useDraft ? d.rawSum : 0;
+    let lowPowerRooms = useDraft ? d.lowPowerRooms : 0;
+    let energyHole = useDraft ? d.energyHole : resetAge() < postResetTicks();
+    const gapRooms = useDraft ? d.gapRooms : [];
+    let offensiveGatedRooms = useDraft ? d.offensiveGatedRooms : 0;
     let gateMod = null;
     try {
         gateMod = require('offensiveGate');
@@ -1392,11 +1482,11 @@ function collect() {
     }
 
     const win = getWin();
-    const roles = collectRoles();
+    const roles = useDraft ? d.roles : collectRoles();
     const creeps = roles.n;
-    const empireMinerals = Object.create(null);
+    const empireMinerals = useDraft ? d.empireMinerals : Object.create(null);
     const prev = global._grafanaPrev;
-    const empireAlerts = {
+    const empireAlerts = useDraft ? d.empireAlerts : {
         underAttack: 0, lowEnergy: 0, spawnIdle: 0, noStorage: 0,
         controllerDowngrade: 0, nukeIncoming: 0, nukes: 0, downgradeRooms: 0,
         hostiles: {invader: 0, player: 0, keeper: 0, roomsWithPlayers: 0},
@@ -1405,7 +1495,7 @@ function collect() {
     processTrades();
 
     const collectT0 = Game.cpu && Game.cpu.getUsed ? Game.cpu.getUsed() : 0;
-    for (let i = 0; i < owned.length; i++) {
+    for (let i = useDraft ? owned.length : 0; i < owned.length; i++) {
         if (Game.cpu && Game.cpu.getUsed && Game.cpu.getUsed() - collectT0 > COLLECT_CPU_CAP) break;
         const name = owned[i];
         const rec = collectOwned(Game.rooms[name], name);
@@ -1814,7 +1904,10 @@ function writeNow() {
         stats = collect();
         // Before shrink mutates stats. Segment 30 JSON is unchanged.
         publishMonitor(stats);
-        json = shrink(stats, JSON.stringify(stats));
+        json = JSON.stringify(stats);
+        if (!(Game.cpu && Game.cpu.getUsed && Game.cpu.getUsed() - t0 > COLLECT_CPU_CAP)) {
+            json = shrink(stats, json);
+        }
     } catch (e) {
         last.skipped = 'collect';
         log.e(`grafana collect: ${e && e.message || e}`);
@@ -1840,6 +1933,9 @@ function writeNow() {
 
 function run() {
     registerProfiler();
+    if (!enabled()) return false;
+    if (global.ticksSinceLastGlobalReset && global.ticksSinceLastGlobalReset() < 10) return false;
+    stepCollect();
     if (!shouldRun()) return false;
     return writeNow();
 }
@@ -1905,6 +2001,7 @@ Object.assign(module.exports, {
     writeTransferLog,
     transferLog: getTransferLog,
     collect,
+    stepCollect,
     diet,
     shrink,
     collectLabs,

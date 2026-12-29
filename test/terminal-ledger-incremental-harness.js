@@ -202,6 +202,41 @@ function testReservedAndMarketMutex() {
     check(termNetwork.ledgerStats.rebuildStarts === starts, 'ledger yields a tick already claimed by market');
 }
 
+function testHintSkipsWarehouseWalk() {
+    setupEmpire();
+    termNetwork.getLedger(true);
+    termNetwork.resetLedgerStats();
+    Game.time = 8;
+    jobs._resetForTest();
+    for (const name of global.MY_ROOMS) {
+        Game.rooms[name].terminal.store.energy = 20100;
+        Game.rooms[name]._whBag = null;
+        Game.rooms[name]._whBagTick = -1;
+        Game.rooms[name]._structuresByType_ts = Game.time;
+    }
+    termNetwork.getLedger(true);
+    check(termNetwork.ledgerStats.invWalks === 0,
+        'energy-band hint skips warehouseBag, walks=' + termNetwork.ledgerStats.invWalks);
+    check(termNetwork.ledgerStats.invSkips >= global.MY_ROOMS.length,
+        'energy-band hint counts as inventory skip, skips=' + termNetwork.ledgerStats.invSkips);
+}
+
+function testLedgerYieldsOnceOverBudget() {
+    setupEmpire();
+    termNetwork.resetLedgerHeap();
+    termNetwork.resetLedgerStats();
+    jobs._resetForTest();
+    Game.time = 4;
+    Game.cpu.getUsed = () => termNetwork.ledgerStats.invWalks * 4;
+    const led = termNetwork.getLedger(true);
+    check(led && led.seed === true, 'over-budget first slice still returns the seed ledger');
+    check(termNetwork.ledgerStats.publishes === 0, 'over-budget first slice does not publish');
+    check(termNetwork.ledgerStats.invWalks >= 1 && termNetwork.ledgerStats.invWalks < global.MY_ROOMS.length,
+        'inventory stops after the tick budget, walks=' + termNetwork.ledgerStats.invWalks);
+    check(termNetwork.ledgerStats.invWalks * 4 <= termNetwork.LEDGER_COLD_CPU_CAP + 4,
+        'ledger returns once the slice is over budget, used=' + (termNetwork.ledgerStats.invWalks * 4));
+}
+
 function testEnergyJitterReusesPlan() {
     setupEmpire();
     termNetwork.getLedger(true);
@@ -315,6 +350,8 @@ testInventoryDeltaMarksResource();
 testDemandIndex();
 testReservedAndMarketMutex();
 testEnergyJitterReusesPlan();
+testHintSkipsWarehouseWalk();
+testLedgerYieldsOnceOverBudget();
 testLedgerTickCapCold();
 
 if (failed) {

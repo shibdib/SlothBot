@@ -22,26 +22,45 @@ const EXIT = 3;
 /**
  * An Array with Terrain information: -1 not usable, 2 Sink (Leads to Exit)
  */
-function room_2d_array(roomname, bounds = {x1: 0, y1: 0, x2: 49, y2: 49}) {
-    let room_2d = Array(50).fill(0).map(x => Array(50).fill(UNWALKABLE)); // Array for room tiles
-    let i = bounds.x1;
-    const imax = bounds.x2;
-    let j = bounds.y1;
-    const jmax = bounds.y2;
-    const terrain = Game.map.getRoomTerrain(roomname);
-    for (; i <= imax; i++) {
-        j = bounds.y1;
-        for (; j <= jmax; j++) {
-            if (terrain.get(i, j) !== TERRAIN_MASK_WALL) {
-                room_2d[i][j] = NORMAL; // mark unwalkable
-                if (i === bounds.x1 || j === bounds.y1 || i === bounds.x2 || j === bounds.y2)
-                    room_2d[i][j] = TO_EXIT; // Sink Tiles mark from given bounds
-                if (i === 0 || j === 0 || i === 49 || j === 49)
-                    room_2d[i][j] = EXIT; // Exit Tiles mark
+function ensureTerrainColumn(room_2d, i) {
+    if (room_2d[i]) return room_2d[i];
+    const row = new Array(50);
+    for (let j = 0; j < 50; j++) row[j] = UNWALKABLE;
+    room_2d[i] = row;
+    return row;
+}
 
-            }
+function fillTerrainColumn(room_2d, terrain, i, bounds) {
+    ensureTerrainColumn(room_2d, i);
+    const jmax = bounds.y2;
+    for (let j = bounds.y1; j <= jmax; j++) {
+        if (terrain.get(i, j) !== TERRAIN_MASK_WALL) {
+            room_2d[i][j] = NORMAL;
+            if (i === bounds.x1 || j === bounds.y1 || i === bounds.x2 || j === bounds.y2)
+                room_2d[i][j] = TO_EXIT;
+            if (i === 0 || j === 0 || i === 49 || j === 49)
+                room_2d[i][j] = EXIT;
         }
     }
+}
+
+function room_2d_array(roomname, bounds = {x1: 0, y1: 0, x2: 49, y2: 49}, resume) {
+    const room_2d = (resume && resume.room_array) || new Array(50);
+    const imax = bounds.x2;
+    const terrain = Game.map.getRoomTerrain(roomname);
+    let i = resume && resume.tx != null ? resume.tx : bounds.x1;
+    const shouldYield = resume && resume.shouldYield;
+    if (resume) resume.pending = false;
+    for (; i <= imax; i++) {
+        if (shouldYield && i !== bounds.x1 && shouldYield()) {
+            resume.room_array = room_2d;
+            resume.tx = i;
+            resume.pending = true;
+            return resume;
+        }
+        fillTerrainColumn(room_2d, terrain, i, bounds);
+    }
+    if (resume) resume.tx = null;
 
     // Marks tiles Near Exits for sink- where you cannot build wall/rampart
     let y = 1;
@@ -88,14 +107,30 @@ function Graph(menge_v) {
         this.edges[u].push({v: v, r: this.edges[v].length, c: c, f: 0}); // Normal forward Edge
         this.edges[v].push({v: u, r: this.edges[u].length - 1, c: 0, f: 0}); // reverse Edge for Residal Graph
     };
-    this.Bfs = function (s, t) { // calculates Level Graph and if theres a path from s to t
+    this.Bfs = function (s, t, shouldYield, job) { // calculates Level Graph and if theres a path from s to t
         if (t >= this.v)
             return false;
-        this.level.fill(-1); // reset old levels
-        this.level[s] = 0;
-        const q = [s];
-        let qi = 0;
+        let q;
+        let qi;
+        if (job && job.bfsQ) {
+            q = job.bfsQ;
+            qi = job.bfsQi || 0;
+        } else {
+            this.level.fill(-1);
+            this.level[s] = 0;
+            q = [s];
+            qi = 0;
+            if (job) {
+                job.bfsQ = q;
+                job.bfsQi = 0;
+            }
+        }
+        let steps = 0;
         while (qi < q.length) {
+            if (shouldYield && (++steps & 31) === 0 && shouldYield()) {
+                if (job) job.bfsQi = qi;
+                return {pending: true};
+            }
             const u = q[qi++];
             const list = this.edges[u];
             if (!list) continue;
@@ -108,7 +143,11 @@ function Graph(menge_v) {
                 }
             }
         }
-        return this.level[t] >= 0; // return if theres a path to t -> no level, no path!
+        if (job) {
+            job.bfsQ = null;
+            job.bfsQi = 0;
+        }
+        return this.level[t] >= 0;
     };
     // DFS like: send flow at along path from s->t recursivly while increasing the level of the visited vertices by one
     // u vertex, f flow on path, t =Sink , c Array, c[i] saves the count of edges explored from vertex i
@@ -169,14 +208,22 @@ function Graph(menge_v) {
         }
         return min_cut;
     };
-    this.Calcmincut = function (s, t, shouldYield) { // calculates min-cut graph (Dinic Algorithm)
+    this.Calcmincut = function (s, t, shouldYield, job) { // calculates min-cut graph (Dinic Algorithm)
         if (s == t)
             return -1;
-        if (shouldYield && shouldYield()) return {pending: true, flow: 0};
-        let returnvalue = 0;
+        let returnvalue = (job && job.flow) || 0;
+        if (shouldYield && shouldYield() && !(job && job.bfsQ)) {
+            return {pending: true, flow: returnvalue};
+        }
         if (!this._countBuf || this._countBuf.length !== this.v + 1) this._countBuf = new Array(this.v + 1);
         let flow = 0;
-        while (this.Bfs(s, t) === true) {
+        while (true) {
+            const reached = this.Bfs(s, t, shouldYield, job);
+            if (reached && reached.pending) {
+                if (job) job.flow = returnvalue;
+                return {pending: true, flow: returnvalue};
+            }
+            if (reached !== true) break;
             const count = this._countBuf;
             count.fill(0);
             flow = 0;
@@ -185,9 +232,10 @@ function Graph(menge_v) {
                 if (flow > 0)
                     returnvalue += flow;
             } while (flow)
-            // Yield between Dinic levels so a live tick can resume the residual.
+            if (job) job.flow = returnvalue;
             if (shouldYield && shouldYield()) return {pending: true, flow: returnvalue};
         }
+        if (job) job.flow = returnvalue;
         return returnvalue;
     }
 }
@@ -350,54 +398,83 @@ var util_mincut = {
             bounds.x1 < 0 || bounds.y1 < 0 || bounds.x2 > 49 || bounds.y2 > 49) {
             return undefined;
         }
-        let room_array = room_2d_array(roomname, bounds);
-        // Optional region limit: walkable tiles outside it act as exits, so
-        // the cut stays within the region (a terrain-shaped bounds rect).
-        if (opts && typeof opts.sink === 'function') {
-            for (let x = 1; x < 49; x++) {
-                for (let y = 1; y < 49; y++) {
-                    if (room_array[x][y] === NORMAL && opts.sink(x, y)) room_array[x][y] = TO_EXIT;
-                }
-            }
-        }
-        const list = tiles || [];
-        const surr = [[0, -1], [-1, -1], [-1, 0], [-1, 1], [0, 1], [1, 1], [1, 0], [1, -1]];
-        for (let i = 0; i < list.length; i++) {
-            const t = list[i];
-            if (!t || t.x < 0 || t.x > 49 || t.y < 0 || t.y > 49) continue;
-            const cell = room_array[t.x][t.y];
-            if (cell === EXIT || cell === UNWALKABLE) continue;
-            if (cell !== TO_EXIT) room_array[t.x][t.y] = UNWALKABLE;
-        }
-        for (let i = 0; i < list.length; i++) {
-            const t = list[i];
-            if (!t) continue;
-            for (let k = 0; k < 8; k++) {
-                const x = t.x + surr[k][0];
-                const y = t.y + surr[k][1];
-                if (x < 1 || x > 48 || y < 1 || y > 48) continue;
-                if (room_array[x][y] === NORMAL) room_array[x][y] = PROTECTED;
-            }
-        }
-        // Constrain the solver instead of filtering its answer: a cut tile the
-        // caller drops afterwards (edge margin, source/controller/mineral)
-        // leaves a hole that post-filtering cannot repair.
-        let noCut = null;
-        if (opts && typeof opts.noCut === 'function') {
-            noCut = new Uint8Array(2500);
-            for (let x = 1; x < 49; x++) {
-                for (let y = 1; y < 49; y++) {
-                    const c = room_array[x][y];
-                    if ((c === NORMAL || c === PROTECTED) && opts.noCut(x, y)) noCut[y * 50 + x] = 1;
-                }
-            }
-        }
         const resume = opts && opts._resume;
-        if (resume) {
-            resume.room_array = room_array;
-            resume.noCut = noCut;
-            if (opts.shouldYield) resume.shouldYield = opts.shouldYield;
+        const shouldYield = (opts && opts.shouldYield) || (resume && resume.shouldYield);
+        if (resume && opts && opts.shouldYield) resume.shouldYield = opts.shouldYield;
+
+        let room_array;
+        if (resume && resume.setupDone && resume.room_array) {
+            room_array = resume.room_array;
+        } else {
+            const built = room_2d_array(roomname, bounds, resume);
+            if (resume && resume.pending) return resume;
+            room_array = (resume && resume.room_array) || built;
         }
+
+        if (!resume || !resume.setupDone) {
+            if (opts && typeof opts.sink === 'function') {
+                const x0 = resume && resume.sx != null ? resume.sx : 1;
+                for (let x = x0; x < 49; x++) {
+                    if (shouldYield && x > 1 && shouldYield()) {
+                        resume.sx = x;
+                        resume.room_array = room_array;
+                        resume.pending = true;
+                        return resume;
+                    }
+                    if (!room_array[x]) continue;
+                    for (let y = 1; y < 49; y++) {
+                        if (room_array[x][y] === NORMAL && opts.sink(x, y)) room_array[x][y] = TO_EXIT;
+                    }
+                }
+                if (resume) resume.sx = null;
+            }
+            const list = tiles || [];
+            const surr = [[0, -1], [-1, -1], [-1, 0], [-1, 1], [0, 1], [1, 1], [1, 0], [1, -1]];
+            for (let i = 0; i < list.length; i++) {
+                const t = list[i];
+                if (!t || t.x < 0 || t.x > 49 || t.y < 0 || t.y > 49) continue;
+                if (!room_array[t.x]) continue;
+                const cell = room_array[t.x][t.y];
+                if (cell === EXIT || cell === UNWALKABLE) continue;
+                if (cell !== TO_EXIT) room_array[t.x][t.y] = UNWALKABLE;
+            }
+            for (let i = 0; i < list.length; i++) {
+                const t = list[i];
+                if (!t) continue;
+                for (let k = 0; k < 8; k++) {
+                    const x = t.x + surr[k][0];
+                    const y = t.y + surr[k][1];
+                    if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+                    if (room_array[x] && room_array[x][y] === NORMAL) room_array[x][y] = PROTECTED;
+                }
+            }
+            let noCut = (resume && resume.noCut) || null;
+            if (opts && typeof opts.noCut === 'function') {
+                if (!noCut) noCut = new Uint8Array(2500);
+                const x0 = resume && resume.nx != null ? resume.nx : 1;
+                for (let x = x0; x < 49; x++) {
+                    if (shouldYield && x > 1 && shouldYield()) {
+                        resume.nx = x;
+                        resume.noCut = noCut;
+                        resume.room_array = room_array;
+                        resume.pending = true;
+                        return resume;
+                    }
+                    if (!room_array[x]) continue;
+                    for (let y = 1; y < 49; y++) {
+                        const c = room_array[x][y];
+                        if ((c === NORMAL || c === PROTECTED) && opts.noCut(x, y)) noCut[y * 50 + x] = 1;
+                    }
+                }
+                if (resume) resume.nx = null;
+            }
+            if (resume) {
+                resume.setupDone = true;
+                resume.room_array = room_array;
+                resume.noCut = noCut;
+            }
+        }
+        const noCut = resume && resume.noCut;
         return util_mincut._build_graph(room_array, noCut, resume);
     },
     delete_tiles_to_dead_ends: function (roomname, cut_tiles_array) {
@@ -503,7 +580,7 @@ var util_mincut = {
         const fp = minCutJobKey(roomname, tiles, opts);
         let job = shouldYield ? cutJobs[fp] : null;
         if (!job) {
-            job = {phase: 'graph', x: 1, y: 1, shouldYield: shouldYield};
+            job = {phase: 'setup', x: 1, y: 1, shouldYield: shouldYield};
             if (shouldYield) cutJobs[fp] = job;
         } else {
             job.shouldYield = shouldYield;
@@ -513,16 +590,11 @@ var util_mincut = {
             return {pending: true};
         }
 
-        if (job.phase === 'graph') {
-            let graph;
-            if (job.graph && job.room_array) {
-                graph = util_mincut._build_graph(job.room_array, job.noCut, job);
-            } else {
-                graph = util_mincut.create_graph_from_tiles(roomname, tiles, bounds,
-                    Object.assign({}, opts, {_resume: job, shouldYield: shouldYield}));
-            }
-            if (job.pending) return {pending: true};
-            if (!graph || graph.pending) return graph && graph.pending ? {pending: true} : undefined;
+        if (job.phase !== 'flow') {
+            const graph = util_mincut.create_graph_from_tiles(roomname, tiles, bounds,
+                Object.assign({}, opts, {_resume: job, shouldYield: shouldYield}));
+            if (job.pending || (graph && graph.pending)) return {pending: true};
+            if (!graph) return undefined;
             job.graph = graph;
             job.phase = 'flow';
             if (shouldYield && shouldYield()) return {pending: true};
@@ -532,7 +604,7 @@ var util_mincut = {
         if (!graph) return undefined;
         let source = 2 * 50 * 50;
         let sink = 2 * 50 * 50 + 1;
-        let count = graph.Calcmincut(source, sink, shouldYield);
+        let count = graph.Calcmincut(source, sink, shouldYield, job);
         if (count && count.pending) return {pending: true};
         if (shouldYield) delete cutJobs[fp];
         // Only uncuttable tiles between a seed and an exit: no finite cut.
@@ -557,7 +629,7 @@ var util_mincut = {
                 positions.push({"x": x, "y": y});
             }
         }
-        if (positions.length > 0) {
+        if (positions.length > 0 && !(shouldYield && shouldYield())) {
             util_mincut.delete_tiles_to_dead_ends(roomname, positions);
         }
         return positions;

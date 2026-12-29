@@ -156,39 +156,16 @@ function idSet(list) {
     return set;
 }
 
-// Cached room accessors first. One find(FIND_STRUCTURES) only when an accessor
-// is missing for a structure this controller level can have.
+// Cached room accessors only. FIND_STRUCTURES before colony fill was an 18 CPU
+// sample spike; missing lists count as empty for that sample.
 function collect(room) {
-    const ctrl = room.controller;
-    const lvl = ctrl && ctrl.my ? (ctrl.level || 0) : 0;
     const out = Object.create(null);
-    let all = null;
     for (let i = 0; i < PLAN.length; i++) {
         const prop = PLAN[i][0];
-        const type = PLAN[i][1];
-        const minLvl = PLAN[i][2];
-        let v = room[prop];
+        const v = room[prop];
         if (PLAN[i][3]) {
-            if (!Array.isArray(v)) {
-                v = [];
-                if (lvl >= minLvl) {
-                    if (!all) all = room.find(FIND_STRUCTURES) || [];
-                    for (let j = 0; j < all.length; j++) {
-                        if (all[j].structureType === type) v.push(all[j]);
-                    }
-                }
-            }
-            out[prop] = v;
+            out[prop] = Array.isArray(v) ? v : [];
         } else {
-            if (v === undefined && !NATIVE[prop] && lvl >= minLvl) {
-                if (!all) all = room.find(FIND_STRUCTURES) || [];
-                for (let j = 0; j < all.length; j++) {
-                    if (all[j].structureType === type) {
-                        v = all[j];
-                        break;
-                    }
-                }
-            }
             out[prop] = v || null;
         }
     }

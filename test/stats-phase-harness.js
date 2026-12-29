@@ -72,6 +72,7 @@ function fakeRoom(name) {
 }
 
 const grafana = require(path.join(ROOT, 'module.grafana.js'));
+const grafanaConstants = require(path.join(ROOT, 'module.grafanaConstants.js'));
 const segments = require(path.join(ROOT, 'module.segmentManager.js'));
 const ledger = require(path.join(ROOT, 'module.energyLedger.js'));
 
@@ -194,6 +195,30 @@ function testPeriodicJobsAvoidStats() {
     }
 }
 
+function testGrafanaStepCollectCap() {
+    global.GRAFANA_STATS = true;
+    setGame(20);
+    global.MY_ROOMS = [];
+    Game.rooms = {};
+    for (let i = 0; i < 16; i++) {
+        const name = 'W' + i + 'N1';
+        global.MY_ROOMS.push(name);
+        Game.rooms[name] = fakeRoom(name);
+    }
+    Game.time = 20;
+    Game.cpu.getUsed = () => Object.keys((global._grafanaDraft && global._grafanaDraft.rooms) || {}).length * 3;
+    global._grafanaDraft = null;
+    grafana.stepCollect();
+    const n = Object.keys((global._grafanaDraft && global._grafanaDraft.rooms) || {}).length;
+    assert(n >= 1, 'grafana stepCollect makes room progress');
+    assert(n < 16, 'grafana stepCollect returns once over COLLECT_CPU_CAP, n=' + n);
+    const cap = grafanaConstants.COLLECT_CPU_CAP;
+    assert(n * 3 <= cap + 3, 'grafana slice stays near the collect cap, n=' + n + ' cap=' + cap);
+    global._grafanaDraft = null;
+    Game.cpu.getUsed = () => 0;
+}
+
+testGrafanaStepCollectCap();
 testStatsWriteDue();
 testShouldRunAgrees();
 testSegmentRequests();

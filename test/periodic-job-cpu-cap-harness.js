@@ -90,6 +90,33 @@ function testMincutResumable() {
     check(Array.isArray(result), 'completed min-cut returns a tile list');
 }
 
+function testMincutYieldsPerTerrainColumn() {
+    if (typeof mincut.resetCutJobs === 'function') mincut.resetCutJobs();
+    let used = 0;
+    const inner = Game.map.getRoomTerrain();
+    Game.map.getRoomTerrain = function () {
+        return {
+            get(x, y) {
+                used += 0.2;
+                return inner.get(x, y);
+            },
+        };
+    };
+    Game.cpu.getUsed = () => used;
+    Game.time = 3100;
+    Memory.constructionCheck = 0;
+    planState.beginPlannerCpu();
+    used = 0;
+    const tiles = [{x: 20, y: 20}];
+    const first = mincut.GetCutTilesFromTiles('W1N1', tiles, undefined, {
+        shouldYield: () => planState.plannerTickBudgetExhausted(),
+    });
+    check(first && first.pending, 'min-cut yields during terrain fill once getUsed hits the 5 CPU cap');
+    check(used >= 5 && used < 12, 'min-cut returns once over budget, used=' + used);
+    Game.map.getRoomTerrain = function () { return inner; };
+    Game.cpu.getUsed = () => 0;
+}
+
 function testMincutYieldsWhenBudgetSpent() {
     if (typeof mincut.resetCutJobs === 'function') mincut.resetCutJobs();
     let used = 0;
@@ -159,6 +186,7 @@ testConstantsPreloaded();
 testPlannerTickCap();
 testMincutResumable();
 testMincutYieldsWhenBudgetSpent();
+testMincutYieldsPerTerrainColumn();
 testColdStartLedgerEquivalence();
 testMainHudSplit();
 
