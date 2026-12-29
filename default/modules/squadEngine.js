@@ -622,16 +622,6 @@ function slotsOpen(ax, ay, costAt) {
     return true;
 }
 
-// Combat goals (spawn/tower) sit on an impassable tile. Reform/pack still
-// used that tile as a 2x2 slot (lowtower-0-def: square next = struct:spawn).
-function standOffCost(costAt, goal) {
-    if (!goal || !(goal.range > 0) || goal.x == null || goal.y == null) return costAt;
-    return function (x, y) {
-        if (x === goal.x && y === goal.y) return BLOCKED;
-        return costAt ? costAt(x, y) : PLAIN;
-    };
-}
-
 function pickAnchor(members, costAt, minDepth, opts) {
     const depth = minDepth > 0 ? minDepth : 3;
     const lo = depth;
@@ -5317,10 +5307,7 @@ function plan(input) {
     // r18: the same parked bodies made every nearby 2×2 look walled to assemble
     // (form-up / reform oscillate / squad-still at W0N1 25-31,2-3). Travel already
     // used this cost; forming must too, or the wave never finishes a square.
-    let travelCost = o.doorCost || costAt;
-    if (lowTowerPlan && here === o.dest && goal && goal.range > 0) {
-        travelCost = standOffCost(travelCost, goal);
-    }
+    const travelCost = o.doorCost || costAt;
     // Both square sites ask for the same anchor. One search per plan.
     let travelMemo = null;
     function memoTravel(ax, ay) {
@@ -6111,6 +6098,34 @@ function plan(input) {
     };
 }
 
+function roomFind(room, kind) {
+    if (!room) return [];
+    try {
+        const native = room.__nativeFind || room.find;
+        if (typeof native === 'function') return native.call(room, kind) || [];
+    } catch (e) { /* find is optional in harnesses */ }
+    return [];
+}
+
+// Terrain walls, OBSTACLE_OBJECT_TYPES, and enemy ramparts. Roads,
+// containers, own/public ramparts, and walkable types (controller,
+// extractor) stay open. The cost matrix is the one source for
+// pickAnchor / reform / pack so a 2x2 never sits on a blocked tile.
+function structureBlocksTile(s) {
+    if (!s) return false;
+    const kind = s.structureType || s.type;
+    if (!kind) return false;
+    if (kind === 'road') return false;
+    if (kind === 'container') return false;
+    if (kind === 'rampart') return !(s.my || s.isPublic);
+    const types = obstacleTypes();
+    for (let i = 0; i < types.length; i++) {
+        if (types[i] === kind) return true;
+    }
+    if (kind === 'wall' || kind === 'constructedWall') return true;
+    return false;
+}
+
 function plainTiles(roomName) {
     const key = roomName + ':base';
     if (heap.tiles[key]) return heap.tiles[key];
@@ -6120,35 +6135,32 @@ function plainTiles(roomName) {
     try {
         if (typeof Game !== 'undefined' && Game.map && Game.map.getRoomTerrain) terrain = Game.map.getRoomTerrain(roomName);
     } catch (e) { terrain = null; }
-    if (!terrain) return grid;
     const wall = typeof TERRAIN_MASK_WALL !== 'undefined' ? TERRAIN_MASK_WALL : 1;
     const swamp = typeof TERRAIN_MASK_SWAMP !== 'undefined' ? TERRAIN_MASK_SWAMP : 2;
-    for (let y = 0; y < 50; y++) {
-        for (let x = 0; x < 50; x++) {
-            const mask = terrain.get(x, y);
-            let cost = PLAIN;
-            if (mask & wall) cost = BLOCKED;
-            else if (mask & swamp) cost = SWAMP;
-            grid[y * 50 + x] = cost;
+    if (terrain) {
+        for (let y = 0; y < 50; y++) {
+            for (let x = 0; x < 50; x++) {
+                const mask = terrain.get(x, y);
+                let cost = PLAIN;
+                if (mask & wall) cost = BLOCKED;
+                else if (mask & swamp) cost = SWAMP;
+                grid[y * 50 + x] = cost;
+            }
         }
     }
     const room = typeof Game !== 'undefined' && Game.rooms ? Game.rooms[roomName] : null;
-    let structures = 0;
-    if (room && room.find) {
-        const list = room.find(typeof FIND_STRUCTURES !== 'undefined' ? FIND_STRUCTURES : 1) || [];
-        structures = list.length;
-        for (let i = 0; i < list.length; i++) {
-            const s = list[i];
-            if (!s || !s.pos) continue;
-            const kind = s.structureType;
-            if (kind === 'road') {
-                grid[s.pos.y * 50 + s.pos.x] = ROAD;
-                continue;
-            }
-            if (kind === 'container') continue;
-            if (kind === 'rampart' && (s.my || s.isPublic)) continue;
-            grid[s.pos.y * 50 + s.pos.x] = BLOCKED;
+    const findKind = typeof FIND_STRUCTURES !== 'undefined' ? FIND_STRUCTURES : 107;
+    const list = roomFind(room, findKind);
+    const structures = list.length;
+    for (let i = 0; i < list.length; i++) {
+        const s = list[i];
+        if (!s || !s.pos) continue;
+        const kind = s.structureType;
+        if (kind === 'road') {
+            grid[s.pos.y * 50 + s.pos.x] = ROAD;
+            continue;
         }
+        if (structureBlocksTile(s)) grid[s.pos.y * 50 + s.pos.x] = BLOCKED;
     }
     heap.tiles[roomName + ':' + structures] = grid;
     heap.tiles[key] = grid;
@@ -6230,9 +6242,14 @@ const ROOM_SCAN = {time: null, map: null};
 function scanRoomRaw(room) {
     const findCreeps = typeof FIND_CREEPS !== 'undefined' ? FIND_CREEPS : 2;
     const findSites = typeof FIND_CONSTRUCTION_SITES !== 'undefined' ? FIND_CONSTRUCTION_SITES : 111;
+    let powers = [];
+    if (typeof FIND_POWER_CREEPS !== 'undefined') {
+        powers = roomFind(room, FIND_POWER_CREEPS);
+    }
     return {
-        creeps: room.find(findCreeps) || [],
-        sites: room.find(findSites) || [],
+        creeps: roomFind(room, findCreeps),
+        sites: roomFind(room, findSites),
+        powers: powers,
     };
 }
 
@@ -6257,16 +6274,23 @@ function costForRaw(roomName, squadIds, opts) {
     const tired = Object.create(null);
     const obstacle = Object.create(null);
     const room = typeof Game !== 'undefined' && Game.rooms ? Game.rooms[roomName] : null;
-    if (room && room.find) {
+    if (room) {
         const scan = roomScan(room, roomName);
-        const creeps = scan.creeps;
+        const creeps = scan.creeps || [];
         for (let i = 0; i < creeps.length; i++) {
             const c = creeps[i];
             if (!c || !c.pos || (squadIds && squadIds[c.id])) continue;
             if (ownPass && c.my && canShove(c)) continue;
             tired[c.pos.x + ',' + c.pos.y] = 1;
         }
-        const sites = scan.sites;
+        const powers = scan.powers || [];
+        for (let i = 0; i < powers.length; i++) {
+            const p = powers[i];
+            if (!p || !p.pos || (squadIds && squadIds[p.id])) continue;
+            if (p.my) continue;
+            tired[p.pos.x + ',' + p.pos.y] = 1;
+        }
+        const sites = scan.sites || [];
         for (let i = 0; i < sites.length; i++) {
             const site = sites[i];
             if (isOwnObstacleSite(site)) obstacle[site.pos.x + ',' + site.pos.y] = 1;
@@ -7668,4 +7692,5 @@ module.exports = {
     pickAnchor: pickAnchor,
     assemblyAnchor: assemblyAnchor,
     slotsOpen: slotsOpen,
+    structureBlocksTile: structureBlocksTile,
 };

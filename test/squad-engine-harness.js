@@ -635,7 +635,8 @@ function testRetreatLatch() {
     assert(shape.retreatLatch(true, true, 0, true) === true, 'the latch stays on inside the target');
     assert(shape.retreatLatch(true, false, 10, true) === true, 'leaving does not clear the latch on the next tick');
     assert(shape.retreatLatch(true, false, 30, true) === false, 'a recovered squad may leave retreat after the latch');
-    assert(shape.retreatLatch(true, false, 30, true, true) === true, 'a remnant stays latched after leaving dest');
+    assert(shape.retreatLatch(true, false, 30, true, true) === true, 'an overmatched remnant stays latched after leaving dest');
+    assert(shape.retreatLatch(false, true, 0, true, false) === false, 'a remnant that can tank is not latched home');
 }
 
 function testSingleIntent() {

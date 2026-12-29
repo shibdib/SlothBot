@@ -880,7 +880,8 @@ class RoleLongbowSquad {
         }
         const dest = creep.memory && creep.memory.destination;
         const inDest = !!(dest && creep.room && creep.room.name === dest);
-        if (!require('siegeSquad').survivorRecycle(live, false, inDest)) return false;
+        const overmatched = this.incomingExceedsSurvival(creep, members, 0);
+        if (!require('siegeSquad').survivorRecycle(live, false, inDest, overmatched)) return false;
         this.noteSquad(creep, 'abort', 'remnant ' + live);
         const home = (creep.memory.misc && creep.memory.misc.formColony) || creep.memory.colony;
         if (!creep.memory.misc) creep.memory.misc = {};
@@ -5671,7 +5672,15 @@ class RoleLongbowSquad {
         // committed quad, not only when the snapshot happens to be
         // covered, keeps squadEngine in one phase instead of
         // oscillating across the exit on alternating live reads.
-        // Remnants (<4) keep the normal retreat logic below.
+        // Remnants (<4): stay and chip when incoming (live towers with
+        // energy + hostile creeps) does not beat heal. Overmatched
+        // remnants still retreat via remnantHome.
+        if (this.lowTowerWave(creep) && this.isSquadCommitted(creep)
+            && fullSquad && fullSquad.length > 0 && fullSquad.length < 4) {
+            if (!this.incomingExceedsSurvival(creep, fullSquad, 0)) {
+                criticalMember = false;
+            }
+        }
         if (this.lowTowerWave(creep) && this.isSquadCommitted(creep)
             && fullSquad && fullSquad.length === 4) {
             // Same frozen cover snapshot the sweep escalates from
@@ -5869,7 +5878,7 @@ class RoleLongbowSquad {
             critical: criticalMember,
             lethal: lethal,
             latch: latch,
-            remnant: !!misc.remnantHome || !!(fullSquad && fullSquad.length > 0 && fullSquad.length < 4),
+            remnant: !!misc.remnantHome,
         });
         if (!next && misc.intent === 'retreat') misc.retreatOut = undefined;
         if (misc.intent === 'pullback' && !next) misc.reengageUntil = Game.time + REENGAGE_TICKS;

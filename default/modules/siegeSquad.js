@@ -1302,19 +1302,26 @@ function winningMove(later) {
 }
 
 // Stay in retreat while still in the target, and for a short latch after leaving.
-// A remnant stays latched until home so it cannot re-enter dest from the
-// exit tile (lowtower-1-def s2: retreat/enter flip every tick).
-function retreatLatch(retreating, inDest, outAge, recovered, remnant) {
-    if (remnant) return true;
+// remnantHome means the remnant was overmatched and sent home: keep the latch
+// so they cannot bounce retreat/enter on the dest exit tile.
+function retreatLatch(retreating, inDest, outAge, recovered, remnantHome) {
+    if (remnantHome) return true;
     if (!retreating) return false;
     if (inDest) return true;
     if (outAge < 30) return true;
     return !recovered;
 }
 
-// A committed remnant outside home goes home, including one still in dest.
-function survivorRecycle(live, inHome, inDest) {
-    return live > 0 && live < 4 && !inHome;
+// Incoming (live towers with energy + hostile creeps) beats remnant heal.
+function remnantOvermatched(incoming, heal) {
+    return (incoming || 0) > (heal || 0);
+}
+
+// A remnant goes home only when overmatched. In dest with towers down /
+// empty and no defender dump above heal, they stay and chip.
+function survivorRecycle(live, inHome, inDest, overmatched) {
+    if (!(live > 0 && live < 4 && !inHome)) return false;
+    return !!overmatched;
 }
 
 // Bounded low-tower transit recovery. Pure so siegeLowTower (the single
@@ -1789,6 +1796,7 @@ module.exports = {
     laneBlockedTiles: laneBlockedTiles,
     pickEntryLane: pickEntryLane,
     retreatLatch: retreatLatch,
+    remnantOvermatched: remnantOvermatched,
     survivorRecycle: survivorRecycle,
     TRANSIT_STILL_BOUND: TRANSIT_STILL_BOUND,
     TRANSIT_SPLIT_BOUND: TRANSIT_SPLIT_BOUND,

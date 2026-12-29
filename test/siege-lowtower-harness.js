@@ -1537,6 +1537,115 @@ function testDojoA97eFixes() {
     assert(!(homeAnchor.y === 11 && (homeAnchor.x === 23 || homeAnchor.x === 27 || homeAnchor.x === 28)),
         'anchor: home-room 2x2 is not on the s3 wall row, got ' + JSON.stringify(homeAnchor));
 
+    // costAt matrix (not a goal-tile override): walls, OBSTACLE_OBJECT_TYPES,
+    // enemy ramparts, hostile creeps and hostile power creeps are BLOCKED.
+    // Squad members are not. Own/public ramparts, roads, containers, controller
+    // stay open.
+    const prevFindS = global.FIND_STRUCTURES;
+    const prevFindC = global.FIND_CREEPS;
+    const prevFindP = global.FIND_POWER_CREEPS;
+    const prevFindSites = global.FIND_CONSTRUCTION_SITES;
+    const prevWall = global.TERRAIN_MASK_WALL;
+    const prevSwamp = global.TERRAIN_MASK_SWAMP;
+    const prevGame = global.Game;
+    global.FIND_STRUCTURES = 107;
+    global.FIND_CREEPS = 101;
+    global.FIND_POWER_CREEPS = 103;
+    global.FIND_CONSTRUCTION_SITES = 111;
+    global.TERRAIN_MASK_WALL = 1;
+    global.TERRAIN_MASK_SWAMP = 2;
+    const structs = [
+        {structureType: 'spawn', pos: {x: 26, y: 45, roomName: 'W0N4'}, my: false},
+        {structureType: 'tower', pos: {x: 30, y: 40, roomName: 'W0N4'}, my: false},
+        {structureType: 'extension', pos: {x: 22, y: 40, roomName: 'W0N4'}, my: false},
+        {structureType: 'constructedWall', pos: {x: 20, y: 40, roomName: 'W0N4'}, my: false},
+        {structureType: 'link', pos: {x: 21, y: 40, roomName: 'W0N4'}, my: false},
+        {structureType: 'lab', pos: {x: 19, y: 40, roomName: 'W0N4'}, my: false},
+        {structureType: 'storage', pos: {x: 18, y: 40, roomName: 'W0N4'}, my: false},
+        {structureType: 'terminal', pos: {x: 17, y: 40, roomName: 'W0N4'}, my: false},
+        {structureType: 'rampart', pos: {x: 32, y: 40, roomName: 'W0N4'}, my: false, isPublic: false},
+        {structureType: 'rampart', pos: {x: 33, y: 40, roomName: 'W0N4'}, my: true, isPublic: false},
+        {structureType: 'road', pos: {x: 25, y: 40, roomName: 'W0N4'}},
+        {structureType: 'container', pos: {x: 24, y: 40, roomName: 'W0N4'}},
+        {structureType: 'controller', pos: {x: 23, y: 40, roomName: 'W0N4'}},
+    ];
+    const hostiles = [
+        {id: 'hc1', my: false, pos: {x: 28, y: 42, roomName: 'W0N4'}},
+    ];
+    const powers = [
+        {id: 'pc1', my: false, pos: {x: 29, y: 42, roomName: 'W0N4'}},
+    ];
+    const squadBody = {id: 'sq1', my: true, pos: {x: 25, y: 44, roomName: 'W0N4'}};
+    hostiles.push(squadBody);
+    global.Game = {
+        time: 52001,
+        map: {getRoomTerrain: function () {
+            return {get: function (x, y) { return (x === 10 && y === 10) ? 1 : 0; }};
+        }},
+        rooms: {W0N4: {
+            find: function (t) {
+                if (t === 107) return structs;
+                if (t === 101) return hostiles;
+                if (t === 103) return powers;
+                return [];
+            },
+        }},
+    };
+    engine.resetHeap();
+    const liveCost = engine.costFor('W0N4', {sq1: 1});
+    const blockedTiles = [
+        [26, 45, 'spawn'], [30, 40, 'tower'], [22, 40, 'extension'],
+        [20, 40, 'constructedWall'], [21, 40, 'link'], [19, 40, 'lab'],
+        [18, 40, 'storage'], [17, 40, 'terminal'], [32, 40, 'enemy rampart'],
+        [28, 42, 'hostile creep'], [29, 42, 'hostile power creep'],
+        [10, 10, 'terrain wall'],
+    ];
+    for (let i = 0; i < blockedTiles.length; i++) {
+        const t = blockedTiles[i];
+        assert(liveCost(t[0], t[1]) >= engine.BLOCKED,
+            'walkable: ' + t[2] + ' at ' + t[0] + ',' + t[1] + ' is BLOCKED, got ' + liveCost(t[0], t[1]));
+    }
+    assert(liveCost(33, 40) < engine.BLOCKED, 'walkable: own rampart is open');
+    assert(liveCost(25, 40) < engine.BLOCKED, 'walkable: road is open');
+    assert(liveCost(24, 40) < engine.BLOCKED, 'walkable: container is open');
+    assert(liveCost(23, 40) < engine.BLOCKED, 'walkable: controller is open');
+    assert(liveCost(25, 44) < engine.BLOCKED, 'walkable: own squad member is not a blocker');
+    const nearSpawn = [
+        {name: 'a', room: 'W0N4', x: 24, y: 44, leader: true, fatigue: 0},
+        {name: 'b', room: 'W0N4', x: 25, y: 44, leader: false, fatigue: 0},
+        {name: 'c', room: 'W0N4', x: 24, y: 45, leader: false, fatigue: 0},
+        {name: 'd', room: 'W0N4', x: 25, y: 45, leader: false, fatigue: 0},
+    ];
+    const liveAnchor = engine.pickAnchor(nearSpawn, liveCost, 3);
+    function covers(ax, ay, x, y) {
+        return (x === ax || x === ax + 1) && (y === ay || y === ay + 1);
+    }
+    assert(liveAnchor && engine.slotsOpen(liveAnchor.x, liveAnchor.y, liveCost),
+        'walkable: pickAnchor from live costFor is open, got ' + JSON.stringify(liveAnchor));
+    for (let i = 0; i < blockedTiles.length; i++) {
+        const t = blockedTiles[i];
+        assert(!covers(liveAnchor.x, liveAnchor.y, t[0], t[1]),
+            'walkable: pickAnchor 2x2 does not cover ' + t[2] + ' at ' + t[0] + ',' + t[1]
+            + ', anchor=' + JSON.stringify(liveAnchor));
+    }
+    const liveAssembled = engine.assemblyAnchor(nearSpawn, {x: 26, y: 45, range: 3}, liveCost, null, null);
+    assert(liveAssembled && engine.slotsOpen(liveAssembled.x, liveAssembled.y, liveCost),
+        'walkable: assemblyAnchor from live costFor is open, got ' + JSON.stringify(liveAssembled));
+    for (let i = 0; i < blockedTiles.length; i++) {
+        const t = blockedTiles[i];
+        assert(!covers(liveAssembled.x, liveAssembled.y, t[0], t[1]),
+            'walkable: assemblyAnchor 2x2 does not cover ' + t[2] + ' at ' + t[0] + ',' + t[1]
+            + ', anchor=' + JSON.stringify(liveAssembled));
+    }
+    global.Game = prevGame;
+    global.FIND_STRUCTURES = prevFindS;
+    global.FIND_CREEPS = prevFindC;
+    global.FIND_POWER_CREEPS = prevFindP;
+    global.FIND_CONSTRUCTION_SITES = prevFindSites;
+    global.TERRAIN_MASK_WALL = prevWall;
+    global.TERRAIN_MASK_SWAMP = prevSwamp;
+    engine.resetHeap();
+
     // (b) In dest, in range of the spawn: engage/hold, not travel/reform-timeout.
     const inRange = engine.plan({
         members: atSpawn,
@@ -1600,15 +1709,26 @@ function testDojoA97eFixes() {
     assert(park.noSafe || (park.x !== 0 || park.y !== 0),
         'pullback: unformed park is not the 0,0 exit tile, got ' + JSON.stringify(park));
 
-    // (d) Retreat hysteresis: remnant stays in retreat, does not re-enter.
-    assert(shape.survivorRecycle(1, false, true) === true,
-        'hysteresis: a lone survivor in dest still goes home');
+    // (d) Remnant home is conditional: stay and chip when incoming <= heal.
+    assert(shape.remnantOvermatched(600, 144) === true, 'hysteresis: 600 dump beats 144 heal');
+    assert(shape.remnantOvermatched(0, 144) === false, 'hysteresis: empty towers do not overmatch');
+    assert(shape.remnantOvermatched(144, 144) === false, 'hysteresis: a tie is not overmatched');
+    assert(shape.survivorRecycle(1, false, true, false) === false,
+        'hysteresis: a remnant that can tank stays in dest');
+    assert(shape.survivorRecycle(1, false, true, true) === true,
+        'hysteresis: an overmatched remnant in dest goes home');
+    assert(shape.survivorRecycle(1, false, false, false) === false,
+        'hysteresis: a remnant that can tank may re-enter dest');
+    assert(shape.survivorRecycle(1, false, false, true) === true,
+        'hysteresis: an overmatched remnant outside dest goes home');
     assert(shape.retreatLatch(true, false, 0, true, true) === true,
-        'hysteresis: remnant latch stays on even when recovered');
+        'hysteresis: remnantHome latch stays on even when recovered');
+    assert(shape.retreatLatch(false, true, 0, true, false) === false,
+        'hysteresis: a tanking remnant is not latched home');
     assert(engine.choosePhase({prev: 'retreat', age: 1, inDest: false, remnant: true}) === 'retreat',
-        'hysteresis: remnant choosePhase stays retreat not enter');
+        'hysteresis: remnantHome choosePhase stays retreat not enter');
     assert(engine.choosePhase({prev: 'enter', age: 1, inDest: false, remnant: true}) === 'retreat',
-        'hysteresis: remnant does not keep a stale enter');
+        'hysteresis: remnantHome does not keep a stale enter');
     assert(engine.choosePhase({prev: 'retreat', age: 1, inDest: false, intent: 'retreat', latch: true}) === 'retreat',
         'hysteresis: retreat dwells before enter');
     assert(engine.choosePhase({prev: 'retreat', age: 8, inDest: false}) === 'enter',
@@ -1617,6 +1737,9 @@ function testDojoA97eFixes() {
     const roleSrc = read('default/roles/role.longbowSquad.js');
     assert(roleSrc.indexOf('if (this.lowTowerWave(creep)) return true;') !== -1,
         'mayChip: low-tower wave chips dest spawn (not only ramparts)');
+    const engineSrc = read('default/modules/squadEngine.js');
+    assert(engineSrc.indexOf('function standOffCost') === -1,
+        'walkable: cost matrix is the source, not a single-goal-tile standOffCost');
 
     delete global.SIEGE_LOWTOWER_ENABLED;
 }

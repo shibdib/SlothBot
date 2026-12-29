@@ -494,8 +494,9 @@ function testMoveGuards() {
     assert(stuck && stuck.ax === 22 && stuck.ay === 29,
         'a saved anchor stays once a member is seated, ' + JSON.stringify(stuck));
     testColonyTraffic(engine);
-    assert(shape.survivorRecycle(2, false, false) === true, 'two survivors outside home and the target go home');
-    assert(shape.survivorRecycle(2, false, true) === true, 'a remnant still in the target goes home instead of re-entering');
+    assert(shape.survivorRecycle(2, false, false, true) === true, 'an overmatched remnant outside dest goes home');
+    assert(shape.survivorRecycle(2, false, true, true) === true, 'an overmatched remnant in dest goes home');
+    assert(shape.survivorRecycle(2, false, true, false) === false, 'a remnant that can tank stays in dest and chips');
 }
 
 function testColonyTraffic(engine) {
