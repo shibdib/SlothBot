@@ -1800,7 +1800,8 @@ function planTransfers(ledger, options = {}) {
         return transfers;
     };
 
-    if (planCpuOverBudget()) {
+    const sliceOver = () => !!(budget && budget()) || (!budget && planCpuOverBudget());
+    if (sliceOver()) {
         if (resume.step > 0 && resume.transfers) {
             return yieldPlan(resume.step, resume.i || 0, resume.transfers, {
                 resources: resume.resources,
@@ -1808,9 +1809,12 @@ function planTransfers(ledger, options = {}) {
                 delta: resume.delta,
             });
         }
-        return [];
+        return yieldPlan(0, 0, resume.transfers || []);
     }
-    if (resume.step === 0) pruneEnergyFlow();
+    if (resume.step === 0) {
+        pruneEnergyFlow();
+        if (sliceOver()) return yieldPlan(0, 0, resume.transfers || []);
+    }
     const profiles = MY_ROOMS
         .map(name => Game.rooms[name])
         .filter(room => room && room.terminal)
@@ -1862,7 +1866,7 @@ function planTransfers(ledger, options = {}) {
         }
         step = 1;
         i0 = 0;
-        if (budget && budget()) {
+        if (sliceOver()) {
             return yieldPlan(step, i0, transfers, {resources, energyTouched, delta});
         }
     }
@@ -1881,11 +1885,12 @@ function planTransfers(ledger, options = {}) {
             () => planSurplusEnergyToCores(transfers, profiles),
         ];
         while (step >= 1 && step <= 8) {
+            if (sliceOver()) return yieldPlan(step, 0, transfers, extra);
             energyFns[step - 1]();
             step++;
-            if (budget && budget()) return yieldPlan(step, 0, transfers, extra);
         }
     } else if (step <= 1) {
+        if (sliceOver()) return yieldPlan(1, 0, transfers, extra);
         if (!delta) {
             planUrgentTransfers(transfers, ledger, profiles);
         } else {
@@ -1893,26 +1898,27 @@ function planTransfers(ledger, options = {}) {
             if (urgentChanged) planUrgentTransfers(transfers, ledger, profiles);
         }
         step = 9;
-        if (budget && budget()) return yieldPlan(step, 0, transfers, extra);
+        if (sliceOver()) return yieldPlan(step, 0, transfers, extra);
     }
 
     if (step < 10) step = 10;
     if (step === 10) {
         for (let i = i0; i < resources.length; i++) {
-            if (budget && budget()) return yieldPlan(10, i, transfers, extra);
+            if (sliceOver()) return yieldPlan(10, i, transfers, extra);
             if (delta && !changed.has(resources[i])) continue;
             planResourceTransfers(transfers, resources[i], profiles);
         }
         step = 11;
-        if (budget && budget()) return yieldPlan(11, 0, transfers, extra);
+        if (sliceOver()) return yieldPlan(11, 0, transfers, extra);
     }
 
     if (step === 11 && (energyTouched || !delta)) {
+        if (sliceOver()) return yieldPlan(11, 0, transfers, extra);
         planAllyTransfers(transfers, ledger, profiles);
         step = 12;
-        if (budget && budget()) return yieldPlan(12, 0, transfers, extra);
     }
     if (step === 12 && (energyTouched || !delta)) {
+        if (sliceOver()) return yieldPlan(12, 0, transfers, extra);
         planHubConsolidation(transfers, ledger, profiles);
         if (typeof IS_SEASON !== 'undefined' && IS_SEASON) {
             require('module.season').planThoriumTransfers(transfers, profiles);

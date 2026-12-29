@@ -145,14 +145,55 @@ function testJobsWireHelper() {
     check(energy.indexOf('remaining < 3') !== -1, 'energy ledger skips FIND_DROPPED without 3 CPU of headroom');
 }
 
+function testRemain() {
+    let used = 2;
+    Game.cpu.getUsed = () => used;
+    const slice = sliceBudget.begin('grafana', 8);
+    check(slice.remain() === 8, 'remain starts at cap, got ' + slice.remain());
+    used = 4;
+    check(slice.remain() === 6, 'remain is cap - spent, got ' + slice.remain());
+    used = 11;
+    check(slice.over() && slice.remain() < 0, 'remain is negative once over cap, remain=' + slice.remain());
+    Game.cpu.getUsed = () => 0;
+}
+
+function testOverrunUnitsYield() {
+    const anchors = fs.readFileSync(path.join(__dirname, '../default/modules/roomPlanner/planAnchors.js'), 'utf8');
+    check(anchors.indexOf('plannerTickBudgetExhausted') !== -1,
+        'hub search over-deadline uses the planner slice');
+    check(anchors.indexOf('exitDist.pending') !== -1,
+        'exit-distance BFS yields instead of running as one hub unit');
+    check(anchors.indexOf('ds|') !== -1,
+        'dynamic hub scan resumes from a heap cursor');
+    const orch = fs.readFileSync(path.join(__dirname, '../default/modules/roomPlanner/planOrchestrator.js'), 'utf8');
+    const hubIdx = orch.indexOf('const hubBoot');
+    const dirtyIdx = orch.lastIndexOf('refreshDirtyIndex(rooms)');
+    check(hubIdx !== -1 && dirtyIdx !== -1 && hubIdx < dirtyIdx,
+        'hub bootstrap runs before empire dirty-index setup');
+    check(orch.indexOf('dirtyScan') !== -1 && orch.indexOf('plannerTickBudgetExhausted()') !== -1,
+        'dirty-index yields on the planner slice');
+    const grafana = fs.readFileSync(path.join(__dirname, '../default/modules/module.grafana.js'), 'utf8');
+    check(grafana.indexOf("enter('room.defense')") !== -1, 'grafana times room.defense');
+    check(grafana.indexOf('remain() < 2') !== -1, 'grafana defers FIND-heavy room extras when the slice is tight');
+    const transfers = fs.readFileSync(path.join(__dirname, '../default/modules/terminal/termTransfers.js'), 'utf8');
+    check(transfers.indexOf('sliceOver()') !== -1
+        && transfers.indexOf('if (sliceOver()) return yieldPlan(step, 0, transfers, extra);') !== -1,
+        'ledger plan checks the slice before each energy step');
+    check(transfers.indexOf('return yieldPlan(0, 0, resume.transfers || [])') !== -1,
+        'ledger plan yields instead of publishing an empty done plan when the slice is already over');
+    const term = fs.readFileSync(path.join(__dirname, '../default/modules/terminal/termNetwork.js'), 'utf8');
+    check(term.indexOf('LEDGER_CYCLE_CAP - ledgerCycleSpent') !== -1,
+        'ledger slice cap is the remaining cycle budget');
+}
+
 function testUnitNames() {
     const u = sliceBudget.UNITS;
     check(u.planner.indexOf('mincut.terrain') !== -1 && u.planner.indexOf('hub') !== -1,
         'planner unit names include hub and mincut.terrain');
     check(u.ledger.indexOf('inv.walk') !== -1 && u.energy.indexOf('snap.dropped') !== -1,
         'ledger and energy unit names are listed');
-    check(u.grafana.indexOf('write.segment') !== -1 && u.grafana.indexOf('write.assemble') !== -1,
-        'grafana unit names include write.assemble and write.segment');
+    check(u.grafana.indexOf('write.segment') !== -1 && u.grafana.indexOf('room.defense') !== -1,
+        'grafana unit names include write.segment and room.defense');
 }
 
 testOverFromEntry();
@@ -162,6 +203,8 @@ testIgnoreConstructionDirect();
 testNoteSliceOverPath();
 testPlannerUsesHelper();
 testJobsWireHelper();
+testRemain();
+testOverrunUnitsYield();
 testUnitNames();
 
 if (failed) {
