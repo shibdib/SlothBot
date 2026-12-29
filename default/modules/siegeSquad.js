@@ -1302,16 +1302,19 @@ function winningMove(later) {
 }
 
 // Stay in retreat while still in the target, and for a short latch after leaving.
-function retreatLatch(retreating, inDest, outAge, recovered) {
+// A remnant stays latched until home so it cannot re-enter dest from the
+// exit tile (lowtower-1-def s2: retreat/enter flip every tick).
+function retreatLatch(retreating, inDest, outAge, recovered, remnant) {
+    if (remnant) return true;
     if (!retreating) return false;
     if (inDest) return true;
     if (outAge < 30) return true;
     return !recovered;
 }
 
-// A committed remnant outside home and outside the target goes home.
+// A committed remnant outside home goes home, including one still in dest.
 function survivorRecycle(live, inHome, inDest) {
-    return live > 0 && live < 4 && !inHome && !inDest;
+    return live > 0 && live < 4 && !inHome;
 }
 
 // Bounded low-tower transit recovery. Pure so siegeLowTower (the single

@@ -873,19 +873,20 @@ class RoleLongbowSquad {
         const wait = (creep.memory.misc && creep.memory.misc.waitFor) || 0;
         if (!(wait > 2)) return false;
         if (this.inHomeColony(creep)) return false;
-        const dest = creep.memory && creep.memory.destination;
-        if (dest && creep.room.name === dest) return false;
         const members = this.squadForWave(creep);
         let live = 0;
         for (let i = 0; i < members.length; i++) {
             if (members[i] && !members[i].spawning) live++;
         }
-        if (!require('siegeSquad').survivorRecycle(live, false, false)) return false;
+        const dest = creep.memory && creep.memory.destination;
+        const inDest = !!(dest && creep.room && creep.room.name === dest);
+        if (!require('siegeSquad').survivorRecycle(live, false, inDest)) return false;
         this.noteSquad(creep, 'abort', 'remnant ' + live);
         const home = (creep.memory.misc && creep.memory.misc.formColony) || creep.memory.colony;
+        if (!creep.memory.misc) creep.memory.misc = {};
+        creep.memory.misc.remnantHome = 1;
+        this.writeSquadIntent(creep, 'retreat');
         if (home && creep.pos.roomName !== home) {
-            if (!creep.memory.misc) creep.memory.misc = {};
-            creep.memory.misc.remnantHome = 1;
             return false;
         } else if (creep.recycleCreep) {
             this.noteBoostLoss(creep);
@@ -966,8 +967,12 @@ class RoleLongbowSquad {
             if (!leaving && logged.indexOf('enter') === 0) this.noteSquad(creep, 'engage', dest);
         } else if (dest && roomName && (creep._dbgPhase || '').indexOf('retreat') !== 0
             && (creep._dbgPhase || '').indexOf('enter') !== 0) {
-            const sqPhase = mem.sq && mem.sq.phase;
-            if (!sqPhase || sqPhase === 'travel' || sqPhase === 'exit-cross') this.noteSquad(creep, 'enter', dest);
+            if (mem.misc && mem.misc.remnantHome) {
+                this.noteSquad(creep, 'abort', 'remnant');
+            } else {
+                const sqPhase = mem.sq && mem.sq.phase;
+                if (!sqPhase || sqPhase === 'travel' || sqPhase === 'exit-cross') this.noteSquad(creep, 'enter', dest);
+            }
         }
         if ((committed || solo) && colony && roomName && roomName !== colony && roomName !== dest) {
             siegeLog.noteLaunch(dest, op, Game.time);
@@ -5076,11 +5081,10 @@ class RoleLongbowSquad {
         const rampart = typeof STRUCTURE_RAMPART !== 'undefined' ? STRUCTURE_RAMPART : 'rampart';
         const spawn = typeof STRUCTURE_SPAWN !== 'undefined' ? STRUCTURE_SPAWN : 'spawn';
         if (type !== rampart && type !== spawn && type !== 'rampart' && type !== 'spawn') return true;
-        // Low-tower entry: a rampart (even over a spawn) that blocks the
-        // 2x2 lane must be attackable by the packed quad, otherwise the
-        // wave holds at the door forever dealing 0. Boosted waves keep
-        // the matched-T3 gate below.
-        if (this.lowTowerWave(creep) && (type === rampart || type === 'rampart')) return true;
+        // Unboosted low-tower must chip dest spawn and ramparts. The poke/T3
+        // gate below treats a non-T3 wave as poke (`!tiers`) and would skip
+        // the spawn, which is the 0-def dealt=0 stall once ramparts are gone.
+        if (this.lowTowerWave(creep)) return true;
         const id = structure.id || ((structure.pos && structure.pos.x) + ',' + (structure.pos && structure.pos.y));
         if (!creep._chip || creep._chip.tick !== Game.time) creep._chip = {tick: Game.time, map: Object.create(null)};
         if (creep._chip.map[id] != null) return creep._chip.map[id];
@@ -5825,7 +5829,7 @@ class RoleLongbowSquad {
             if (inDestNow) misc.retreatOut = undefined;
             else if (!misc.retreatOut) misc.retreatOut = Game.time;
             const outAge = misc.retreatOut ? Game.time - misc.retreatOut : 0;
-            latch = require('siegeSquad').retreatLatch(true, inDestNow, outAge, homeRecovered);
+            latch = require('siegeSquad').retreatLatch(true, inDestNow, outAge, homeRecovered, !!misc.remnantHome);
             // A finished retreat stays in the safe room. Full HP alone does
             // not walk them back into the fight.
         }
@@ -5865,6 +5869,7 @@ class RoleLongbowSquad {
             critical: criticalMember,
             lethal: lethal,
             latch: latch,
+            remnant: !!misc.remnantHome || !!(fullSquad && fullSquad.length > 0 && fullSquad.length < 4),
         });
         if (!next && misc.intent === 'retreat') misc.retreatOut = undefined;
         if (misc.intent === 'pullback' && !next) misc.reengageUntil = Game.time + REENGAGE_TICKS;

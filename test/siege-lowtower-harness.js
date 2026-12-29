@@ -1488,6 +1488,139 @@ function testDestCombatAndDoor() {
     delete global.SIEGE_LOWTOWER_ENABLED;
 }
 
+function testDojoA97eFixes() {
+    reset();
+    global.SIEGE_LOWTOWER_ENABLED = true;
+    Memory.targetRooms.W0N4 = {type: 'roomDenial', lowTower: 1, committed: 1};
+    INTEL.W0N4 = mkIntel(0);
+    const engine = require(abs('default/modules/squadEngine.js'));
+    engine.resetHeap();
+    const shape = require(abs('default/modules/siegeSquad.js'));
+    const DX = [0, 0, 1, 1, 1, 0, -1, -1, -1];
+    const DY = [0, -1, -1, 0, 1, 1, 1, 0, -1];
+    const stepOf = function (planned, name) {
+        return (planned.intents && planned.intents[name]) || {dir: 0};
+    };
+
+    // (a) Anchor never sits on a structure/wall tile. Spawn at 26,45 is
+    // BLOCKED; pickAnchor / assemblyAnchor / plan reform must not assign it.
+    const spawnCost = function (x, y) {
+        if (x === 26 && y === 45) return engine.BLOCKED;
+        if (y === 11 && (x === 23 || x === 27 || x === 28)) return engine.BLOCKED;
+        if (y === 12 && x === 23) return engine.BLOCKED;
+        return engine.PLAIN;
+    };
+    const atSpawn = [
+        {name: 'lsq8575', room: 'W0N4', x: 25, y: 45, leader: true, fatigue: 0},
+        {name: 'lsq8904', room: 'W0N4', x: 27, y: 45, leader: false, fatigue: 0},
+        {name: 'lsq8971', room: 'W0N4', x: 26, y: 46, leader: false, fatigue: 0},
+        {name: 'lsq8320', room: 'W0N4', x: 28, y: 45, leader: false, fatigue: 0},
+    ];
+    const picked = engine.pickAnchor(atSpawn, spawnCost, 3);
+    assert(picked && engine.slotsOpen(picked.x, picked.y, spawnCost),
+        'anchor: pickAnchor 2x2 is walkable, got ' + JSON.stringify(picked));
+    assert(!(picked.x === 26 && picked.y === 45) && !(picked.x + 1 === 26 && picked.y === 45)
+        && !(picked.x === 26 && picked.y + 1 === 45) && !(picked.x + 1 === 26 && picked.y + 1 === 45),
+        'anchor: pickAnchor 2x2 does not cover spawn 26,45, got ' + JSON.stringify(picked));
+    const assembled = engine.assemblyAnchor(atSpawn, {x: 26, y: 45, range: 3}, spawnCost, null, null);
+    assert(assembled && engine.slotsOpen(assembled.x, assembled.y, spawnCost),
+        'anchor: assemblyAnchor 2x2 is walkable, got ' + JSON.stringify(assembled));
+    const homeWalls = [
+        {name: 'a', room: 'W0N1', x: 25, y: 12, leader: true, fatigue: 0},
+        {name: 'b', room: 'W0N1', x: 26, y: 12, leader: false, fatigue: 0},
+        {name: 'c', room: 'W0N1', x: 25, y: 13, leader: false, fatigue: 0},
+        {name: 'd', room: 'W0N1', x: 26, y: 13, leader: false, fatigue: 0},
+    ];
+    const homeAnchor = engine.pickAnchor(homeWalls, spawnCost, 3);
+    assert(homeAnchor && engine.slotsOpen(homeAnchor.x, homeAnchor.y, spawnCost),
+        'anchor: home-room pickAnchor rejects wall tiles, got ' + JSON.stringify(homeAnchor));
+    assert(!(homeAnchor.y === 11 && (homeAnchor.x === 23 || homeAnchor.x === 27 || homeAnchor.x === 28)),
+        'anchor: home-room 2x2 is not on the s3 wall row, got ' + JSON.stringify(homeAnchor));
+
+    // (b) In dest, in range of the spawn: engage/hold, not travel/reform-timeout.
+    const inRange = engine.plan({
+        members: atSpawn,
+        time: 51100,
+        sq: {phase: 'travel', why: 'reform-timeout', shape: 'file', reformGaveUp: 1, stepDir: 2},
+        committed: true,
+        dest: 'W0N4',
+        goalRoom: 'W0N4',
+        goal: {x: 26, y: 45, range: 3},
+        lowTower: true,
+        costAt: spawnCost,
+        doorCost: spawnCost,
+    });
+    assert(inRange.phase === 'engage' || inRange.sq.phase === 'engage',
+        'engage-in-dest: phase is engage not ' + inRange.phase + '/' + (inRange.sq && inRange.sq.why));
+    assert(inRange.sq.why !== 'reform-timeout',
+        'engage-in-dest: does not stay on travel/reform-timeout, why=' + inRange.sq.why);
+    let steppedSpawn = false;
+    let catchupOccupied = false;
+    for (let i = 0; i < atSpawn.length; i++) {
+        const m = atSpawn[i];
+        const dir = stepOf(inRange, m.name).dir || 0;
+        const nx = m.x + (dir ? DX[dir] : 0);
+        const ny = m.y + (dir ? DY[dir] : 0);
+        if (nx === 26 && ny === 45) steppedSpawn = true;
+        if (dir) {
+            for (let j = 0; j < atSpawn.length; j++) {
+                if (atSpawn[j].name === m.name) continue;
+                const other = stepOf(inRange, atSpawn[j].name);
+                const ox = atSpawn[j].x + ((other.dir || 0) ? DX[other.dir] : 0);
+                const oy = atSpawn[j].y + ((other.dir || 0) ? DY[other.dir] : 0);
+                if (nx === ox && ny === oy) catchupOccupied = true;
+                if (!other.dir && nx === atSpawn[j].x && ny === atSpawn[j].y) catchupOccupied = true;
+            }
+        }
+    }
+    assert(!steppedSpawn, 'engage-in-dest: nobody steps onto the spawn tile');
+    assert(!catchupOccupied, 'hold/catchup: nobody catch-up/falls onto a holder');
+
+    // (c) catchUpSquare itself: dir 2 from 26,46 onto occupied 27,45 drops.
+    const catchIntents = Object.create(null);
+    const catchRes = engine.catchUpSquare(catchIntents, atSpawn, 2, spawnCost);
+    const catchDir = (catchIntents.lsq8971 && catchIntents.lsq8971.dir) || 0;
+    if (catchDir) {
+        const nx = 26 + DX[catchDir];
+        const ny = 46 + DY[catchDir];
+        assert(!(nx === 27 && ny === 45),
+            'hold/catchup: catchUpSquare does not land lsq8971 on holder at 27,45, dir=' + catchDir);
+        assert(!(nx === 26 && ny === 45),
+            'hold/catchup: catchUpSquare does not land on spawn, dir=' + catchDir);
+    }
+    assert(catchRes === 'reform' || !catchDir,
+        'hold/catchup: catchUpSquare reforms or holds rather than swapping into a holder, res=' + catchRes);
+
+    // Unformed pullback still reports healer budget (1-def heal=0 with 2 healers).
+    const unformed = atSpawn.map(function (m, i) {
+        return {name: m.name, x: m.x, y: m.y, room: m.room, leader: m.leader, fatigue: 0, heal: i < 2 ? 144 : 0};
+    });
+    const park = engine.pullbackPark(unformed, spawnCost, [{x: 25, y: 25, mult: 1}], [], {heal: 288});
+    assert(park && park.heal > 0, 'pullback: unformed squad reports heal>0, got ' + JSON.stringify(park));
+    assert(park.noSafe || (park.x !== 0 || park.y !== 0),
+        'pullback: unformed park is not the 0,0 exit tile, got ' + JSON.stringify(park));
+
+    // (d) Retreat hysteresis: remnant stays in retreat, does not re-enter.
+    assert(shape.survivorRecycle(1, false, true) === true,
+        'hysteresis: a lone survivor in dest still goes home');
+    assert(shape.retreatLatch(true, false, 0, true, true) === true,
+        'hysteresis: remnant latch stays on even when recovered');
+    assert(engine.choosePhase({prev: 'retreat', age: 1, inDest: false, remnant: true}) === 'retreat',
+        'hysteresis: remnant choosePhase stays retreat not enter');
+    assert(engine.choosePhase({prev: 'enter', age: 1, inDest: false, remnant: true}) === 'retreat',
+        'hysteresis: remnant does not keep a stale enter');
+    assert(engine.choosePhase({prev: 'retreat', age: 1, inDest: false, intent: 'retreat', latch: true}) === 'retreat',
+        'hysteresis: retreat dwells before enter');
+    assert(engine.choosePhase({prev: 'retreat', age: 8, inDest: false}) === 'enter',
+        'hysteresis: a recovered non-remnant may enter after the dwell');
+
+    const roleSrc = read('default/roles/role.longbowSquad.js');
+    assert(roleSrc.indexOf('if (this.lowTowerWave(creep)) return true;') !== -1,
+        'mayChip: low-tower wave chips dest spawn (not only ramparts)');
+
+    delete global.SIEGE_LOWTOWER_ENABLED;
+}
+
 testTransitHeld();
 testTransitRecovery();
 testLowTowerBlockedEntry();
@@ -1499,6 +1632,7 @@ testLowTowerNoProgressReform();
 testSpawnRampartEntryLane();
 testDefendedEntryLane();
 testDestCombatAndDoor();
+testDojoA97eFixes();
 
 function testBlockedRecovery() {
     reset();

@@ -322,6 +322,12 @@ function stepPhase(sq, facts, time) {
             next = 'travel';
             why = 'route';
         }
+    } else if (f.inDest && f.inRange && !f.onEdge) {
+        // In dest and already in ranged range of the combat goal: shoot in
+        // place. Reforming here parks a 2x2 on the spawn tile and loops
+        // travel/reform-timeout (lowtower-0-def, dealt=0 after t1110).
+        next = 'engage';
+        why = 'in-range';
     } else if (f.inDest && f.square && !f.onEdge) {
         // Any 2×2 is formed, whichever body sits on which corner.
         next = 'engage';
@@ -616,6 +622,16 @@ function slotsOpen(ax, ay, costAt) {
     return true;
 }
 
+// Combat goals (spawn/tower) sit on an impassable tile. Reform/pack still
+// used that tile as a 2x2 slot (lowtower-0-def: square next = struct:spawn).
+function standOffCost(costAt, goal) {
+    if (!goal || !(goal.range > 0) || goal.x == null || goal.y == null) return costAt;
+    return function (x, y) {
+        if (x === goal.x && y === goal.y) return BLOCKED;
+        return costAt ? costAt(x, y) : PLAIN;
+    };
+}
+
 function pickAnchor(members, costAt, minDepth, opts) {
     const depth = minDepth > 0 ? minDepth : 3;
     const lo = depth;
@@ -638,7 +654,7 @@ function pickAnchor(members, costAt, minDepth, opts) {
     }
     if (acceptable(cx, cy)) return {x: cx, y: cy};
     let fallback = null;
-    for (let r = 1; r <= 8; r++) {
+    for (let r = 1; r <= 20; r++) {
         for (let dx = -r; dx <= r; dx++) {
             for (let dy = -r; dy <= r; dy++) {
                 if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
@@ -650,7 +666,22 @@ function pickAnchor(members, costAt, minDepth, opts) {
             }
         }
     }
-    return fallback || {x: cx, y: cy};
+    if (fallback) return fallback;
+    // Whole room: never return a wall/structure 2x2 even when the
+    // centroid is blocked (lowtower-1-def s3: slots on terrain walls).
+    let nearest = null;
+    let nearestD = 999;
+    for (let y = 1; y <= 47; y++) {
+        for (let x = 1; x <= 47; x++) {
+            if (!slotsOpen(x, y, costAt)) continue;
+            const d = chebyshev(x, y, cx, cy);
+            if (d < nearestD) {
+                nearestD = d;
+                nearest = {x: x, y: y};
+            }
+        }
+    }
+    return nearest || fallback || {x: cx, y: cy};
 }
 
 function landingFree(x, y, dir, self, occupied, allowEdge) {
@@ -815,11 +846,13 @@ function assemblyAnchor(members, goal, costAt, saved, opts) {
     let gy = pinned ? oy : (goal && goal.y != null ? goal.y : cy);
     // A saved spot that has already followed the leader off the pin is not kept.
     if (pinned && saved && saved.ax != null && chebyshev(saved.ax, saved.ay, ox, oy) > 2) saved = null;
-    if (saved && saved.ax != null && !slotOnEdge(saved.ax, saved.ay)) {
+    if (saved && saved.ax != null && !slotOnEdge(saved.ax, saved.ay)
+        && slotsOpen(saved.ax, saved.ay, costAt)) {
         // Once a body is on its slot, the anchor does not jump to a nearer quad,
         // even when colony traffic is standing on one of the other slots.
         // A square counts as formed only with all 4 seated. With 3 seated the
         // last body still has to reach its slot, or the anchor is re-picked.
+        // A saved 2x2 on a spawn/wall is dropped (lowtower-0-def goal 26,45).
         const seated = seatedCount(saved, list);
         if (seated > 0 && (seated < list.length - 1
             || reachReport(list, {x: saved.ax, y: saved.ay}, costAt).ok)) {
@@ -872,7 +905,16 @@ function assemblyAnchor(members, goal, costAt, saved, opts) {
         dbg('reform', {ax: ox, ay: oy, reach: '', why: 'pin', goal: gx + ',' + gy});
         return {x: ox, y: oy, assign: hold, reach: [], ok: false};
     }
-    if (!best) best = {x: cx, y: cy};
+    if (!best) {
+        const open = pickAnchor(list, costAt, 1, opts);
+        best = (open && slotsOpen(open.x, open.y, costAt)) ? open : {x: cx, y: cy};
+        if (!slotsOpen(best.x, best.y, costAt)) {
+            const hold = Object.create(null);
+            for (let i = 0; i < list.length; i++) hold[list[i].name] = {x: list[i].x, y: list[i].y};
+            dbg('reform', {ax: best.x, ay: best.y, reach: '', why: 'blocked', goal: gx + ',' + gy});
+            return {x: best.x, y: best.y, assign: hold, reach: [], ok: false};
+        }
+    }
     const first = reachReport(list, best, costAt);
     if (first.ok) {
         dbg('reform', {ax: best.x, ay: best.y, reach: first.parts.join(' '), why: 'near', goal: gx + ',' + gy});
@@ -1775,13 +1817,23 @@ function pullbackPark(members, costAt, towers, threats, heal) {
     const mustStep = !!(opts && opts.mustStep);
     if (!isSquare(list)) {
         let hot = 0;
+        let healSum = 0;
         for (let i = 0; i < list.length; i++) {
             const m = list[i];
             if (!m) continue;
+            healSum += m.heal > 0 ? m.heal : 0;
             const dmg = tileIncoming(m.x, m.y, towers, threats);
             if (dmg > hot) hot = dmg;
         }
-        return {x: 0, y: 0, dmg: hot, heal: 0, next: hot, nextHeal: 0, dir: 0, hold: false, covered: false, noSafe: false, creeps: ''};
+        const heal = healSum > 0 ? healSum : budget;
+        const alt = pickAnchor(list, costAt, 3, null);
+        if (alt && slotsOpen(alt.x, alt.y, costAt)) {
+            return {
+                x: alt.x, y: alt.y, dmg: hot, heal: heal, next: hot, nextHeal: heal,
+                dir: 0, hold: false, covered: heal >= hot, noSafe: false, creeps: '',
+            };
+        }
+        return {x: 0, y: 0, dmg: hot, heal: heal, next: hot, nextHeal: heal, dir: 0, hold: false, covered: false, noSafe: true, creeps: ''};
     }
     const min = squareMin(list);
     const slots = [];
@@ -5193,7 +5245,17 @@ function plan(input) {
         intentPull: o.intent === 'pullback',
         safeDepth: leader && o.safeRoom && leader.room === o.safeRoom ? edgeDepth(leader.x, leader.y) : 0,
         reformTimeout: !!sq.reformTimeout,
+        inRange: false,
     };
+    if (o.dest && here === o.dest && goal && goal.range > 0 && goal.x != null) {
+        let destRange = 99;
+        for (let i = 0; i < members.length; i++) {
+            if (!members[i] || members[i].room !== here) continue;
+            const d = chebyshev(members[i].x, members[i].y, goal.x, goal.y);
+            if (d < destRange) destRange = d;
+        }
+        facts.inRange = destRange <= (goal.range || 0);
+    }
     if (inSafe && safeDepth < 99) facts.safeDepth = safeDepth;
     const hereNow = [];
     for (let i = 0; i < members.length; i++) {
@@ -5255,7 +5317,10 @@ function plan(input) {
     // r18: the same parked bodies made every nearby 2×2 look walled to assemble
     // (form-up / reform oscillate / squad-still at W0N1 25-31,2-3). Travel already
     // used this cost; forming must too, or the wave never finishes a square.
-    const travelCost = o.doorCost || costAt;
+    let travelCost = o.doorCost || costAt;
+    if (lowTowerPlan && here === o.dest && goal && goal.range > 0) {
+        travelCost = standOffCost(travelCost, goal);
+    }
     // Both square sites ask for the same anchor. One search per plan.
     let travelMemo = null;
     function memoTravel(ax, ay) {
@@ -5745,6 +5810,8 @@ function plan(input) {
         }
         destCombatOut = nearest > (goal.range || 0);
     }
+    const destCombatIn = !!(lowTowerPlan && here === o.dest && !split && goal && goal.range > 0
+        && sameRoom.length === 4 && minDepth >= 3 && (!cross || cross.done) && !destCombatOut);
     if (destCombatOut) {
         let anyStep = false;
         for (let i = 0; i < sameRoom.length; i++) {
@@ -5781,6 +5848,19 @@ function plan(input) {
             }
         }
     }
+    if (destCombatIn) {
+        // Already in ranged range of dest spawn: hold and shoot. Reform
+        // parks on the spawn tile; catch-up swaps into occupied holders
+        // (lowtower-0-def travel/reform-timeout, dealt=0).
+        for (let i = 0; i < sameRoom.length; i++) {
+            intents[sameRoom[i].name] = {dir: 0, source: 'hold', action: 'hold', reason: 'in-range'};
+        }
+        source = 'hold';
+        phase.phase = 'engage';
+        phase.why = 'in-range';
+        phase.changed = true;
+        choke = false;
+    }
     // A formed square in open ground takes one delta, or it holds.
     // A file through a gap is allowed to use a different step per body.
     if (!cross && phase.phase !== 'exit-cross') {
@@ -5800,7 +5880,9 @@ function plan(input) {
     // Last tick's square step did not land as a 2×2. The bodies that arrived
     // wait; the one still behind takes the same dir. Same idea as a swamp hold.
     let dropStep = false;
-    if (!split && sameRoom.length === 4 && !isSquare(sameRoom) && sq.stepDir) {
+    if (destCombatIn) {
+        dropStep = true;
+    } else if (!split && sameRoom.length === 4 && !isSquare(sameRoom) && sq.stepDir) {
         if (catchUpSquare(intents, sameRoom, sq.stepDir, costAt) === 'reform') dropStep = true;
     }
     // File only once the next 2×2 step does not fit. A squadmate on plain
@@ -6387,7 +6469,11 @@ function issueOne(creep, dir, source, costAt) {
                 x: creep.pos.x, y: creep.pos.y, dir: dir, target: {x: nx, y: ny},
                 isBlocked: function (d) {
                     const b = stepBlockedAt(creep, d, costAt);
-                    return !!(b && b.blocked);
+                    if (b && b.blocked) return true;
+                    const fx = creep.pos.x + DX[d];
+                    const fy = creep.pos.y + DY[d];
+                    if (costAt && costAt(fx, fy) >= BLOCKED) return true;
+                    return false;
                 },
             });
         }
@@ -6765,17 +6851,17 @@ function run(role) {
     let retreating = intent ? intent === 'retreat' : !!mem.retreating;
     const dest = mem.destination;
     const inDest = !!(dest && creep.pos && creep.pos.roomName === dest);
+    const remnant = !!(misc.remnantHome);
     let latch = false;
-    if (retreating) {
+    if (retreating || remnant) {
         try {
             const shape = require('siegeSquad');
             const outAge = misc.retreatOut ? now - misc.retreatOut : 0;
-            latch = shape.retreatLatch(true, inDest, outAge, false);
+            latch = shape.retreatLatch(true, inDest, outAge, false, remnant);
         } catch (e) {
             latch = true;
         }
     }
-    const remnant = !!(misc.remnantHome);
     const colony = misc.formColony || mem.colony;
     const safe = (retreating || latch) ? (misc.stagingRoom || colony) : (remnant ? colony : null);
     let goalRoom = dest;
@@ -7502,11 +7588,15 @@ function choosePhase(state) {
     if (s.intent === 'pullback' && s.lethal) want = 'retreat';
     if (s.siegeLeave && !s.inDest) want = 'retreat';
     if (s.inDest && want === 'enter') want = 'engage';
+    // A remnant (<4) goes home. Re-entering dest from the exit tile flipped
+    // retreat/enter every tick (lowtower-1-def s2 lone survivor at W0N3/W0N4).
+    if (s.remnant) want = 'retreat';
     // Enter does not linger after the cross. Death and a failed heal skip the dwell.
     const age = s.age == null ? PHASE_DWELL : s.age;
     const lingered = s.prev === 'enter' && s.inDest ? '' : s.prev;
-    const emergency = s.lethal || s.noSafe || (s.doorRetreat && hit);
+    const emergency = s.lethal || s.noSafe || (s.doorRetreat && hit) || s.remnant;
     if (!emergency && lingered && lingered !== want && age < PHASE_DWELL) return lingered;
+    if (!emergency && s.prev === 'retreat' && want === 'enter' && age < 8) return 'retreat';
     return want;
 }
 
@@ -7575,4 +7665,7 @@ module.exports = {
     defenseIntents: defenseIntents,
     run: run,
     destCombatTarget: destCombatTarget,
+    pickAnchor: pickAnchor,
+    assemblyAnchor: assemblyAnchor,
+    slotsOpen: slotsOpen,
 };

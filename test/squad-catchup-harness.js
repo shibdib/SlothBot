@@ -167,6 +167,28 @@ function square(r, label) {
     }
 }
 
+// 10. Hold/catchup swap: dojo a97e0264 0-def. Rear body at 26,46 must not
+// catch-up NE onto 27,45 occupied by a holder, or north onto spawn 26,45.
+{
+    boot();
+    const members = [
+        {name: 'lsq8575', x: 25, y: 45, room: 'W0N4', fatigue: 0},
+        {name: 'lsq8904', x: 27, y: 45, room: 'W0N4', fatigue: 0},
+        {name: 'lsq8971', x: 26, y: 46, room: 'W0N4', fatigue: 0},
+        {name: 'lsq8320', x: 28, y: 45, room: 'W0N4', fatigue: 0},
+    ];
+    const costAt = function (x, y) { return (x === 26 && y === 45) ? engine.BLOCKED : engine.PLAIN; };
+    const intents = Object.create(null);
+    const res = engine.catchUpSquare(intents, members, 2, costAt);
+    const it = intents.lsq8971 || {};
+    const d = it.dir || 0;
+    const nx = 26 + (d ? DX[d] : 0);
+    const ny = 46 + (d ? DY[d] : 0);
+    assert(!(nx === 27 && ny === 45), 'hold/catchup: rear body does not land on holder at 27,45');
+    assert(!(nx === 26 && ny === 45), 'hold/catchup: rear body does not land on spawn 26,45');
+    assert(res === 'reform' || !d, 'hold/catchup: reform or hold, res=' + res + ' dir=' + d);
+}
+
 if (failed) {
     console.error('squad catch-up harness: ' + failed + ' failure(s)');
     process.exit(1);
