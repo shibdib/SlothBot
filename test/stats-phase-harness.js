@@ -238,6 +238,55 @@ function testGrafanaIncrementalStringify() {
     global._grafanaDraft = null;
 }
 
+function testGrafanaReusesPrevWhenSliceTight() {
+    global.GRAFANA_STATS = true;
+    setGame(20);
+    const sliceBudget = require(path.join(__dirname, '../default/modules/module.sliceBudget.js'));
+    let used = 0;
+    Game.cpu.getUsed = () => used;
+    const slice = sliceBudget.begin('grafana', 8);
+    used = 7;
+    const rec = {
+        controllerLevel: 8,
+        controllerProgress: 0,
+        controllerProgressTotal: 0,
+        gclSink: false,
+        energyState: 2,
+        income: 0,
+        expense: 0,
+        spare: 0,
+        stockEnergy: 0,
+    };
+    const win = {n: 1, spawnSlots: {}, spawnBusy: {}, spend: {}};
+    let defenseWalks = 0;
+    const room = fakeRoom('W1N1');
+    room.ramparts = [{
+        get hits() { defenseWalks++; return 100; },
+        hitsMax: 300,
+        my: true,
+        structureType: 'rampart',
+    }];
+    room.constructedWalls = [];
+    room.droppedEnergy = [{amount: 99}];
+    room.hostileCreeps = [];
+    const prevDefense = {rampartMin: 9, rampartAvg: 10, wallMin: 1};
+    const prev = {
+        tick: 1,
+        rooms: {
+            W1N1: {droppedEnergy: 12, defense: prevDefense, repairBacklog: 3},
+        },
+        rcl: {W1N1: {l: 8, p: 0}},
+    };
+    grafana._test.decorateOwned(rec, 'W1N1', room, win, null, {}, prev, null, slice);
+    assert(defenseWalks === 0, 'tight grafana slice does not walk ramparts, walks=' + defenseWalks);
+    assert(rec.droppedEnergy === 12, 'tight slice reuses prev droppedEnergy, got ' + rec.droppedEnergy);
+    assert(rec.defense && rec.defense.rampartMin === 9, 'tight slice reuses prev defense keys');
+    assert(rec.repairBacklog === 3, 'tight slice keeps repairBacklog');
+    const keys = Object.keys(rec.defense).sort().join(',');
+    assert(keys === 'rampartAvg,rampartMin,wallMin', 'defense keys stay identical, got ' + keys);
+    Game.cpu.getUsed = () => 0;
+}
+
 function testCollectDefenseUsesTypedLists() {
     let structWalks = 0;
     const room = {
@@ -256,6 +305,7 @@ function testCollectDefenseUsesTypedLists() {
 
 testGrafanaStepCollectCap();
 testGrafanaIncrementalStringify();
+testGrafanaReusesPrevWhenSliceTight();
 testCollectDefenseUsesTypedLists();
 testStatsWriteDue();
 testShouldRunAgrees();

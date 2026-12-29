@@ -278,6 +278,11 @@ function testFinishedPlanNotResolvedOnReset() {
     check(worldSrc.indexOf('anyNotReady()') !== -1
         && worldSrc.indexOf('ownedRoomNeedsHubBootstrap') !== -1,
         'hub-bootstrap period bypass waits for plan segments');
+    const orchSrc2 = fs.readFileSync(ORCH, 'utf8');
+    const hubIdx = orchSrc2.indexOf('const hubBoot');
+    const dirtyIdx = orchSrc2.lastIndexOf('refreshDirtyIndex(rooms)');
+    check(hubIdx !== -1 && dirtyIdx !== -1 && hubIdx < dirtyIdx,
+        'hub bootstrap does not run empire classify/dirty-index first');
 }
 
 function testFingerprintInputs() {
