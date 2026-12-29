@@ -1324,6 +1324,17 @@ function survivorRecycle(live, inHome, inDest, overmatched) {
     return !!overmatched;
 }
 
+// Depleted quad: overmatched remnants go home. A waitFor:2 leftover whose
+// partner already left the wave must not idle in a transit room waiting
+// for a body that will never arrive (lowtower-1-def split remnant).
+function remnantGoesHome(wait, committedSize, live, inHome, inDest, overmatched) {
+    if (inHome) return false;
+    const size = committedSize > 0 ? committedSize : wait;
+    if (!(wait > 2) && !(size > 2 && wait > 1)) return false;
+    if (survivorRecycle(live, false, inDest, overmatched)) return true;
+    return size > 2 && wait > 1 && live < wait && live <= 2 && !inDest;
+}
+
 // Bounded low-tower transit recovery. Pure so siegeLowTower (the single
 // authoritative decision shared by squadEngine and role.longbowSquad) and
 // harnesses can use the same thresholds. A fatigue wait is progress, not
@@ -1798,6 +1809,7 @@ module.exports = {
     retreatLatch: retreatLatch,
     remnantOvermatched: remnantOvermatched,
     survivorRecycle: survivorRecycle,
+    remnantGoesHome: remnantGoesHome,
     TRANSIT_STILL_BOUND: TRANSIT_STILL_BOUND,
     TRANSIT_SPLIT_BOUND: TRANSIT_SPLIT_BOUND,
     TRANSIT_MAX_BOUND: TRANSIT_MAX_BOUND,

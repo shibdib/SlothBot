@@ -1811,6 +1811,166 @@ function testDojoA97eFixes() {
     const engineSrc = read('default/modules/squadEngine.js');
     assert(engineSrc.indexOf('function standOffCost') === -1,
         'walkable: cost matrix is the source, not a single-goal-tile standOffCost');
+    assert(engineSrc.indexOf('if (edgeDepth(m.x, m.y) > 1) continue;') !== -1,
+        'stayInGoalRoom only inlands the arrival-ring bodies, not the whole squad');
+    assert(roleSrc.indexOf('remnantGoesHome') !== -1,
+        'remnantHome uses remnantGoesHome so a waitFor:2 leftover is not stuck idle');
+
+    delete global.SIEGE_LOWTOWER_ENABLED;
+}
+
+function testDojo8d827Fixes() {
+    reset();
+    global.SIEGE_LOWTOWER_ENABLED = true;
+    const engine = require(abs('default/modules/squadEngine.js'));
+    engine.resetHeap();
+    const shape = require(abs('default/modules/siegeSquad.js'));
+    const DX = [0, 0, 1, 1, 1, 0, -1, -1, -1];
+    const DY = [0, -1, -1, 0, 1, 1, 1, 0, -1];
+    const stepOf = function (planned, name) {
+        return (planned.intents && planned.intents[name]) || {dir: 0};
+    };
+
+    // 0-def: 2x2 at dest y=46-47 plus a y=48 straggler. Pack stay must not
+    // yank the inland square north into reform's chain slot (46↔47).
+    const destQuad = [
+        {name: 'lsq8195', room: 'W0N4', x: 26, y: 46, leader: true, fatigue: 0},
+        {name: 'lsq8261', room: 'W0N4', x: 27, y: 46, leader: false, fatigue: 0},
+        {name: 'c', room: 'W0N4', x: 27, y: 47, leader: false, fatigue: 0},
+        {name: 'd', room: 'W0N4', x: 26, y: 48, leader: false, fatigue: 0},
+    ];
+    const destPlan = engine.plan({
+        members: destQuad,
+        time: 965,
+        sq: {phase: 'reform', why: 'inland', shape: 'pack'},
+        committed: true,
+        dest: 'W0N4',
+        goalRoom: 'W0N4',
+        goal: {x: 25, y: 25, range: 3},
+        lowTower: true,
+        costAt: function () { return engine.PLAIN; },
+        doorCost: function () { return engine.PLAIN; },
+    });
+    const stay8195 = stepOf(destPlan, 'lsq8195');
+    assert(!((stay8195.source === 'pack' && stay8195.reason === 'stay' && stay8195.dir === 1)),
+        '0-def dest: inland body at 26,46 is not pack-stay yanked north, got '
+        + JSON.stringify(stay8195));
+    const dirD = stepOf(destPlan, 'd').dir || 0;
+    assert(dirD !== 5, '0-def dest: y=48 straggler does not reverse south, got '
+        + JSON.stringify(stepOf(destPlan, 'd')));
+    let bodies = destQuad.map(function (m) { return Object.assign({}, m); });
+    const trail = {lsq8195: []};
+    for (let t = 0; t < 6; t++) {
+        const planned = engine.plan({
+            members: bodies,
+            time: 965 + t,
+            sq: {phase: t % 2 === 0 ? 'reform' : 'exit-cross', why: t % 2 === 0 ? 'inland' : 'roll-in', shape: 'pack'},
+            committed: true,
+            dest: 'W0N4',
+            goalRoom: 'W0N4',
+            goal: {x: 25, y: 25, range: 3},
+            lowTower: true,
+            costAt: function () { return engine.PLAIN; },
+            doorCost: function () { return engine.PLAIN; },
+        });
+        const next = [];
+        const land = Object.create(null);
+        for (let i = 0; i < bodies.length; i++) {
+            const m = bodies[i];
+            const dir = stepOf(planned, m.name).dir || 0;
+            const nx = dir ? m.x + DX[dir] : m.x;
+            const ny = dir ? m.y + DY[dir] : m.y;
+            const key = nx + ',' + ny;
+            assert(!land[key], '0-def dest: two bodies do not land on ' + key
+                + ' at t' + t + ' (' + land[key] + ' vs ' + m.name + ')');
+            land[key] = m.name;
+            if (m.name === 'lsq8195') trail.lsq8195.push(m.y + '->' + ny);
+            assert(ny !== 49 || dir === 1, '0-def dest: ' + m.name
+                + ' does not sit on the exit at t' + t);
+            next.push(Object.assign({}, m, {x: nx, y: ny}));
+        }
+        bodies = next;
+    }
+    const aba = trail.lsq8195.join(' ');
+    assert(aba.indexOf('46->47') === -1 || aba.indexOf('47->46') === -1,
+        '0-def dest: lsq8195 does not oscillate 46↔47, trail=' + aba);
+
+    // 1-def split remnant: waitFor 2 leftover after a quad commit, partner gone.
+    assert(shape.remnantGoesHome(2, 4, 1, false, false, false) === true,
+        '1-def remnant: waitFor:2 leftover outside dest goes home');
+    assert(shape.remnantGoesHome(2, 4, 1, false, true, true) === true,
+        '1-def remnant: overmatched waitFor:2 in dest goes home');
+    assert(shape.remnantGoesHome(2, 4, 2, false, true, false) === false,
+        '1-def remnant: a tanking dest duo stays and chips');
+    assert(shape.remnantGoesHome(2, 2, 1, false, false, false) === false,
+        '1-def remnant: a true duo commit is not a quad leftover');
+    assert(shape.remnantGoesHome(4, 4, 2, false, true, true) === true,
+        '1-def remnant: overmatched live<4 still goes home at waitFor 4');
+    assert(shape.remnantGoesHome(4, 4, 2, false, true, false) === false,
+        '1-def remnant: a tanking dest pair is not recycled');
+    const roleSrc = read('default/roles/role.longbowSquad.js');
+    assert(roleSrc.indexOf('incomingExceedsSurvival(creep, members, 0)) return false') !== -1,
+        'adoptDuo does not drop waitFor while the remnant is overmatched');
+
+    // 1-def s3: home swamp belt 24-26,14-16. Form-up picks plains, file/reform leave.
+    const swampAt = function (x, y) {
+        if (x >= 24 && x <= 26 && y >= 14 && y <= 16) return engine.SWAMP;
+        return engine.PLAIN;
+    };
+    const swampSquad = [
+        {name: 'lsq8197', room: 'W0N1', x: 26, y: 14, leader: true, fatigue: 0},
+        {name: 'b', room: 'W0N1', x: 25, y: 15, leader: false, fatigue: 0},
+        {name: 'c', room: 'W0N1', x: 24, y: 16, leader: false, fatigue: 0},
+        {name: 'd', room: 'W0N1', x: 24, y: 15, leader: false, fatigue: 0},
+    ];
+    const swampOpts = {avoidSwamp: true, avoidRoad: true};
+    const swampAnchor = engine.pickAnchor(swampSquad, swampAt, 3, swampOpts);
+    assert(swampAnchor && engine.slotsOpen(swampAnchor.x, swampAnchor.y, swampAt),
+        's3 swamp: pickAnchor returns an open 2x2, got ' + JSON.stringify(swampAnchor));
+    const coversSwamp = function (ax, ay) {
+        const tiles = [[0, 0], [1, 0], [0, 1], [1, 1]];
+        for (let i = 0; i < tiles.length; i++) {
+            if (swampAt(ax + tiles[i][0], ay + tiles[i][1]) === engine.SWAMP) return true;
+        }
+        return false;
+    };
+    assert(!coversSwamp(swampAnchor.x, swampAnchor.y),
+        's3 swamp: pickAnchor 2x2 is plains, got ' + JSON.stringify(swampAnchor));
+    let swampBodies = swampSquad.map(function (m) { return Object.assign({}, m); });
+    let leftSwamp = false;
+    let movedOff = false;
+    for (let t = 0; t < 12; t++) {
+        const planned = engine.plan({
+            members: swampBodies,
+            time: 854 + t,
+            sq: {phase: t < 4 ? 'reform' : 'travel', why: t < 4 ? 'free' : 'stage-stall',
+                shape: t < 4 ? 'pack' : 'file', stall: t < 4 ? t : 10, stageStall: t},
+            committed: true,
+            dest: 'W0N4',
+            goalRoom: 'W0N4',
+            colony: 'W0N1',
+            lowTower: true,
+            costAt: swampAt,
+            doorCost: swampAt,
+        });
+        const next = [];
+        for (let i = 0; i < swampBodies.length; i++) {
+            const m = swampBodies[i];
+            const step = stepOf(planned, m.name);
+            const dir = step.dir || 0;
+            const nx = dir ? m.x + DX[dir] : m.x;
+            const ny = dir ? m.y + DY[dir] : m.y;
+            if (dir && swampAt(m.x, m.y) === engine.SWAMP && swampAt(nx, ny) !== engine.SWAMP) {
+                movedOff = true;
+            }
+            if (swampAt(nx, ny) !== engine.SWAMP) leftSwamp = true;
+            next.push(Object.assign({}, m, {x: nx, y: ny, fatigue: 0}));
+        }
+        swampBodies = next;
+    }
+    assert(leftSwamp || movedOff,
+        's3 swamp: formation leaves the 24-26,14-16 swamp belt, final='
+        + swampBodies.map(function (m) { return m.name + '@' + m.x + ',' + m.y; }).join(' '));
 
     delete global.SIEGE_LOWTOWER_ENABLED;
 }
@@ -1827,6 +1987,7 @@ testSpawnRampartEntryLane();
 testDefendedEntryLane();
 testDestCombatAndDoor();
 testDojoA97eFixes();
+testDojo8d827Fixes();
 
 function testBlockedRecovery() {
     reset();

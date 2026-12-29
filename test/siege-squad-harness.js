@@ -497,6 +497,10 @@ function testMoveGuards() {
     assert(shape.survivorRecycle(2, false, false, true) === true, 'an overmatched remnant outside dest goes home');
     assert(shape.survivorRecycle(2, false, true, true) === true, 'an overmatched remnant in dest goes home');
     assert(shape.survivorRecycle(2, false, true, false) === false, 'a remnant that can tank stays in dest and chips');
+    assert(shape.remnantGoesHome(2, 4, 1, false, false, false) === true,
+        'a waitFor:2 leftover of a quad commit goes home instead of idling');
+    assert(shape.remnantGoesHome(2, 2, 1, false, false, false) === false,
+        'a true duo commit is not treated as a quad leftover');
 }
 
 function testColonyTraffic(engine) {

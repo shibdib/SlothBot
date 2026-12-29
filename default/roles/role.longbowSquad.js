@@ -871,7 +871,7 @@ class RoleLongbowSquad {
     remnantHome(creep) {
         if (!this.isSquadCommitted(creep) || !creep || !creep.pos) return false;
         const wait = (creep.memory.misc && creep.memory.misc.waitFor) || 0;
-        if (!(wait > 2)) return false;
+        const size = (creep.memory.misc && creep.memory.misc.committedSize) || wait;
         if (this.inHomeColony(creep)) return false;
         const members = this.squadForWave(creep);
         let live = 0;
@@ -881,7 +881,7 @@ class RoleLongbowSquad {
         const dest = creep.memory && creep.memory.destination;
         const inDest = !!(dest && creep.room && creep.room.name === dest);
         const overmatched = this.incomingExceedsSurvival(creep, members, 0);
-        if (!require('siegeSquad').survivorRecycle(live, false, inDest, overmatched)) return false;
+        if (!require('siegeSquad').remnantGoesHome(wait, size, live, false, inDest, overmatched)) return false;
         this.noteSquad(creep, 'abort', 'remnant ' + live);
         const home = (creep.memory.misc && creep.memory.misc.formColony) || creep.memory.colony;
         if (!creep.memory.misc) creep.memory.misc = {};
@@ -3568,6 +3568,18 @@ class RoleLongbowSquad {
         const waitFor = (creep.memory.misc && creep.memory.misc.waitFor) || 0;
         if (waitFor <= 2) return false;
         if (!this.canFightAsDuo(creep)) return false;
+        // Overmatched or split: remnantHome owns the wave. Dropping waitFor
+        // to 2 while a mate is already walking home leaves the leftover
+        // idle (lowtower-1-def waitFor:2 + shibMove home).
+        const members = this.squadForWave(creep);
+        if (this.incomingExceedsSurvival(creep, members, 0)) return false;
+        const here = creep.room && creep.room.name;
+        for (let i = 0; i < members.length; i++) {
+            const m = members[i];
+            if (!m) continue;
+            const r = (m.pos && m.pos.roomName) || (m.room && m.room.name);
+            if (r && here && r !== here) return false;
+        }
 
         if (creep.clearBoostLabs) creep.clearBoostLabs();
         if (!creep.memory.misc) creep.memory.misc = {};

@@ -485,26 +485,39 @@ function keepInDest(intents, members, dest, retreating, leaveDir, pullback) {
     return intents;
 }
 
-function stayInGoalRoom(intents, members) {
+function stayInGoalRoom(intents, members, inDest) {
     const list = members || [];
-    let touch = false;
-    let inland = 0;
-    let shallow = 99;
-    for (let i = 0; i < list.length; i++) {
-        const m = list[i];
-        if (!m) continue;
-        const depth = edgeDepth(m.x, m.y);
-        if (depth <= 1 && depth < shallow) {
-            shallow = depth;
-            inland = inlandDir(m.x, m.y);
-            touch = true;
-        }
-    }
-    if (touch && inland) {
+    // Dest: only the arrival ring inlands. Yanking a formed 2x2 at y=46
+    // fought reform's chain step and oscillated 46↔47 (lowtower-0-def).
+    // Home regroup still chains the whole squad so a y=1 body can step
+    // onto a vacating mate.
+    if (inDest) {
         for (let i = 0; i < list.length; i++) {
             const m = list[i];
             if (!m) continue;
+            if (edgeDepth(m.x, m.y) > 1) continue;
+            const inland = inlandDir(m.x, m.y);
+            if (!inland) continue;
             intents[m.name] = {dir: inland, source: 'pack', action: 'inland', reason: 'stay'};
+        }
+    } else {
+        let inland = 0;
+        let shallow = 99;
+        for (let i = 0; i < list.length; i++) {
+            const m = list[i];
+            if (!m) continue;
+            const depth = edgeDepth(m.x, m.y);
+            if (depth <= 1 && depth < shallow) {
+                shallow = depth;
+                inland = inlandDir(m.x, m.y);
+            }
+        }
+        if (inland) {
+            for (let i = 0; i < list.length; i++) {
+                const m = list[i];
+                if (!m) continue;
+                intents[m.name] = {dir: inland, source: 'pack', action: 'inland', reason: 'stay'};
+            }
         }
     }
     for (let i = 0; i < list.length; i++) {
@@ -663,15 +676,24 @@ function pickAnchor(members, costAt, minDepth, opts) {
                 const ay = cy + dy;
                 if (ax < lo || ay < lo || ax > hi || ay > hi) continue;
                 if (acceptable(ax, ay)) return {x: ax, y: ay};
-                if (!fallback && slotsOpen(ax, ay, costAt)) fallback = {x: ax, y: ay};
+                // Home form-up (avoidSwamp) must not lock onto a nearby
+                // swamp 2x2 and skip the plains search (lowtower-1-def s3
+                // stuck reform-free on W0N1 24-26,14-16 swamp).
+                if (!fallback && slotsOpen(ax, ay, costAt)
+                    && (!opts || slotFormOk(ax, ay, costAt, opts))) {
+                    fallback = {x: ax, y: ay};
+                }
             }
         }
     }
     if (fallback) return fallback;
     // Whole room: never return a wall/structure 2x2 even when the
     // centroid is blocked (lowtower-1-def s3: slots on terrain walls).
+    // Prefer a form-ok (plains) footprint over the nearest swamp.
     let nearest = null;
     let nearestD = 999;
+    let nearestOk = null;
+    let nearestOkD = 999;
     for (let y = 1; y <= 47; y++) {
         for (let x = 1; x <= 47; x++) {
             if (!slotsOpen(x, y, costAt)) continue;
@@ -680,9 +702,13 @@ function pickAnchor(members, costAt, minDepth, opts) {
                 nearestD = d;
                 nearest = {x: x, y: y};
             }
+            if (opts && slotFormOk(x, y, costAt, opts) && d < nearestOkD) {
+                nearestOkD = d;
+                nearestOk = {x: x, y: y};
+            }
         }
     }
-    return nearest || fallback || {x: cx, y: cy};
+    return nearestOk || nearest || fallback || {x: cx, y: cy};
 }
 
 function landingFree(x, y, dir, self, occupied, allowEdge) {
@@ -1506,9 +1532,11 @@ function squareInland(members, costAt, minDepth, saved, opts) {
         return {intents: intents, anchor: {x: ax, y: ay}, assign: assign};
     }
     let anchor = null;
-    if (saved && saved.ax != null && seatedCount(saved, list) > 0) {
+    const savedOk = !!(saved && saved.ax != null
+        && (!opts || slotFormOk(saved.ax, saved.ay, costAt, opts)));
+    if (savedOk && seatedCount(saved, list) > 0) {
         anchor = {x: saved.ax, y: saved.ay};
-    } else if (saved && saved.ax != null && slotsOpen(saved.ax, saved.ay, costAt)
+    } else if (savedOk && slotsOpen(saved.ax, saved.ay, costAt)
         && slotFormOk(saved.ax, saved.ay, costAt, opts)) {
         anchor = {x: saved.ax, y: saved.ay};
     }
@@ -4830,9 +4858,22 @@ function doorRun(costAt, dir, along) {
     return chosen;
 }
 
+// Prefer plains/road staging over swamp. Empty when every candidate is
+// swamp and costAt is missing; callers keep the original slots then.
+function dryStaging(slots, costAt) {
+    if (!costAt || !slots || !slots.length) return slots || [];
+    const dry = [];
+    for (let i = 0; i < slots.length; i++) {
+        const t = slots[i];
+        const c = costAt(t.x, t.y);
+        if (c < SWAMP) dry.push(t);
+    }
+    return dry.length ? dry : slots;
+}
+
 // A 2×2 just inside a door that is at least two tiles wide. A one-tile door
 // is a file of four, the terrain exception.
-function stagingSlots(run, dir, along) {
+function stagingSlots(run, dir, along, costAt) {
     if (!run || !run.length) return [];
     const horizontal = dir === 1 || dir === 5;
     const inward = dir === 5 ? -1 : dir === 1 ? 1 : dir === 3 ? -1 : 1;
@@ -4846,7 +4887,7 @@ function stagingSlots(run, dir, along) {
             if (tile.x < 1 || tile.y < 1 || tile.x > 48 || tile.y > 48) break;
             slots.push(tile);
         }
-        return slots;
+        return dryStaging(slots, costAt);
     }
     let i0 = 0;
     if (run.length > 2) {
@@ -4871,7 +4912,7 @@ function stagingSlots(run, dir, along) {
                 : {x: edge.x + inward * row, y: edge.y});
         }
     }
-    return slots;
+    return dryStaging(slots, costAt);
 }
 
 // File across a room onto a staging row inside the door, then step onto the
@@ -4887,7 +4928,7 @@ function fileToExit(members, leader, hop, costAt, along, stall, savedAssign) {
     }
     if (!hop || !list.length) return {intents: intents, incomplete: true, dir: 0, seated: 0};
     const run = doorRun(costAt, hop.dir, along);
-    const slots = stagingSlots(run, hop.dir, along);
+    const slots = stagingSlots(run, hop.dir, along, costAt);
     list.sort(function (a, b) { return exitDistance(a, hop.dir) - exitDistance(b, hop.dir); });
     const used = Object.create(null);
     let assign = null;
@@ -4896,6 +4937,7 @@ function fileToExit(members, leader, hop, costAt, along, stall, savedAssign) {
         for (let i = 0; i < list.length; i++) {
             const slot = savedAssign[list[i].name];
             if (!slot) keep = false;
+            else if (costAt && costAt(slot.x, slot.y) >= SWAMP) keep = false;
         }
         if (keep) assign = savedAssign;
     }
@@ -4940,9 +4982,27 @@ function fileToExit(members, leader, hop, costAt, along, stall, savedAssign) {
     // roll cross so the form-mode exit hold does not cancel the step.
     const allSeated = list.length > 0 && seated >= list.length;
     if ((allSeated || stall > 8) && hop.dir) {
+        const occupied = Object.create(null);
         for (let i = 0; i < list.length; i++) {
-            packed[list[i].name] = {
-                dir: hop.dir, source: 'file', action: 'cross',
+            occupied[list[i].x + ',' + list[i].y] = list[i].name;
+        }
+        for (let i = 0; i < list.length; i++) {
+            const m = list[i];
+            let dir = hop.dir;
+            const nx = m.x + DX[dir];
+            const ny = m.y + DY[dir];
+            const swampHop = !!(costAt && nx >= 0 && ny >= 0 && nx <= 49 && ny <= 49
+                && costAt(nx, ny) === SWAMP);
+            if (swampHop) {
+                const dry = function (x, y) {
+                    const c = costAt(x, y);
+                    return c === SWAMP ? BLOCKED : c;
+                };
+                const alt = closerExitDir(m, hop.dir, null, dry, occupied);
+                if (alt) dir = alt;
+            }
+            packed[m.name] = {
+                dir: dir, source: 'file', action: 'cross',
                 reason: allSeated ? 'stage-cross' : 'stage-stall',
             };
         }
@@ -5871,7 +5931,7 @@ function plan(input) {
     // stepPhase labels this exit-cross (anyEdge). Skipping stayInGoalRoom
     // here left dest bodies holding on y=49, which Screeps bounces out.
     if (everyoneHere && !cross && (phase.phase !== 'exit-cross' || (o.dest && here === o.dest))) {
-        stayInGoalRoom(intents, members);
+        stayInGoalRoom(intents, members, !!(o.dest && here === o.dest));
     }
     // Once anyone is across, the bodies still on the near side keep stepping.
     // bringIn used to hold them at y=47 after the rear pair had already left.
