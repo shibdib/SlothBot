@@ -57,9 +57,27 @@ function buildEquivalenceMap() {
 let trackedResTick = -1;
 let trackedResCache = null;
 
+const sliceBudget = require('module.sliceBudget');
+
 const LEDGER_CPU_CAP = 3;
 const LEDGER_COLD_CPU_CAP = 5;
 const LEDGER_CYCLE_CAP = 12;
+
+let ledgerSlice = null;
+
+function beginLedgerSlice(cold) {
+    ledgerSlice = sliceBudget.begin('ledger', cold ? LEDGER_COLD_CPU_CAP : LEDGER_CPU_CAP);
+    return ledgerSlice;
+}
+
+function ledgerOver() {
+    return !!(ledgerSlice && ledgerSlice.over());
+}
+
+function endLedgerSlice() {
+    if (ledgerSlice) ledgerSlice.end();
+    ledgerSlice = null;
+}
 
 const ledgerStats = {
     invWalks: 0,
@@ -247,9 +265,10 @@ function refreshRoomInventory(room, resources, yieldBudget) {
         ledgerStats.invSkips++;
         return false;
     }
-    if (yieldBudget && ledgerBudgetExhausted(rebuild.cold)) return 'pending';
+    if (yieldBudget && ledgerOver()) return 'pending';
     ledgerStats.invWalks++;
-    const bag = warehouseBag(room, yieldBudget ? () => ledgerBudgetExhausted(rebuild.cold) : null);
+    if (ledgerSlice) ledgerSlice.enter('inv.walk');
+    const bag = warehouseBag(room, yieldBudget ? () => ledgerOver() : null);
     if (!bag) return 'pending';
     const sig = bagSignature(bag);
     const mineralSig = mineralSignature(bag);
@@ -460,7 +479,7 @@ function publishLedger(options, t0) {
     const plannedTransfers = planTransfers(ledgerDraft, {
         changedResources: rebuild.cold ? null : changed,
         previousTransfers: state.ledger && state.ledger.plannedTransfers,
-        budget: () => ledgerBudgetExhausted(rebuild.cold),
+        budget: () => ledgerOver(),
         resume: rebuild.planResume,
         out: planOut,
     });
@@ -489,21 +508,6 @@ function publishLedger(options, t0) {
     return state.ledger;
 }
 
-let ledgerTick = {tick: -1, start: 0};
-
-function ledgerBudgetExhausted(cold) {
-    if (ledgerTick.tick !== Game.time) {
-        ledgerTick = {tick: Game.time, start: Game.cpu.getUsed()};
-    }
-    const cap = cold ? LEDGER_COLD_CPU_CAP : LEDGER_CPU_CAP;
-    return Game.cpu.getUsed() - ledgerTick.start >= cap;
-}
-
-function ledgerSpentThisTick() {
-    if (ledgerTick.tick !== Game.time) return 0;
-    return Game.cpu.getUsed() - ledgerTick.start;
-}
-
 function dropMissing(cache, names, dropFn) {
     const live = Object.create(null);
     for (let i = 0; i < names.length; i++) live[names[i]] = 1;
@@ -515,62 +519,69 @@ function dropMissing(cache, names, dropFn) {
 function stepLedger(options = {}) {
     ensureLedger();
     const coldHint = rebuild.cold || isSeedLedger(state.ledger);
-    ledgerBudgetExhausted(coldHint);
-    const t0 = Game.cpu.getUsed();
-    const resources = trackedResources();
-    if (ledgerBudgetExhausted(coldHint)) return state.ledger;
+    beginLedgerSlice(coldHint);
+    try {
+        const t0 = Game.cpu.getUsed();
+        const resources = trackedResources();
+        if (ledgerOver()) return state.ledger;
 
-    if (!rebuild.phase) {
-        ledgerStats.rebuildStarts++;
-        rebuild.phase = 'inventory';
-        rebuild.cursor = 0;
-        rebuild.names = (typeof MY_ROOMS !== 'undefined' && MY_ROOMS) ? MY_ROOMS.slice() : [];
-        rebuild.cold = isSeedLedger(state.ledger);
-        rebuild.planResume = null;
-        changedRes = Object.create(null);
-    }
+        if (!rebuild.phase) {
+            ledgerStats.rebuildStarts++;
+            rebuild.phase = 'inventory';
+            rebuild.cursor = 0;
+            rebuild.names = (typeof MY_ROOMS !== 'undefined' && MY_ROOMS) ? MY_ROOMS.slice() : [];
+            rebuild.cold = isSeedLedger(state.ledger);
+            rebuild.planResume = null;
+            changedRes = Object.create(null);
+        }
 
-    if (rebuild.phase === 'inventory') {
-        const names = rebuild.names;
-        while (rebuild.cursor < names.length) {
-            if (ledgerBudgetExhausted(rebuild.cold)) return state.ledger;
-            const name = names[rebuild.cursor++];
-            const room = Game.rooms[name];
-            if (room) {
-                const inv = refreshRoomInventory(room, resources, true);
-                if (inv === 'pending') {
-                    rebuild.cursor--;
-                    return state.ledger;
+        if (rebuild.phase === 'inventory') {
+            if (ledgerSlice) ledgerSlice.enter('inv.walk');
+            const names = rebuild.names;
+            while (rebuild.cursor < names.length) {
+                if (ledgerOver()) return state.ledger;
+                const name = names[rebuild.cursor++];
+                const room = Game.rooms[name];
+                if (room) {
+                    const inv = refreshRoomInventory(room, resources, true);
+                    if (inv === 'pending') {
+                        rebuild.cursor--;
+                        return state.ledger;
+                    }
                 }
+                if (ledgerOver()) return state.ledger;
             }
-            if (ledgerBudgetExhausted(rebuild.cold)) return state.ledger;
+            dropMissing(roomInv, names, (name) => dropRoomInventory(name, resources));
+            rebuild.phase = 'demand';
+            rebuild.cursor = 0;
+            if (ledgerOver()) return state.ledger;
         }
-        dropMissing(roomInv, names, (name) => dropRoomInventory(name, resources));
-        rebuild.phase = 'demand';
-        rebuild.cursor = 0;
-        if (ledgerBudgetExhausted(rebuild.cold)) return state.ledger;
-    }
 
-    if (rebuild.phase === 'demand') {
-        const names = rebuild.names;
-        while (rebuild.cursor < names.length) {
-            if (ledgerBudgetExhausted(rebuild.cold)) return state.ledger;
-            const name = names[rebuild.cursor++];
-            const room = Game.rooms[name];
-            if (room) refreshRoomDemand(room, resources);
-            if (ledgerBudgetExhausted(rebuild.cold)) return state.ledger;
+        if (rebuild.phase === 'demand') {
+            if (ledgerSlice) ledgerSlice.enter('demand');
+            const names = rebuild.names;
+            while (rebuild.cursor < names.length) {
+                if (ledgerOver()) return state.ledger;
+                const name = names[rebuild.cursor++];
+                const room = Game.rooms[name];
+                if (room) refreshRoomDemand(room, resources);
+                if (ledgerOver()) return state.ledger;
+            }
+            dropMissing(roomDemandCache, names, dropRoomDemand);
+            rebuild.phase = 'plan';
+            rebuild.planResume = null;
+            if (ledgerOver()) return state.ledger;
         }
-        dropMissing(roomDemandCache, names, dropRoomDemand);
-        rebuild.phase = 'plan';
-        rebuild.planResume = null;
-        if (ledgerBudgetExhausted(rebuild.cold)) return state.ledger;
-    }
 
-    if (rebuild.phase === 'plan') {
-        if (ledgerBudgetExhausted(rebuild.cold)) return state.ledger;
-        return publishLedger(options, t0);
+        if (rebuild.phase === 'plan') {
+            if (ledgerOver()) return state.ledger;
+            if (ledgerSlice) ledgerSlice.enter('plan');
+            return publishLedger(options, t0);
+        }
+        return state.ledger;
+    } finally {
+        endLedgerSlice();
     }
-    return state.ledger;
 }
 
 function buildLedger(options = {}) {

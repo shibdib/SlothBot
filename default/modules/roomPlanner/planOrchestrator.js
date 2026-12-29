@@ -16,6 +16,8 @@
 const planState = require('planState');
 const tickTracker = planState.tickTracker;
 const beginPlannerCpu = planState.beginPlannerCpu;
+const endPlannerCpu = planState.endPlannerCpu || function () {};
+const enterPlannerUnit = planState.enterPlannerUnit || function () {};
 const plannerShouldStop = planState.plannerShouldStop;
 const noteExtensionWork = planState.noteExtensionWork;
 const getResume = planState.getResume || function () {};
@@ -318,6 +320,11 @@ function resetOrchStats() {
     orchStats.resumes = 0;
 }
 
+function resetDirtyIndex() {
+    dirtyRooms.clear();
+    for (const k in roomFp) delete roomFp[k];
+}
+
 function roomChangeFingerprint(room) {
     const c = room.controller;
     const plan = getPlan(room);
@@ -356,7 +363,13 @@ function refreshDirtyIndex(rooms) {
     for (let i = 0; i < rooms.length; i++) {
         const room = rooms[i];
         const fp = roomChangeFingerprint(room);
-        if (roomFp[room.name] !== fp) {
+        const prev = roomFp[room.name];
+        // First observation after a reset only seeds the fingerprint. Marking
+        // every owned room dirty here re-solved finished plans for a full
+        // empire pass (min-cut + layout) on every deploy/reset.
+        if (prev === undefined) {
+            roomFp[room.name] = fp;
+        } else if (prev !== fp) {
             dirtyRooms.add(room.name);
             roomFp[room.name] = fp;
             orchStats.dirtyMarks++;
@@ -690,6 +703,7 @@ const NOSPOT_MAX_TICKS = 50;
  */
 function runGlobalPhases(report) {
     if (plannerTickBudgetExhausted()) return;
+    enterPlannerUnit('global.perimeter');
     safeRun(PHASE.GLOBAL_PERIMETER, () => {
         // Always siteBudget path (Phase 2 — no V1 ensure hybrid).
         require('planRamparts').ensureAllIncompletePerimeters();
@@ -699,6 +713,7 @@ function runGlobalPhases(report) {
     // same tick as the selected room's extension/hub work. Placement still runs
     // (at most a few ticks later); nothing is dropped.
     if (Game.time % SPREAD_SLOTS === PLANNER_ROADS_SLOT) {
+        enterPlannerUnit('global.roads');
         safeRun(PHASE.GLOBAL_ROADS, () => {
             require('planRoads').ensureOwnedRoadsProgress();
         }, report);
@@ -1193,6 +1208,15 @@ function publishProfile(report) {
 
 function buildRoom() {
     beginPlannerCpu();
+    enterPlannerUnit('setup');
+    try {
+        return buildRoomWork();
+    } finally {
+        endPlannerCpu();
+    }
+}
+
+function buildRoomWork() {
     const cpuStart = typeof Game !== 'undefined' && Game.cpu && Game.cpu.getUsed
         ? Game.cpu.getUsed()
         : 0;
@@ -1251,8 +1275,8 @@ function buildRoom() {
         }, report);
         tickTracker[room.name] = lastRun;
         noteRecentRoomTurn(room.name, QUEUE.HUB_BOOTSTRAP, report.v2, false);
-        // Keep GLOBAL_ROADS / GLOBAL_PERIMETER alive while a new room bootstraps.
-        runGlobalPhases(report);
+        // Hub search is the job. Global perimeter/roads re-solved min-cut every
+        // bootstrap tick and kept the planner over budget on ~half of all ticks.
         report.cpu = Math.round((Game.cpu.getUsed() - cpuStart) * 1000) / 1000;
         publishProfile(report);
         return report;
@@ -1277,7 +1301,6 @@ function buildRoom() {
         }, report);
         tickTracker[room.name] = lastRun;
         noteRecentRoomTurn(room.name, QUEUE.SPAWN_SITE, report.v2, false);
-        runGlobalPhases(report);
         report.cpu = Math.round((Game.cpu.getUsed() - cpuStart) * 1000) / 1000;
         publishProfile(report);
         return report;
@@ -1522,6 +1545,7 @@ module.exports = {
     hubMemoFingerprint,
     orchStats,
     resetOrchStats,
+    resetDirtyIndex,
     roomChangeFingerprint,
     roomIsDirty,
     refreshDirtyIndex,

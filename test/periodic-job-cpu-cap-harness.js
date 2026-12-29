@@ -260,6 +260,18 @@ function testMainHudSplit() {
     check(src.indexOf("cpuWatch.mark('planner')") !== -1, 'planner keeps its own cpuWatch mark');
 }
 
+function testSliceBudgetReplacesAdHoc() {
+    const term = fs.readFileSync(path.join(__dirname, '../default/modules/terminal/termNetwork.js'), 'utf8');
+    check(term.indexOf("require('module.sliceBudget')") !== -1, 'ledger uses sliceBudget');
+    check(term.indexOf('function ledgerBudgetExhausted') === -1, 'ad-hoc ledgerBudgetExhausted is gone');
+    const energy = fs.readFileSync(path.join(__dirname, '../default/modules/module.energyLedger.js'), 'utf8');
+    check(energy.indexOf('slice.over()') !== -1, 'energy ledger inner loops use slice.over()');
+    const grafana = fs.readFileSync(path.join(__dirname, '../default/modules/module.grafana.js'), 'utf8');
+    check(grafana.indexOf('slice.over()') !== -1, 'grafana inner loops use slice.over()');
+    const world = fs.readFileSync(path.join(__dirname, '../default/main.world.js'), 'utf8');
+    check(world.indexOf('anyNotReady()') !== -1, 'planner period bypass waits for loaded plans');
+}
+
 testConstantsPreloaded();
 testPlannerTickCap();
 testMincutResumable();
@@ -269,6 +281,7 @@ testMincutDoesNotRefillTerrain();
 testMincutJobKeyIgnoresTileOrder();
 testColdStartLedgerEquivalence();
 testMainHudSplit();
+testSliceBudgetReplacesAdHoc();
 
 if (failed) {
     console.error('periodic-job-cpu-cap-harness: ' + failed + ' failed');

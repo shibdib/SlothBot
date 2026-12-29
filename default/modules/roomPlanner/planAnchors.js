@@ -92,7 +92,7 @@ const siteBudget = require('planSiteBudget');
 const {isPlannerShadow} = require('planFlag');
 const {
     plannerShouldStop, canAffordMinCut, cpuBudgetExhausted, noteHeavySolve, constructionLayoutRun,
-    plannerCpuSpent, PLANNER_TICK_BUDGET,
+    plannerCpuSpent, PLANNER_TICK_BUDGET, enterPlannerUnit,
 } = require('planState');
 const planLabs = require('planLabs');
 const {
@@ -1905,6 +1905,7 @@ function findHub(room, isHubCheck) {
     if (!isHubCheck && (hubSearchCoolingDown(room) || hubDeferCoolingDown(room))) return false;
 
     const t0 = Game.cpu.getUsed();
+    if (typeof enterPlannerUnit === 'function') enterPlannerUnit('hub');
     // Searches yield past this CPU reading and resume next tick from cached state.
     const deadline = constructionLayoutRun() ? Infinity : hubSearchDeadline(t0);
     // Spawn collar that only fits dynamic. Held until the bunker search has failed.

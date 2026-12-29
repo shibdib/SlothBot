@@ -124,6 +124,7 @@ const {
     collectLabs, collectFactory, collectNuker, collectPowerSpawn, collectBoostGaps, collectBoostsReady, topCounts,
 } = require('module.grafanaLabs');
 const {diet, shrink} = require('module.grafanaDiet');
+const sliceBudget = require('module.sliceBudget');
 
 const last = {tick: 0, cpu: 0, bytes: 0, skipped: ''};
 
@@ -779,7 +780,7 @@ function collectRoles() {
     return {empire, rooms, assigned, n};
 }
 
-function stepCollectRoles(d, t0, cap) {
+function stepCollectRoles(d, slice) {
     if (d.roles) return true;
     if (!d.roleScan) {
         d.roleScan = {
@@ -792,11 +793,10 @@ function stepCollectRoles(d, t0, cap) {
     }
     const scan = d.roleScan;
     let seen = 0;
-    const used = Game.cpu && Game.cpu.getUsed;
     for (const name in Game.creeps) {
         seen++;
         if (seen <= scan.skip) continue;
-        if (used && (seen & 31) === 0 && Game.cpu.getUsed() - t0 > cap) {
+        if (slice && (seen & 31) === 0 && slice.over()) {
             scan.skip = seen - 1;
             return false;
         }
@@ -1467,13 +1467,19 @@ function stepCollect() {
     if (global.ticksSinceLastGlobalReset && global.ticksSinceLastGlobalReset() < 10) return false;
     const slot = Game.time % interval();
     if (slot === 6 || slot === 7) return false;
-    const t0 = Game.cpu && Game.cpu.getUsed ? Game.cpu.getUsed() : 0;
-    const cap = COLLECT_CPU_CAP;
+    const slice = sliceBudget.begin('grafana', COLLECT_CPU_CAP);
+    slice.enter('roles');
     const d = getDraft();
     const owned = global.MY_ROOMS || [];
     const win = getWin();
-    if (!stepCollectRoles(d, t0, cap)) return true;
-    if (Game.cpu && Game.cpu.getUsed && Game.cpu.getUsed() - t0 > cap) return true;
+    if (!stepCollectRoles(d, slice)) {
+        slice.end();
+        return true;
+    }
+    if (slice.over()) {
+        slice.end();
+        return true;
+    }
 
     let gateMod = null;
     try {
@@ -1482,11 +1488,16 @@ function stepCollect() {
     }
     const prev = global._grafanaPrev;
     while (d.roomCursor < owned.length) {
-        if (Game.cpu && Game.cpu.getUsed && Game.cpu.getUsed() - t0 > cap) return true;
+        if (slice.over()) {
+            slice.end();
+            return true;
+        }
+        slice.enter('room');
         const name = owned[d.roomCursor++];
         const rec = collectOwned(Game.rooms[name], name);
         decorateOwned(rec, name, Game.rooms[name], win, d.roles.rooms[name], d.empireMinerals, prev, d.empireAlerts);
         d.rooms[name] = rec;
+        slice.enter('room.json');
         d.roomJson[name] = JSON.stringify(rec);
         d.incomeSum += rec.income || 0;
         d.expenseSum += rec.expense || 0;
@@ -1513,10 +1524,11 @@ function stepCollect() {
             d.remoteJson[rName] = JSON.stringify(d.remotes[rName]);
         }
     }
+    slice.end();
     return true;
 }
 
-function collect() {
+function collect(slice) {
     remoteHaulMap = null;
     const d = global._grafanaDraft;
     const useDraft = d && d.cycle === collectCycle() && d.roles && d.roomCursor > 0;
@@ -1553,14 +1565,18 @@ function collect() {
 
     processTrades();
 
-    const collectT0 = Game.cpu && Game.cpu.getUsed ? Game.cpu.getUsed() : 0;
+    if (slice) slice.enter('room');
     for (let i = useDraft ? owned.length : 0; i < owned.length; i++) {
-        if (Game.cpu && Game.cpu.getUsed && Game.cpu.getUsed() - collectT0 > COLLECT_CPU_CAP) break;
+        if (slice && slice.over()) break;
         const name = owned[i];
         const rec = collectOwned(Game.rooms[name], name);
         decorateOwned(rec, name, Game.rooms[name], win, roles.rooms[name], empireMinerals, prev, empireAlerts);
         rooms[name] = rec;
-        if (useDraft) d.roomJson[name] = JSON.stringify(rec);
+        if (useDraft) {
+            if (slice) slice.enter('room.json');
+            d.roomJson[name] = JSON.stringify(rec);
+            if (slice) slice.enter('room');
+        }
         incomeSum += rec.income || 0;
         expenseSum += rec.expense || 0;
         spareSum += rec.spare || 0;
@@ -1959,18 +1975,26 @@ function writeNow() {
         return false;
     }
 
-    const t0 = Game.cpu.getUsed();
+    const slice = sliceBudget.begin('grafana', COLLECT_CPU_CAP);
+    const t0 = slice.start;
     let stats;
     let json;
     try {
-        stats = collect();
+        stats = collect(slice);
         // Before shrink mutates stats. Segment 30 JSON is unchanged.
         publishMonitor(stats);
+        slice.enter('write.assemble');
         json = stringifyStats(stats);
-        if (!(Game.cpu && Game.cpu.getUsed && Game.cpu.getUsed() - t0 > COLLECT_CPU_CAP)) {
+        // 90k RawMemory.segments assign is one unsplittable unit. Diet the
+        // blob toward ~25k so the copy cannot blow the collect cap alone.
+        if (!slice.over()) {
+            json = shrink(stats, json, 25000);
+        }
+        if (json.length > MAX_SEGMENT) {
             json = shrink(stats, json);
         }
     } catch (e) {
+        slice.end();
         last.skipped = 'collect';
         log.e(`grafana collect: ${e && e.message || e}`);
         if (e && e.stack) log.d(e.stack);
@@ -1979,11 +2003,14 @@ function writeNow() {
     }
     writeTransferLog();
     if (json.length > MAX_SEGMENT) {
+        slice.end();
         last.skipped = 'size';
         last.bytes = json.length;
         return false;
     }
+    slice.enter('write.segment');
     RawMemory.segments[seg] = json;
+    slice.end();
     last.tick = Game.time;
     last.bytes = json.length;
     last.cpu = Game.cpu.getUsed() - t0;

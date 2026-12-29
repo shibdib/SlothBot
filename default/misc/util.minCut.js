@@ -105,6 +105,7 @@ function room_2d_array(roomname, bounds = {x1: 0, y1: 0, x2: 49, y2: 49}, resume
             resume.pending = true;
             return resume;
         }
+        enterMinCutUnit('mincut.clone');
         const cloned = cloneGrid(cached);
         if (resume) {
             resume.room_array = cloned;
@@ -129,12 +130,17 @@ function room_2d_array(roomname, bounds = {x1: 0, y1: 0, x2: 49, y2: 49}, resume
     if (resume) resume.tx = null;
 
     markExitsAndBorders(room_2d);
-    // Cache a pristine copy; this job keeps room_2d and protect/sink mutate it.
-    terrainCache[roomname] = cloneGrid(room_2d);
     if (resume) {
         resume.room_array = room_2d;
         resume.terrainDone = true;
     }
+    // cloneGrid of 50x50 is its own unit; do not tack it onto a spent slice.
+    if (shouldYield && shouldYield()) {
+        resume.pending = true;
+        return resume;
+    }
+    enterMinCutUnit('mincut.clone');
+    if (!terrainCache[roomname]) terrainCache[roomname] = cloneGrid(room_2d);
     return room_2d;
 }
 
@@ -320,6 +326,11 @@ function Graph(menge_v) {
         if (job) job.flow = returnvalue;
         return returnvalue;
     }
+}
+
+function enterMinCutUnit(unit) {
+    const ps = require('planState');
+    if (ps && typeof ps.enterPlannerUnit === 'function') ps.enterPlannerUnit(unit);
 }
 
 const cutJobs = Object.create(null);
@@ -688,6 +699,8 @@ var util_mincut = {
             return {pending: true};
         }
 
+        enterMinCutUnit(job.phase === 'cut' ? 'mincut.cut' : job.phase === 'flow' ? 'mincut.flow' : 'mincut.terrain');
+
         if (job.phase !== 'flow' && job.phase !== 'cut') {
             const graph = util_mincut.create_graph_from_tiles(roomname, tiles, bounds,
                 Object.assign({}, opts, {_resume: job, shouldYield: shouldYield}));
@@ -695,6 +708,7 @@ var util_mincut = {
             if (!graph) return undefined;
             job.graph = graph;
             job.phase = 'flow';
+            enterMinCutUnit('mincut.flow');
             if (shouldYield && shouldYield()) return {pending: true};
         }
 
@@ -703,6 +717,7 @@ var util_mincut = {
         let source = 2 * 50 * 50;
         let sink = 2 * 50 * 50 + 1;
         if (job.phase !== 'cut') {
+            enterMinCutUnit('mincut.flow');
             let count = graph.Calcmincut(source, sink, shouldYield, job);
             if (count && count.pending) return {pending: true};
             job.flowCount = count;
@@ -718,6 +733,7 @@ var util_mincut = {
         }
         let positions = job.positions;
         if (!positions) {
+            enterMinCutUnit('mincut.cut');
             let cut_edges = graph.Bfsthecut(source, shouldYield, job);
             if (cut_edges && cut_edges.pending) return {pending: true};
             positions = [];

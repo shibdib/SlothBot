@@ -22,11 +22,30 @@ let plannerMinCuts = 0;
 let extensionWork = false;
 let heavySolve = false;
 
+let plannerSlice = null;
+
 function beginPlannerCpu() {
     plannerMinCuts = 0;
     extensionWork = false;
     heavySolve = false;
     plannerCpuSpent();
+    const sliceBudget = require('module.sliceBudget');
+    plannerSlice = sliceBudget.begin('planner', PLANNER_TICK_BUDGET, {
+        ignore: constructionLayoutRun(),
+    });
+}
+
+function plannerSliceRef() {
+    return plannerSlice;
+}
+
+function enterPlannerUnit(unit) {
+    if (plannerSlice) plannerSlice.enter(unit);
+}
+
+function endPlannerCpu() {
+    if (plannerSlice) plannerSlice.end();
+    plannerSlice = null;
 }
 
 function noteExtensionWork() {
@@ -131,6 +150,7 @@ function plannerCeilingExhausted(reserve) {
 
 function plannerTickBudgetExhausted() {
     if (constructionLayoutRun()) return false;
+    if (plannerSlice) return plannerSlice.over();
     return plannerCpuSpent() >= PLANNER_TICK_BUDGET;
 }
 
@@ -228,6 +248,9 @@ module.exports = {
     quadTraps,
     walkwayCache,
     beginPlannerCpu,
+    endPlannerCpu,
+    plannerSliceRef,
+    enterPlannerUnit,
     plannerShouldStop,
     canAffordMinCut,
     noteMinCut,

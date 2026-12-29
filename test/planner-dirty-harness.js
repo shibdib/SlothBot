@@ -186,6 +186,7 @@ function reset() {
     counts.reconcile = 0;
     for (const k in resumeStore) delete resumeStore[k];
     orch.resetOrchStats();
+    if (typeof orch.resetDirtyIndex === 'function') orch.resetDirtyIndex();
     global._hubSyncMemo = {};
     global._plannerStatsByRoom = {};
 }
@@ -209,7 +210,9 @@ function testDirtyIndex() {
     const b = addRoom('W3N3', 8);
     orch.refreshDirtyIndex(roomList);
     const firstMarks = orch.orchStats.dirtyMarks;
-    check(firstMarks >= 2, 'first fingerprint marks rooms dirty');
+    check(firstMarks === 0, 'first fingerprint seeds finished rooms without dirtying, marks=' + firstMarks);
+    check(!orch.roomIsDirty('W2N2') && !orch.roomIsDirty('W3N3'),
+        'seeded finished rooms stay clean so a finished plan is not re-solved');
     orch.resetOrchStats();
     orch.refreshDirtyIndex(roomList);
     check(orch.orchStats.dirtyMarks === 0, 'unchanged fingerprints are not remaked dirty, marks=' + orch.orchStats.dirtyMarks);
@@ -263,6 +266,20 @@ function testReconcileSkipInDoc() {
         'empire plan-sync is off the grafana tick');
 }
 
+function testFinishedPlanNotResolvedOnReset() {
+    const orchSrc = fs.readFileSync(ORCH, 'utf8');
+    check(orchSrc.indexOf('prev === undefined') !== -1
+        && orchSrc.indexOf('re-solved finished plans') !== -1,
+        'first fingerprint after reset seeds without dirtying finished rooms');
+    check(orchSrc.indexOf('Hub search is the job') !== -1
+        && orchSrc.indexOf('Global perimeter/roads re-solved min-cut') !== -1,
+        'hub bootstrap does not run global min-cut');
+    const worldSrc = fs.readFileSync(path.join(__dirname, '../default/main.world.js'), 'utf8');
+    check(worldSrc.indexOf('anyNotReady()') !== -1
+        && worldSrc.indexOf('ownedRoomNeedsHubBootstrap') !== -1,
+        'hub-bootstrap period bypass waits for plan segments');
+}
+
 function testFingerprintInputs() {
     reset();
     const room = addRoom('W6N6', 8);
@@ -280,6 +297,7 @@ testCleanSkipPhases();
 testResumeStore();
 testReconcileSkipInDoc();
 testFingerprintInputs();
+testFinishedPlanNotResolvedOnReset();
 
 if (failed) {
     console.error('planner-dirty-harness: ' + failed + ' failed');

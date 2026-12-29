@@ -400,6 +400,14 @@ profiler.registerClass(World, 'World');
 module.exports = World;
 
 function ownedRoomNeedsHubBootstrap() {
+    // Unloaded plan segments look like "no hub" and would bypass plannerPeriod
+    // every tick until the store is ready, re-entering the orchestrator for
+    // a skip. Wait for the load; period ticks still visit and no-op.
+    try {
+        if (require('planStore').anyNotReady()) return false;
+        if (require('snapStore').anyNotReady()) return false;
+    } catch (e) { /* store optional */
+    }
     const names = global.MY_ROOMS || [];
     let hasHubFn;
     try {
