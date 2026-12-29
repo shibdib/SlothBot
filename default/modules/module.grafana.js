@@ -543,8 +543,7 @@ function getMineralWatch() {
 function addStoreMinerals(store, into) {
     if (!store) return;
     const watch = getMineralWatch();
-    for (const key in store) {
-        if (!watch[key]) continue;
+    for (const key in watch) {
         const amt = store[key];
         if (!(amt > 0)) continue;
         into[key] = (into[key] || 0) + amt;
@@ -780,43 +779,75 @@ function collectRoles() {
     return {empire, rooms, assigned, n};
 }
 
+function stepCollectRoles(d, t0, cap) {
+    if (d.roles) return true;
+    if (!d.roleScan) {
+        d.roleScan = {
+            empire: Object.create(null),
+            rooms: Object.create(null),
+            assigned: Object.create(null),
+            n: 0,
+            skip: 0,
+        };
+    }
+    const scan = d.roleScan;
+    let seen = 0;
+    const used = Game.cpu && Game.cpu.getUsed;
+    for (const name in Game.creeps) {
+        seen++;
+        if (seen <= scan.skip) continue;
+        if (used && (seen & 31) === 0 && Game.cpu.getUsed() - t0 > cap) {
+            scan.skip = seen - 1;
+            return false;
+        }
+        scan.n++;
+        const mem = Game.creeps[name] && Game.creeps[name].memory;
+        if (!mem) continue;
+        if (mem.destination) scan.assigned[mem.destination] = (scan.assigned[mem.destination] || 0) + 1;
+        if (!mem.role) continue;
+        const role = mem.role;
+        scan.empire[role] = (scan.empire[role] || 0) + 1;
+        const colony = mem.colony;
+        if (!colony) continue;
+        let bag = scan.rooms[colony];
+        if (!bag) bag = scan.rooms[colony] = Object.create(null);
+        bag[role] = (bag[role] || 0) + 1;
+    }
+    d.roles = {empire: scan.empire, rooms: scan.rooms, assigned: scan.assigned, n: scan.n};
+    d.roleScan = null;
+    return true;
+}
+
+function noteBarrierHits(s, acc, kind) {
+    if (!s || s.my === false) return;
+    const h = s.hits || 0;
+    if (kind === 'rampart') {
+        if (!acc.rampartN || h < acc.rampartMin) acc.rampartMin = h;
+        acc.rampartSum += h;
+        acc.rampartN++;
+    } else {
+        if (!acc.wallN || h < acc.wallMin) acc.wallMin = h;
+        acc.wallN++;
+    }
+    const max = s.hitsMax;
+    if (max > 0 && h < max * 0.5) acc.backlog++;
+}
+
 function collectDefense(room) {
-    let rampartMin = 0;
-    let rampartSum = 0;
-    let rampartN = 0;
-    let wallMin = 0;
-    let wallN = 0;
-    let backlog = 0;
-    const structs = room && room.structures;
-    if (!structs) return {rampartMin: 0, rampartAvg: 0, wallMin: 0, repairBacklog: 0};
-    for (let i = 0; i < structs.length; i++) {
-        const s = structs[i];
-        if (!s) continue;
-        // Leftover structures of a previous owner (a freshly claimed room) are not our defense.
-        // Only an explicit my === false is skipped; neutral structures (my undefined) still count.
-        if (s.my === false) continue;
-        const t = s.structureType;
-        if (t === STRUCTURE_RAMPART) {
-            const h = s.hits || 0;
-            if (!rampartN || h < rampartMin) rampartMin = h;
-            rampartSum += h;
-            rampartN++;
-            continue;
-        }
-        if (t === STRUCTURE_WALL) {
-            const h = s.hits || 0;
-            if (!wallN || h < wallMin) wallMin = h;
-            wallN++;
-            continue;
-        }
-        const max = s.hitsMax;
-        if (max > 0 && s.hits < max * 0.5) backlog++;
+    const acc = {rampartMin: 0, rampartSum: 0, rampartN: 0, wallMin: 0, wallN: 0, backlog: 0};
+    const ram = room && room.ramparts;
+    if (ram) {
+        for (let i = 0; i < ram.length; i++) noteBarrierHits(ram[i], acc, 'rampart');
+    }
+    const walls = room && (room.constructedWalls || room.walls);
+    if (walls) {
+        for (let i = 0; i < walls.length; i++) noteBarrierHits(walls[i], acc, 'wall');
     }
     return {
-        rampartMin,
-        rampartAvg: rampartN ? Math.round(rampartSum / rampartN) : 0,
-        wallMin,
-        repairBacklog: backlog,
+        rampartMin: acc.rampartMin,
+        rampartAvg: acc.rampartN ? Math.round(acc.rampartSum / acc.rampartN) : 0,
+        wallMin: acc.wallMin,
+        repairBacklog: acc.backlog,
     };
 }
 
@@ -1382,6 +1413,8 @@ function getDraft() {
             roles: null,
             rooms: Object.create(null),
             remotes: Object.create(null),
+            roomJson: Object.create(null),
+            remoteJson: Object.create(null),
             seenRemote: Object.create(null),
             roomCursor: 0,
             incomeSum: 0,
@@ -1405,6 +1438,30 @@ function getDraft() {
     return global._grafanaDraft;
 }
 
+function jsonMapBlob(objs, jsons) {
+    const parts = [];
+    for (const name in objs) {
+        const pre = jsons && jsons[name];
+        parts.push('"' + name + '":' + (pre || JSON.stringify(objs[name])));
+    }
+    return '{' + parts.join(',') + '}';
+}
+
+function stringifyStats(stats) {
+    const d = global._grafanaDraft;
+    const use = d && d.cycle === collectCycle();
+    const savedRooms = stats.rooms;
+    const savedRemotes = stats.remotes;
+    stats.rooms = {__g: 1};
+    stats.remotes = {__g: 1};
+    let json = JSON.stringify(stats);
+    stats.rooms = savedRooms;
+    stats.remotes = savedRemotes;
+    json = json.replace('{"__g":1}', jsonMapBlob(savedRooms, use && d.roomJson));
+    json = json.replace('{"__g":1}', jsonMapBlob(savedRemotes, use && d.remoteJson));
+    return json;
+}
+
 function stepCollect() {
     if (!enabled()) return false;
     if (global.ticksSinceLastGlobalReset && global.ticksSinceLastGlobalReset() < 10) return false;
@@ -1415,7 +1472,7 @@ function stepCollect() {
     const d = getDraft();
     const owned = global.MY_ROOMS || [];
     const win = getWin();
-    if (!d.roles) d.roles = collectRoles();
+    if (!stepCollectRoles(d, t0, cap)) return true;
     if (Game.cpu && Game.cpu.getUsed && Game.cpu.getUsed() - t0 > cap) return true;
 
     let gateMod = null;
@@ -1430,6 +1487,7 @@ function stepCollect() {
         const rec = collectOwned(Game.rooms[name], name);
         decorateOwned(rec, name, Game.rooms[name], win, d.roles.rooms[name], d.empireMinerals, prev, d.empireAlerts);
         d.rooms[name] = rec;
+        d.roomJson[name] = JSON.stringify(rec);
         d.incomeSum += rec.income || 0;
         d.expenseSum += rec.expense || 0;
         d.spareSum += rec.spare || 0;
@@ -1452,6 +1510,7 @@ function stepCollect() {
             d.seenRemote[rName] = 1;
             d.remoteCount++;
             d.remotes[rName] = collectRemote(rName);
+            d.remoteJson[rName] = JSON.stringify(d.remotes[rName]);
         }
     }
     return true;
@@ -1501,6 +1560,7 @@ function collect() {
         const rec = collectOwned(Game.rooms[name], name);
         decorateOwned(rec, name, Game.rooms[name], win, roles.rooms[name], empireMinerals, prev, empireAlerts);
         rooms[name] = rec;
+        if (useDraft) d.roomJson[name] = JSON.stringify(rec);
         incomeSum += rec.income || 0;
         expenseSum += rec.expense || 0;
         spareSum += rec.spare || 0;
@@ -1524,6 +1584,7 @@ function collect() {
             seenRemote[rName] = 1;
             remoteCount++;
             remotes[rName] = collectRemote(rName);
+            if (useDraft) d.remoteJson[rName] = JSON.stringify(remotes[rName]);
         }
     }
     try {
@@ -1537,6 +1598,7 @@ function collect() {
                 seenRemote[rName] = 1;
                 remoteCount++;
                 remotes[rName] = collectRemote(rName);
+                if (useDraft) d.remoteJson[rName] = JSON.stringify(remotes[rName]);
             }
         }
     } catch (e) { /* optional */
@@ -1904,7 +1966,7 @@ function writeNow() {
         stats = collect();
         // Before shrink mutates stats. Segment 30 JSON is unchanged.
         publishMonitor(stats);
-        json = JSON.stringify(stats);
+        json = stringifyStats(stats);
         if (!(Game.cpu && Game.cpu.getUsed && Game.cpu.getUsed() - t0 > COLLECT_CPU_CAP)) {
             json = shrink(stats, json);
         }
@@ -2020,6 +2082,9 @@ Object.assign(module.exports, {
         heapStatsOut,
         roleStatsOut,
         roomExtras,
+        stringifyStats,
+        collectDefense,
+        collectRoles,
     },
     MAX_SEGMENT,
     BOOK_CAP,

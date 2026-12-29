@@ -211,37 +211,46 @@ function applySupplyDelta(oldBag, newBag, resources, opts) {
     }
 }
 
-function storeMineralUsed(store) {
-    if (!store) return 0;
-    let n = 0;
-    const keys = Object.keys(store);
-    for (let i = 0; i < keys.length; i++) {
-        const k = keys[i];
-        if (k === RESOURCE_ENERGY || k === RESOURCE_BATTERY) continue;
-        const v = store[k];
-        if (typeof v === 'number') n += v;
-    }
-    return n;
+function storeAmt(st, tm, key) {
+    return ((st && st[key]) || 0) + ((tm && tm[key]) || 0);
 }
 
 function storeHint(room) {
     const st = room.storage && room.storage.store;
     const tm = room.terminal && room.terminal.store;
-    const e = ((st && st[RESOURCE_ENERGY]) || 0) + ((tm && tm[RESOURCE_ENERGY]) || 0);
-    const b = ((st && st[RESOURCE_BATTERY]) || 0) + ((tm && tm[RESOURCE_BATTERY]) || 0);
-    const minerals = storeMineralUsed(st) + storeMineralUsed(tm);
-    return ((e / 10000) | 0) + ':' + ((b / 5000) | 0) + ':' + minerals;
+    const e = storeAmt(st, tm, RESOURCE_ENERGY);
+    const b = storeAmt(st, tm, RESOURCE_BATTERY);
+    let m = 0;
+    const mins = typeof BASE_MINERALS !== 'undefined' ? BASE_MINERALS : null;
+    if (mins) {
+        for (let i = 0; i < mins.length; i++) m += storeAmt(st, tm, mins[i]);
+    } else {
+        const min = room.mineral && room.mineral.mineralType;
+        if (min) m += storeAmt(st, tm, min);
+    }
+    const bars = typeof COMPRESSED_COMMODITIES !== 'undefined' ? COMPRESSED_COMMODITIES : null;
+    if (bars) {
+        for (let i = 0; i < bars.length; i++) {
+            if (bars[i] === RESOURCE_BATTERY) continue;
+            m += storeAmt(st, tm, bars[i]);
+        }
+    }
+    if (typeof RESOURCE_POWER !== 'undefined') m += storeAmt(st, tm, RESOURCE_POWER);
+    if (typeof RESOURCE_OPS !== 'undefined') m += storeAmt(st, tm, RESOURCE_OPS);
+    return ((e / 10000) | 0) + ':' + ((b / 5000) | 0) + ':' + m;
 }
 
-function refreshRoomInventory(room, resources) {
+function refreshRoomInventory(room, resources, yieldBudget) {
     const hint = storeHint(room);
     const prev = roomInv[room.name];
     if (prev && prev.hint === hint) {
         ledgerStats.invSkips++;
         return false;
     }
+    if (yieldBudget && ledgerBudgetExhausted(rebuild.cold)) return 'pending';
     ledgerStats.invWalks++;
-    const bag = warehouseBag(room);
+    const bag = warehouseBag(room, yieldBudget ? () => ledgerBudgetExhausted(rebuild.cold) : null);
+    if (!bag) return 'pending';
     const sig = bagSignature(bag);
     const mineralSig = mineralSignature(bag);
     const energyBand = energyPlanBand(bag);
@@ -527,7 +536,13 @@ function stepLedger(options = {}) {
             if (ledgerBudgetExhausted(rebuild.cold)) return state.ledger;
             const name = names[rebuild.cursor++];
             const room = Game.rooms[name];
-            if (room) refreshRoomInventory(room, resources);
+            if (room) {
+                const inv = refreshRoomInventory(room, resources, true);
+                if (inv === 'pending') {
+                    rebuild.cursor--;
+                    return state.ledger;
+                }
+            }
             if (ledgerBudgetExhausted(rebuild.cold)) return state.ledger;
         }
         dropMissing(roomInv, names, (name) => dropRoomInventory(name, resources));

@@ -350,7 +350,34 @@ testInventoryDeltaMarksResource();
 testDemandIndex();
 testReservedAndMarketMutex();
 testEnergyJitterReusesPlan();
+function testHintDoesNotEnumerateStore() {
+    setupEmpire();
+    termNetwork.getLedger(true);
+    termNetwork.resetLedgerStats();
+    Game.time = 8;
+    jobs._resetForTest();
+    let ownKeys = 0;
+    for (const name of global.MY_ROOMS) {
+        const room = Game.rooms[name];
+        const inner = room.terminal.store;
+        room.terminal.store = new Proxy(inner, {
+            ownKeys(target) {
+                ownKeys++;
+                return Reflect.ownKeys(target);
+            },
+        });
+        room.terminal.store.energy = 20100;
+        room._whBag = null;
+        room._whBagTick = -1;
+        room._structuresByType_ts = Game.time;
+    }
+    termNetwork.getLedger(true);
+    check(termNetwork.ledgerStats.invWalks === 0, 'O(1) hint still skips warehouse walks');
+    check(ownKeys === 0, 'storeHint does not Object.keys the store, ownKeys=' + ownKeys);
+}
+
 testHintSkipsWarehouseWalk();
+testHintDoesNotEnumerateStore();
 testLedgerYieldsOnceOverBudget();
 testLedgerTickCapCold();
 

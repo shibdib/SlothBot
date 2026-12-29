@@ -117,6 +117,84 @@ function testMincutYieldsPerTerrainColumn() {
     Game.cpu.getUsed = () => 0;
 }
 
+function testMincutDoesNotRefillTerrain() {
+    if (typeof mincut.resetCutJobs === 'function') mincut.resetCutJobs();
+    const inner = Game.map.getRoomTerrain();
+    let col0 = 0;
+    let used = 0;
+    Game.map.getRoomTerrain = function () {
+        return {
+            get(x, y) {
+                used += 0.2;
+                if (x === 0) col0++;
+                return inner.get(x, y);
+            },
+        };
+    };
+    Game.cpu.getUsed = () => used;
+    Game.time = 3200;
+    Memory.constructionCheck = 0;
+    planState.beginPlannerCpu();
+    used = 0;
+    col0 = 0;
+    const tiles = [{x: 20, y: 20}, {x: 21, y: 21}];
+    const first = mincut.GetCutTilesFromTiles('W1N1', tiles, undefined, {
+        shouldYield: () => planState.plannerTickBudgetExhausted(),
+    });
+    check(first && first.pending, 'first terrain slice yields pending');
+    check(col0 > 0, 'first slice reads column 0, col0=' + col0);
+    const firstCol0 = col0;
+    used = 0;
+    planState.beginPlannerCpu();
+    used = 0;
+    const second = mincut.GetCutTilesFromTiles('W1N1', tiles, undefined, {
+        shouldYield: () => planState.plannerTickBudgetExhausted(),
+    });
+    check(second && second.pending, 'second terrain slice yields pending');
+    check(col0 === firstCol0, 'resumed slice does not refill column 0, col0=' + col0 + ' first=' + firstCol0);
+    Game.map.getRoomTerrain = function () { return inner; };
+    Game.cpu.getUsed = () => 0;
+}
+
+function testMincutJobKeyIgnoresTileOrder() {
+    if (typeof mincut.resetCutJobs === 'function') mincut.resetCutJobs();
+    const inner = Game.map.getRoomTerrain();
+    let col0 = 0;
+    let used = 0;
+    Game.map.getRoomTerrain = function () {
+        return {
+            get(x, y) {
+                used += 0.2;
+                if (x === 0) col0++;
+                return inner.get(x, y);
+            },
+        };
+    };
+    Game.cpu.getUsed = () => used;
+    Game.time = 3300;
+    Memory.constructionCheck = 0;
+    planState.beginPlannerCpu();
+    used = 0;
+    col0 = 0;
+    const tiles = [{x: 20, y: 20}, {x: 21, y: 21}];
+    const first = mincut.GetCutTilesFromTiles('W1N1', tiles, undefined, {
+        shouldYield: () => planState.plannerTickBudgetExhausted(),
+    });
+    check(first && first.pending, 'order-stable first slice pending');
+    const firstCol0 = col0;
+    used = 0;
+    planState.beginPlannerCpu();
+    used = 0;
+    const reversed = [{x: 21, y: 21}, {x: 20, y: 20}];
+    const second = mincut.GetCutTilesFromTiles('W1N1', reversed, undefined, {
+        shouldYield: () => planState.plannerTickBudgetExhausted(),
+    });
+    check(second && second.pending, 'reversed tiles still resume the same job');
+    check(col0 === firstCol0, 'reversed tiles do not restart terrain, col0=' + col0);
+    Game.map.getRoomTerrain = function () { return inner; };
+    Game.cpu.getUsed = () => 0;
+}
+
 function testMincutYieldsWhenBudgetSpent() {
     if (typeof mincut.resetCutJobs === 'function') mincut.resetCutJobs();
     let used = 0;
@@ -187,6 +265,8 @@ testPlannerTickCap();
 testMincutResumable();
 testMincutYieldsWhenBudgetSpent();
 testMincutYieldsPerTerrainColumn();
+testMincutDoesNotRefillTerrain();
+testMincutJobKeyIgnoresTileOrder();
 testColdStartLedgerEquivalence();
 testMainHudSplit();
 

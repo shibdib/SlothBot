@@ -218,7 +218,45 @@ function testGrafanaStepCollectCap() {
     Game.cpu.getUsed = () => 0;
 }
 
+function testGrafanaIncrementalStringify() {
+    global.GRAFANA_STATS = true;
+    setGame(20);
+    global.MY_ROOMS = ['W1N1', 'W2N1'];
+    Game.rooms = {W1N1: fakeRoom('W1N1'), W2N1: fakeRoom('W2N1')};
+    Game.creeps = {};
+    global._grafanaDraft = null;
+    grafana.stepCollect();
+    const d = global._grafanaDraft;
+    assert(d && d.roomJson && typeof d.roomJson.W1N1 === 'string',
+        'stepCollect pre-stringifies each owned room');
+    assert(typeof d.roomJson.W2N1 === 'string', 'every collected room has a JSON fragment');
+    const stats = {time: 20, rooms: d.rooms, remotes: {}};
+    const json = grafana._test.stringifyStats(stats);
+    const parsed = JSON.parse(json);
+    assert(parsed.time === 20, 'assembled json keeps non-room fields');
+    assert(parsed.rooms.W1N1 && parsed.rooms.W2N1, 'assembled json injects pre-stringified rooms');
+    global._grafanaDraft = null;
+}
+
+function testCollectDefenseUsesTypedLists() {
+    let structWalks = 0;
+    const room = {
+        get structures() {
+            structWalks++;
+            return [];
+        },
+        ramparts: [{hits: 100, hitsMax: 300, my: true, structureType: 'rampart'}],
+        constructedWalls: [{hits: 50, hitsMax: 300, my: true, structureType: 'constructedWall'}],
+    };
+    const def = grafana._test.collectDefense(room);
+    assert(structWalks === 0, 'collectDefense does not walk room.structures, walks=' + structWalks);
+    assert(def.rampartMin === 100, 'rampart min comes from room.ramparts');
+    assert(def.wallMin === 50, 'wall min comes from room.constructedWalls');
+}
+
 testGrafanaStepCollectCap();
+testGrafanaIncrementalStringify();
+testCollectDefenseUsesTypedLists();
 testStatsWriteDue();
 testShouldRunAgrees();
 testSegmentRequests();

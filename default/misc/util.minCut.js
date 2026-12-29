@@ -44,25 +44,21 @@ function fillTerrainColumn(room_2d, terrain, i, bounds) {
     }
 }
 
-function room_2d_array(roomname, bounds = {x1: 0, y1: 0, x2: 49, y2: 49}, resume) {
-    const room_2d = (resume && resume.room_array) || new Array(50);
-    const imax = bounds.x2;
-    const terrain = Game.map.getRoomTerrain(roomname);
-    let i = resume && resume.tx != null ? resume.tx : bounds.x1;
-    const shouldYield = resume && resume.shouldYield;
-    if (resume) resume.pending = false;
-    for (; i <= imax; i++) {
-        if (shouldYield && i !== bounds.x1 && shouldYield()) {
-            resume.room_array = room_2d;
-            resume.tx = i;
-            resume.pending = true;
-            return resume;
-        }
-        fillTerrainColumn(room_2d, terrain, i, bounds);
-    }
-    if (resume) resume.tx = null;
+const terrainCache = Object.create(null);
 
-    // Marks tiles Near Exits for sink- where you cannot build wall/rampart
+function cloneGrid(src) {
+    const out = new Array(50);
+    for (let i = 0; i < 50; i++) {
+        const col = src[i];
+        if (!col) continue;
+        const copy = new Array(50);
+        for (let j = 0; j < 50; j++) copy[j] = col[j];
+        out[i] = copy;
+    }
+    return out;
+}
+
+function markExitsAndBorders(room_2d) {
     let y = 1;
     const max = 49;
     for (; y < max; y++) {
@@ -82,7 +78,6 @@ function room_2d_array(roomname, bounds = {x1: 0, y1: 0, x2: 49, y2: 49}, resume
         if (room_2d[x][49] === EXIT) room_2d[x][48] = TO_EXIT;
         if (room_2d[x + 1][49] === EXIT) room_2d[x][48] = TO_EXIT;
     }
-    // mark Border Tiles as not usable
     y = 1;
     for (; y < max; y++) {
         room_2d[0][y] = UNWALKABLE;
@@ -92,6 +87,53 @@ function room_2d_array(roomname, bounds = {x1: 0, y1: 0, x2: 49, y2: 49}, resume
     for (; x < max; x++) {
         room_2d[x][0] = UNWALKABLE;
         room_2d[x][49] = UNWALKABLE;
+    }
+}
+
+function room_2d_array(roomname, bounds = {x1: 0, y1: 0, x2: 49, y2: 49}, resume) {
+    const shouldYield = resume && resume.shouldYield;
+    if (resume) resume.pending = false;
+    if (resume && resume.terrainDone && resume.room_array) return resume.room_array;
+    // Columns filled and tx cleared: exit marking already ran. Do not refill.
+    if (resume && resume.room_array && resume.tx == null) {
+        resume.terrainDone = true;
+        return resume.room_array;
+    }
+    const cached = terrainCache[roomname];
+    if (cached && !(resume && resume.tx != null)) {
+        if (shouldYield && shouldYield()) {
+            resume.pending = true;
+            return resume;
+        }
+        const cloned = cloneGrid(cached);
+        if (resume) {
+            resume.room_array = cloned;
+            resume.tx = null;
+            resume.terrainDone = true;
+        }
+        return cloned;
+    }
+    const room_2d = (resume && resume.room_array) || new Array(50);
+    const imax = bounds.x2;
+    const terrain = Game.map.getRoomTerrain(roomname);
+    let i = resume && resume.tx != null ? resume.tx : bounds.x1;
+    for (; i <= imax; i++) {
+        if (shouldYield && shouldYield()) {
+            resume.room_array = room_2d;
+            resume.tx = i;
+            resume.pending = true;
+            return resume;
+        }
+        fillTerrainColumn(room_2d, terrain, i, bounds);
+    }
+    if (resume) resume.tx = null;
+
+    markExitsAndBorders(room_2d);
+    // Cache a pristine copy; this job keeps room_2d and protect/sink mutate it.
+    terrainCache[roomname] = cloneGrid(room_2d);
+    if (resume) {
+        resume.room_array = room_2d;
+        resume.terrainDone = true;
     }
     return room_2d;
 }
@@ -174,13 +216,36 @@ function Graph(menge_v) {
         }
         return 0;
     };
-    this.Bfsthecut = function (s) { // breadth-first-search which uses the level array to mark the vertices reachable from s
-        let e_in_cut = [];
-        this.level.fill(-1);
-        this.level[s] = 1;
-        const q = [s];
-        let qi = 0;
+    this.Bfsthecut = function (s, shouldYield, job) { // breadth-first-search which uses the level array to mark the vertices reachable from s
+        let e_in_cut;
+        let q;
+        let qi;
+        const resumeExtract = job && job.cutEdges && !job.cutQ;
+        if (resumeExtract) {
+            e_in_cut = job.cutEdges;
+            q = [];
+            qi = 0;
+        } else if (job && job.cutQ) {
+            q = job.cutQ;
+            qi = job.cutQi || 0;
+            e_in_cut = job.cutEdges || [];
+        } else {
+            e_in_cut = [];
+            this.level.fill(-1);
+            this.level[s] = 1;
+            q = [s];
+            qi = 0;
+        }
+        let steps = 0;
         while (qi < q.length) {
+            if (shouldYield && (++steps & 31) === 0 && shouldYield()) {
+                if (job) {
+                    job.cutQ = q;
+                    job.cutQi = qi;
+                    job.cutEdges = e_in_cut;
+                }
+                return {pending: true};
+            }
             const u = q[qi++];
             const list = this.edges[u];
             if (!list) continue;
@@ -199,12 +264,29 @@ function Graph(menge_v) {
                 }
             }
         }
-        let min_cut = [];
-        let i = 0;
+        let min_cut = job && job.cutMin || [];
+        let i = job && job.cutMinI || 0;
         const imax = e_in_cut.length;
         for (; i < imax; i++) {
+            if (shouldYield && (i & 31) === 0 && i !== (job && job.cutMinI || 0) && shouldYield()) {
+                if (job) {
+                    job.cutQ = null;
+                    job.cutQi = 0;
+                    job.cutEdges = e_in_cut;
+                    job.cutMin = min_cut;
+                    job.cutMinI = i;
+                }
+                return {pending: true};
+            }
             if (this.level[e_in_cut[i].v] === -1) // Only edges which are blocking and lead to from s unreachable vertices are in the min cut
                 min_cut.push(e_in_cut[i].u);
+        }
+        if (job) {
+            job.cutQ = null;
+            job.cutQi = 0;
+            job.cutEdges = null;
+            job.cutMin = null;
+            job.cutMinI = 0;
         }
         return min_cut;
     };
@@ -244,10 +326,13 @@ const cutJobs = Object.create(null);
 
 function minCutJobKey(roomname, tiles, opts) {
     const n = tiles && tiles.length || 0;
-    const a = n ? tiles[0] : {x: 0, y: 0};
-    const b = n ? tiles[n - 1] : {x: 0, y: 0};
-    return roomname + '|' + n + '|' + a.x + ',' + a.y + '|' + b.x + ',' + b.y
-        + '|' + (opts && opts.sink ? 1 : 0);
+    let h = 0;
+    for (let i = 0; i < n; i++) {
+        const t = tiles[i];
+        if (!t) continue;
+        h += (t.x + 1) * 131 + (t.y + 1) * 4099;
+    }
+    return roomname + '|' + n + '|' + h + '|' + (opts && opts.sink ? 1 : 0);
 }
 
 var util_mincut = {
@@ -403,49 +488,61 @@ var util_mincut = {
         if (resume && opts && opts.shouldYield) resume.shouldYield = opts.shouldYield;
 
         let room_array;
-        if (resume && resume.setupDone && resume.room_array) {
+        if (resume && (resume.setupDone || resume.terrainDone) && resume.room_array) {
             room_array = resume.room_array;
         } else {
             const built = room_2d_array(roomname, bounds, resume);
             if (resume && resume.pending) return resume;
             room_array = (resume && resume.room_array) || built;
+            if (resume) resume.terrainDone = true;
         }
 
         if (!resume || !resume.setupDone) {
-            if (opts && typeof opts.sink === 'function') {
-                const x0 = resume && resume.sx != null ? resume.sx : 1;
-                for (let x = x0; x < 49; x++) {
-                    if (shouldYield && x > 1 && shouldYield()) {
-                        resume.sx = x;
-                        resume.room_array = room_array;
-                        resume.pending = true;
-                        return resume;
+            if (!resume || !resume.sinkDone) {
+                if (opts && typeof opts.sink === 'function') {
+                    const x0 = resume && resume.sx != null ? resume.sx : 1;
+                    for (let x = x0; x < 49; x++) {
+                        if (shouldYield && shouldYield()) {
+                            resume.sx = x;
+                            resume.room_array = room_array;
+                            resume.pending = true;
+                            return resume;
+                        }
+                        if (!room_array[x]) continue;
+                        for (let y = 1; y < 49; y++) {
+                            if (room_array[x][y] === NORMAL && opts.sink(x, y)) room_array[x][y] = TO_EXIT;
+                        }
                     }
-                    if (!room_array[x]) continue;
-                    for (let y = 1; y < 49; y++) {
-                        if (room_array[x][y] === NORMAL && opts.sink(x, y)) room_array[x][y] = TO_EXIT;
+                    if (resume) resume.sx = null;
+                }
+                if (resume) resume.sinkDone = true;
+            }
+            if (!resume || !resume.protectDone) {
+                const list = tiles || [];
+                const surr = [[0, -1], [-1, -1], [-1, 0], [-1, 1], [0, 1], [1, 1], [1, 0], [1, -1]];
+                for (let i = 0; i < list.length; i++) {
+                    const t = list[i];
+                    if (!t || t.x < 0 || t.x > 49 || t.y < 0 || t.y > 49) continue;
+                    if (!room_array[t.x]) continue;
+                    const cell = room_array[t.x][t.y];
+                    if (cell === EXIT || cell === UNWALKABLE) continue;
+                    if (cell !== TO_EXIT) room_array[t.x][t.y] = UNWALKABLE;
+                }
+                for (let i = 0; i < list.length; i++) {
+                    const t = list[i];
+                    if (!t) continue;
+                    for (let k = 0; k < 8; k++) {
+                        const x = t.x + surr[k][0];
+                        const y = t.y + surr[k][1];
+                        if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+                        if (room_array[x] && room_array[x][y] === NORMAL) room_array[x][y] = PROTECTED;
                     }
                 }
-                if (resume) resume.sx = null;
-            }
-            const list = tiles || [];
-            const surr = [[0, -1], [-1, -1], [-1, 0], [-1, 1], [0, 1], [1, 1], [1, 0], [1, -1]];
-            for (let i = 0; i < list.length; i++) {
-                const t = list[i];
-                if (!t || t.x < 0 || t.x > 49 || t.y < 0 || t.y > 49) continue;
-                if (!room_array[t.x]) continue;
-                const cell = room_array[t.x][t.y];
-                if (cell === EXIT || cell === UNWALKABLE) continue;
-                if (cell !== TO_EXIT) room_array[t.x][t.y] = UNWALKABLE;
-            }
-            for (let i = 0; i < list.length; i++) {
-                const t = list[i];
-                if (!t) continue;
-                for (let k = 0; k < 8; k++) {
-                    const x = t.x + surr[k][0];
-                    const y = t.y + surr[k][1];
-                    if (x < 1 || x > 48 || y < 1 || y > 48) continue;
-                    if (room_array[x] && room_array[x][y] === NORMAL) room_array[x][y] = PROTECTED;
+                if (resume) resume.protectDone = true;
+                if (shouldYield && shouldYield()) {
+                    resume.room_array = room_array;
+                    resume.pending = true;
+                    return resume;
                 }
             }
             let noCut = (resume && resume.noCut) || null;
@@ -453,7 +550,7 @@ var util_mincut = {
                 if (!noCut) noCut = new Uint8Array(2500);
                 const x0 = resume && resume.nx != null ? resume.nx : 1;
                 for (let x = x0; x < 49; x++) {
-                    if (shouldYield && x > 1 && shouldYield()) {
+                    if (shouldYield && shouldYield()) {
                         resume.nx = x;
                         resume.noCut = noCut;
                         resume.room_array = room_array;
@@ -586,11 +683,12 @@ var util_mincut = {
             job.shouldYield = shouldYield;
         }
 
-        if (shouldYield && !job.graph && !job.room_array && shouldYield()) {
+        // Hard cap includes setup: getUsed at job entry, before terrain/graph alloc.
+        if (shouldYield && shouldYield()) {
             return {pending: true};
         }
 
-        if (job.phase !== 'flow') {
+        if (job.phase !== 'flow' && job.phase !== 'cut') {
             const graph = util_mincut.create_graph_from_tiles(roomname, tiles, bounds,
                 Object.assign({}, opts, {_resume: job, shouldYield: shouldYield}));
             if (job.pending || (graph && graph.pending)) return {pending: true};
@@ -604,38 +702,57 @@ var util_mincut = {
         if (!graph) return undefined;
         let source = 2 * 50 * 50;
         let sink = 2 * 50 * 50 + 1;
-        let count = graph.Calcmincut(source, sink, shouldYield, job);
-        if (count && count.pending) return {pending: true};
-        if (shouldYield) delete cutJobs[fp];
+        if (job.phase !== 'cut') {
+            let count = graph.Calcmincut(source, sink, shouldYield, job);
+            if (count && count.pending) return {pending: true};
+            job.flowCount = count;
+            job.phase = 'cut';
+            if (shouldYield && shouldYield()) return {pending: true};
+        }
+        const count = job.flowCount;
         // Only uncuttable tiles between a seed and an exit: no finite cut.
         // Report failure so the caller uses its fallback, not a holed ring.
-        if (count >= 2500) return undefined;
-        let positions = [];
-        if (count > 0) {
-            let cut_edges = graph.Bfsthecut(source);
-            let u, x, y;
-            let i = 0;
-            const imax = cut_edges.length;
-            const seen = new Set();
-            for (; i < imax; i++) {
-                u = cut_edges[i];
-                if (u >= 2500) u -= 2500;
-                x = u % 50;
-                y = Math.floor(u / 50);
-                if (y >= 50) y -= 50;
-                const key = x + ',' + y;
-                if (seen.has(key)) continue;
-                seen.add(key);
-                positions.push({"x": x, "y": y});
-            }
+        if (count >= 2500) {
+            if (shouldYield) delete cutJobs[fp];
+            return undefined;
         }
-        if (positions.length > 0 && !(shouldYield && shouldYield())) {
+        let positions = job.positions;
+        if (!positions) {
+            let cut_edges = graph.Bfsthecut(source, shouldYield, job);
+            if (cut_edges && cut_edges.pending) return {pending: true};
+            positions = [];
+            if (count > 0) {
+                let u, x, y;
+                let i = 0;
+                const imax = cut_edges.length;
+                const seen = new Set();
+                for (; i < imax; i++) {
+                    u = cut_edges[i];
+                    if (u >= 2500) u -= 2500;
+                    x = u % 50;
+                    y = Math.floor(u / 50);
+                    if (y >= 50) y -= 50;
+                    const key = x + ',' + y;
+                    if (seen.has(key)) continue;
+                    seen.add(key);
+                    positions.push({"x": x, "y": y});
+                }
+            }
+            job.positions = positions;
+        }
+        if (shouldYield) delete cutJobs[fp];
+        // Live ticks skip dead-end trim: that pass rebuilds a 50x50 terrain grid
+        // with no yield and was the 20+ CPU tail after a finished flow.
+        // construction-direct (Memory.constructionCheck) still trims.
+        const liveSlice = shouldYield && !(typeof Memory !== 'undefined' && Memory.constructionCheck);
+        if (positions.length > 0 && !liveSlice) {
             util_mincut.delete_tiles_to_dead_ends(roomname, positions);
         }
         return positions;
     },
     resetCutJobs: function () {
         for (const k in cutJobs) delete cutJobs[k];
+        for (const k in terrainCache) delete terrainCache[k];
     },
     // Example function: demonstrates how to get a min cut with 2 rectangles, which define a "to protect" area
     test: function (roomname) {

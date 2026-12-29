@@ -64,18 +64,34 @@ function structureTypesFilled(room) {
     return !!(byType && byType._allFilled && room._structuresByType_ts === Game.time);
 }
 
-function warehouseBag(room) {
+function warehouseBag(room, budgetFn) {
     if (!room) return null;
     const filled = structureTypesFilled(room);
-    if (room._whBagTick === Game.time && room._whBag) {
+    if (room._whBagTick === Game.time && room._whBag && !room._whPending) {
         if (room._whBagFull || !filled) return room._whBag;
         addFactoryLabs(room, room._whBag);
         room._whBagFull = true;
         return room._whBag;
     }
-    const bag = Object.create(null);
-    if (room.storage) addStore(bag, room.storage.store);
-    if (room.terminal) addStore(bag, room.terminal.store);
+    const bag = (room._whBagTick === Game.time && room._whBag) ? room._whBag : Object.create(null);
+    let step = (room._whBagTick === Game.time && room._whStep) || 0;
+    if (step < 1) {
+        if (room.storage) addStore(bag, room.storage.store);
+        room._whBag = bag;
+        room._whBagTick = Game.time;
+        room._whStep = 1;
+        room._whPending = true;
+        if (budgetFn && budgetFn()) return null;
+        step = 1;
+    }
+    if (step < 2) {
+        if (room.terminal) addStore(bag, room.terminal.store);
+        room._whBag = bag;
+        room._whBagTick = Game.time;
+        room._whStep = 2;
+        if (budgetFn && budgetFn()) return null;
+        step = 2;
+    }
     // factory/labs getters FIND_STRUCTURES. A cold walk of all 26 rooms from
     // hubManager.planWarehouseTask billed 40–80 as hm. Skip until this room
     // already grouped structures this tick. Storage+terminal still cache.
@@ -87,12 +103,14 @@ function warehouseBag(room) {
     }
     room._whBag = bag;
     room._whBagTick = Game.time;
+    room._whPending = false;
+    room._whStep = 0;
     return bag;
 }
 
 function addStore(bag, store) {
     if (!store) return;
-    const keys = Object.keys(store);
+    const keys = typeof RESOURCES_ALL !== 'undefined' ? RESOURCES_ALL : Object.keys(store);
     for (let i = 0; i < keys.length; i++) {
         const amt = store[keys[i]];
         if (typeof amt !== 'number' || !amt) continue;
