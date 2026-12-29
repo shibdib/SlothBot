@@ -24,7 +24,8 @@ function buildEquivalenceMap() {
 
     const map = {};
 
-    const energyDef = COMMODITIES[RESOURCE_ENERGY];
+    const commodities = typeof COMMODITIES !== 'undefined' ? COMMODITIES : null;
+    const energyDef = commodities && commodities[RESOURCE_ENERGY];
     const batteryIn = energyDef && energyDef.components && energyDef.components[RESOURCE_BATTERY];
     if (batteryIn && energyDef.amount) {
         map[RESOURCE_BATTERY] = [{
@@ -33,11 +34,11 @@ function buildEquivalenceMap() {
         }];
     }
 
-    const compressed = COMPRESSED_COMMODITIES || [];
+    const compressed = (typeof COMPRESSED_COMMODITIES !== 'undefined' && COMPRESSED_COMMODITIES) || [];
     for (let i = 0; i < compressed.length; i++) {
         const product = compressed[i];
         if (product === RESOURCE_BATTERY) continue;
-        const def = COMMODITIES[product];
+        const def = commodities && commodities[product];
         if (!def || !def.components || !def.amount) continue;
         const entries = [];
         for (const component of Object.keys(def.components)) {
@@ -85,6 +86,31 @@ let demandIndex = Object.create(null);
 let changedRes = Object.create(null);
 let rebuild = {phase: null, cursor: 0, names: null, cold: false, planResume: null};
 
+function makeSeedLedger() {
+    return {
+        tick: 0,
+        supply: Object.create(null),
+        demand: Object.create(null),
+        effectiveSupply: Object.create(null),
+        urgent: [],
+        equivalence: buildEquivalenceMap() || Object.create(null),
+        marketHub: null,
+        plannedTransfers: [],
+        sendBudget: null,
+        seed: true,
+    };
+}
+
+function ensureLedger() {
+    if (!state.ledger) state.ledger = makeSeedLedger();
+    if (!state.ledger.equivalence) state.ledger.equivalence = buildEquivalenceMap() || Object.create(null);
+    return state.ledger;
+}
+
+function isSeedLedger(ledger) {
+    return !ledger || ledger.seed;
+}
+
 function resetLedgerHeap() {
     for (const k in roomInv) delete roomInv[k];
     for (const k in roomDemandCache) delete roomDemandCache[k];
@@ -92,6 +118,7 @@ function resetLedgerHeap() {
     demandIndex = Object.create(null);
     changedRes = Object.create(null);
     rebuild = {phase: null, cursor: 0, names: null, cold: false, planResume: null};
+    if (state) state.ledger = makeSeedLedger();
 }
 
 function trackedResources() {
@@ -184,20 +211,35 @@ function applySupplyDelta(oldBag, newBag, resources, opts) {
     }
 }
 
+function storeHint(room) {
+    const st = room.storage && room.storage.store;
+    const tm = room.terminal && room.terminal.store;
+    const e = ((st && st[RESOURCE_ENERGY]) || 0) + ((tm && tm[RESOURCE_ENERGY]) || 0);
+    const su = st && typeof st.getUsedCapacity === 'function' ? st.getUsedCapacity() : 0;
+    const tu = tm && typeof tm.getUsedCapacity === 'function' ? tm.getUsedCapacity() : 0;
+    return e + ':' + su + ':' + tu;
+}
+
 function refreshRoomInventory(room, resources) {
     ledgerStats.invWalks++;
+    const hint = storeHint(room);
+    const prev = roomInv[room.name];
+    if (prev && prev.hint === hint) {
+        ledgerStats.invSkips++;
+        return false;
+    }
     const bag = warehouseBag(room);
     const sig = bagSignature(bag);
     const mineralSig = mineralSignature(bag);
     const energyBand = energyPlanBand(bag);
-    const prev = roomInv[room.name];
     if (prev && prev.sig === sig) {
+        prev.hint = hint;
         ledgerStats.invSkips++;
         return false;
     }
     const quietEnergy = !!(prev && prev.mineralSig === mineralSig && prev.energyBand === energyBand);
     applySupplyDelta(prev && prev.bag, bag, resources, {quietEnergy: quietEnergy});
-    roomInv[room.name] = {sig: sig, mineralSig: mineralSig, energyBand: energyBand, bag: copyBag(bag)};
+    roomInv[room.name] = {sig: sig, mineralSig: mineralSig, energyBand: energyBand, hint: hint, bag: copyBag(bag)};
     if (quietEnergy) {
         ledgerStats.invSkips++;
         return false;
@@ -411,6 +453,7 @@ function publishLedger(options, t0) {
         ...ledgerDraft,
         plannedTransfers,
         sendBudget,
+        seed: false,
     };
 
     state.ledger = ledger;
@@ -448,17 +491,19 @@ function dropMissing(cache, names, dropFn) {
 }
 
 function stepLedger(options = {}) {
-    const coldHint = rebuild.cold || !state.ledger;
+    ensureLedger();
+    const coldHint = rebuild.cold || isSeedLedger(state.ledger);
     ledgerBudgetExhausted(coldHint);
     const t0 = Game.cpu.getUsed();
     const resources = trackedResources();
+    if (ledgerBudgetExhausted(coldHint)) return state.ledger;
 
     if (!rebuild.phase) {
         ledgerStats.rebuildStarts++;
         rebuild.phase = 'inventory';
         rebuild.cursor = 0;
         rebuild.names = (typeof MY_ROOMS !== 'undefined' && MY_ROOMS) ? MY_ROOMS.slice() : [];
-        rebuild.cold = !state.ledger;
+        rebuild.cold = isSeedLedger(state.ledger);
         rebuild.planResume = null;
         changedRes = Object.create(null);
     }
@@ -470,11 +515,12 @@ function stepLedger(options = {}) {
             const name = names[rebuild.cursor++];
             const room = Game.rooms[name];
             if (room) refreshRoomInventory(room, resources);
+            if (ledgerBudgetExhausted(rebuild.cold)) return state.ledger;
         }
         dropMissing(roomInv, names, (name) => dropRoomInventory(name, resources));
         rebuild.phase = 'demand';
         rebuild.cursor = 0;
-        if (ledgerSpentThisTick() > 0) return state.ledger;
+        if (ledgerBudgetExhausted(rebuild.cold)) return state.ledger;
     }
 
     if (rebuild.phase === 'demand') {
@@ -488,7 +534,7 @@ function stepLedger(options = {}) {
         dropMissing(roomDemandCache, names, dropRoomDemand);
         rebuild.phase = 'plan';
         rebuild.planResume = null;
-        if (ledgerSpentThisTick() > 0) return state.ledger;
+        if (ledgerBudgetExhausted(rebuild.cold)) return state.ledger;
     }
 
     if (rebuild.phase === 'plan') {
@@ -517,8 +563,12 @@ function buildLedger(options = {}) {
 }
 
 function getLedger(force = false, options = {}) {
-    if (state.ledger && state.ledger.tick === Game.time && !rebuild.phase) return state.ledger;
-    if (!force && state.ledger && state.ledger.tick + LEDGER_TTL > Game.time && !rebuild.phase) {
+    ensureLedger();
+    if (state.ledger && !state.ledger.seed && state.ledger.tick === Game.time && !rebuild.phase) {
+        return state.ledger;
+    }
+    if (!force && state.ledger && !state.ledger.seed
+        && state.ledger.tick + LEDGER_TTL > Game.time && !rebuild.phase) {
         return state.ledger;
     }
     try {
@@ -528,26 +578,30 @@ function getLedger(force = false, options = {}) {
     } catch (e) { /* schedule optional in isolated tests */ }
     const used = Game.cpu.getUsed();
     const tickLimit = (Game.cpu && Game.cpu.tickLimit) || 500;
-    if (state.ledger && (used > tickLimit * 0.7 || tickLimit - used < 80) && !rebuild.phase) {
+    if (state.ledger && !state.ledger.seed
+        && (used > tickLimit * 0.7 || tickLimit - used < 80) && !rebuild.phase) {
         return state.ledger;
     }
-    return stepLedger(options);
+    return stepLedger(options) || ensureLedger();
 }
 
 function getEffectiveSupply(resource, ledger = state.ledger) {
     if (!ledger) ledger = getLedger();
-    if (ledger.effectiveSupply[resource] != null) return ledger.effectiveSupply[resource];
-    return ledger.supply[resource] || 0;
+    if (ledger.effectiveSupply && ledger.effectiveSupply[resource] != null) return ledger.effectiveSupply[resource];
+    return (ledger.supply && ledger.supply[resource]) || 0;
 }
 
 function getEmpireDemand(resource, ledger = state.ledger) {
     if (!ledger) ledger = getLedger();
-    if (ledger.demand[resource] == null) return 0;
+    if (!ledger.demand || ledger.demand[resource] == null) return 0;
     return ledger.demand[resource];
 }
 
 function canEmpireSell(resource, ledger = state.ledger) {
     if (!ledger) ledger = getLedger();
+    // Seed is a shaped placeholder until the first publish. Selling against
+    // empty supply/demand (0 >= 0) would be a false yes; wait for a snapshot.
+    if (ledger.seed) return false;
     // OPS fuel operator powers; never list them. Power sells when the warehouse
     // is above sink keep (SELL_POWER, default on).
     if (resource === RESOURCE_OPS) return false;
@@ -580,8 +634,8 @@ function canEmpireSell(resource, ledger = state.ledger) {
 
 function compressedSellableUnits(resource, inTerminal, ledger = state.ledger) {
     if (!ledger) ledger = getLedger();
-    if (!inTerminal) return 0;
-    const equivalence = ledger.equivalence[resource];
+    if (!inTerminal || ledger.seed) return 0;
+    const equivalence = ledger.equivalence && ledger.equivalence[resource];
     if (!equivalence || !equivalence.length) return 0;
 
     let sellable = inTerminal;

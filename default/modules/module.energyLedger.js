@@ -46,6 +46,7 @@ const PERIOD = 20;
 // 7 is not a multiple of 5 and is not the stats phase (13).
 const LEDGER_PHASE = 7;
 const SNAP_PHASE = LEDGER_PHASE - 1;
+const SNAP_CPU_CAP = 4;
 const WINDOW = 50;
 const MIN_BUCKET = 3000;
 const SIZE_LIMIT = 1200;
@@ -651,11 +652,15 @@ function takeSnapshots() {
     const tombs = Object.create(null);
     const cont = Object.create(null);
     const foreign = Object.create(null);
+    const t0 = Game.cpu && Game.cpu.getUsed ? Game.cpu.getUsed() : 0;
     for (let i = 0; i < tracked.length; i++) {
+        if (Game.cpu && Game.cpu.getUsed && Game.cpu.getUsed() - t0 > SNAP_CPU_CAP) break;
         const t = tracked[i];
         try {
             const snap = snapRoom(t.room, creepMap[t.name] || 0, false);
-            const hostiles = t.room.find(FIND_HOSTILE_CREEPS) || [];
+            const hostiles = t.room.hostileCreeps
+                || (t.room.find && t.room.find(FIND_HOSTILE_CREEPS))
+                || [];
             for (let k = 0; k < hostiles.length; k++) {
                 const h = hostiles[k];
                 if (h && h.id != null) foreign[h.id] = {r: t.name, e: energyOf(h)};
@@ -690,6 +695,7 @@ function closeSample() {
     const creepMap = creepStockByRoom();
     const tracked = trackedRooms();
     const mkt = marketFlows();
+    const t0 = Game.cpu && Game.cpu.getUsed ? Game.cpu.getUsed() : 0;
     const nowList = [];
     for (const cname in Game.creeps) {
         const c = Game.creeps[cname];
@@ -700,6 +706,7 @@ function closeSample() {
     let any = false;
     const remoteRows = [];
     for (let i = 0; i < tracked.length; i++) {
+        if (Game.cpu && Game.cpu.getUsed && Game.cpu.getUsed() - t0 > SNAP_CPU_CAP) break;
         const t = tracked[i];
         const before = prev.rooms[t.name];
         if (!before) continue;

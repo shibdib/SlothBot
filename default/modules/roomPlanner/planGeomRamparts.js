@@ -1067,6 +1067,13 @@ function computeMinCutSpots(roomName, protectTiles, region) {
         tiles.push({x: t.x, y: t.y});
     }
     if (!tiles.length) return [];
+    try {
+        const ps = require('planState');
+        if (!ps.constructionLayoutRun() && typeof ps.plannerTickBudgetExhausted === 'function'
+            && ps.plannerTickBudgetExhausted()) {
+            return {pending: true};
+        }
+    } catch (e) { /* isolated tests */ }
     noteMinCut();
     const cutRoom = typeof Game !== 'undefined' && Game.rooms && Game.rooms[roomName];
     if (cutRoom) cutRoom._heavyPlan = Game.time;

@@ -90,6 +90,58 @@ function testMincutResumable() {
     check(Array.isArray(result), 'completed min-cut returns a tile list');
 }
 
+function testMincutYieldsWhenBudgetSpent() {
+    if (typeof mincut.resetCutJobs === 'function') mincut.resetCutJobs();
+    let used = 0;
+    Game.cpu.getUsed = () => used;
+    Game.time = 3000;
+    Memory.constructionCheck = 0;
+    planState.beginPlannerCpu();
+    used = 5;
+    const tiles = [];
+    for (let x = 18; x <= 22; x++) {
+        for (let y = 18; y <= 22; y++) tiles.push({x, y});
+    }
+    const result = mincut.GetCutTilesFromTiles('W1N1', tiles, undefined, {
+        shouldYield: () => planState.plannerTickBudgetExhausted(),
+    });
+    check(result && result.pending,
+        'min-cut yields immediately when Game.cpu.getUsed already meets the 5 CPU cap');
+    Game.cpu.getUsed = () => 0;
+}
+
+function testColdStartLedgerEquivalence() {
+    const path = require('path');
+    const Module = require('module');
+    const origLoad = Module._load;
+    Module._load = function (request, parent, isMain) {
+        if (request === 'tools.profiler') {
+            return {registerFN() {}, registerClass() {}, registerObject() {}};
+        }
+        return origLoad.call(this, request, parent, isMain);
+    };
+    const termState = require('termState');
+    const termNetwork = require('termNetwork');
+    Module._load = origLoad;
+
+    Game.time = 48;
+    Game.cpu.getUsed = () => 0;
+    termNetwork.resetLedgerHeap();
+    const ledger = termState.ledger;
+    check(ledger && ledger.equivalence && typeof ledger.equivalence === 'object',
+        'cold getLedger-equivalent seed has equivalence before the first publish');
+    check(ledger.seed === true, 'cold ledger is marked seed');
+    let threw = false;
+    try {
+        const ok = termNetwork.canEmpireSell(RESOURCE_ENERGY, ledger);
+        check(ok === false, 'cold seed is not treated as a sellable snapshot');
+    } catch (e) {
+        threw = true;
+        console.error('cold canEmpireSell: ' + e);
+    }
+    check(!threw, 'canEmpireSell does not read equivalence of null on cold start');
+}
+
 function testConstantsPreloaded() {
     check(typeof RESOURCE_ENERGY === 'string' && RESOURCE_ENERGY === 'energy', 'RESOURCE_ENERGY is preloaded');
     check(typeof STRUCTURE_TOWER === 'string', 'STRUCTURE_TOWER is preloaded');
@@ -106,6 +158,8 @@ function testMainHudSplit() {
 testConstantsPreloaded();
 testPlannerTickCap();
 testMincutResumable();
+testMincutYieldsWhenBudgetSpent();
+testColdStartLedgerEquivalence();
 testMainHudSplit();
 
 if (failed) {

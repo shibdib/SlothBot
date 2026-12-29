@@ -222,6 +222,43 @@ function testEnergyJitterReusesPlan() {
         'energy jitter is not a full replan, fullPlans=' + termTransfers.transferStats.fullPlans);
 }
 
+function testColdStartLedgerIsShaped() {
+    setupEmpire();
+    termNetwork.resetLedgerHeap();
+    termNetwork.resetLedgerStats();
+    jobs._resetForTest();
+    Game.time = 98;
+    Game.cpu.getUsed = () => 0;
+
+    const seeded = termState.ledger;
+    check(seeded && typeof seeded === 'object', 'heap ledger is an object before any publish');
+    check(seeded.equivalence && typeof seeded.equivalence === 'object',
+        'seed ledger exposes equivalence so canEmpireSell cannot throw');
+    check(seeded.seed === true, 'placeholder ledger is marked seed until the first publish');
+
+    let threw = false;
+    let sellable = true;
+    try {
+        sellable = termNetwork.canEmpireSell(RESOURCE_ENERGY);
+    } catch (e) {
+        threw = true;
+        console.error('canEmpireSell threw on seed: ' + e);
+    }
+    check(!threw, 'canEmpireSell does not throw on a seed ledger');
+    check(sellable === false, 'seed ledger is not sellable, got ' + sellable);
+    check(termNetwork.ledgerStats.publishes === 0, 'canEmpireSell does not force a first publish');
+
+    Game.cpu.getUsed = () => termNetwork.ledgerStats.invWalks * 10;
+    jobs._resetForTest();
+    const blocked = termNetwork.getLedger(true);
+    check(blocked && blocked.equivalence && typeof blocked.equivalence === 'object',
+        'getLedger still returns a shaped ledger when the first slice yields');
+    check(blocked.seed === true, 'first slice serves the seed until a publish');
+    check(termNetwork.ledgerStats.publishes === 0, 'yielding the first slice does not publish');
+    check(termNetwork.canEmpireSell(RESOURCE_UTRIUM, blocked) === false,
+        'consumers wait for a published snapshot via seed, not a null ledger');
+}
+
 function testLedgerTickCapCold() {
     setupEmpire();
     check(termNetwork.LEDGER_CPU_CAP === 3, 'steady ledger cap is 3');
@@ -271,6 +308,7 @@ function testLedgerTickCapCold() {
     check(peak <= termNetwork.LEDGER_COLD_CPU_CAP + 2, 'peak ledger slice <= cold cap, peak=' + peak);
 }
 
+testColdStartLedgerIsShaped();
 testDemandSignature();
 testUnchangedRebuildSkipsKeep();
 testInventoryDeltaMarksResource();

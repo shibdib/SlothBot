@@ -104,7 +104,7 @@ function warmDeps() {
 // Constants, shared helpers, and the trade/market collectors live in leaf modules
 // (pure move out of this file, no behavior change).
 const {
-    ROLE_CODE, MAX_SEGMENT, HEADROOM, MAX_REMOTES,
+    ROLE_CODE, MAX_SEGMENT, HEADROOM, COLLECT_CPU_CAP, MAX_REMOTES,
     TRANSFER_LOG_MAX, TRANSFER_LOG_BYTES, BOOK_CAP, HEAP_MB,
     SPAWN_IDLE_TICKS, PIXEL_HOUR, DOWNGRADE_WARN, SAFE_MODE_DURATION, EV_ATTACK, EV_DESTROYED,
     PHASE_SKIP, PHASE_RENAME, MODULE_NAMES, COLONY_CPU, GRAFANA_DISABLE_TICKS,
@@ -1404,7 +1404,9 @@ function collect() {
 
     processTrades();
 
+    const collectT0 = Game.cpu && Game.cpu.getUsed ? Game.cpu.getUsed() : 0;
     for (let i = 0; i < owned.length; i++) {
+        if (Game.cpu && Game.cpu.getUsed && Game.cpu.getUsed() - collectT0 > COLLECT_CPU_CAP) break;
         const name = owned[i];
         const rec = collectOwned(Game.rooms[name], name);
         decorateOwned(rec, name, Game.rooms[name], win, roles.rooms[name], empireMinerals, prev, empireAlerts);

@@ -2034,7 +2034,7 @@ function findHub(room, isHubCheck) {
         for (let y = scan.y; y <= HUB_SEARCH_MAX; y++) {
             const x0 = (y === scan.y && scan.x != null) ? scan.x : HUB_SEARCH_MIN;
             for (let x = x0; x <= HUB_SEARCH_MAX; x++) {
-                if (scanKey && ((x + y) & 7) === 0 && hubSearchOverDeadline(deadline)) {
+                if (scanKey && hubSearchOverDeadline(deadline)) {
                     scan.y = y;
                     scan.x = x;
                     hubSearchStore()[scanKey] = scan;

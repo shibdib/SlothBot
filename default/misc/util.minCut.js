@@ -79,9 +79,12 @@ function room_2d_array(roomname, bounds = {x1: 0, y1: 0, x2: 49, y2: 49}) {
 
 function Graph(menge_v) {
     this.v = menge_v; // Vertex count
-    this.level = Array(menge_v);
-    this.edges = Array(menge_v).fill(0).map(x => []); // Array: for every vertex an edge Array mit {v,r,c,f} vertex_to,res_edge,capacity,flow
+    this.level = new Array(menge_v);
+    // Lazy edge lists: pre-allocating 5002 arrays was tens of CPU before any yield.
+    this.edges = new Array(menge_v);
     this.New_edge = function (u, v, c) { // Adds new edge from u to v
+        if (!this.edges[u]) this.edges[u] = [];
+        if (!this.edges[v]) this.edges[v] = [];
         this.edges[u].push({v: v, r: this.edges[v].length, c: c, f: 0}); // Normal forward Edge
         this.edges[v].push({v: u, r: this.edges[u].length - 1, c: 0, f: 0}); // reverse Edge for Residal Graph
     };
@@ -95,6 +98,7 @@ function Graph(menge_v) {
         while (qi < q.length) {
             const u = q[qi++];
             const list = this.edges[u];
+            if (!list) continue;
             const imax = list.length;
             for (let i = 0; i < imax; i++) {
                 const edge = list[i];
@@ -114,8 +118,10 @@ function Graph(menge_v) {
         let edge = null;
         let flow_till_here = 0;
         let flow_to_t = 0;
-        while (c[u] < this.edges[u].length) { // Visit all edges of the vertex  one after the other
-            edge = this.edges[u][c[u]];
+        const uEdges = this.edges[u];
+        if (!uEdges) return 0;
+        while (c[u] < uEdges.length) { // Visit all edges of the vertex  one after the other
+            edge = uEdges[c[u]];
             if (this.level[edge.v] === this.level[u] + 1 && edge.f < edge.c) { // Edge leads to Vertex with a level one higher, and has flow left
                 flow_till_here = Math.min(f, edge.c - edge.f);
                 flow_to_t = this.Dfsflow(edge.v, flow_till_here, t, c);
@@ -138,6 +144,7 @@ function Graph(menge_v) {
         while (qi < q.length) {
             const u = q[qi++];
             const list = this.edges[u];
+            if (!list) continue;
             const imax = list.length;
             for (let i = 0; i < imax; i++) {
                 const edge = list[i];
@@ -165,11 +172,13 @@ function Graph(menge_v) {
     this.Calcmincut = function (s, t, shouldYield) { // calculates min-cut graph (Dinic Algorithm)
         if (s == t)
             return -1;
+        if (shouldYield && shouldYield()) return {pending: true, flow: 0};
         let returnvalue = 0;
-        let count = [];
+        if (!this._countBuf || this._countBuf.length !== this.v + 1) this._countBuf = new Array(this.v + 1);
         let flow = 0;
         while (this.Bfs(s, t) === true) {
-            count = Array(this.v + 1).fill(0);
+            const count = this._countBuf;
+            count.fill(0);
             flow = 0;
             do {
                 flow = this.Dfsflow(s, Number.MAX_VALUE, t, count);
@@ -277,19 +286,26 @@ var util_mincut = {
         let dx = 0;
         let dy = 0;
         let x = resume && resume.x != null ? resume.x : 1;
-        let y = 1;
         const max = 49;
-        const xStart = x;
+        let y = resume && resume.y != null ? resume.y : 1;
         const shouldYield = resume && resume.shouldYield;
+        if (resume) resume.pending = false;
+        if (shouldYield && !(resume && resume.x != null) && shouldYield()) {
+            resume.graph = g;
+            resume.x = x;
+            resume.y = y;
+            resume.pending = true;
+            return resume;
+        }
         for (; x < max; x++) {
-            if (shouldYield && x > xStart && shouldYield()) {
-                resume.graph = g;
-                resume.x = x;
-                resume.pending = true;
-                return resume;
-            }
-            y = 1;
             for (; y < max; y++) {
+                if (shouldYield && shouldYield()) {
+                    resume.graph = g;
+                    resume.x = x;
+                    resume.y = y;
+                    resume.pending = true;
+                    return resume;
+                }
                 top = y * 50 + x;
                 bot = top + 2500;
                 const cap = noCut && noCut[top] ? infini : 1;
@@ -314,6 +330,7 @@ var util_mincut = {
                     g.New_edge(top, sink, infini);
                 }
             }
+            y = 1;
         }
         if (resume) {
             resume.pending = false;
@@ -486,10 +503,14 @@ var util_mincut = {
         const fp = minCutJobKey(roomname, tiles, opts);
         let job = shouldYield ? cutJobs[fp] : null;
         if (!job) {
-            job = {phase: 'graph', x: 1, shouldYield: shouldYield};
+            job = {phase: 'graph', x: 1, y: 1, shouldYield: shouldYield};
             if (shouldYield) cutJobs[fp] = job;
         } else {
             job.shouldYield = shouldYield;
+        }
+
+        if (shouldYield && !job.graph && !job.room_array && shouldYield()) {
+            return {pending: true};
         }
 
         if (job.phase === 'graph') {
