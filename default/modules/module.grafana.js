@@ -1155,7 +1155,7 @@ function monitorRoomCpu(name) {
  * or not applicable; 0 means a measured zero. lastSpawnAgo means "last seen
  * spawning", not "last started a spawn".
  */
-function roomExtras(room, name, prevRcl, level, progress, lastSpawnTick, slice, prevRoom) {
+function roomExtras(room, name, prevRcl, level, progress, lastSpawnTick) {
     const out = {};
     const cpu = monitorRoomCpu(name);
     if (cpu != null) out.cpu = cpu;
@@ -1174,16 +1174,10 @@ function roomExtras(room, name, prevRcl, level, progress, lastSpawnTick, slice, 
             if (sites > 0) out.siteProgress = Math.round(siteProgress);
         } catch (e) { /* unknown: omit sites/siteProgress */ }
         try {
-            // FIND_DROPPED first-touch is a 10–20 CPU unit. Reuse last write when
-            // the slice cannot afford it; keys stay present.
-            if (slice && (slice.over() || slice.remain() < 2) && prevRoom && prevRoom.droppedEnergy != null) {
-                out.droppedEnergy = prevRoom.droppedEnergy;
-            } else {
-                const piles = room.droppedEnergy || [];
-                let dropped = 0;
-                for (let i = 0; i < piles.length; i++) dropped += num(piles[i] && piles[i].amount);
-                out.droppedEnergy = Math.round(dropped);
-            }
+            const piles = room.droppedEnergy || [];
+            let dropped = 0;
+            for (let i = 0; i < piles.length; i++) dropped += num(piles[i] && piles[i].amount);
+            out.droppedEnergy = Math.round(dropped);
         } catch (e) { /* unknown: omit droppedEnergy */ }
     }
     // Omitted at RCL8 and when the level changed or there is no prior sample.
@@ -1223,12 +1217,11 @@ function creepFaultMod() {
     }
 }
 
-function decorateOwned(rec, name, room, win, roleBag, empireMinerals, prev, empireAlerts, slice) {
+function decorateOwned(rec, name, room, win, roleBag, empireMinerals, prev, empireAlerts) {
     const n = win.n > 0 ? win.n : 1;
     const slots = win.spawnSlots[name] || 0;
     rec.spawnUtil = slots ? round1(100 * (win.spawnBusy[name] || 0) / slots) : 0;
     rec.spawnQueue = spawnQueueLen(name);
-    const prevRoom = prev && prev.rooms && prev.rooms[name];
 
     const level = rec.controllerLevel;
     const total = rec.controllerProgressTotal;
@@ -1240,7 +1233,7 @@ function decorateOwned(rec, name, room, win, roleBag, empireMinerals, prev, empi
     const remain = total - rec.controllerProgress;
     rec.rclEta = (rec.rclPct > 0 && rate > 0 && remain > 0) ? Math.round(remain / rate) : 0;
     if (rec.gclSink) rec.gclSinkEnergy = round1(rate);
-    Object.assign(rec, roomExtras(room, name, prevRcl, level, rec.controllerProgress, lastSpawnMap()[name], slice, prevRoom));
+    Object.assign(rec, roomExtras(room, name, prevRcl, level, rec.controllerProgress, lastSpawnMap()[name]));
 
     if (roleBag && countKeys(roleBag)) rec.roles = roleBag;
 
@@ -1252,20 +1245,13 @@ function decorateOwned(rec, name, room, win, roleBag, empireMinerals, prev, empi
             rec.minerals = minerals;
             for (const k in minerals) empireMinerals[k] = (empireMinerals[k] || 0) + minerals[k];
         }
-        if (slice && (slice.over() || slice.remain() < 2) && prevRoom && prevRoom.defense) {
-            rec.defense = prevRoom.defense;
-            rec.repairBacklog = prevRoom.repairBacklog || 0;
-        } else {
-            if (slice) slice.enter('room.defense');
-            const def = collectDefense(room);
-            rec.defense = {
-                rampartMin: def.rampartMin,
-                rampartAvg: def.rampartAvg,
-                wallMin: def.wallMin,
-            };
-            rec.repairBacklog = def.repairBacklog;
-            if (slice) slice.enter('room');
-        }
+        const def = collectDefense(room);
+        rec.defense = {
+            rampartMin: def.rampartMin,
+            rampartAvg: def.rampartAvg,
+            wallMin: def.wallMin,
+        };
+        rec.repairBacklog = def.repairBacklog;
     } else {
         rec.defense = {rampartMin: 0, rampartAvg: 0, wallMin: 0};
         rec.repairBacklog = 0;
@@ -1502,22 +1488,17 @@ function stepCollect() {
     }
     const prev = global._grafanaPrev;
     while (d.roomCursor < owned.length) {
-        if (slice.over() || slice.remain() < 1) {
-            slice.end();
-            return true;
-        }
-        slice.enter('room');
-        const name = owned[d.roomCursor];
-        const rec = collectOwned(Game.rooms[name], name);
-        decorateOwned(rec, name, Game.rooms[name], win, d.roles.rooms[name], d.empireMinerals, prev, d.empireAlerts, slice);
-        d.rooms[name] = rec;
-        d.roomCursor++;
-        slice.enter('room.json');
-        d.roomJson[name] = JSON.stringify(rec);
         if (slice.over()) {
             slice.end();
             return true;
         }
+        slice.enter('room');
+        const name = owned[d.roomCursor++];
+        const rec = collectOwned(Game.rooms[name], name);
+        decorateOwned(rec, name, Game.rooms[name], win, d.roles.rooms[name], d.empireMinerals, prev, d.empireAlerts);
+        d.rooms[name] = rec;
+        slice.enter('room.json');
+        d.roomJson[name] = JSON.stringify(rec);
         d.incomeSum += rec.income || 0;
         d.expenseSum += rec.expense || 0;
         d.spareSum += rec.spare || 0;
@@ -1589,7 +1570,7 @@ function collect(slice) {
         if (slice && slice.over()) break;
         const name = owned[i];
         const rec = collectOwned(Game.rooms[name], name);
-        decorateOwned(rec, name, Game.rooms[name], win, roles.rooms[name], empireMinerals, prev, empireAlerts, slice);
+        decorateOwned(rec, name, Game.rooms[name], win, roles.rooms[name], empireMinerals, prev, empireAlerts);
         rooms[name] = rec;
         if (useDraft) {
             if (slice) slice.enter('room.json');
@@ -2131,7 +2112,6 @@ Object.assign(module.exports, {
         stringifyStats,
         collectDefense,
         collectRoles,
-        decorateOwned,
     },
     MAX_SEGMENT,
     BOOK_CAP,

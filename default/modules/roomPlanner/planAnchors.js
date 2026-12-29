@@ -92,7 +92,7 @@ const siteBudget = require('planSiteBudget');
 const {isPlannerShadow} = require('planFlag');
 const {
     plannerShouldStop, canAffordMinCut, cpuBudgetExhausted, noteHeavySolve, constructionLayoutRun,
-    plannerCpuSpent, PLANNER_TICK_BUDGET, enterPlannerUnit, plannerTickBudgetExhausted,
+    plannerCpuSpent, PLANNER_TICK_BUDGET, enterPlannerUnit,
 } = require('planState');
 const planLabs = require('planLabs');
 const {
@@ -1118,7 +1118,6 @@ function hubSearchDeadline(t0) {
 }
 
 function hubSearchOverDeadline(deadline) {
-    if (typeof plannerTickBudgetExhausted === 'function' && plannerTickBudgetExhausted()) return true;
     if (deadline == null || deadline === Infinity) return false;
     if (!Game.cpu || typeof Game.cpu.getUsed !== 'function') return false;
     return Game.cpu.getUsed() > deadline;
@@ -1164,27 +1163,12 @@ function searchDynamicHub(room, sourcesIn, anchorsIn, options) {
         if (cacheKey in bag) return bag[cacheKey];
     }
     const possiblePos = [];
-    const scanKey = cacheKey ? 'ds|' + cacheKey : '';
-    const bagScan = !live ? hubSearchStore() : null;
-    const scan = scanKey && bagScan ? bagScan[scanKey] : null;
-    if (scan && scan.list) {
-        for (let i = 0; i < scan.list.length; i++) possiblePos.push(scan.list[i]);
-    }
-    const x0 = scan && scan.x != null ? scan.x : 3;
-    const y0 = scan && scan.y != null ? scan.y : 3;
-    const deadline = options && options.deadline;
-    for (let x = x0; x <= 46; x++) {
-        const yStart = (x === x0) ? y0 : 3;
-        for (let y = yStart; y <= 46; y++) {
-            if (hubSearchOverDeadline(deadline)) {
-                if (scanKey && bagScan) bagScan[scanKey] = {x: x, y: y, list: possiblePos};
-                return {pending: true};
-            }
+    for (let x = 3; x <= 46; x++) {
+        for (let y = 3; y <= 46; y++) {
             if (exclude && Math.max(Math.abs(exclude.x - x), Math.abs(exclude.y - y)) <= (exclude.range || 0)) continue;
             if (dynamicHubTileOk(room, x, y, sources, anchors)) possiblePos.push({x, y});
         }
     }
-    if (scanKey && bagScan) delete bagScan[scanKey];
     let ranked = rankDefensibleHubs(room, possiblePos, coreTemplate, sources);
     if (!ranked.length) {
         if (cacheKey) hubSearchStore()[cacheKey] = null;
@@ -1270,43 +1254,17 @@ function pinFastfillLabsAndTowers(room, hub, rot, variantOpt) {
 
 function cachedExitDist(room, terrain) {
     if (room && room._ffExitDist) return room._ffExitDist;
-    if (terrain && terrain._ffExitDist && !terrain._ffExitDist.pending) {
-        if (room) room._ffExitDist = terrain._ffExitDist;
-        return terrain._ffExitDist;
-    }
-    const job = (room && room._ffExitDistJob) || (terrain && terrain._ffExitDistJob);
-    const dist = buildExitDist(terrain, job);
-    if (dist && dist.pending) {
-        if (room) room._ffExitDistJob = dist;
-        if (terrain) terrain._ffExitDistJob = dist;
-        return dist;
-    }
-    if (room) {
-        room._ffExitDist = dist;
-        delete room._ffExitDistJob;
-    }
-    if (terrain) {
-        terrain._ffExitDist = dist;
-        delete terrain._ffExitDistJob;
-    }
+    const dist = (terrain && terrain._ffExitDist) || buildExitDist(terrain);
+    if (room) room._ffExitDist = dist;
+    if (terrain) terrain._ffExitDist = dist;
     return dist;
 }
 
-function buildExitDist(terrain, job) {
+function buildExitDist(terrain) {
     const wall = typeof TERRAIN_MASK_WALL === 'number' ? TERRAIN_MASK_WALL : 1;
-    let dist;
-    let q;
-    let qi;
-    if (job && job.dist) {
-        dist = job.dist;
-        q = job.q;
-        qi = job.qi;
-    } else {
-        dist = new Uint8Array(2500);
-        for (let i = 0; i < 2500; i++) dist[i] = 255;
-        q = [];
-        qi = 0;
-    }
+    const dist = new Uint8Array(2500);
+    for (let i = 0; i < 2500; i++) dist[i] = 255;
+    const q = [];
     const push = (x, y) => {
         if (x < 0 || y < 0 || x > 49 || y > 49) return;
         const i = y * 50 + x;
@@ -1315,19 +1273,14 @@ function buildExitDist(terrain, job) {
         dist[i] = 0;
         q.push(x, y);
     };
-    if (!(job && job.dist)) {
-        for (let i = 0; i < 50; i++) {
-            push(i, 0);
-            push(i, 49);
-            push(0, i);
-            push(49, i);
-        }
+    for (let i = 0; i < 50; i++) {
+        push(i, 0);
+        push(i, 49);
+        push(0, i);
+        push(49, i);
     }
-    const startQi = qi;
+    let qi = 0;
     while (qi < q.length) {
-        if ((qi & 63) === 0 && qi !== startQi && hubSearchOverDeadline()) {
-            return {pending: true, dist: dist, q: q, qi: qi};
-        }
         const x = q[qi++];
         const y = q[qi++];
         const d = dist[y * 50 + x];
@@ -1431,7 +1384,6 @@ function inferFastfillHubFromLive(room) {
     if (!terrain) return null;
     const tileOk = (x, y) => coreTileTerrainOk(anchors, x, y);
     const exitDist = cachedExitDist(room, terrain);
-    if (exitDist && exitDist.pending) return {pending: true};
     const plan = room.memory && room.memory.plan;
     const cur = plan && plan.anchors && plan.anchors.hub;
     const curRot = plan && plan.anchors && plan.anchors.fastfillRot;
@@ -1508,7 +1460,6 @@ function findFastfillAnchor(room, opts) {
     try { noteHeavySolve(); } catch (e) { /* schedule only */ }
     const tileOk = (x, y) => coreTileTerrainOk(anchors, x, y);
     const exitDist = cachedExitDist(room, terrain);
-    if (exitDist && exitDist.pending) return {pending: true};
     if (!room.memory) room.memory = {};
     const mem = room.memory;
     const scan = mem._ffScan || {y: HUB_SEARCH_MIN, x: HUB_SEARCH_MIN, ranked: []};
@@ -1753,10 +1704,6 @@ function convertRoomToFastfill(room, opts) {
     const terrain = anchors.terrain;
     const tileOk = (x, y) => coreTileTerrainOk(anchors, x, y);
     const exitDist = terrain ? cachedExitDist(room, terrain) : null;
-    if (exitDist && exitDist.pending) {
-        restore();
-        return {ok: false, error: 'cpu', pending: true};
-    }
     const current = resolveHub(room);
     const tried = [];
     let pick = null;
@@ -1865,14 +1812,12 @@ function rebuildRoomDynamic(room, o) {
         best = {x: h.x, y: h.y, _candidates: 1};
     } else {
         best = searchDynamicHub(room, sources, anchors, {live: true});
-        if (best && best.pending) return {ok: false, error: 'cpu', pending: true};
         // newHub:true never keeps the hub in use: take the best tile clear of
         // the current core block (a shifted-by-one hub is not a new core)
         if (o.newHub && best && current
             && Math.max(Math.abs(best.x - current.x), Math.abs(best.y - current.y)) <= NEW_HUB_MIN_SHIFT) {
             best = searchDynamicHub(room, sources, anchors,
                 {live: true, exclude: {x: current.x, y: current.y, range: NEW_HUB_MIN_SHIFT}});
-            if (best && best.pending) return {ok: false, error: 'cpu', pending: true};
         }
     }
     const pick = best ? {x: best.x, y: best.y} : null;
@@ -1982,9 +1927,6 @@ function findHub(room, isHubCheck) {
         }
 
         const inferredFastfill = inferFastfillHubFromLive(room);
-        if (inferredFastfill && inferredFastfill.pending) {
-            return finishHubSearch(room, t0, false, false);
-        }
         if (inferredFastfill) {
             commitCoreHub(room, inferredFastfill, {
                 fastfill: true,

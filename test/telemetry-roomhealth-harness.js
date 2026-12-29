@@ -104,13 +104,6 @@ test('droppedEnergy sums amounts of energy piles', () => {
     assert.strictEqual(out.droppedEnergy, 75);
 });
 
-test('droppedEnergy reuses prev when the grafana slice is tight', () => {
-    const r = room({droppedEnergy: [{amount: 99}]});
-    const slice = {over() { return false; }, remain() { return 1; }};
-    const out = roomExtras(r, 'E9N9', null, 6, 0, 0, slice, {droppedEnergy: 12});
-    assert.strictEqual(out.droppedEnergy, 12);
-});
-
 test('ctrlDelta is progress minus previous same-level sample', () => {
     const out = roomExtras(room(), 'E1N1', {p: 1000, l: 6}, 6, 1500, 0);
     assert.strictEqual(out.ctrlDelta, 500);
