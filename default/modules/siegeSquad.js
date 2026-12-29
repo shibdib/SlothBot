@@ -535,7 +535,10 @@ function formStep(positions, slots, blocked) {
         if (blocker && blocker !== name && !next[blocker]) {
             const bGoal = slotOf[blocker];
             const onOwn = bGoal && positions[blocker] && positions[blocker].x === bGoal.x && positions[blocker].y === bGoal.y;
-            if (!onOwn) {
+            const adjacent = Math.max(Math.abs(goal.x - p.x), Math.abs(goal.y - p.y)) === 1;
+            const goalOpen = !(blocked && blocked(goal.x, goal.y));
+            const homeOpen = !(blocked && blocked(p.x, p.y));
+            if (!onOwn && adjacent && goalOpen && homeOpen) {
                 next[name] = {x: goal.x, y: goal.y};
                 next[blocker] = {x: p.x, y: p.y};
                 shoved = blocker;
@@ -728,6 +731,78 @@ function rawDirOpen(blocks) {
         return false;
     }
     return true;
+}
+
+const STEP_OBSTACLE_TYPES = {
+    spawn: 1, extension: 1, link: 1, constructedWall: 1, storage: 1, tower: 1,
+    observer: 1, powerSpawn: 1, powerBank: 1, lab: 1, terminal: 1, nuker: 1,
+    factory: 1, invaderCore: 1, extractor: 1,
+};
+
+function stepStructureBlocked(structure) {
+    if (!structure) return false;
+    const type = structure.structureType || structure.type;
+    if (!type) return false;
+    if (type === 'wall' || type === 'constructedWall') return true;
+    if (type === 'rampart') {
+        if (structure.my || structure.isPublic) return false;
+        if (structure.hostile === false) return false;
+        return true;
+    }
+    return !!STEP_OBSTACLE_TYPES[type];
+}
+
+// One "can this step happen?" check for every squad move. Blocked by a
+// terrain wall, an obstacle structure / hostile rampart, or a creep that
+// is not leaving this tick. Swaps and leaving occupants are open.
+function squadStepBlocked(view) {
+    const v = view || {};
+    if (!v.dir) return {blocked: false, reason: 'hold', by: ''};
+    if (v.outOfBounds) return {blocked: true, reason: 'edge', by: 'terrain'};
+    if (v.terrainBlocked) return {blocked: true, reason: 'wall', by: 'terrain'};
+    if (v.structureBlocked) {
+        return {blocked: true, reason: 'structure', by: 'structure', structure: v.structure || null};
+    }
+    if (v.occupant && !v.occupantLeaving && !v.swap) {
+        return {blocked: true, reason: 'creep', by: 'creep', occupant: v.occupant};
+    }
+    return {blocked: false, reason: '', by: ''};
+}
+
+// Another walkable step toward the same target when the intended step is
+// blocked. Strictly closer in Chebyshev, or equal Chebyshev with no worse
+// Euclidean (a side step around a corner). 0 means explicit hold.
+function fallbackSquadStep(view) {
+    const v = view || {};
+    if (!v.dir || !v.target || v.target.x == null || v.target.y == null) return 0;
+    const x = v.x || 0;
+    const y = v.y || 0;
+    const nowD = Math.max(Math.abs(v.target.x - x), Math.abs(v.target.y - y));
+    if (!nowD) return 0;
+    const nowSq = (v.target.x - x) * (v.target.x - x) + (v.target.y - y) * (v.target.y - y);
+    const dxs = [0, 0, 1, 1, 1, 0, -1, -1, -1];
+    const dys = [0, -1, -1, 0, 1, 1, 1, 0, -1];
+    let best = 0;
+    let bestD = 0;
+    let bestSq = 0;
+    let bestTurn = 0;
+    for (let dir = 1; dir <= 8; dir++) {
+        const nx = x + dxs[dir];
+        const ny = y + dys[dir];
+        if (v.isBlocked && v.isBlocked(dir, nx, ny)) continue;
+        const d = Math.max(Math.abs(v.target.x - nx), Math.abs(v.target.y - ny));
+        const sq = (v.target.x - nx) * (v.target.x - nx) + (v.target.y - ny) * (v.target.y - ny);
+        if (d > nowD) continue;
+        if (d === nowD && sq > nowSq) continue;
+        const turn = Math.abs(dxs[dir] - dxs[v.dir]) + Math.abs(dys[dir] - dys[v.dir]);
+        if (!best || d < bestD || (d === bestD && (sq < bestSq || (sq === bestSq && turn < bestTurn)))) {
+            best = dir;
+            bestD = d;
+            bestSq = sq;
+            bestTurn = turn;
+        }
+    }
+    return best;
 }
 
 // Bodies already across stop waiting on a straggler after this many ticks.
@@ -1000,22 +1075,332 @@ function labPad(lab, from, blocked) {
     return best;
 }
 
+// Low-tower release: the wave is released only when at least waitFor bodies
+// are alive and every one is within maxRange of the muster pad. A null range
+// (spawning, or no pad) is not ready.
+function musterReleaseReady(waitFor, ranges, maxRange) {
+    const need = waitFor > 1 ? waitFor : 1;
+    const list = ranges || [];
+    if (list.length < need) return false;
+    const max = maxRange >= 0 ? maxRange : 2;
+    for (let i = 0; i < list.length; i++) {
+        const r = list[i];
+        if (r == null || r > max) return false;
+    }
+    return true;
+}
+
+// Range at which low-tower bodies hold on the muster pad. Range 2 around
+// an open pad holds four bodies without squeezing onto the pad tile.
+function musterHoldRange() {
+    return 2;
+}
+
+// Split live wave bodies into the waitFor that stay and the extras. Lowest
+// name first so every body picks the same set this tick. No waitFor keeps all.
+function splitWave(mates, waitFor) {
+    const list = (mates || []).filter(Boolean).slice().sort((a, b) => {
+        const an = a.name || '';
+        const bn = b.name || '';
+        return an < bn ? -1 : an > bn ? 1 : 0;
+    });
+    const cap = waitFor > 1 ? waitFor : list.length;
+    return {keep: list.slice(0, cap), extras: list.slice(cap)};
+}
+
+// Mark every mate released/committed in the same tick. The top-level
+// lowTowerReleased latch survives misc clearing, so a dead mate or a
+// cleared sealed flag never reopens the muster for a survivor.
+function markWaveReleased(mates) {
+    const list = mates || [];
+    let marked = 0;
+    for (let i = 0; i < list.length; i++) {
+        const c = list[i];
+        if (!c) continue;
+        const mem = c.memory && typeof c.memory === 'object' ? c.memory : c;
+        if (!mem || typeof mem !== 'object') continue;
+        if (!mem.misc) mem.misc = {};
+        mem.misc.sealed = true;
+        mem.misc.lowTowerReleased = true;
+        mem.initialFormUp = true;
+        mem.lowTowerReleased = true;
+        marked++;
+    }
+    return marked;
+}
+
+function tileStructuresBlocked(structures) {
+    const list = structures || [];
+    for (let i = 0; i < list.length; i++) {
+        if (stepStructureBlocked(list[i])) return true;
+    }
+    return false;
+}
+
+// The one footprint rule: a 2x2 is clear only when every tile passes
+// the same blocked test (terrain wall, obstacle structure, hostile
+// rampart, or a creep that is not leaving, via the caller's callback).
+function quadFootprintClear(ax, ay, blocked) {
+    if (typeof blocked !== 'function') return true;
+    for (let dy = 0; dy <= 1; dy++) {
+        for (let dx = 0; dx <= 1; dx++) {
+            if (blocked(ax + dx, ay + dy)) return false;
+        }
+    }
+    return true;
+}
+
+function entryLaneTiles(dir, along, depth) {
+    const d = depth > 0 ? depth : 3;
+    const near = [];
+    const far = [];
+    if (dir === 1 || dir === 5) {
+        const cols = [along, along + 1];
+        for (let i = 0; i < cols.length; i++) {
+            if (dir === 1) {
+                near.push({x: cols[i], y: 0});
+                near.push({x: cols[i], y: 1});
+                far.push({x: cols[i], y: 49});
+                for (let k = 1; k < d; k++) far.push({x: cols[i], y: 49 - k});
+            } else {
+                near.push({x: cols[i], y: 49});
+                near.push({x: cols[i], y: 48});
+                far.push({x: cols[i], y: 0});
+                for (let k = 1; k < d; k++) far.push({x: cols[i], y: k});
+            }
+        }
+    } else if (dir === 3 || dir === 7) {
+        const rows = [along, along + 1];
+        for (let i = 0; i < rows.length; i++) {
+            if (dir === 3) {
+                near.push({x: 49, y: rows[i]});
+                near.push({x: 48, y: rows[i]});
+                far.push({x: 0, y: rows[i]});
+                for (let k = 1; k < d; k++) far.push({x: k, y: rows[i]});
+            } else {
+                near.push({x: 0, y: rows[i]});
+                near.push({x: 1, y: rows[i]});
+                far.push({x: 49, y: rows[i]});
+                for (let k = 1; k < d; k++) far.push({x: 49 - k, y: rows[i]});
+            }
+        }
+    }
+    return {near: near, far: far};
+}
+
+function entryLaneClear(dir, along, blockedNear, blockedFar, depth) {
+    if (!dir || along == null) return false;
+    const lane = entryLaneTiles(dir, along, depth);
+    if (blockedNear) {
+        for (let i = 0; i < lane.near.length; i++) {
+            if (blockedNear(lane.near[i].x, lane.near[i].y)) return false;
+        }
+    }
+    if (blockedFar) {
+        for (let i = 0; i < lane.far.length; i++) {
+            if (blockedFar(lane.far[i].x, lane.far[i].y)) return false;
+        }
+    }
+    return true;
+}
+
+function laneBlockedTiles(dir, along, blockedNear, blockedFar, depth) {
+    const out = [];
+    if (!dir || along == null) return out;
+    const lane = entryLaneTiles(dir, along, depth);
+    if (blockedNear) {
+        for (let i = 0; i < lane.near.length; i++) {
+            const t = lane.near[i];
+            if (blockedNear(t.x, t.y)) out.push({x: t.x, y: t.y, side: 'near'});
+        }
+    }
+    if (blockedFar) {
+        for (let i = 0; i < lane.far.length; i++) {
+            const t = lane.far[i];
+            if (blockedFar(t.x, t.y)) out.push({x: t.x, y: t.y, side: 'far'});
+        }
+    }
+    return out;
+}
+
+function pickEntryLane(dir, prefer, blockedNear, blockedFar, depth) {
+    if (!dir) return null;
+    const aim = prefer != null ? prefer : 25;
+    let best = null;
+    let bestD = 1e9;
+    for (let along = 0; along <= 48; along++) {
+        if (!entryLaneClear(dir, along, blockedNear, blockedFar, depth)) continue;
+        const d = Math.abs(along + 0.5 - aim);
+        if (d < bestD) {
+            bestD = d;
+            best = along;
+        }
+    }
+    return best;
+}
+
+// Pure pad picker for low-tower muster. Spiral from origin; strictest
+// level first: full 3x3 open, far from spawns and labs. Relaxes only
+// when no strict pad exists in range. blocked/spawnDist/labDist are
+// supplied by the caller (creeps ignored by the caller).
+function pickLowTowerPad(origin, blocked, spawnDist, labDist) {
+    if (!origin || typeof blocked !== 'function') return null;
+    const ox = origin.x || 0;
+    const oy = origin.y || 0;
+    const sd = typeof spawnDist === 'function' ? spawnDist : function () { return 99; };
+    const ld = typeof labDist === 'function' ? labDist : function () { return 99; };
+    const open3x3 = function (x, y) {
+        for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                if (blocked(x + dx, y + dy)) return false;
+            }
+        }
+        return true;
+    };
+    const ringWalkable = function (x, y) {
+        let n = 0;
+        for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                if (!blocked(x + dx, y + dy)) n++;
+            }
+        }
+        return n;
+    };
+    const levels = [
+        {spawn: 5, lab: 4, open: true, minRing: 9, maxR: 14},
+        {spawn: 4, lab: 3, open: true, minRing: 9, maxR: 14},
+        {spawn: 3, lab: 2, open: true, minRing: 9, maxR: 16},
+        {spawn: 3, lab: 0, open: false, minRing: 4, maxR: 16},
+    ];
+    for (let li = 0; li < levels.length; li++) {
+        const level = levels[li];
+        for (let r = 0; r <= level.maxR; r++) {
+            for (let dx = -r; dx <= r; dx++) {
+                for (let dy = -r; dy <= r; dy++) {
+                    if (r && Math.abs(dx) !== r && Math.abs(dy) !== r) continue;
+                    const x = ox + dx;
+                    const y = oy + dy;
+                    if (sd(x, y) < level.spawn) continue;
+                    if (ld(x, y) < level.lab) continue;
+                    if (!quadFootprintClear(x, y, blocked)) continue;
+                    if (level.open) {
+                        if (!open3x3(x, y)) continue;
+                    } else if (ringWalkable(x, y) < level.minRing) {
+                        continue;
+                    }
+                    return {x: x, y: y};
+                }
+            }
+        }
+    }
+    return null;
+}
+
 // A dropped later=1 call is not the move that stuck.
 function winningMove(later) {
     return !later;
 }
 
 // Stay in retreat while still in the target, and for a short latch after leaving.
-function retreatLatch(retreating, inDest, outAge, recovered) {
+// remnantHome means the remnant was overmatched and sent home: keep the latch
+// so they cannot bounce retreat/enter on the dest exit tile.
+function retreatLatch(retreating, inDest, outAge, recovered, remnantHome) {
+    if (remnantHome) return true;
     if (!retreating) return false;
     if (inDest) return true;
     if (outAge < 30) return true;
     return !recovered;
 }
 
-// A committed remnant outside home and outside the target goes home.
-function survivorRecycle(live, inHome, inDest) {
-    return live > 0 && live < 4 && !inHome && !inDest;
+// Incoming (live towers with energy + hostile creeps) beats remnant heal.
+function remnantOvermatched(incoming, heal) {
+    return (incoming || 0) > (heal || 0);
+}
+
+// A remnant goes home only when overmatched. In dest with towers down /
+// empty and no defender dump above heal, they stay and chip.
+function survivorRecycle(live, inHome, inDest, overmatched) {
+    if (!(live > 0 && live < 4 && !inHome)) return false;
+    return !!overmatched;
+}
+
+// Depleted quad: overmatched remnants go home. A waitFor:2 leftover whose
+// partner already left the wave must not idle in a transit room waiting
+// for a body that will never arrive (lowtower-1-def split remnant).
+function remnantGoesHome(wait, committedSize, live, inHome, inDest, overmatched) {
+    if (inHome) return false;
+    const size = committedSize > 0 ? committedSize : wait;
+    if (!(wait > 2) && !(size > 2 && wait > 1)) return false;
+    if (survivorRecycle(live, false, inDest, overmatched)) return true;
+    return size > 2 && wait > 1 && live < wait && live <= 2 && !inDest;
+}
+
+// Bounded low-tower transit recovery. Pure so siegeLowTower (the single
+// authoritative decision shared by squadEngine and role.longbowSquad) and
+// harnesses can use the same thresholds. A fatigue wait is progress, not
+// a stall: a heavy quad legitimately sits still while fatigue drains.
+const TRANSIT_STILL_BOUND = 25;
+const TRANSIT_SPLIT_BOUND = 60;
+const TRANSIT_MAX_BOUND = 300;
+// A held quad whose next step stays blocked (and is not being chipped) this
+// long is released into recovery. Shorter than the still bound on purpose:
+// bodies that wobble in place do not trip the still clock.
+const TRANSIT_BLOCKED_BOUND = 15;
+
+function transitRoomOf(m) {
+    if (!m) return '';
+    if (m.pos && m.pos.roomName) return m.pos.roomName;
+    return m.room || '';
+}
+
+function transitProgressKey(members) {
+    const parts = [];
+    const list = members || [];
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m) continue;
+        const x = m.pos ? m.pos.x : m.x;
+        const y = m.pos ? m.pos.y : m.y;
+        parts.push(transitRoomOf(m) + ':' + x + ',' + y);
+    }
+    parts.sort();
+    return parts.join('|');
+}
+
+function transitSplit(members) {
+    const rooms = Object.create(null);
+    let n = 0;
+    const list = members || [];
+    for (let i = 0; i < list.length; i++) {
+        const room = transitRoomOf(list[i]);
+        if (!room || rooms[room]) continue;
+        rooms[room] = 1;
+        n++;
+    }
+    return n > 1;
+}
+
+function transitAllFatigued(members) {
+    let seen = false;
+    const list = members || [];
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m || typeof m.fatigue !== 'number') continue;
+        seen = true;
+        if (!(m.fatigue > 0)) return false;
+    }
+    return seen;
+}
+
+function movementRecovery(view) {
+    const v = view || {};
+    if (!v.held) return {mode: 'normal', reason: 'not-held'};
+    if (v.allFatigued) return {mode: 'transit', reason: 'fatigue-wait'};
+    if ((v.blockedTicks || 0) >= TRANSIT_BLOCKED_BOUND) return {mode: 'recover', reason: 'blocked'};
+    if ((v.stillTicks || 0) >= TRANSIT_STILL_BOUND) return {mode: 'recover', reason: 'still'};
+    if ((v.splitTicks || 0) >= TRANSIT_SPLIT_BOUND) return {mode: 'recover', reason: 'split'};
+    if ((v.transitTicks || 0) >= TRANSIT_MAX_BOUND) return {mode: 'recover', reason: 'max-transit'};
+    return {mode: 'transit', reason: 'held'};
 }
 
 // A shibMove and the creep.move inside it are one engine intent.
@@ -1114,6 +1499,8 @@ function dojoFault(view) {
         if (v.rooms > 2) return 'squad-far';
         if (v.rooms > 1 && v.ticks > 50) return 'squad-lag';
     } else if (v.kind === 'still') {
+        // Standing in dest to shoot is the job. 25 ticks of that is not a stall.
+        if (v.combat) return '';
         if (v.committed && v.ticks >= 25) return 'squad-still';
     } else if (v.kind === 'flip') {
         if (v.transitions > 4) return 'phase-flip';
@@ -1382,6 +1769,9 @@ module.exports = {
     sealHomeMoves: sealHomeMoves,
     pushQuadTrace: pushQuadTrace,
     rawDirOpen: rawDirOpen,
+    squadStepBlocked: squadStepBlocked,
+    fallbackSquadStep: fallbackSquadStep,
+    stepStructureBlocked: stepStructureBlocked,
     splitWaitDone: splitWaitDone,
     chokeNeedsFile: chokeNeedsFile,
     posChanged: posChanged,
@@ -1405,8 +1795,29 @@ module.exports = {
     onBoostPad: onBoostPad,
     labClearTile: labClearTile,
     winningMove: winningMove,
+    musterReleaseReady: musterReleaseReady,
+    musterHoldRange: musterHoldRange,
+    splitWave: splitWave,
+    markWaveReleased: markWaveReleased,
+    pickLowTowerPad: pickLowTowerPad,
+    tileStructuresBlocked: tileStructuresBlocked,
+    quadFootprintClear: quadFootprintClear,
+    entryLaneTiles: entryLaneTiles,
+    entryLaneClear: entryLaneClear,
+    laneBlockedTiles: laneBlockedTiles,
+    pickEntryLane: pickEntryLane,
     retreatLatch: retreatLatch,
+    remnantOvermatched: remnantOvermatched,
     survivorRecycle: survivorRecycle,
+    remnantGoesHome: remnantGoesHome,
+    TRANSIT_STILL_BOUND: TRANSIT_STILL_BOUND,
+    TRANSIT_SPLIT_BOUND: TRANSIT_SPLIT_BOUND,
+    TRANSIT_MAX_BOUND: TRANSIT_MAX_BOUND,
+    TRANSIT_BLOCKED_BOUND: TRANSIT_BLOCKED_BOUND,
+    transitProgressKey: transitProgressKey,
+    transitSplit: transitSplit,
+    transitAllFatigued: transitAllFatigued,
+    movementRecovery: movementRecovery,
     dojoFault: dojoFault,
     engineIntent: engineIntent,
     watchBaseline: watchBaseline,

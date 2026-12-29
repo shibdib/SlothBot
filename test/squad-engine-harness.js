@@ -635,6 +635,8 @@ function testRetreatLatch() {
     assert(shape.retreatLatch(true, true, 0, true) === true, 'the latch stays on inside the target');
     assert(shape.retreatLatch(true, false, 10, true) === true, 'leaving does not clear the latch on the next tick');
     assert(shape.retreatLatch(true, false, 30, true) === false, 'a recovered squad may leave retreat after the latch');
+    assert(shape.retreatLatch(true, false, 30, true, true) === true, 'an overmatched remnant stays latched after leaving dest');
+    assert(shape.retreatLatch(false, true, 0, true, false) === false, 'a remnant that can tank is not latched home');
 }
 
 function testSingleIntent() {
@@ -2613,6 +2615,10 @@ function testInRoomPullback() {
     }) === 'retreat', 'predicted death skips the dwell');
     assert(engine.choosePhase({prev: 'enter', age: 1, inDest: true}) === 'engage',
         'enter is not kept once the squad is inside');
+    assert(engine.choosePhase({prev: 'retreat', age: 1, inDest: false, remnant: true}) === 'retreat',
+        'a remnant stays in retreat instead of re-entering');
+    assert(engine.choosePhase({prev: 'retreat', age: 1, inDest: false}) === 'retreat',
+        'retreat dwells before enter');
     assert(engine.chooseIntent({intent: 'pullback', pinned: true, recovered: false}) === 'pullback', 'outside tower focus stays a pullback');
     assert(engine.chooseIntent({intent: 'pullback', lethal: true, recovered: false}) === 'retreat', 'a park that is still killing them is a retreat');
     assert(engine.chooseIntent({intent: 'retreat', kite: true, latch: true}) === 'retreat', 'a retreat does not become a pullback');

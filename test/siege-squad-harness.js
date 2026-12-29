@@ -333,6 +333,8 @@ function testMoveGuards() {
     assert(shape.dojoFault({kind: 'gap', rooms: 3, ticks: 1}) === 'squad-far', 'three rooms from the leader is an assertion');
     assert(shape.dojoFault({kind: 'gap', rooms: 2, ticks: 51}) === 'squad-lag', 'two rooms for 51 ticks is an assertion');
     assert(shape.dojoFault({kind: 'still', committed: true, ticks: 25}) === 'squad-still', '25 ticks without a step is an assertion');
+    assert(shape.dojoFault({kind: 'still', committed: true, ticks: 25, combat: true}) === '',
+        'standing in dest to shoot is not squad-still');
     assert(shape.dojoFault({kind: 'flip', transitions: 5}) === 'phase-flip', 'five retreat/enter flips is an assertion');
     const wrapped = [{via: 'move', nested: true}, {via: 'shibMove', nested: false}];
     assert(shape.engineIntentCount(wrapped) === 1, 'a shibMove and its inner move are one engine intent');
@@ -492,8 +494,13 @@ function testMoveGuards() {
     assert(stuck && stuck.ax === 22 && stuck.ay === 29,
         'a saved anchor stays once a member is seated, ' + JSON.stringify(stuck));
     testColonyTraffic(engine);
-    assert(shape.survivorRecycle(2, false, false) === true, 'two survivors outside home and the target go home');
-    assert(shape.survivorRecycle(2, false, true) === false, 'a pair still in the target is not pulled home by this rule');
+    assert(shape.survivorRecycle(2, false, false, true) === true, 'an overmatched remnant outside dest goes home');
+    assert(shape.survivorRecycle(2, false, true, true) === true, 'an overmatched remnant in dest goes home');
+    assert(shape.survivorRecycle(2, false, true, false) === false, 'a remnant that can tank stays in dest and chips');
+    assert(shape.remnantGoesHome(2, 4, 1, false, false, false) === true,
+        'a waitFor:2 leftover of a quad commit goes home instead of idling');
+    assert(shape.remnantGoesHome(2, 2, 1, false, false, false) === false,
+        'a true duo commit is not treated as a quad leftover');
 }
 
 function testColonyTraffic(engine) {

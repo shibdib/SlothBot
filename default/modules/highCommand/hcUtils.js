@@ -25,6 +25,12 @@ function warPriorityMap() {
 
 function isSiegeCounted(op) {
     if (!op) return false;
+    if (op.lowTower) {
+        try {
+            if (require('siegeLowTower').enabled()) return false;
+        } catch (e) { /* low-tower optional */
+        }
+    }
     if (op.type === 'roomDenial') return true;
     // Nuke follow-up holds a siege slot. Safemode remoteDenial dDay does not.
     return !!(op.nukeLaunched && op.dDay);
@@ -44,12 +50,18 @@ function countActiveSieges(skipSectorCrush) {
 
 /** Room-level gates for opening a roomDenial. Capacity and ring are planner-side. */
 function roomDenialLaunchOk(intel) {
-    if (!require('siegePause').siegesEnabled()) return false;
-    if (!intel || !intel.owner || !intel.towers) return false;
+    let lowTowerOk = false;
+    try {
+        lowTowerOk = !!require('siegeLowTower').eligible(intel);
+    } catch (e) { /* low-tower optional */
+    }
+    if (!lowTowerOk && !require('siegePause').siegesEnabled()) return false;
+    if (!intel || !intel.owner) return false;
+    if (!intel.towers && !lowTowerOk) return false;
     if (FRIENDLIES.includes(intel.owner)) return false;
     if (NO_DIRECT_ATTACKS.includes(intel.owner)) return false;
     if (intel.safemode > Game.time) return false;
-    if (!siegeLevel(intel.towers)) return false;
+    if (!siegeLevel(Math.max(1, intel.towers || 0))) return false;
     if (!crushSkipsCooldown(intel) && (intel.lastSiege || 0) + ATTACK_COOLDOWN >= Game.time) return false;
     if (intel.denialUntil > Game.time) return false;
     try {

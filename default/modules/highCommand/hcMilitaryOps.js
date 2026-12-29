@@ -105,12 +105,24 @@ function roomHasRemote(roomName, owner) {
     return false;
 }
 
+// Auto-pick low-tower only for one-tower rooms; zero-tower rooms keep the guard path.
+function lowTowerPickable(r) {
+    if (!r || (r.towers || 0) !== 1) return false;
+    try {
+        const lt = require('siegeLowTower');
+        return !!(lt.eligible(r, r.name) && lt.capOk(r.name));
+    } catch (e) {
+        return false;
+    }
+}
+
 function pickMissionForUser(rooms, opts) {
     const {siegeCooldown, allowSiege, allowOccupy, allowDenial} = opts;
     const ct = Game.time;
 
     let bestSiege = null;
     let bestSiegeScore = Infinity;
+    let bestSiegeLow = false;
     let bestNaked = null;
     let bestNakedScore = Infinity;
     let bestDenial = null;
@@ -126,12 +138,14 @@ function pickMissionForUser(rooms, opts) {
         const crushNew = crushSkipsCooldown(r, r.name) && !noDirect && safe;
         const siegeReady = crushNew || (safe && (r.lastSiege || 0) + siegeCooldown < ct);
 
-        if (allowSiege && roomDenialLaunchOk(r) && siegeAffordable(r)) {
+        const lowTowerPick = lowTowerPickable(r);
+        if ((allowSiege || lowTowerPick) && (r.towers || 0) > 0 && roomDenialLaunchOk(r) && siegeAffordable(r)) {
             let score = scoreTarget(r.name, 'roomDenial');
             if (crushNew) score -= 200;
             if (score < bestSiegeScore) {
                 bestSiegeScore = score;
                 bestSiege = r;
+                bestSiegeLow = lowTowerPick;
             }
         } else if (!r.towers && !noDirect && siegeReady) {
             let score = scoreTarget(r.name, 'guard');
@@ -151,7 +165,7 @@ function pickMissionForUser(rooms, opts) {
         }
     }
 
-    if (bestSiege && allowSiege) {
+    if (bestSiege && (allowSiege || bestSiegeLow)) {
         return missionPick('roomDenial', bestSiege, siegeOpLevel(bestSiege.towers));
     }
     if (bestNaked && allowOccupy) {
@@ -346,7 +360,15 @@ function canLaunchNewRoomDenial(intel) {
     const sector = isSectorCrushRoom(intel, intel.name);
     // Match the planner: sector crush does not consume a war-siege slot.
     // Counting it here left a campaign scout unable to promote.
-    if (!sector && countActiveSieges(true) >= (state.SIEGE_LIMIT || 0)) return false;
+    let lowTower = false;
+    try {
+        const lt = require('siegeLowTower');
+        lowTower = lt.eligible(intel, intel.name);
+        if (lowTower && !lt.capOk(intel.name)) return false;
+    } catch (e) {
+        lowTower = false;
+    }
+    if (!sector && !lowTower && countActiveSieges(true) >= (state.SIEGE_LIMIT || 0)) return false;
     if (sector) {
         if (!roomDenialLaunchOk(intel)) return false;
         return siegeAffordable(intel);

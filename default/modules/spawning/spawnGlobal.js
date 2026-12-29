@@ -616,7 +616,16 @@ function globalCreepQueue() {
         // Heavy `cached` often never lands (1 slot/tick, owned rooms first),
         // which used to queue a scout forever and skip the mining team.
         const powerVisible = operation.type === 'power' && intel && intel.power > Game.time;
-        if (operation.type !== 'rebuild' && (!intel || (intel.cached == null && !powerVisible))) {
+        let lowTowerOp = false;
+        try {
+            lowTowerOp = operation.type === 'roomDenial'
+                && require('siegeLowTower').applies(operation, intel, key);
+        } catch (e) {
+            lowTowerOp = false;
+        }
+        // Stage-2 already has 0–1 tower intel; waiting on `cached` queued
+        // a scout (waitFor=1) and never the unboosted quad.
+        if (operation.type !== 'rebuild' && !lowTowerOp && (!intel || (intel.cached == null && !powerVisible))) {
             queueCreepIfNeeded({
                 role: 'scout',
                 priority: PRIORITIES.high,
@@ -803,7 +812,74 @@ function globalCreepQueue() {
                     }
                     break;
                 }
-                if (rdTowers) {
+                let rdLow = false;
+                try {
+                    rdLow = require('siegeLowTower').applies(operation, rdIntel, key);
+                } catch (e) {
+                    rdLow = false;
+                }
+                if (rdLow) {
+                    // Low-tower stage 2 (SB-64): unboosted ranged quad. Never goes
+                    // through the boost-tier model (it plans one body).
+                    operation.boostTier = 'none';
+                    operation.boosts = undefined;
+                    operation.optionalBoosts = undefined;
+                    const ltNote = (reason) => {
+                        try { require('siegeReserve').stampQueueWhy(key, 'lowtower ' + reason); } catch (e) { /* stamp optional */ }
+                    };
+                    if (!Game.rooms[key]) {
+                        queueCreepIfNeeded({
+                            role: 'scout',
+                            priority: PRIORITIES.high,
+                            numberNeeded: 1,
+                            destination: key,
+                            closestRoom: true
+                        });
+                    }
+                    // Unboosted stage 2 does not wait for T3 minerals, a poke
+                    // (safeModeAvailable), or a recent dest look. Those gates
+                    // starved the quad (waitFor=1 scout-only) on the lowtower
+                    // dojos. Active safemode still holds. Military is never
+                    // CPU-throttled (DESIGN_INVARIANTS).
+                    const ltGateOn = militaryBudget.blocked();
+                    const ltCapped = militaryBudget.cappedWait(4, 4, ltGateOn);
+                    const ltLaunch = siegeLaunchPlan(operation, key);
+                    const ltSafe = ltLaunch === 'wait' && rdIntel && rdIntel.safemode > Game.time;
+                    if (ltSafe) {
+                        ltNote('launch=wait towers=' + rdTowers);
+                        operation.holdSafe = 1;
+                        operation.t3At = rdIntel.safemode;
+                        clearRoomDenialCombatQueue(key);
+                    } else if (ltCapped < 4) {
+                        ltNote('held cap=' + ltCapped + ' towers=' + rdTowers);
+                        operation.holdSafe = undefined;
+                        operation.t3At = undefined;
+                        clearRoomDenialCombatQueue(key);
+                        militaryBudget.noteWave('roomDenial', key, {mode: 'held', reason: 'squadCap'});
+                    } else {
+                        operation.holdSafe = undefined;
+                        clearOpQueueRole('longbow', key, 'roomDenial');
+                        clearOpQueueRole('siegeDuo', key, 'roomDenial');
+                        militaryBudget.noteWave('roomDenial', key, {mode: 'lowtower', waitFor: 4});
+                        // Unboosted wave: do not gate the spawn queue on the
+                        // ranged boost reserve. That held the 4th body for
+                        // minerals this wave never uses and stalled muster.
+                        // Still run siegeWaveReady for its tile/stamp side
+                        // effects, but queue regardless of its verdict.
+                        siegeWaveReady(key, 'roomDenial', 'ranged', 4);
+                        ltNote('queue quad towers=' + rdTowers);
+                        queueCreepIfNeeded({
+                            role: 'longbowSquad',
+                            priority,
+                            numberNeeded: 4,
+                            destination: key,
+                            misc: {waitFor: 4, boosts: []},
+                            closestRoom: true,
+                            operation: 'roomDenial'
+                        });
+                        queueSiegeRemotePressure(key, priority);
+                    }
+                } else if (rdTowers) {
                     // Minimal boost tier from the tower/heal model. Unboosted
                     // when plain heal out-sustains the towers.
                     assignBoostTier(operation, rdIntel, key);

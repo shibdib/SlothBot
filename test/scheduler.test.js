@@ -74,6 +74,10 @@ function testIntelGate() {
     const leftover = {microUpdate: 50, cached: 50, threatLevel: 2, invaderTTL: 400};
     assert.strictEqual(sched.remoteIntelDue({hostileCreeps: []}, leftover, 50), true,
         'leftover invaderTTL still runs intel so an empty look can resume the remote');
+    global.Memory = {targetRooms: {W0N4: {type: 'roomDenial', lowTower: 1}}};
+    assert.strictEqual(sched.remoteIntelDue({name: 'W0N4', hostileCreeps: []}, freshRemote, 50), true,
+        'a siege dest with our creeps in it stamps intel even with eDef=0');
+    delete global.Memory;
     delete global.Game;
 }
 

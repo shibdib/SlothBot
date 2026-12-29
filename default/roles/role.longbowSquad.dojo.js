@@ -176,6 +176,8 @@ module.exports = {
                 rec.progressTick = Game.time;
             }
             if (!rec.progressTick) rec.progressTick = Game.time;
+            // transit-stall and squad-still are downstream of the low-tower
+            // abort path (siegeLowTower.abortReason); no behavior change here.
             if (committed && creep.pos.roomName !== dest) {
                 this.raiseDojo(creep, 'transit-stall', {
                     kind: 'transit', ticks: Game.time - rec.progressTick,
@@ -198,10 +200,13 @@ module.exports = {
             farTicks = Game.time - rec.gapTick;
         } else rec.gapTick = undefined;
         this.raiseDojo(creep, 'squad-gap', {kind: 'gap', rooms: farRooms, ticks: farTicks}, String(farRooms));
-        if (moved || squadFatigue > 0) rec.stillTick = Game.time;
+        const inDestCombat = !!(dest && creep.pos && creep.pos.roomName === dest
+            && (creep.memory.target || creep.memory.squadBreach));
+        if (moved || squadFatigue > 0 || inDestCombat) rec.stillTick = Game.time;
         else if (!rec.stillTick) rec.stillTick = Game.time;
         this.raiseDojo(creep, 'squad-still', {
             kind: 'still', committed: committed, ticks: Game.time - (rec.stillTick || Game.time),
+            combat: inDestCombat,
         }, '');
         const flipPhase = creep._dbgPhase || '';
         if (flipPhase.indexOf('retreat') === 0 || flipPhase.indexOf('enter') === 0) {

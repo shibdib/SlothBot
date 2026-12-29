@@ -228,6 +228,11 @@ function siegeAffordable(intel) {
         }
     } catch (e) { /* picker optional */
     }
+    // Stage 2 (SB-64): an unboosted quad needs no boost stock.
+    try {
+        if (require('siegeLowTower').eligible(intel, intel.name)) return true;
+    } catch (e) { /* low-tower optional */
+    }
 
     const stagingName = stagingRoomName(intel.name);
     const stagingRoom = stagingName && Game.rooms && Game.rooms[stagingName];
