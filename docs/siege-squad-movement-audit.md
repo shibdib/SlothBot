@@ -210,7 +210,7 @@ Keep: `issueOne` (single `move`), `costFor`, `searchPath` + mask, `retreatLatch`
 
 Do **not** land this as one rewrite. Each PR is a tested slice; dojo suites that currently pass must still pass.
 
-1. **Inventory test (docs + harness, this PR’s follow-up).** Node test: for a fixture tick, at most one `move` issuer per squad id; `waitFor` writers listed. No behavior change. Unblocks saying “we stopped patching.”
+1. **Inventory test (this PR).** Node test: for a fixture tick, `squadEngine.run` issues at most one `move()` per squad body (one issuer for the squad); live `waitFor` writers listed. No behavior change. Unblocks saying “we stopped patching.”
 2. **Membership freeze.** `syncWave` + delete `adoptDuoIfQuadRemnant`. `remnantHome`/`fleeHome` cannot run on a live wave mate. Harness: waitFor:2 leftover in W0N3 with a home-walking mate → both `disband`/`retreat`, no jam. Keep 0-def chip-when-not-overmatched.
 3. **Anchor validity.** Saved reform/stage dropped unless `slotFormOk`. `pickAnchor` never returns swamp/spawn 2×2. Harness: W0N1 24–26,14–16 leaves swamp. Must not change dest engage.
 4. **Collapse dest-edge into `enter`.** Remove `stayInGoalRoom` whole-squad yank and `destBodyIntent` as a second pack. One `enter` rule: y=49 always inland; y=48 inland iff rear is on y=49; depth≥3 never yanked. Tests: stage4 roll-in **and** 0-def 46↔47 **and** home y=1 regroup — all three in one harness so the next patch cannot keep one and break another.
@@ -227,7 +227,7 @@ If a step regresses a green suite, revert that step — do not add a fifth rewri
 
 | Slice | Touch | Tests that must stay green |
 | --- | --- | --- |
-| 1 inventory | `test/` only | full Node 312 |
+| 1 inventory | `test/` + this doc | full Node suite |
 | 2 membership | `role.longbowSquad.js`, `siegeSquad.js` | remnant / hysteresis / lowtower-op-vanished |
 | 3 anchors | `pickAnchor`, `squareInland`, `fileToExit` | squad-engine home form, lowtower walkable spawn |
 | 4 dest-edge | `plan` dest passes, `stepPhase` | stage4 roll-in, 0-def dest, retreat regroup |
@@ -241,6 +241,6 @@ If a step regresses a green suite, revert that step — do not add a fifth rewri
 - **Other ops.** Stronghold / borderPatrol / `role.testSquad` still mention `shibSquadMovement`. Slice 6 has to leave them a path or point them at the engine.
 - **CPU.** One mask PathFinder per squad per cache miss is the budget. Do not add a room-wide search on the combat tick (the swamp “whole room” `pickAnchor` walk is already a smell; keep it form-up only).
 - **Transit hold vs retreat.** `siegeLowTower.transitState` must remain one boolean the controller reads. A second depth check will re-oscillate the door (already happened).
-- **Stopping mid-migration.** If we ship only slice 4, we are still in band-aid land. Either finish through slice 5 on the siege PR, or freeze #638 and do this on `dev` first.
+- **Stopping mid-migration.** If we ship only slice 4, we are still in band-aid land. #638 is frozen; this migration runs on `dev` first.
 
 **Not in scope:** tower math, boost labs, spawn `waitFor` 4, `SIEGE_LOWTOWER_ENABLED`, cpu-scale boost-claims, qbf boost-slow.
