@@ -218,6 +218,27 @@ function testGrafanaStepCollectCap() {
     Game.cpu.getUsed = () => 0;
 }
 
+function remoteEmpireFold(remotes) {
+    let parked = 0;
+    let skipped = 0;
+    let held = 0;
+    let hostile = 0;
+    let income = 0;
+    const names = [];
+    for (const rName in remotes) {
+        const r = remotes[rName];
+        if (!r) continue;
+        names.push(rName);
+        if (r.parked) parked++;
+        if (r.skip) skipped++;
+        if (r.held) held++;
+        if (r.threat > 0) hostile++;
+        income += r.income || 0;
+    }
+    names.sort();
+    return {names: names.join(','), parked, skipped, held, hostile, income, n: names.length};
+}
+
 function testGrafanaYieldKeepsEmpireTotals() {
     global.GRAFANA_STATS = true;
     setGame(20);
@@ -234,6 +255,50 @@ function testGrafanaYieldKeepsEmpireTotals() {
     const n = Object.keys((d && d.rooms) || {}).length;
     assert(n === 2, 'both rooms are in the draft after an early yield, n=' + n);
     assert(d.incomeSum === 20, 'empire totals include every serialized room, incomeSum=' + d.incomeSum);
+    global._grafanaDraft = null;
+    Game.cpu.getUsed = () => 0;
+}
+
+function testGrafanaYieldKeepsRemoteTotals() {
+    global.GRAFANA_STATS = true;
+    setGame(20);
+    global.MY_ROOMS = ['W1N1', 'W2N1'];
+    Game.rooms = {
+        W1N1: Object.assign(fakeRoom('W1N1'), {energyInfo: {income: 10, expense: 0, spareIncome: 0}}),
+        W2N1: Object.assign(fakeRoom('W2N1'), {energyInfo: {income: 10, expense: 0, spareIncome: 0}}),
+    };
+    Game.creeps = {};
+    global.ROOM_REMOTE_TARGETS = {
+        W1N1: [{room: 'E1N1'}],
+        W2N1: [{room: 'E2N1'}],
+    };
+    STUBS['module.energyTracker'].snapshot = function (name) {
+        if (name === 'E1N1') return {income: 7, expense: 1, harvestPot: 10, idleSources: 0};
+        if (name === 'E2N1') return {income: 8, expense: 1, harvestPot: 10, idleSources: 0};
+        return {income: 0, expense: 0, harvestPot: 0, idleSources: 0};
+    };
+
+    global._grafanaDraft = null;
+    Game.cpu.getUsed = () => 0;
+    grafana.stepCollect();
+    const full = remoteEmpireFold((global._grafanaDraft && global._grafanaDraft.remotes) || {});
+    assert(full.n === 2, 'non-yield collect has both remotes, n=' + full.n + ' names=' + full.names);
+    assert(full.income === 15, 'non-yield remote income is 7+8, income=' + full.income);
+
+    global._grafanaDraft = null;
+    Game.cpu.getUsed = () => Object.keys((global._grafanaDraft && global._grafanaDraft.rooms) || {}).length * 5;
+    grafana.stepCollect();
+    const yielded = remoteEmpireFold((global._grafanaDraft && global._grafanaDraft.remotes) || {});
+    assert(yielded.names === full.names, 'yield keeps per-room remotes, got ' + yielded.names + ' want ' + full.names);
+    assert(yielded.income === full.income, 'yield remote income matches non-yield, got ' + yielded.income);
+    assert(yielded.parked === full.parked && yielded.skipped === full.skipped
+        && yielded.held === full.held && yielded.hostile === full.hostile,
+        'yield empire remote totals match non-yield');
+    assert(global._grafanaDraft.rooms.W1N1 && global._grafanaDraft.rooms.W2N1,
+        'owned rooms stay present with remotes');
+
+    delete global.ROOM_REMOTE_TARGETS;
+    STUBS['module.energyTracker'].snapshot = function () { return {last: null}; };
     global._grafanaDraft = null;
     Game.cpu.getUsed = () => 0;
 }
@@ -325,6 +390,7 @@ function testCollectDefenseUsesTypedLists() {
 
 testGrafanaStepCollectCap();
 testGrafanaYieldKeepsEmpireTotals();
+testGrafanaYieldKeepsRemoteTotals();
 testGrafanaIncrementalStringify();
 testGrafanaReusesPrevWhenSliceTight();
 testCollectDefenseUsesTypedLists();

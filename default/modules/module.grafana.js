@@ -1392,6 +1392,8 @@ function snapshotPrev(stats) {
         gplP: stats.gpl.progress,
         gplL: stats.gpl.level,
         rcl,
+        rooms,
+        remotes: stats.remotes,
     };
 }
 
@@ -1461,6 +1463,29 @@ function jsonMapBlob(objs, jsons) {
     return '{' + parts.join(',') + '}';
 }
 
+/**
+ * Attach the remotes owned by one room. Always runs for a serialized owned
+ * room so a slice yield cannot drop remote keys or empire remote totals.
+ * When the slice is already tight, reuse last write (same as defense /
+ * droppedEnergy) instead of a FIND-heavy collectRemote.
+ */
+function creditOwnedRemotes(bag, ownedName, ownedMap, slice, prev) {
+    const list = global.ROOM_REMOTE_TARGETS && global.ROOM_REMOTE_TARGETS[ownedName];
+    if (!list || bag.remoteCount >= MAX_REMOTES) return;
+    const tight = !!(slice && (slice.over() || (typeof slice.remain === 'function' && slice.remain() < 2)));
+    const prevRemotes = prev && prev.remotes;
+    for (let j = 0; j < list.length; j++) {
+        if (bag.remoteCount >= MAX_REMOTES) break;
+        const rName = list[j] && list[j].room;
+        if (!rName || bag.seenRemote[rName] || (ownedMap && ownedMap[rName])) continue;
+        bag.seenRemote[rName] = 1;
+        bag.remoteCount++;
+        const reuse = tight && prevRemotes && prevRemotes[rName];
+        bag.remotes[rName] = reuse ? prevRemotes[rName] : collectRemote(rName);
+        if (bag.remoteJson) bag.remoteJson[rName] = JSON.stringify(bag.remotes[rName]);
+    }
+}
+
 function stringifyStats(stats) {
     const d = global._grafanaDraft;
     const use = d && d.cycle === collectCycle();
@@ -1526,21 +1551,11 @@ function stepCollect() {
         if (gateMod && Game.rooms[name]) {
             if (!gateMod.roomEligible(gateMod.roomView(Game.rooms[name]))) d.offensiveGatedRooms++;
         }
+        creditOwnedRemotes(d, name, d.rooms, slice, prev);
         d.roomCursor++;
         if (slice.over()) {
             slice.end();
             return true;
-        }
-        const list = global.ROOM_REMOTE_TARGETS && global.ROOM_REMOTE_TARGETS[name];
-        if (!list || d.remoteCount >= MAX_REMOTES) continue;
-        for (let j = 0; j < list.length; j++) {
-            if (d.remoteCount >= MAX_REMOTES) break;
-            const rName = list[j] && list[j].room;
-            if (!rName || d.seenRemote[rName] || d.rooms[rName]) continue;
-            d.seenRemote[rName] = 1;
-            d.remoteCount++;
-            d.remotes[rName] = collectRemote(rName);
-            d.remoteJson[rName] = JSON.stringify(d.remotes[rName]);
         }
     }
     slice.end();
@@ -1609,18 +1624,15 @@ function collect(slice) {
         if (gateMod && Game.rooms[name]) {
             if (!gateMod.roomEligible(gateMod.roomView(Game.rooms[name]))) offensiveGatedRooms++;
         }
-        if (remoteCount >= MAX_REMOTES) continue;
-        const list = global.ROOM_REMOTE_TARGETS && global.ROOM_REMOTE_TARGETS[name];
-        if (!list) continue;
-        for (let j = 0; j < list.length; j++) {
-            if (remoteCount >= MAX_REMOTES) break;
-            const rName = list[j] && list[j].room;
-            if (!rName || seenRemote[rName] || rooms[rName]) continue;
-            seenRemote[rName] = 1;
-            remoteCount++;
-            remotes[rName] = collectRemote(rName);
-            if (useDraft) d.remoteJson[rName] = JSON.stringify(remotes[rName]);
-        }
+        const remoteBag = {
+            remotes: remotes,
+            seenRemote: seenRemote,
+            remoteJson: useDraft ? d.remoteJson : null,
+            remoteCount: remoteCount,
+        };
+        creditOwnedRemotes(remoteBag, name, rooms, slice, prev);
+        remoteCount = remoteBag.remoteCount;
+        if (useDraft) d.remoteCount = remoteCount;
     }
     try {
         const saved = typeof Memory !== 'undefined' && Memory._remoteBudget;
@@ -2132,6 +2144,7 @@ Object.assign(module.exports, {
         collectDefense,
         collectRoles,
         decorateOwned,
+        creditOwnedRemotes,
     },
     MAX_SEGMENT,
     BOOK_CAP,
