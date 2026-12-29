@@ -502,15 +502,21 @@ function assignNeighborRemotes(room) {
 
 const REFRESH_CPU_CAP = 3;
 const REFRESH_COLD_CPU_CAP = 5;
+const REFRESH_CYCLE_CAP = 15;
 const DISCOVERY_BATCH = 2;
 
 let refreshTick = {tick: -1, start: 0};
 
 function refreshIsCold() {
+    let any = false;
     for (const name in refreshHeap) {
-        if (refreshHeap[name] && !refreshHeap[name].ready) return true;
+        const h = refreshHeap[name];
+        if (!h) continue;
+        any = true;
+        // Only the first slice of a new heap is cold. Resume ticks use the 3 CPU cap.
+        if (h.cold && !h.ready) return true;
     }
-    return false;
+    return !any;
 }
 
 function refreshBudgetExhausted() {
@@ -562,7 +568,7 @@ function refreshRemoteRoomTargets(room) {
     if (refreshBudgetExhausted()) return;
     let heap = refreshHeap[room.name];
     if (!heap) {
-        heap = refreshHeap[room.name] = {sigs: Object.create(null)};
+        heap = refreshHeap[room.name] = {sigs: Object.create(null), cold: true};
     }
 
     if (!heap.candidates) {
@@ -583,6 +589,7 @@ function refreshRemoteRoomTargets(room) {
 
     while (heap.cursor < candidates.length) {
         if (refreshBudgetExhausted()) {
+            heap.cold = false;
             updateContestedAndBlocked(room);
             return;
         }
@@ -1727,5 +1734,6 @@ module.exports = {
     resetRefreshHeap,
     REFRESH_CPU_CAP,
     REFRESH_COLD_CPU_CAP,
+    REFRESH_CYCLE_CAP,
     DISCOVERY_BATCH,
 };

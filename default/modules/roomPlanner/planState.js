@@ -99,6 +99,7 @@ function constructionLayoutRun() {
  */
 function cpuBudgetExhausted(reserve) {
     if (constructionLayoutRun()) return false;
+    if (plannerTickBudgetExhausted()) return true;
     const r = reserve != null ? reserve : CPU_RESERVE_BFS;
     return cpuTickRemaining() <= r || plannerCeilingExhausted(r);
 }

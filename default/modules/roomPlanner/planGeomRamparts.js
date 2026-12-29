@@ -1083,12 +1083,23 @@ function computeMinCutSpots(roomName, protectTiles, region) {
     const cutOpts = {
         noCut: (x, y) => !barrierLegalXY(terrain, x, y) || !!(room && isNaturalUnbuildableXY(room, x, y)),
         sink: region && region.size ? (x, y) => !region.has(xyKey(x, y)) : null,
+        shouldYield: () => {
+            try {
+                const ps = require('planState');
+                if (ps.constructionLayoutRun()) return false;
+                return typeof ps.plannerTickBudgetExhausted === 'function'
+                    && ps.plannerTickBudgetExhausted();
+            } catch (e) {
+                return false;
+            }
+        },
     };
     try {
         positions = mincut.GetCutTilesFromTiles(roomName, tiles, undefined, cutOpts);
     } catch (e) {
         return null;
     }
+    if (positions && positions.pending) return {pending: true};
     if (!positions) return null;
     const spots = [];
     const used = new Set();
@@ -1313,8 +1324,7 @@ function computeFloodfillPerimeter(room, layout) {
     // the hub walk region so the seal is a core ring. A whole-room wall drags
     // tower hubs out to the exits and leaves the core towers/labs unplaced.
     let spots = computeMinCutSpots(room.name, protect);
-    // The min-cut solve cannot be interrupted. If it ran the tick out, drop its result.
-    if (sealBudgetSpent(room)) {
+    if (spots && spots.pending) {
         empty.aborted = true;
         empty.deferred = 'cpu';
         return empty;
@@ -1344,8 +1354,18 @@ function computeFloodfillPerimeter(room, layout) {
             if (hubEdge >= 16 && span <= 28 && wrap.interior && wrap.interior.size) {
                 bounded = computeMinCutSpots(room.name, protect, wrap.interior);
             }
+            if (bounded && bounded.pending) {
+                empty.aborted = true;
+                empty.deferred = 'cpu';
+                return empty;
+            }
             if (!bounded || !bounded.length) {
                 bounded = computeMinCutSpots(room.name, protect, flood.set);
+            }
+            if (bounded && bounded.pending) {
+                empty.aborted = true;
+                empty.deferred = 'cpu';
+                return empty;
             }
             if (sealBudgetSpent(room)) {
                 empty.aborted = true;

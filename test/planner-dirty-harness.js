@@ -243,6 +243,16 @@ function testResumeStore() {
         || src.indexOf('roomPhases') !== -1, 'room phases resume from the heap store');
     check(src.indexOf('plannerTickBudgetExhausted') !== -1, 'live tick budget yields instead of restarting');
     check(src.indexOf('constructionLayoutRun') !== -1, 'construction-direct bypasses the tick budget');
+    const stateSrc = fs.readFileSync(path.join(__dirname, '../default/modules/roomPlanner/planState.js'), 'utf8');
+    check(stateSrc.indexOf('plannerTickBudgetExhausted()') !== -1
+        && stateSrc.indexOf('cpuBudgetExhausted') !== -1,
+        'floods and min-cut inherit the live 5 CPU tick budget');
+    check(/PLANNER_TICK_BUDGET\s*=\s*5/.test(stateSrc), 'live planner tick budget is 5');
+    const mincutSrc = fs.readFileSync(path.join(__dirname, '../default/misc/util.minCut.js'), 'utf8');
+    check(mincutSrc.indexOf('q.splice(0, 1)') === -1, 'min-cut BFS does not splice the queue');
+    check(mincutSrc.indexOf('pending: true') !== -1, 'min-cut solve is resumable');
+    const anchorsSrc = fs.readFileSync(path.join(__dirname, '../default/modules/roomPlanner/planAnchors.js'), 'utf8');
+    check(anchorsSrc.indexOf('PLANNER_TICK_BUDGET') !== -1, 'hub search deadline uses the live tick budget');
 }
 
 function testReconcileSkipInDoc() {

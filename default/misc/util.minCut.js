@@ -90,16 +90,14 @@ function Graph(menge_v) {
             return false;
         this.level.fill(-1); // reset old levels
         this.level[s] = 0;
-        let q = []; // queue with s as starting point
-        q.push(s);
-        let u = 0;
-        let edge = null;
-        while (q.length) {
-            u = q.splice(0, 1)[0];
-            let i = 0;
-            const imax = this.edges[u].length;
-            for (; i < imax; i++) {
-                edge = this.edges[u][i];
+        const q = [s];
+        let qi = 0;
+        while (qi < q.length) {
+            const u = q[qi++];
+            const list = this.edges[u];
+            const imax = list.length;
+            for (let i = 0; i < imax; i++) {
+                const edge = list[i];
                 if (this.level[edge.v] < 0 && edge.f < edge.c) {
                     this.level[edge.v] = this.level[u] + 1;
                     q.push(edge.v);
@@ -135,16 +133,14 @@ function Graph(menge_v) {
         let e_in_cut = [];
         this.level.fill(-1);
         this.level[s] = 1;
-        let q = [];
-        q.push(s);
-        let u = 0;
-        let edge = null;
-        while (q.length) {
-            u = q.splice(0, 1)[0];
-            let i = 0;
-            const imax = this.edges[u].length;
-            for (; i < imax; i++) {
-                edge = this.edges[u][i];
+        const q = [s];
+        let qi = 0;
+        while (qi < q.length) {
+            const u = q[qi++];
+            const list = this.edges[u];
+            const imax = list.length;
+            for (let i = 0; i < imax; i++) {
+                const edge = list[i];
                 if (edge.f < edge.c) {
                     if (this.level[edge.v] < 1) {
                         this.level[edge.v] = 1;
@@ -166,7 +162,7 @@ function Graph(menge_v) {
         }
         return min_cut;
     };
-    this.Calcmincut = function (s, t) { // calculates min-cut graph (Dinic Algorithm)
+    this.Calcmincut = function (s, t, shouldYield) { // calculates min-cut graph (Dinic Algorithm)
         if (s == t)
             return -1;
         let returnvalue = 0;
@@ -180,9 +176,21 @@ function Graph(menge_v) {
                 if (flow > 0)
                     returnvalue += flow;
             } while (flow)
+            // Yield between Dinic levels so a live tick can resume the residual.
+            if (shouldYield && shouldYield()) return {pending: true, flow: returnvalue};
         }
         return returnvalue;
     }
+}
+
+const cutJobs = Object.create(null);
+
+function minCutJobKey(roomname, tiles, opts) {
+    const n = tiles && tiles.length || 0;
+    const a = n ? tiles[0] : {x: 0, y: 0};
+    const b = n ? tiles[n - 1] : {x: 0, y: 0};
+    return roomname + '|' + n + '|' + a.x + ',' + a.y + '|' + b.x + ',' + b.y
+        + '|' + (opts && opts.sink ? 1 : 0);
 }
 
 var util_mincut = {
@@ -258,8 +266,8 @@ var util_mincut = {
      * must not hold the barrier. They still carry flow, but their in->out
      * edge is infinite so the solver has to cut somewhere else.
      */
-    _build_graph: function (room_array, noCut) {
-        let g = new Graph(2 * 50 * 50 + 2);
+    _build_graph: function (room_array, noCut, resume) {
+        let g = (resume && resume.graph) || new Graph(2 * 50 * 50 + 2);
         let infini = Number.MAX_VALUE;
         let surr = [[0, -1], [-1, -1], [-1, 0], [-1, 1], [0, 1], [1, 1], [1, 0], [1, -1]];
         let source = 2 * 50 * 50;
@@ -268,10 +276,18 @@ var util_mincut = {
         let bot = 0;
         let dx = 0;
         let dy = 0;
-        let x = 1;
+        let x = resume && resume.x != null ? resume.x : 1;
         let y = 1;
         const max = 49;
+        const xStart = x;
+        const shouldYield = resume && resume.shouldYield;
         for (; x < max; x++) {
+            if (shouldYield && x > xStart && shouldYield()) {
+                resume.graph = g;
+                resume.x = x;
+                resume.pending = true;
+                return resume;
+            }
             y = 1;
             for (; y < max; y++) {
                 top = y * 50 + x;
@@ -298,6 +314,11 @@ var util_mincut = {
                     g.New_edge(top, sink, infini);
                 }
             }
+        }
+        if (resume) {
+            resume.pending = false;
+            resume.graph = g;
+            resume.x = max;
         }
         return g;
     },
@@ -354,7 +375,13 @@ var util_mincut = {
                 }
             }
         }
-        return util_mincut._build_graph(room_array, noCut);
+        const resume = opts && opts._resume;
+        if (resume) {
+            resume.room_array = room_array;
+            resume.noCut = noCut;
+            if (opts.shouldYield) resume.shouldYield = opts.shouldYield;
+        }
+        return util_mincut._build_graph(room_array, noCut, resume);
     },
     delete_tiles_to_dead_ends: function (roomname, cut_tiles_array) {
         let room_array = room_2d_array(roomname);
@@ -454,11 +481,39 @@ var util_mincut = {
         x2: 49,
         y2: 49
     }, opts) {
-        let graph = util_mincut.create_graph_from_tiles(roomname, tiles, bounds, opts);
+        opts = opts || {};
+        const shouldYield = typeof opts.shouldYield === 'function' ? opts.shouldYield : null;
+        const fp = minCutJobKey(roomname, tiles, opts);
+        let job = shouldYield ? cutJobs[fp] : null;
+        if (!job) {
+            job = {phase: 'graph', x: 1, shouldYield: shouldYield};
+            if (shouldYield) cutJobs[fp] = job;
+        } else {
+            job.shouldYield = shouldYield;
+        }
+
+        if (job.phase === 'graph') {
+            let graph;
+            if (job.graph && job.room_array) {
+                graph = util_mincut._build_graph(job.room_array, job.noCut, job);
+            } else {
+                graph = util_mincut.create_graph_from_tiles(roomname, tiles, bounds,
+                    Object.assign({}, opts, {_resume: job, shouldYield: shouldYield}));
+            }
+            if (job.pending) return {pending: true};
+            if (!graph || graph.pending) return graph && graph.pending ? {pending: true} : undefined;
+            job.graph = graph;
+            job.phase = 'flow';
+            if (shouldYield && shouldYield()) return {pending: true};
+        }
+
+        const graph = job.graph;
         if (!graph) return undefined;
         let source = 2 * 50 * 50;
         let sink = 2 * 50 * 50 + 1;
-        let count = graph.Calcmincut(source, sink);
+        let count = graph.Calcmincut(source, sink, shouldYield);
+        if (count && count.pending) return {pending: true};
+        if (shouldYield) delete cutJobs[fp];
         // Only uncuttable tiles between a seed and an exit: no finite cut.
         // Report failure so the caller uses its fallback, not a holed ring.
         if (count >= 2500) return undefined;
@@ -485,6 +540,9 @@ var util_mincut = {
             util_mincut.delete_tiles_to_dead_ends(roomname, positions);
         }
         return positions;
+    },
+    resetCutJobs: function () {
+        for (const k in cutJobs) delete cutJobs[k];
     },
     // Example function: demonstrates how to get a min cut with 2 rectangles, which define a "to protect" area
     test: function (roomname) {

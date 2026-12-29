@@ -271,12 +271,56 @@ function testReservedTickSkipped() {
     check(spawnRemote.refreshWorkStats.indexBuilds === 0, 'refresh does not run on energy snapshot');
 }
 
+function testRefreshTickCap() {
+    check(spawnRemote.REFRESH_CPU_CAP === 3, 'steady rq.rf cap is 3');
+    check(spawnRemote.REFRESH_COLD_CPU_CAP === 5, 'cold rq.rf cap is 5');
+    check(spawnRemote.REFRESH_CYCLE_CAP === 15, 'rq.rf complete refresh target is 15');
+    jobs._resetForTest();
+    spawnRemote.resetRefreshHeap();
+    spawnRemote.resetRefreshWorkStats();
+    remoteMining.resetRefreshStats();
+    Game.time = 4;
+    const colony = fakeRoom('W7N7');
+    global.MY_ROOMS = ['W7N7'];
+    ROOM_REMOTE_TARGETS.W7N7 = [];
+    CREEP_QUEUES.W7N7 = {};
+    Game.creeps = {};
+    spawnState.remoteRoomTargets['W7N7'] = [];
+    for (let i = 0; i < 12; i++) {
+        assignedRemote('W7N7', 'W7N' + (8 + i), ['s' + i]);
+    }
+    Game.cpu.getUsed = () => spawnRemote.refreshWorkStats.fullEvals * 1.6
+        + spawnRemote.refreshWorkStats.candidateLoops * 0.2;
+    spawnRemote.refreshRemoteRoomTargets(colony);
+    const coldWork = spawnRemote.refreshWorkStats.fullEvals * 1.6
+        + spawnRemote.refreshWorkStats.candidateLoops * 0.2;
+    check(coldWork <= spawnRemote.REFRESH_COLD_CPU_CAP + 2,
+        'cold rq.rf tick stays near the 5 CPU cap, work=' + coldWork);
+    check(spawnRemote.refreshWorkStats.fullEvals < 12,
+        'cold rq.rf does not evaluate every remote in one tick, evals=' + spawnRemote.refreshWorkStats.fullEvals);
+    check(spawnRemote.refreshWorkStats.fullEvals >= 1, 'cold rq.rf evaluates at least one remote');
+
+    Game.time = 8;
+    jobs._resetForTest();
+    const evalsBefore = spawnRemote.refreshWorkStats.fullEvals;
+    const loopsBefore = spawnRemote.refreshWorkStats.candidateLoops;
+    Game.cpu.getUsed = () => (spawnRemote.refreshWorkStats.fullEvals - evalsBefore) * 1.6
+        + (spawnRemote.refreshWorkStats.candidateLoops - loopsBefore) * 0.2;
+    spawnRemote.refreshRemoteRoomTargets(colony);
+    const steadyWork = (spawnRemote.refreshWorkStats.fullEvals - evalsBefore) * 1.6
+        + (spawnRemote.refreshWorkStats.candidateLoops - loopsBefore) * 0.2;
+    check(steadyWork <= spawnRemote.REFRESH_CPU_CAP + 2,
+        'steady rq.rf tick stays near the 3 CPU cap, work=' + steadyWork);
+    Game.cpu.getUsed = () => 0;
+}
+
 testSignatureStable();
 testClaimSkipsStrip();
 testProbeFailCache();
 testDiscoveryBatch();
 testRefreshSkipUnchanged();
 testReservedTickSkipped();
+testRefreshTickCap();
 
 if (failed) {
     console.error('remote-refresh-incremental-harness: ' + failed + ' failed');

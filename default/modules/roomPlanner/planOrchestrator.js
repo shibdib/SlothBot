@@ -541,13 +541,18 @@ function safeRun(label, fn, report, always) {
     if (report && report._phaseStep != null) {
         const i = report._phaseStep++;
         if (i < (report._startAt || 0)) return false;
-        if (!always && plannerTickBudgetExhausted() && !CRITICAL_PHASES[label]) {
+        // Live tick budget applies to hub/bootstrap/critical phases too.
+        // construction-direct ignores it so layouts stay deterministic.
+        if (plannerTickBudgetExhausted()) {
             if (report.phases) report.phases.push({phase: label, ok: true, skipped: 'tick_budget'});
             report._yielded = true;
             report._resumeAt = i;
             return false;
         }
         report._resumeAt = i + 1;
+    } else if (plannerTickBudgetExhausted()) {
+        if (report && report.phases) report.phases.push({phase: label, ok: true, skipped: 'tick_budget'});
+        return false;
     }
     if (plannerShouldStop(label) && !always && !CRITICAL_PHASES[label]) {
         if (report && report.phases) {
@@ -684,6 +689,7 @@ const NOSPOT_MAX_TICKS = 50;
  * Tower layout reset is intentionally NOT here — V1 only runs it after throttle.
  */
 function runGlobalPhases(report) {
+    if (plannerTickBudgetExhausted()) return;
     safeRun(PHASE.GLOBAL_PERIMETER, () => {
         // Always siteBudget path (Phase 2 — no V1 ensure hybrid).
         require('planRamparts').ensureAllIncompletePerimeters();

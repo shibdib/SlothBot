@@ -96,6 +96,7 @@ function fakeRoom(name, bag) {
 }
 
 function setupEmpire() {
+    Game.cpu.getUsed = () => 0;
     termNetwork.resetLedgerHeap();
     termNetwork.resetLedgerStats();
     termKeep.resetKeepStats();
@@ -201,11 +202,82 @@ function testReservedAndMarketMutex() {
     check(termNetwork.ledgerStats.rebuildStarts === starts, 'ledger yields a tick already claimed by market');
 }
 
+function testEnergyJitterReusesPlan() {
+    setupEmpire();
+    termNetwork.getLedger(true);
+    termTransfers.resetTransferStats();
+    termNetwork.resetLedgerStats();
+    Game.time = 8;
+    jobs._resetForTest();
+    for (const name of global.MY_ROOMS) {
+        Game.rooms[name].terminal.store.energy = 20100;
+        Game.rooms[name]._whBag = null;
+        Game.rooms[name]._whBagTick = -1;
+        Game.rooms[name]._structuresByType_ts = Game.time;
+    }
+    termNetwork.getLedger(true);
+    check(termTransfers.transferStats.reusedPlans >= 1,
+        'energy jitter within a band reuses the transfer plan, stats=' + JSON.stringify(termTransfers.transferStats));
+    check(termTransfers.transferStats.fullPlans === 0,
+        'energy jitter is not a full replan, fullPlans=' + termTransfers.transferStats.fullPlans);
+}
+
+function testLedgerTickCapCold() {
+    setupEmpire();
+    check(termNetwork.LEDGER_CPU_CAP === 3, 'steady ledger cap is 3');
+    check(termNetwork.LEDGER_COLD_CPU_CAP === 5, 'cold ledger cap is 5');
+    check(termNetwork.LEDGER_CYCLE_CAP === 12, 'ledger cycle target is 12');
+
+    const workCpu = () => (
+        termNetwork.ledgerStats.invWalks * 2
+        + termNetwork.ledgerStats.demandRecomputes * 2
+    );
+    let base = 0;
+    Game.cpu.getUsed = () => base + workCpu();
+
+    termNetwork.resetLedgerHeap();
+    termNetwork.resetLedgerStats();
+    termTransfers.resetTransferStats();
+    termState.ledger = null;
+    jobs._resetForTest();
+    Game.time = 4;
+    const beforePub = termNetwork.ledgerStats.publishes;
+    const beforeInv = termNetwork.ledgerStats.invWalks;
+    termNetwork.getLedger(true);
+    check(termNetwork.ledgerStats.publishes === beforePub,
+        'cold ledger does not publish in one 5-CPU tick, publishes=' + termNetwork.ledgerStats.publishes);
+    check(termNetwork.ledgerStats.invWalks > beforeInv, 'cold ledger makes inventory progress');
+    check(workCpu() <= termNetwork.LEDGER_COLD_CPU_CAP + 2,
+        'cold ledger work stays near the 5 CPU cap, work=' + workCpu());
+
+    let ticks = 0;
+    let peak = workCpu();
+    while (termNetwork.ledgerStats.publishes === beforePub && ticks < 40) {
+        ticks++;
+        Game.time += 1;
+        if (!jobs.tickOpen(Game.time)) continue;
+        jobs._resetForTest();
+        const startInv = termNetwork.ledgerStats.invWalks;
+        const startDem = termNetwork.ledgerStats.demandRecomputes;
+        termNetwork.getLedger(true);
+        const delta = (termNetwork.ledgerStats.invWalks - startInv) * 2
+            + (termNetwork.ledgerStats.demandRecomputes - startDem) * 2;
+        if (delta > peak) peak = delta;
+        check(delta <= termNetwork.LEDGER_COLD_CPU_CAP + 2,
+            'resumed ledger work stays near the cap, delta=' + delta + ' tick=' + Game.time);
+    }
+    check(termNetwork.ledgerStats.publishes > beforePub, 'cold ledger publishes after resuming across ticks');
+    check(ticks >= 1, 'cold ledger took more than one tick, ticks=' + ticks);
+    check(peak <= termNetwork.LEDGER_COLD_CPU_CAP + 2, 'peak ledger slice <= cold cap, peak=' + peak);
+}
+
 testDemandSignature();
 testUnchangedRebuildSkipsKeep();
 testInventoryDeltaMarksResource();
 testDemandIndex();
 testReservedAndMarketMutex();
+testEnergyJitterReusesPlan();
+testLedgerTickCapCold();
 
 if (failed) {
     console.error('terminal-ledger-incremental-harness: ' + failed + ' failed');

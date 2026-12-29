@@ -90,7 +90,10 @@ const {
 } = require('planDoc');
 const siteBudget = require('planSiteBudget');
 const {isPlannerShadow} = require('planFlag');
-const {plannerShouldStop, canAffordMinCut, cpuBudgetExhausted, noteHeavySolve, constructionLayoutRun} = require('planState');
+const {
+    plannerShouldStop, canAffordMinCut, cpuBudgetExhausted, noteHeavySolve, constructionLayoutRun,
+    plannerCpuSpent, PLANNER_TICK_BUDGET,
+} = require('planState');
 const planLabs = require('planLabs');
 const {
     isValidXY,
@@ -953,6 +956,9 @@ function hubCompactness(room, hub, terrainIn, sources, opts) {
     let cutSet = null;
     try {
         const cut = require('planGeomRamparts').computeMinCutSpots(room.name, blob);
+        if (cut && cut.pending) {
+            return {pending: true, score: 1e9, ramparts: 99};
+        }
         if (cut) {
             ramparts = cut.length;
             cutSet = new Set(cut.map((p) => p.x + p.y * 50));
@@ -1049,6 +1055,7 @@ function rankCompactHubs(room, ranked, sources, opts) {
             }
         }
         c._compact = hubCompactness(room, c, terrain, sources, opts);
+        if (c._compact && c._compact.pending) return {pending: true};
         picked.push(c);
     }
     const econBest = picked[0];
@@ -1095,10 +1102,19 @@ function hubTickSpent() {
  * at HUB_SEARCH_TICK_FRAC of Game.cpu.limit.
  */
 function hubSearchDeadline(t0) {
+    const used = Game.cpu && typeof Game.cpu.getUsed === 'function' ? Game.cpu.getUsed() : t0;
+    let untilBudget = Infinity;
+    if (!constructionLayoutRun() && typeof plannerCpuSpent === 'function') {
+        const spent = plannerCpuSpent() || 0;
+        const cap = PLANNER_TICK_BUDGET || 5;
+        untilBudget = used + Math.max(0, cap - spent);
+    }
     const limit = Game.cpu && Game.cpu.limit;
-    if (!limit) return Infinity;
+    if (!limit) return untilBudget;
     const left = limit * HUB_SEARCH_TICK_FRAC - hubTickSpent();
-    return t0 + Math.max(0, Math.min(limit * HUB_SEARCH_SLICE_FRAC, left));
+    const slice = Math.max(0, Math.min(limit * HUB_SEARCH_SLICE_FRAC, left));
+    const sliced = t0 + slice;
+    return untilBudget < sliced ? untilBudget : sliced;
 }
 
 function hubSearchOverDeadline(deadline) {
@@ -2007,22 +2023,38 @@ function findHub(room, isHubCheck) {
         // cursor mirrored in room.memory.hubScan.
         let scan = (scanKey && hubSearchStore()[scanKey]) || null;
         if (!scan && room.memory && room.memory.hubScan && room.memory.hubScan.key === bunkerKey) {
-            scan = {y: room.memory.hubScan.y, list: (room.memory.hubScan.list || []).slice()};
+            scan = {
+                y: room.memory.hubScan.y,
+                x: room.memory.hubScan.x != null ? room.memory.hubScan.x : HUB_SEARCH_MIN,
+                list: (room.memory.hubScan.list || []).slice(),
+            };
         }
-        if (!scan) scan = {y: HUB_SEARCH_MIN, list: []};
+        if (!scan) scan = {y: HUB_SEARCH_MIN, x: HUB_SEARCH_MIN, list: []};
         possiblePos = scan.list;
         for (let y = scan.y; y <= HUB_SEARCH_MAX; y++) {
-            for (let x = HUB_SEARCH_MIN; x <= HUB_SEARCH_MAX; x++) {
+            const x0 = (y === scan.y && scan.x != null) ? scan.x : HUB_SEARCH_MIN;
+            for (let x = x0; x <= HUB_SEARCH_MAX; x++) {
+                if (scanKey && ((x + y) & 7) === 0 && hubSearchOverDeadline(deadline)) {
+                    scan.y = y;
+                    scan.x = x;
+                    hubSearchStore()[scanKey] = scan;
+                    if (room.memory) {
+                        room.memory.hubScan = {key: bunkerKey, y: scan.y, x: scan.x, list: possiblePos.slice()};
+                        room.memory.hubSearchFailTick = Game.time + 1;
+                    }
+                    return finishHubSearch(room, t0, false, false);
+                }
                 if (terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
                 if (!isValidHubPosition({x, y}, room, sources, anchors)) continue;
                 if (isHubCheck) return finishHubSearch(room, t0, true, false);
                 possiblePos.push({x, y});
             }
             scan.y = y + 1;
+            scan.x = HUB_SEARCH_MIN;
             if (scanKey && y < HUB_SEARCH_MAX && hubSearchOverDeadline(deadline)) {
                 hubSearchStore()[scanKey] = scan;
                 if (room.memory) {
-                    room.memory.hubScan = {key: bunkerKey, y: scan.y, list: possiblePos.slice()};
+                    room.memory.hubScan = {key: bunkerKey, y: scan.y, x: scan.x, list: possiblePos.slice()};
                     // Cap restarts: a yielded scan waits one short window before
                     // the next full walk is attempted.
                     room.memory.hubSearchFailTick = Game.time + 1;
@@ -2046,7 +2078,7 @@ function findHub(room, isHubCheck) {
             if (p.placeable != null) continue;
             // Yield between candidates. The list is cached under bunkerKey and
             // each tile keeps its result, so the next tick resumes here.
-            if (computed > 0 && hubSearchOverDeadline(deadline)) {
+            if (hubSearchOverDeadline(deadline)) {
                 return finishHubSearch(room, t0, false, false);
             }
             p.placeable = countPlaceableBunkerExtensionsAt(room, p.x, p.y).placeable;

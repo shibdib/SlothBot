@@ -137,6 +137,7 @@ class World {
                 this.hudManager();
             }
         }
+        cpuWatch.mark('hud');
 
         // Handle room building
         if (!global.ticksSinceLastGlobalReset || global.ticksSinceLastGlobalReset() > 5) this.constructionController();

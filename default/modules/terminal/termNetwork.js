@@ -58,6 +58,7 @@ let trackedResCache = null;
 
 const LEDGER_CPU_CAP = 3;
 const LEDGER_COLD_CPU_CAP = 5;
+const LEDGER_CYCLE_CAP = 12;
 
 const ledgerStats = {
     invWalks: 0,
@@ -82,7 +83,7 @@ const roomDemandCache = Object.create(null);
 let empireSupply = Object.create(null);
 let demandIndex = Object.create(null);
 let changedRes = Object.create(null);
-let rebuild = {phase: null, cursor: 0, names: null, cold: false};
+let rebuild = {phase: null, cursor: 0, names: null, cold: false, planResume: null};
 
 function resetLedgerHeap() {
     for (const k in roomInv) delete roomInv[k];
@@ -90,7 +91,7 @@ function resetLedgerHeap() {
     empireSupply = Object.create(null);
     demandIndex = Object.create(null);
     changedRes = Object.create(null);
-    rebuild = {phase: null, cursor: 0, names: null, cold: false};
+    rebuild = {phase: null, cursor: 0, names: null, cold: false, planResume: null};
 }
 
 function trackedResources() {
@@ -131,6 +132,25 @@ function bagSignature(bag) {
     return s;
 }
 
+function mineralSignature(bag) {
+    if (!bag) return '';
+    const keys = Object.keys(bag).sort();
+    let s = '';
+    for (let i = 0; i < keys.length; i++) {
+        const k = keys[i];
+        if (k === RESOURCE_ENERGY || k === RESOURCE_BATTERY) continue;
+        s += k + ':' + bag[k] + ';';
+    }
+    return s;
+}
+
+/** Coarse energy/battery bands so harvest jitter does not dirty the transfer plan. */
+function energyPlanBand(bag) {
+    const e = (bag && bag[RESOURCE_ENERGY]) || 0;
+    const bat = (bag && bag[RESOURCE_BATTERY]) || 0;
+    return ((e / 10000) | 0) + ':' + ((bat / 5000) | 0);
+}
+
 function copyBag(bag) {
     const out = Object.create(null);
     if (!bag) return out;
@@ -142,7 +162,8 @@ function markChanged(resource) {
     if (resource) changedRes[resource] = 1;
 }
 
-function applySupplyDelta(oldBag, newBag, resources) {
+function applySupplyDelta(oldBag, newBag, resources, opts) {
+    const quietEnergy = opts && opts.quietEnergy;
     const seen = Object.create(null);
     for (const r in newBag) {
         seen[r] = 1;
@@ -150,7 +171,7 @@ function applySupplyDelta(oldBag, newBag, resources) {
         const d = (newBag[r] || 0) - ((oldBag && oldBag[r]) || 0);
         if (d) {
             empireSupply[r] = (empireSupply[r] || 0) + d;
-            markChanged(r);
+            if (!(quietEnergy && (r === RESOURCE_ENERGY || r === RESOURCE_BATTERY))) markChanged(r);
         }
     }
     if (oldBag) {
@@ -158,7 +179,7 @@ function applySupplyDelta(oldBag, newBag, resources) {
             if (seen[r]) continue;
             if (resources && !resources.has(r)) continue;
             empireSupply[r] = (empireSupply[r] || 0) - oldBag[r];
-            markChanged(r);
+            if (!(quietEnergy && (r === RESOURCE_ENERGY || r === RESOURCE_BATTERY))) markChanged(r);
         }
     }
 }
@@ -167,13 +188,20 @@ function refreshRoomInventory(room, resources) {
     ledgerStats.invWalks++;
     const bag = warehouseBag(room);
     const sig = bagSignature(bag);
+    const mineralSig = mineralSignature(bag);
+    const energyBand = energyPlanBand(bag);
     const prev = roomInv[room.name];
     if (prev && prev.sig === sig) {
         ledgerStats.invSkips++;
         return false;
     }
-    applySupplyDelta(prev && prev.bag, bag, resources);
-    roomInv[room.name] = {sig: sig, bag: copyBag(bag)};
+    const quietEnergy = !!(prev && prev.mineralSig === mineralSig && prev.energyBand === energyBand);
+    applySupplyDelta(prev && prev.bag, bag, resources, {quietEnergy: quietEnergy});
+    roomInv[room.name] = {sig: sig, mineralSig: mineralSig, energyBand: energyBand, bag: copyBag(bag)};
+    if (quietEnergy) {
+        ledgerStats.invSkips++;
+        return false;
+    }
     return true;
 }
 
@@ -364,10 +392,19 @@ function publishLedger(options, t0) {
         equivalence,
         marketHub,
     };
+    const planOut = {};
     const plannedTransfers = planTransfers(ledgerDraft, {
         changedResources: rebuild.cold ? null : changed,
         previousTransfers: state.ledger && state.ledger.plannedTransfers,
+        budget: () => ledgerBudgetExhausted(rebuild.cold),
+        resume: rebuild.planResume,
+        out: planOut,
     });
+    if (planOut.done === false) {
+        rebuild.planResume = planOut.resume;
+        return state.ledger;
+    }
+    rebuild.planResume = null;
     const sendBudget = buildSendBudget();
 
     const ledger = {
@@ -397,6 +434,11 @@ function ledgerBudgetExhausted(cold) {
     return Game.cpu.getUsed() - ledgerTick.start >= cap;
 }
 
+function ledgerSpentThisTick() {
+    if (ledgerTick.tick !== Game.time) return 0;
+    return Game.cpu.getUsed() - ledgerTick.start;
+}
+
 function dropMissing(cache, names, dropFn) {
     const live = Object.create(null);
     for (let i = 0; i < names.length; i++) live[names[i]] = 1;
@@ -406,6 +448,8 @@ function dropMissing(cache, names, dropFn) {
 }
 
 function stepLedger(options = {}) {
+    const coldHint = rebuild.cold || !state.ledger;
+    ledgerBudgetExhausted(coldHint);
     const t0 = Game.cpu.getUsed();
     const resources = trackedResources();
 
@@ -415,6 +459,7 @@ function stepLedger(options = {}) {
         rebuild.cursor = 0;
         rebuild.names = (typeof MY_ROOMS !== 'undefined' && MY_ROOMS) ? MY_ROOMS.slice() : [];
         rebuild.cold = !state.ledger;
+        rebuild.planResume = null;
         changedRes = Object.create(null);
     }
 
@@ -429,6 +474,7 @@ function stepLedger(options = {}) {
         dropMissing(roomInv, names, (name) => dropRoomInventory(name, resources));
         rebuild.phase = 'demand';
         rebuild.cursor = 0;
+        if (ledgerSpentThisTick() > 0) return state.ledger;
     }
 
     if (rebuild.phase === 'demand') {
@@ -441,6 +487,8 @@ function stepLedger(options = {}) {
         }
         dropMissing(roomDemandCache, names, dropRoomDemand);
         rebuild.phase = 'plan';
+        rebuild.planResume = null;
+        if (ledgerSpentThisTick() > 0) return state.ledger;
     }
 
     if (rebuild.phase === 'plan') {
@@ -570,6 +618,7 @@ module.exports = {
     LEDGER_TTL,
     LEDGER_CPU_CAP,
     LEDGER_COLD_CPU_CAP,
+    LEDGER_CYCLE_CAP,
     refreshRoomInventory,
     refreshRoomDemand,
 };
