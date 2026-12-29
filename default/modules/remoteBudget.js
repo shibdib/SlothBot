@@ -1508,6 +1508,42 @@ function refresh() {
     return saved;
 }
 
+/**
+ * Record why a keeper remote stopped being staffed, once per reason per
+ * window. Writes to _skLife.parkReason and logs a single line. Does not
+ * change the hold itself; callers still decide the veto.
+ */
+function noteSkRemoval(roomName, reason, fields) {
+    if (!roomName || !reason) return;
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    const life = skLifeOf(roomName) || {};
+    const prevReason = life.parkReason;
+    const prevAt = life.removedAt || 0;
+    if (prevReason === reason && now - prevAt < INTERVAL) return;
+    life.parkReason = reason;
+    life.removedAt = now;
+    if (fields) life.removedSample = parkSampleOf(Object.assign({tick: now, reason: reason}, fields));
+    writeSkLife(roomName, life);
+    if (typeof log !== 'undefined' && log && log.a) {
+        log.a(roomName + ' SK removed ' + reason, 'REMOTE');
+    }
+}
+
+/**
+ * A measured or kept keeper room with no live guard and no queued guard is
+ * stale. Move it to parked with a reason so the spawn side can see the gap
+ * instead of silently waiting. Returns true when the state was changed.
+ */
+function reconcileSkGuard(roomName, guardAlive, guardQueued) {
+    if (!roomName) return false;
+    const life = skLifeOf(roomName);
+    if (!life || (life.state !== SK_STATES.measured && life.state !== SK_STATES.kept)) return false;
+    if (guardAlive || guardQueued) return false;
+    noteSkRemoval(roomName, 'guardGap');
+    markSkParked(roomName, 'guardGap', (typeof Game !== 'undefined' && Game.time) || 0);
+    return true;
+}
+
 function holdOf(roomName) {
     if (!roomName || typeof Memory === 'undefined' || !Memory._netPark) return null;
     const hold = Memory._netPark[roomName];
