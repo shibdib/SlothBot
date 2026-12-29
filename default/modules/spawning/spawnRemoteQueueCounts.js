@@ -18,6 +18,24 @@ function countQueuedHarvestersForAssigned(colonyName, assigned) {
     return n;
 }
 
+function indexColonyQueue(colonyName) {
+    const byRoleDest = Object.create(null);
+    const queue = CREEP_QUEUES[colonyName];
+    if (!queue) return byRoleDest;
+    for (const key in queue) {
+        const entry = queue[key];
+        if (!entry) continue;
+        const k = (entry.role || '') + '\0' + (entry.destination || '');
+        byRoleDest[k] = (byRoleDest[k] || 0) + 1;
+    }
+    return byRoleDest;
+}
+
+function countQueuedRoleFromIndex(index, role, destination) {
+    if (!index) return 0;
+    return index[(role || '') + '\0' + (destination || '')] || 0;
+}
+
 function countQueuedRole(colonyName, role, destination) {
     const queue = CREEP_QUEUES[colonyName];
     if (!queue) return 0;
@@ -58,4 +76,6 @@ module.exports = {
     countQueuedRole,
     countQueuedHaulers,
     queuedHarvesterForSource,
+    indexColonyQueue,
+    countQueuedRoleFromIndex,
 };

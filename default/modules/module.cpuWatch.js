@@ -142,6 +142,12 @@ function noteRoleCpu(role, spent, room) {
     }
 }
 
+function noteSliceOver(row) {
+    if (!row || !row.job) return;
+    noteHot(row.job, row.unit, row.cpu);
+    reportLine('[SL] t' + row.tick + ' ' + row.job + '.' + row.unit + ' ' + row.cpu);
+}
+
 function noteHot(tag, room, spent) {
     if (!(spent >= HOT_ACCUM_MIN)) return;
     resetHookStats();
@@ -1377,6 +1383,7 @@ if (typeof global !== 'undefined') {
     global.noteIntelCpu = noteIntelCpu;
     global.noteMarketCpu = noteMarketCpu;
     global.noteHot = noteHot;
+    global.noteSliceOver = noteSliceOver;
     global.noteSubStep = noteSubStep;
     global.fineSampler = fineSampler;
     global.noteSpawnStall = noteSpawnStall;
@@ -1593,6 +1600,7 @@ module.exports = {
     noteIntelCpu,
     noteMarketCpu,
     noteHot,
+    noteSliceOver,
     noteSubStep,
     subSummary,
     fineSampler,

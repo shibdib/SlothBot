@@ -321,6 +321,7 @@ function purgeOrphanBarriers(room) {
 
 function consumePerimeterDirty(room) {
     if (!room || !room.memory || !room.memory._perimeterDirty) return false;
+    markPerimeterIncomplete(room.name);
     if (!shouldComputeBunkerRampartSpots(room) || perimeterCacheValid(room)
         || perimeterFailIsCurrent(room)) {
         delete room.memory._perimeterDirty;
@@ -1761,6 +1762,11 @@ function placeRamparts(room, options) {
 
 // Round-robin cursor (heap)
 let perimeterEnsureCursor = 0;
+const perimeterComplete = Object.create(null);
+
+function markPerimeterIncomplete(roomName) {
+    delete perimeterComplete[roomName];
+}
 
 /**
  * Global progress for incomplete perimeters — always siteBudget (Phase 2).
@@ -1787,6 +1793,9 @@ function ensureAllIncompletePerimeters() {
         const name = rooms[(start + offset) % rooms.length];
         const room = Game.rooms[name];
         if (!room || !bunkerLevelAllowsPerimeter(room) || !room.hub) continue;
+        if (perimeterComplete[name]
+            && Game.time - perimeterComplete[name] < 50
+            && !perimeterRevStale(room)) continue;
 
         // Re-init missing cache (at most one floodfill per ensure call).
         if (!hasPerimeterSpots(room.name)) {
@@ -1820,7 +1829,11 @@ function ensureAllIncompletePerimeters() {
         }
 
         // Finished old rings look complete and would starve a geometry rev bump.
-        if (!perimeterRevStale(room) && !perimeterHasPlaceableMissing(room)) continue;
+        if (!perimeterRevStale(room) && !perimeterHasPlaceableMissing(room)) {
+            perimeterComplete[name] = Game.time;
+            continue;
+        }
+        delete perimeterComplete[name];
         if (plannerShouldStop()) return 0;
 
         let placed = 0;
@@ -1907,6 +1920,7 @@ module.exports = Object.assign({}, geom, {
     cleanupOffPlanBarriers,
     ensurePerimeterSites,
     ensureAllIncompletePerimeters,
+    markPerimeterIncomplete,
     wipeRoomBarriers,
     migrateRampartVersion,
 });

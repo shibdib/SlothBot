@@ -96,6 +96,73 @@ function consumeProbeBudget() {
     return true;
 }
 
+const refreshStats = {
+    eligibleCalls: 0,
+    probeCalls: 0,
+    probeLive: 0,
+    probeFails: 0,
+    probeFailHits: 0,
+    claimCalls: 0,
+    claimSkipped: 0,
+    stripCalls: 0,
+    candidateBuilds: 0,
+    linearDistanceCalls: 0,
+};
+
+function resetRefreshStats() {
+    refreshStats.eligibleCalls = 0;
+    refreshStats.probeCalls = 0;
+    refreshStats.probeLive = 0;
+    refreshStats.probeFails = 0;
+    refreshStats.probeFailHits = 0;
+    refreshStats.claimCalls = 0;
+    refreshStats.claimSkipped = 0;
+    refreshStats.stripCalls = 0;
+    refreshStats.candidateBuilds = 0;
+    refreshStats.linearDistanceCalls = 0;
+}
+
+function resetProbeFail() {
+    for (const key in probeFail) delete probeFail[key];
+}
+
+/** Cheap per-room signature of the inputs a refresh actually cares about. */
+function remoteRefreshSignature(colonyName, remoteName) {
+    const intel = (typeof INTEL !== 'undefined' && INTEL[remoteName]) || {};
+    const rec = getMiningRouteRecord(remoteName, colonyName)
+        || getStaleMiningRouteRecord(remoteName, colonyName);
+    let sources = '';
+    const data = intel.remoteSourceData;
+    if (data) {
+        for (let i = 0; i < data.length; i++) {
+            if (i) sources += ',';
+            sources += (data[i].source || '') + ':' + (data[i].colony || '');
+        }
+    }
+    return [
+        intel.owner || '',
+        intel.reservation || '',
+        intel.threatLevel || 0,
+        intel.sk ? 1 : 0,
+        rec && rec.safe ? 1 : 0,
+        rec ? (rec.routeLen || (rec.route && rec.route.length) || 0) : 0,
+        sources,
+    ].join('|');
+}
+
+function assignedRemoteRooms(colonyName) {
+    const out = [];
+    const seen = Object.create(null);
+    const targets = (typeof ROOM_REMOTE_TARGETS !== 'undefined' && ROOM_REMOTE_TARGETS[colonyName]) || [];
+    for (let i = 0; i < targets.length; i++) {
+        const name = targets[i] && targets[i].room;
+        if (!name || seen[name]) continue;
+        seen[name] = 1;
+        out.push(name);
+    }
+    return out;
+}
+
 function cfg(name, fallback) {
     const v = global[name];
     return v !== undefined && v !== null ? v : fallback;
@@ -1336,6 +1403,7 @@ function indexColonyRemote(colony, remoteName, sources) {
 
 /** Drop a remote room from every colony's targets except keepColony. */
 function stripRemoteFromOtherColonies(remoteName, keepColony) {
+    refreshStats.stripCalls++;
     ensureClaimIndex();
     for (let i = 0; i < MY_ROOMS.length; i++) {
         const other = MY_ROOMS[i];
@@ -1365,13 +1433,33 @@ function bumpEstimate(remoteName) {
 
 /** Assign remoteSourceData ownership and strip other colonies' targets for this room. */
 function claimRemoteForColony(colonyName, remoteName) {
+    refreshStats.claimCalls++;
     const intel = INTEL[remoteName];
+    let ownershipChanged = false;
     if (intel && intel.remoteSourceData) {
         for (let i = 0; i < intel.remoteSourceData.length; i++) {
-            intel.remoteSourceData[i].colony = colonyName;
+            if (intel.remoteSourceData[i].colony !== colonyName) {
+                intel.remoteSourceData[i].colony = colonyName;
+                ownershipChanged = true;
+            }
         }
     }
-    stripRemoteFromOtherColonies(remoteName, colonyName);
+    ensureClaimIndex();
+    const owners = roomOwnersIndex[remoteName];
+    let others = false;
+    if (owners) {
+        for (const other in owners) {
+            if (other !== colonyName) {
+                others = true;
+                break;
+            }
+        }
+    }
+    if (others || ownershipChanged) {
+        stripRemoteFromOtherColonies(remoteName, colonyName);
+    } else {
+        refreshStats.claimSkipped++;
+    }
     const targets = ROOM_REMOTE_TARGETS[colonyName] || [];
     const sources = [];
     for (let i = 0; i < targets.length; i++) {
@@ -2331,9 +2419,47 @@ function storeMiningRoute(remoteName, colonyName, route, safe) {
  * @param {boolean} [options.allowLive] - if false, never call findRoute (default true when budget allows)
  * @param {boolean} [options.forceLive] - re-path even if a fresh record exists (still budget-gated)
  */
+const probeFail = Object.create(null);
+const PROBE_FAIL_BACKOFF = 50;
+const PROBE_FAIL_BACKOFF_MAX = 400;
+
+function probeFailKey(colonyName, remoteName) {
+    return colonyName + '|' + remoteName;
+}
+
+function probeRejected(colonyName, remoteName) {
+    const rec = probeFail[probeFailKey(colonyName, remoteName)];
+    if (!rec) return false;
+    const intel = typeof INTEL !== 'undefined' ? INTEL[remoteName] : null;
+    if (rec.intelTick !== intelObservationTick(intel || {})) return false;
+    return rec.tick + rec.backoff > Game.time;
+}
+
+function noteProbeFail(colonyName, remoteName, reason) {
+    const key = probeFailKey(colonyName, remoteName);
+    const prev = probeFail[key];
+    const intel = typeof INTEL !== 'undefined' ? INTEL[remoteName] : null;
+    const backoff = prev && Game.time - prev.tick < (prev.backoff || PROBE_FAIL_BACKOFF) * 2
+        ? Math.min(PROBE_FAIL_BACKOFF_MAX, (prev.backoff || PROBE_FAIL_BACKOFF) * 2)
+        : PROBE_FAIL_BACKOFF;
+    probeFail[key] = {
+        tick: Game.time,
+        intelTick: intelObservationTick(intel || {}),
+        reason: reason || 'fail',
+        backoff,
+    };
+    refreshStats.probeFails++;
+}
+
 function probeMiningRoute(colonyName, remoteName, options = {}) {
+    refreshStats.probeCalls++;
     const allowLive = options.allowLive !== false;
     const routeMax = cfg('REMOTE_ROUTE_MAX', DEFAULT_ROUTE_MAX);
+
+    if (!options.forceLive && probeRejected(colonyName, remoteName)) {
+        refreshStats.probeFailHits++;
+        return null;
+    }
 
     if (!options.forceLive) {
         const existing = getMiningRouteRecord(remoteName, colonyName);
@@ -2360,9 +2486,13 @@ function probeMiningRoute(colonyName, remoteName, options = {}) {
             storeMiningRoute(remoteName, colonyName, cached, true);
             return INTEL[remoteName].miningRoutes[colonyName];
         }
+        noteProbeFail(colonyName, remoteName, 'cachedReject');
         return null;
     }
-    if (cached === 'failed') return null;
+    if (cached === 'failed') {
+        noteProbeFail(colonyName, remoteName, 'cachedFailed');
+        return null;
+    }
 
     // Live pathfind — hard-capped empire-wide per tick.
     if (!allowLive || !consumeProbeBudget()) {
@@ -2372,10 +2502,20 @@ function probeMiningRoute(colonyName, remoteName, options = {}) {
 
     // Mining only needs hop count. Intel-weighted findRoute can spend 25 CPU
     // in the callback; three live probes billed ~72 as remoteCreepQueue.
+    refreshStats.probeLive++;
     const route = nativeFindRoute(colonyName, remoteName);
-    if (!route.length) return null;
-    if (route.length > routeMax) return null;
-    if (!routeAcceptable(route)) return null;
+    if (!route.length) {
+        noteProbeFail(colonyName, remoteName, 'noRoute');
+        return null;
+    }
+    if (route.length > routeMax) {
+        noteProbeFail(colonyName, remoteName, 'routeMax');
+        return null;
+    }
+    if (!routeAcceptable(route)) {
+        noteProbeFail(colonyName, remoteName, 'unsafe');
+        return null;
+    }
 
     storeMiningRoute(remoteName, colonyName, route, true);
     return INTEL[remoteName].miningRoutes[colonyName];
@@ -2478,6 +2618,7 @@ function trackRemoteRoom(remoteName, colonyRoom) {
 }
 
 function remoteIntelEligible(colonyRoom, remoteName) {
+    refreshStats.eligibleCalls++;
     const colony = colonyRoom.name;
     if (remoteName === colony) return false;
     if (roomStatus(remoteName) !== roomStatus(colony)) return false;
@@ -3247,12 +3388,14 @@ function worstHeldEpc(colonyRoom, colonyName, exceptRoom) {
     return worst === Infinity ? 0 : worst;
 }
 
-function getCandidateRemotesForProbe(colonyRoom) {
+function getCandidateRemotesForProbe(colonyRoom, options = {}) {
+    refreshStats.candidateBuilds++;
     const colony = colonyRoom.name;
     const seen = new Set();
     const ordered = [];
     const probeMax = cfg('REMOTE_ROUTE_PROBE_MAX', DEFAULT_PROBE_MAX);
     const linearMax = cfg('REMOTE_LINEAR_MAX', DEFAULT_LINEAR_MAX);
+    const discoveryBatch = options.discoveryBatch != null ? options.discoveryBatch : null;
 
     const add = (rName, priority, alreadyEligible) => {
         if (seen.has(rName)) return false;
@@ -3267,7 +3410,9 @@ function getCandidateRemotesForProbe(colonyRoom) {
 
     // Priority 0: already assigned (always include for ingest/prune).
     const targets = ROOM_REMOTE_TARGETS[colony] || [];
-    for (let i = 0; i < targets.length; i++) add(targets[i].room, 0);
+    for (let i = 0; i < targets.length; i++) {
+        if (targets[i] && targets[i].room) add(targets[i].room, 0, true);
+    }
 
     // Use intel indexes only (O(index) not O(all INTEL)).
     const idx = global.getIntelIndexes ? global.getIntelIndexes() : null;
@@ -3277,15 +3422,19 @@ function getCandidateRemotesForProbe(colonyRoom) {
         if (seen.has(rName)) continue;
         const intel = INTEL[rName];
         if (!intel || !intel.remoteSourceData) continue;
+        refreshStats.linearDistanceCalls++;
         if (Game.map.getRoomLinearDistance(colony, rName) > linearMax) continue;
-        let priority = 2;
+        let ours = false;
         for (let j = 0; j < intel.remoteSourceData.length; j++) {
             if (intel.remoteSourceData[j].colony === colony) {
-                priority = 1;
+                ours = true;
                 break;
             }
         }
-        add(rName, priority);
+        // Other colonies' active remotes are claimed; probing them repeats
+        // isRemoteClaimedByOther. Keep rooms whose source data still points here.
+        if (!ours) continue;
+        add(rName, 1);
     }
 
     // Discovery pool: unowned sources within linear range.
@@ -3293,9 +3442,9 @@ function getCandidateRemotesForProbe(colonyRoom) {
     const pool = [];
     if (unowned) for (const rName of unowned) {
         if (seen.has(rName)) continue;
+        refreshStats.linearDistanceCalls++;
         const linear = Game.map.getRoomLinearDistance(colony, rName);
         if (linear > linearMax) continue;
-        if (!remoteIntelEligible(colonyRoom, rName)) continue;
         const intel = INTEL[rName];
         pool.push({
             room: rName,
@@ -3313,14 +3462,22 @@ function getCandidateRemotesForProbe(colonyRoom) {
         return b.stale - a.stale;
     });
 
-    const slots = Math.max(0, probeMax - ordered.length);
+    const slots = discoveryBatch != null
+        ? Math.max(0, discoveryBatch)
+        : Math.max(0, probeMax - ordered.length);
     let cursor = colonyRoom.memory.remoteProbeCursor || 0;
     if (pool.length && slots > 0) {
-        for (let i = 0; i < slots; i++) {
-            const entry = pool[(cursor + i) % pool.length];
+        const n = Math.min(slots, pool.length);
+        let added = 0;
+        let walked = 0;
+        while (added < n && walked < pool.length) {
+            const entry = pool[(cursor + walked) % pool.length];
+            walked++;
+            if (!remoteIntelEligible(colonyRoom, entry.room)) continue;
             add(entry.room, 10 + entry.linear, true);
+            added++;
         }
-        colonyRoom.memory.remoteProbeCursor = (cursor + slots) % pool.length;
+        colonyRoom.memory.remoteProbeCursor = (cursor + Math.max(walked, 1)) % pool.length;
     }
 
     ordered.sort((a, b) => a.priority - b.priority);
@@ -3330,7 +3487,9 @@ function getCandidateRemotesForProbe(colonyRoom) {
     for (let i = 0; i < ordered.length; i++) {
         if (ordered[i].priority === 0) assignedCount++;
     }
-    const cap = Math.max(assignedCount, probeMax);
+    const cap = discoveryBatch != null
+        ? ordered.length
+        : Math.max(assignedCount, probeMax);
     const out = [];
     for (let i = 0; i < ordered.length && out.length < cap; i++) {
         out.push(ordered[i].room);
@@ -4312,6 +4471,14 @@ module.exports = {
     getMiningRouteRooms,
     storeMiningRoute,
     probeMiningRoute,
+    probeRejected,
+    noteProbeFail,
+    resetProbeFail,
+    remoteRefreshSignature,
+    assignedRemoteRooms,
+    refreshStats,
+    resetRefreshStats,
+    noteRemoteParent,
     trackRemoteRoom,
     pruneRemoteRoomParents,
     remoteIntelEligible,

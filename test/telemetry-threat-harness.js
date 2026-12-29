@@ -164,6 +164,16 @@ function baseStubs() {
             diet: (stats) => stats,
             shrink: (stats, json) => json,
         },
+        'module.sliceBudget': {
+            begin: () => ({
+                over: () => false,
+                spent: () => 0,
+                enter() {},
+                leave() {},
+                end: () => 0,
+                start: 0,
+            }),
+        },
         'tools.profiler': {registerFN: () => {}},
         'module.energyTracker': {
             snapshot: () => ({income: 0, expense: 0, harvestPot: 0, idleSources: 0, last: null}),

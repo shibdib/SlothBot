@@ -46,6 +46,8 @@ const PERIOD = 20;
 // 7 is not a multiple of 5 and is not the stats phase (13).
 const LEDGER_PHASE = 7;
 const SNAP_PHASE = LEDGER_PHASE - 1;
+const SNAP_CPU_CAP = 4;
+const sliceBudget = require('module.sliceBudget');
 const WINDOW = 50;
 const MIN_BUCKET = 3000;
 const SIZE_LIMIT = 1200;
@@ -155,39 +157,16 @@ function idSet(list) {
     return set;
 }
 
-// Cached room accessors first. One find(FIND_STRUCTURES) only when an accessor
-// is missing for a structure this controller level can have.
+// Cached room accessors only. FIND_STRUCTURES before colony fill was an 18 CPU
+// sample spike; missing lists count as empty for that sample.
 function collect(room) {
-    const ctrl = room.controller;
-    const lvl = ctrl && ctrl.my ? (ctrl.level || 0) : 0;
     const out = Object.create(null);
-    let all = null;
     for (let i = 0; i < PLAN.length; i++) {
         const prop = PLAN[i][0];
-        const type = PLAN[i][1];
-        const minLvl = PLAN[i][2];
-        let v = room[prop];
+        const v = room[prop];
         if (PLAN[i][3]) {
-            if (!Array.isArray(v)) {
-                v = [];
-                if (lvl >= minLvl) {
-                    if (!all) all = room.find(FIND_STRUCTURES) || [];
-                    for (let j = 0; j < all.length; j++) {
-                        if (all[j].structureType === type) v.push(all[j]);
-                    }
-                }
-            }
-            out[prop] = v;
+            out[prop] = Array.isArray(v) ? v : [];
         } else {
-            if (v === undefined && !NATIVE[prop] && lvl >= minLvl) {
-                if (!all) all = room.find(FIND_STRUCTURES) || [];
-                for (let j = 0; j < all.length; j++) {
-                    if (all[j].structureType === type) {
-                        v = all[j];
-                        break;
-                    }
-                }
-            }
             out[prop] = v || null;
         }
     }
@@ -207,7 +186,8 @@ function creepStockByRoom() {
     return map;
 }
 
-function snapRoom(room, creepEnergy, wantLists) {
+function snapRoom(room, creepEnergy, wantLists, slice) {
+    if (slice) slice.enter('snap.structs');
     const st = collect(room);
     let total = creepEnergy || 0;
     for (let i = 0; i < SUM_LISTS.length; i++) total += sumEnergy(st[SUM_LISTS[i]]);
@@ -228,9 +208,13 @@ function snapRoom(room, creepEnergy, wantLists) {
 
     let ground = 0;
     const decay = Object.create(null); // pile id -> one tick of decay
-    // Always the raw find: room.droppedEnergy hides piles within range 3 of
-    // hostiles and source keepers, which made piles vanish/reappear from stock.
-    {
+    // FIND_DROPPED is a 10–20 CPU first-touch and cannot be split. Skip it
+    // unless the slice still has ~3 CPU of headroom; residual absorbs the miss.
+    // Tests with getUsed=0 still FIND (spent=0, remaining=cap).
+    const remaining = slice ? slice.cap - slice.spent() : Infinity;
+    const skipFind = slice && (slice.over() || slice.spent() > 0.5 || remaining < 3);
+    if (!skipFind && room.find) {
+        if (slice) slice.enter('snap.dropped');
         const res = room.find(FIND_DROPPED_RESOURCES) || [];
         for (let i = 0; i < res.length; i++) {
             if (res[i].resourceType !== ENERGY) continue;
@@ -240,10 +224,17 @@ function snapRoom(room, creepEnergy, wantLists) {
         }
     }
     total += ground;
-    const tombs = room.find(FIND_TOMBSTONES) || [];
-    for (let i = 0; i < tombs.length; i++) total += energyOf(tombs[i]);
-    const ruins = room.find(FIND_RUINS) || [];
-    for (let i = 0; i < ruins.length; i++) total += energyOf(ruins[i]);
+    let tombs = [];
+    if (!skipFind && room.find && !(slice && slice.over())) {
+        if (slice) slice.enter('snap.tombs');
+        tombs = room.find(FIND_TOMBSTONES) || [];
+        for (let i = 0; i < tombs.length; i++) total += energyOf(tombs[i]);
+        if (!(slice && slice.over())) {
+            if (slice) slice.enter('snap.ruins');
+            const ruins = room.find(FIND_RUINS) || [];
+            for (let i = 0; i < ruins.length; i++) total += energyOf(ruins[i]);
+        }
+    }
 
     const cont = {};
     const conts = st.containers || [];
@@ -645,6 +636,8 @@ function noteSendFee(roomName, fee) {
 
 function takeSnapshots() {
     heap.sendFee = Object.create(null);
+    const slice = sliceBudget.begin('energy', SNAP_CPU_CAP);
+    slice.enter('creeps');
     const creepMap = creepStockByRoom();
     const tracked = trackedRooms();
     const rooms = Object.create(null);
@@ -652,10 +645,13 @@ function takeSnapshots() {
     const cont = Object.create(null);
     const foreign = Object.create(null);
     for (let i = 0; i < tracked.length; i++) {
+        if (slice.over()) break;
         const t = tracked[i];
         try {
-            const snap = snapRoom(t.room, creepMap[t.name] || 0, false);
-            const hostiles = t.room.find(FIND_HOSTILE_CREEPS) || [];
+            const snap = snapRoom(t.room, creepMap[t.name] || 0, false, slice);
+            const hostiles = t.room.hostileCreeps
+                || (t.room.find && t.room.find(FIND_HOSTILE_CREEPS))
+                || [];
             for (let k = 0; k < hostiles.length; k++) {
                 const h = hostiles[k];
                 if (h && h.id != null) foreign[h.id] = {r: t.name, e: energyOf(h)};
@@ -675,6 +671,7 @@ function takeSnapshots() {
         }
     }
     heap.prev = {tick: Game.time, rooms, creeps: creepSnapshot(), tombs, cont, foreign};
+    slice.end();
     return true;
 }
 
@@ -687,6 +684,8 @@ function closeSample() {
         heap.skipped++;
         return false;
     }
+    const slice = sliceBudget.begin('energy', SNAP_CPU_CAP);
+    slice.enter('creeps');
     const creepMap = creepStockByRoom();
     const tracked = trackedRooms();
     const mkt = marketFlows();
@@ -700,11 +699,13 @@ function closeSample() {
     let any = false;
     const remoteRows = [];
     for (let i = 0; i < tracked.length; i++) {
+        if (slice.over()) break;
         const t = tracked[i];
         const before = prev.rooms[t.name];
         if (!before) continue;
         try {
-            const cur = snapRoom(t.room, creepMap[t.name] || 0, true);
+            slice.enter('close');
+            const cur = snapRoom(t.room, creepMap[t.name] || 0, true, slice);
             const flow = roomFlow(t.room, before, cur, mkt, border, prev, fees);
             record(t.name, t.owned, flow);
             if (!t.owned) remoteRows.push({name: t.name, flow});
@@ -721,6 +722,7 @@ function closeSample() {
     }
     prune();
     if (any) heap.samples++;
+    slice.end();
     return any;
 }
 

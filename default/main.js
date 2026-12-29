@@ -516,6 +516,7 @@ module.exports.loop = function () {
                     if (grafana) {
                         const gs0 = Game.cpu.getUsed();
                         grafana.sample();
+                        if (typeof grafana.stepCollect === 'function') grafana.stepCollect();
                         global._grafanaSampleCpu = {tick: Game.time, cpu: Game.cpu.getUsed() - gs0};
                         if (grafana.shouldRun()) {
                             cpuWatch.mark('graf');
