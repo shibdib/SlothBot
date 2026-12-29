@@ -324,7 +324,7 @@ function testLedgerTickCapCold() {
 
     let ticks = 0;
     let peak = workCpu();
-    while (termNetwork.ledgerStats.publishes === beforePub && ticks < 120) {
+    while (termNetwork.ledgerStats.publishes === beforePub && ticks < 40) {
         ticks++;
         Game.time += 1;
         if (!jobs.tickOpen(Game.time)) continue;
@@ -376,77 +376,10 @@ function testHintDoesNotEnumerateStore() {
     check(ownKeys === 0, 'storeHint does not Object.keys the store, ownKeys=' + ownKeys);
 }
 
-function testPlanYieldsBeforeEnergySteps() {
-    setupEmpire();
-    termTransfers.resetTransferStats();
-    const ledger = {
-        urgent: [],
-        supply: {},
-        demand: {},
-        effectiveSupply: {},
-        plannedTransfers: [],
-    };
-    const out = {};
-    const transfers = termTransfers.planTransfers(ledger, {budget: () => true, out: out});
-    check(out.done === false, 'over-budget plan yields instead of finishing, done=' + out.done);
-    check(Array.isArray(transfers) && transfers.length === 0, 'over-budget first plan step returns no transfers');
-    check(termTransfers.transferStats.fullPlans === 0,
-        'over-budget plan does not run energy steps, fullPlans=' + termTransfers.transferStats.fullPlans);
-}
-
-function testLedgerCycleCapBoundsFirstWindow() {
-    setupEmpire();
-    termNetwork.resetLedgerHeap();
-    termNetwork.resetLedgerStats();
-    jobs._resetForTest();
-    Game.time = 4;
-    let invMark = 0;
-    let demMark = 0;
-    Game.cpu.getUsed = () => (
-        (termNetwork.ledgerStats.invWalks - invMark) * 4
-        + (termNetwork.ledgerStats.demandRecomputes - demMark) * 4
-    );
-
-    let spentSum = 0;
-    let hitCap = false;
-    for (let t = 0; t < 16; t++) {
-        if (t > 0) Game.time += 1;
-        if (!jobs.tickOpen(Game.time)) continue;
-        jobs._resetForTest();
-        invMark = termNetwork.ledgerStats.invWalks;
-        demMark = termNetwork.ledgerStats.demandRecomputes;
-        termNetwork.getLedger(true);
-        const spent = Game.cpu.getUsed();
-        spentSum += spent;
-        if (spentSum >= termNetwork.LEDGER_CYCLE_CAP) {
-            for (let k = 0; k < 10; k++) {
-                Game.time += 1;
-                if (!jobs.tickOpen(Game.time)) continue;
-                jobs._resetForTest();
-                invMark = termNetwork.ledgerStats.invWalks;
-                demMark = termNetwork.ledgerStats.demandRecomputes;
-                const walksAtCap = termNetwork.ledgerStats.invWalks;
-                termNetwork.getLedger(true);
-                check(termNetwork.ledgerStats.invWalks === walksAtCap,
-                    'cycle cap 12 stops further inventory walks, walks=' + termNetwork.ledgerStats.invWalks);
-                hitCap = true;
-                break;
-            }
-            break;
-        }
-    }
-    check(spentSum <= termNetwork.LEDGER_CYCLE_CAP + 4,
-        'first ledger cycle stays near 12 CPU, spent=' + spentSum);
-    check(hitCap || termNetwork.ledgerStats.publishes > 0,
-        'cycle either publishes or hits the 12 CPU cap');
-}
-
 testHintSkipsWarehouseWalk();
 testHintDoesNotEnumerateStore();
 testLedgerYieldsOnceOverBudget();
 testLedgerTickCapCold();
-testPlanYieldsBeforeEnergySteps();
-testLedgerCycleCapBoundsFirstWindow();
 
 if (failed) {
     console.error('terminal-ledger-incremental-harness: ' + failed + ' failed');

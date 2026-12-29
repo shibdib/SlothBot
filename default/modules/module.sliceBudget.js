@@ -13,7 +13,7 @@ const UNITS = {
         'global.perimeter', 'global.roads'],
     ledger: ['inv.walk', 'demand', 'plan'],
     energy: ['creeps', 'snap.structs', 'snap.dropped', 'snap.tombs', 'snap.ruins', 'close'],
-    grafana: ['roles', 'room', 'room.defense', 'room.json', 'write.assemble', 'write.segment'],
+    grafana: ['roles', 'room', 'room.json', 'write.assemble', 'write.segment'],
 };
 
 function getUsed() {
@@ -51,9 +51,6 @@ function begin(job, cap, opts) {
         },
         spent() {
             return getUsed() - this.start;
-        },
-        remain() {
-            return this.cap - (getUsed() - this.start);
         },
         enter(unit) {
             this._closeUnit();

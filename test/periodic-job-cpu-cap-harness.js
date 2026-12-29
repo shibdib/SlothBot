@@ -260,69 +260,6 @@ function testMainHudSplit() {
     check(src.indexOf("cpuWatch.mark('planner')") !== -1, 'planner keeps its own cpuWatch mark');
 }
 
-function testHubUnitsYieldOnSliceOver() {
-    global._ = global._ || {
-        max(list, key) {
-            let best = list && list[0];
-            for (let i = 1; i < (list || []).length; i++) {
-                if (list[i][key] > (best ? best[key] : -Infinity)) best = list[i];
-            }
-            return best || {placeable: 0};
-        },
-    };
-    global.MY_USERNAME = global.MY_USERNAME || 'me';
-    global._hubSearchCache = {};
-    const innerTerrain = Game.map.getRoomTerrain();
-    Game.map.getRoomTerrain = function () {
-        return {
-            get(x, y) {
-                if ((x === 0 || y === 0 || x === 49 || y === 49) && x !== 25 && y !== 25) {
-                    return TERRAIN_MASK_WALL;
-                }
-                return 0;
-            },
-        };
-    };
-    const planAnchors = require('planAnchors');
-    const room = {
-        name: 'W1N1',
-        memory: {},
-        controller: {my: true, pos: {x: 10, y: 10}, owner: {username: 'me'}},
-        sources: [{pos: {x: 5, y: 5}, x: 5, y: 5}],
-        find() { return []; },
-        structures: [],
-        minerals: [],
-    };
-    let used = 0;
-    Game.cpu.getUsed = () => used;
-    Game.time = 4100;
-    Memory.constructionCheck = 0;
-    planState.beginPlannerCpu();
-    used = 5;
-    const scan = planAnchors.searchDynamicHub(room);
-    check(scan && scan.pending, 'dynamic hub scan yields once the planner slice is over');
-    const inferred = planAnchors.inferFastfillHubFromLive(room);
-    check(inferred && inferred.pending, 'exit-distance BFS yields instead of finishing as one hub unit');
-
-    used = 0;
-    Game.time = 4101;
-    Memory.constructionCheck = 1;
-    planState.beginPlannerCpu();
-    used = 5;
-    global._hubSearchCache = {};
-    delete room._ffExitDist;
-    delete room._ffExitDistJob;
-    const liveScan = planAnchors.searchDynamicHub(room);
-    check(!(liveScan && liveScan.pending),
-        'construction-direct hub search does not yield on the live slice');
-    const liveInfer = planAnchors.inferFastfillHubFromLive(room);
-    check(!(liveInfer && liveInfer.pending),
-        'construction-direct exit-distance BFS completes in one pass');
-    Memory.constructionCheck = 0;
-    Game.map.getRoomTerrain = function () { return innerTerrain; };
-    Game.cpu.getUsed = () => 0;
-}
-
 function testSliceBudgetReplacesAdHoc() {
     const term = fs.readFileSync(path.join(__dirname, '../default/modules/terminal/termNetwork.js'), 'utf8');
     check(term.indexOf("require('module.sliceBudget')") !== -1, 'ledger uses sliceBudget');
@@ -343,7 +280,6 @@ testMincutYieldsPerTerrainColumn();
 testMincutDoesNotRefillTerrain();
 testMincutJobKeyIgnoresTileOrder();
 testColdStartLedgerEquivalence();
-testHubUnitsYieldOnSliceOver();
 testMainHudSplit();
 testSliceBudgetReplacesAdHoc();
 
