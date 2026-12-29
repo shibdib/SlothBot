@@ -70,7 +70,7 @@ function body(spec) {
             grouped: spec.grouped,
             groupLeader: spec.groupLeader,
             squadMembers: spec.squadMembers || (spec.leader ? [] : undefined),
-            destination: 'W0N3',
+            destination: spec.destination || 'W0N3',
             operation: 'roomDenial',
             colony: 'W0N1',
             initialFormUp: true,
@@ -79,6 +79,8 @@ function body(spec) {
                 committedSize: 4,
                 sealed: true,
                 formColony: 'W0N1',
+                stagingRoom: spec.stagingRoom,
+                remnantHome: spec.remnantHome,
                 loadout: 'ranged',
             },
         },
@@ -186,6 +188,37 @@ function roleFor(creep) {
     const role = roleFor(leader);
     assert.strictEqual(role.syncWave(leader), false, 'a spawned duo does not disband');
     assert.ok(!leader.memory.misc.remnantHome, 'the spawned duo is not remnantHome');
+}
+
+// qbf: a committed full quad in staging W0N3, dest W0N4, must not remnant/retreat.
+// A leftover remnantHome from a room-transfer tick must not latch.
+{
+    const ids = ['Q0', 'Q1', 'Q2', 'Q3'];
+    const spots = [{x: 26, y: 46}, {x: 25, y: 46}, {x: 26, y: 47}, {x: 25, y: 47}];
+    const creeps = [];
+    for (let i = 0; i < 4; i++) {
+        const c = body({
+            id: ids[i], name: 'lsqQ' + i, waitFor: 4,
+            leader: i === 0, grouped: true,
+            groupLeader: i === 0 ? undefined : 'Q0',
+            squadMembers: i === 0 ? ['Q1', 'Q2', 'Q3'] : undefined,
+            destination: 'W0N4', stagingRoom: 'W0N3', remnantHome: 1,
+            x: spots[i].x, y: spots[i].y, room: 'W0N3',
+        });
+        c.memory.misc.intent = 'retreat';
+        c.memory.retreating = true;
+        creeps.push(c);
+    }
+    boot(creeps);
+    const role = roleFor(creeps[0]);
+    assert.strictEqual(role.syncWave(creeps[0]), false,
+        'a full quad in staging does not disband');
+    for (let i = 0; i < 4; i++) {
+        assert.ok(!creeps[i].memory.misc.remnantHome,
+            creeps[i].name + ' is not remnantHome');
+        assert.ok(creeps[i].memory.misc.intent !== 'retreat',
+            creeps[i].name + ' is not held in retreat');
+    }
 }
 
 console.log('squad-membership-freeze-harness: PASS');

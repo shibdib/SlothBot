@@ -508,6 +508,10 @@ function testMoveGuards() {
         'a corridor remnant of a quad goes home');
     assert(shape.shouldDisband(2, 2, false, false) === false,
         'a spawned duo does not disband on committedSize 2');
+    assert(shape.shouldDisband(4, 4, false, true) === false,
+        'a full commit never disbands, even with a leftover remnantHome latch');
+    assert(shape.shouldDisband(4, 4, false, false) === false,
+        'a full commit in staging is not a remnant');
 }
 
 function testColonyTraffic(engine) {

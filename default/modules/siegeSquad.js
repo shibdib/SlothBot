@@ -1038,14 +1038,16 @@ function isCommitMate(mem, other) {
     return waitA === waitB && waitA > 1;
 }
 
-// Quad remnant (committedSize > 2). A mate that already left, or a bleed
-// outside dest, disbands. A pair still in dest keeps fighting (0-def chip).
-// Spawned duos (committedSize 2) never disband on this rule.
+// Quad remnant (committedSize > 2). A complete commit never disbands — a
+// leftover remnantHome from a room-transfer tick must not latch. A mate
+// that already left, or a bleed outside dest, disbands. A pair still in
+// dest keeps fighting (0-def chip). Spawned duos never disband on this rule.
 function shouldDisband(live, committedSize, inDest, mateLeft) {
     if (!(committedSize > 2)) return false;
-    if (mateLeft) return true;
     if (!(live > 0) || live >= committedSize) return false;
-    return !inDest;
+    if (mateLeft) return true;
+    if (inDest) return false;
+    return true;
 }
 
 // A shibMove and the creep.move inside it are one engine intent.

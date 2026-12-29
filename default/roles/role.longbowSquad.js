@@ -2225,11 +2225,21 @@ class RoleLongbowSquad {
         let mateLeft = false;
         for (let i = 0; i < keep.length; i++) {
             const mate = keep[i];
-            if (mate.memory && mate.memory.misc && mate.memory.misc.remnantHome) mateLeft = true;
             if (this.inHomeColony(mate) && !this.inHomeColony(creep)) mateLeft = true;
         }
         const live = keep.length;
-        if (!require('siegeSquad').shouldDisband(live, committedSize, inDest, mateLeft)) return false;
+        if (!require('siegeSquad').shouldDisband(live, committedSize, inDest, mateLeft)) {
+            if (live >= committedSize) {
+                for (let i = 0; i < keep.length; i++) {
+                    const mate = keep[i];
+                    if (!mate || !mate.memory || !mate.memory.misc) continue;
+                    if (!mate.memory.misc.remnantHome) continue;
+                    mate.memory.misc.remnantHome = undefined;
+                    this.writeSquadIntent(mate, undefined);
+                }
+            }
+            return false;
+        }
 
         this.noteSquad(creep, 'abort', 'disband ' + live);
         for (let i = 0; i < keep.length; i++) {
