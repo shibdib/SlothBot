@@ -24,4 +24,8 @@ If a task explicitly asks to change one of these rules, say so in the change des
 - **Military:** military / combat creeps and military logic (including towers used for defence) are never CPU-throttled, skipped, or starved when CPU is tight.
 - **Ramparts:** ramparts are raised, never cut. Do not lower, cap down, or remove rampart/wall hits or raise logic (unless clearly a test fixture).
 - **Scope and quality:** keep the simplest clean fix that solves the root cause. Preserve useful comments. No secrets or token printing. No unrelated refactors mixed into a small fix.
+- **Crash fixes:** never make a crash or TypeError go away by wrapping code in try/catch, `safe()` or optional-chaining fallbacks, or speculative null guards. Find which operand is undefined, trace how it becomes undefined, and fix it at its source. Do not add guards to unrelated code paths that are not tied to the demonstrated failure.
+  - Existing deliberate isolation boundaries (such as per-creep or per-room loops that catch and log errors) are allowed. Do not add new ones to hide a bug.
+  - The regression test must reproduce the real failure with realistic object shapes, failing on `origin/dev` and passing with the fix. Do not use synthetic throwing getters or fake error messages.
+  - If you cannot find the root cause, ship nothing for that crash and report it as unresolved rather than masking it.
 - **Tests:** a non-trivial logic bug fix adds or updates a focused regression test/harness covering the bug. Pure documentation, config, comment-only or trivial changes do not need one.
