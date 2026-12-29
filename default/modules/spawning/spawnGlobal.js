@@ -28,8 +28,9 @@ const rebuildIntelHostile = hcAuxiliaryOps.rebuildIntelHostile || (() => false);
 const REBUILD_TRIVIAL_HOSTILE = typeof hcAuxiliaryOps.REBUILD_TRIVIAL_HOSTILE === 'number'
     ? hcAuxiliaryOps.REBUILD_TRIVIAL_HOSTILE : 600;
 const {haulersDue} = require('powerPlan');
-const {queueCreepIfNeeded, pruneQueueCache, clearOpQueueRole, rebuildGuardSpawning: rebuildGuardSpawningExport} = require('spawnQueue');
+const {queueCreepIfNeeded, pruneQueueCache, clearOpQueueRole, rebuildGuardSpawning: rebuildGuardSpawningExport, generateCreepName, hasSuitableRebuildGuard: hasSuitableRebuildGuardExport} = require('spawnQueue');
 const rebuildGuardSpawning = rebuildGuardSpawningExport || (() => null);
+const hasSuitableRebuildGuard = hasSuitableRebuildGuardExport || (() => false);
 const {buildOperationsSignature, pruneEmptyOperations, getPriority, resolvePendingAssignments} = require('spawnOperations');
 const {closeTowerDump} = require('module.bodyGenerator');
 const {SIEGE_REQUIRED_BOOSTS, SIEGE_OPTIONAL_BOOSTS, siegeLabBoosts, siegeMeleeLabBoosts, siegeDismantleLabBoosts} = require('bodySiegeBoosts');
@@ -780,6 +781,93 @@ function rebuildNeedsEscort(key) {
         || rebuildNeedsEscortDispatch(key);
 }
 
+function stampRebuildGuardWhy(key, reason) {
+    if (!key || typeof Memory === 'undefined') return;
+    if (!Memory._spawnWhy) Memory._spawnWhy = {};
+    Memory._spawnWhy[key] = reason;
+}
+
+function rebuildGuardBodyFor(room) {
+    const pairCost = BODYPART_COST[RANGED_ATTACK] + BODYPART_COST[MOVE];
+    const pairs = Math.min(5, Math.max(1, Math.floor((room.energyAvailable || 0) / pairCost)));
+    const body = [];
+    for (let i = 0; i < pairs; i++) body.push(RANGED_ATTACK, MOVE);
+    return body;
+}
+
+let directRebuildGuardTick = -1;
+const directRebuildGuardSpawnIds = Object.create(null);
+
+function directSpawnRebuildGuard(key) {
+    if (directRebuildGuardTick !== Game.time) {
+        directRebuildGuardTick = Game.time;
+        for (const k in directRebuildGuardSpawnIds) delete directRebuildGuardSpawnIds[k];
+    }
+    const rooms = typeof MY_ROOMS !== 'undefined' && Array.isArray(MY_ROOMS) ? MY_ROOMS : [];
+    let best = null;
+    let bestDist = Infinity;
+    const notes = [];
+    for (let i = 0; i < rooms.length; i++) {
+        const room = Game.rooms[rooms[i]];
+        if (!room || !room.controller || !room.controller.my) continue;
+        if (!room.spawns || !room.spawns.length) continue;
+        const dist = (typeof Game !== 'undefined' && Game.map && Game.map.getRoomLinearDistance)
+            ? Game.map.getRoomLinearDistance(room.name, key) : 99;
+        let idle = null;
+        for (let j = 0; j < room.spawns.length; j++) {
+            const s = room.spawns[j];
+            const sid = s.id || s.name;
+            if (s.spawning || (sid && directRebuildGuardSpawnIds[sid])) continue;
+            idle = s;
+            break;
+        }
+        if (!idle) {
+            notes.push(room.name + ' busy');
+            continue;
+        }
+        const energy = room.energyAvailable || 0;
+        if (energy < 200) {
+            notes.push(room.name + ' energy ' + energy + '/200');
+            continue;
+        }
+        if (dist < bestDist) {
+            bestDist = dist;
+            best = {room, spawn: idle};
+        }
+        notes.push(room.name + ' ready ' + energy);
+    }
+    if (!best) {
+        stampRebuildGuardWhy(key, 'rebuild guard no idle spawn ' + (notes.join(', ') || 'no spawn room'));
+        return false;
+    }
+    const home = best.room;
+    const spawn = best.spawn;
+    const body = rebuildGuardBodyFor(home);
+    const level = home.level || 0;
+    let name = generateCreepName('longbow', level);
+    for (let i = 0; i < 5 && Game.creeps[name]; i++) name = generateCreepName('longbow', level);
+    const memory = {
+        role: 'longbow',
+        operation: 'rebuild',
+        destination: key,
+        colony: home.name,
+        military: true,
+        misc: {boosts: []}
+    };
+    const err = spawn.spawnCreep(name, body, {memory});
+    if (err === OK) {
+        const sid = spawn.id || spawn.name;
+        if (sid) directRebuildGuardSpawnIds[sid] = true;
+        clearOpQueueRole('longbow', key, 'rebuild');
+        stampRebuildGuardWhy(key, 'rebuild guard spawning ' + name + ' '
+            + home.name + ' energy=' + (home.energyAvailable || 0));
+        return true;
+    }
+    stampRebuildGuardWhy(key, 'rebuild guard spawn err ' + err + ' ' + name + ' '
+        + home.name + ' energy=' + (home.energyAvailable || 0));
+    return false;
+}
+
 function queueRebuildEscortsEveryTick() {
     const aux = (typeof Memory !== 'undefined' && Memory.auxiliaryTargets) || {};
     const targets = (typeof Memory !== 'undefined' && Memory.targetRooms) || {};
@@ -799,24 +887,25 @@ function queueRebuildEscortsEveryTick() {
         // the full scan branch; this only guarantees the basic one-creep
         // guard, and the live/queued checks below keep it idempotent.
         if (rebuildEscortLiveIn(key)) return;
+        // A suitable guard already on the road covers the room; spawning a
+        // second one here would duplicate the escort.
+        if (hasSuitableRebuildGuard(key)) return;
         // Solo guards spawn directly in ensureRebuildGuard (no queue entry),
         // so a spawning guard has no queue presence to gate on. Skip while
         // it builds instead of re-clearing the squad queue every tick; the
         // spawning/suitable checks in ensureRebuildGuard dedupe the rest.
         if (rebuildGuardSpawning(key)) return;
-        // An armed hostile in the room needs a solo longbow even when a boosted
-        // squad is queued: that squad can stall without lab stock, and the solo
-        // is what engages the harasser. queueRebuildSquad clears the stale squad.
-        const armedNow = rebuildArmedHostileCount(key) > 0;
-        // While armed, an already-queued request must not stop the direct
-        // spawn attempt: a queued fallback sat unserviced in a room bucket.
-        // Each tick the nearest idle spawn with energy can take it, while
-        // ensureRebuildGuard refreshes the shared (global) request on failure.
-        if (!armedNow && rebuildGuardQueued(key)) return;
         const room = Game.rooms[key];
         let priority = operation.priority != null ? operation.priority : 2;
         if (room && room.spawns && room.spawns.length === 0) priority = Math.min(priority, 1);
+        // Keep the queue request ahead of direct dispatch so the queue probe
+        // still sees it while no spawn can start the guard yet.
         queueRebuildSquad(key, priority, {waitFor: 1, canWin: true, boosted: false});
+        // A queued fallback entry may never be serviced by a spawn loop (bucket,
+        // sort, lease). Retry a direct spawn every pass while the guard is still
+        // absent, using any owned idle spawn with enough energy for one pair.
+        if (rebuildEscortLiveIn(key) || rebuildGuardSpawning(key) || hasSuitableRebuildGuard(key)) return;
+        directSpawnRebuildGuard(key);
     };
     for (const key in aux) consider(key, aux[key]);
     for (const key in targets) consider(key, targets[key]);

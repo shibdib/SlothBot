@@ -388,10 +388,10 @@ function queueRebuildGuardFallback(spawnInfo, homeRoom) {
     // Store the durable request in the shared global bucket, not one room's
     // queue. A room-bucket entry for a foreign destination was never picked
     // up by that room's spawner, so the guard stayed queued forever. The
-    // global entry is visible to every eligible home spawn (getQueue
-    // re-injects it for the closest owned spawn room) and the spawn that
-    // services the destination consumes it. queueCreep dedupes by cacheKey
-    // and refreshes the lease on re-assert, so repeated calls keep one entry.
+    // rebuild-escort pass retries direct dispatch on any owned idle spawn
+    // and clears this entry once the guard starts. queueCreep dedupes by
+    // cacheKey and refreshes the lease on re-assert, so repeated calls keep
+    // one entry.
     return queueCreep(undefined, spawnInfo.priority || PRIORITIES.secondary, {
         role: 'longbow',
         destination: spawnInfo.destination,
@@ -834,82 +834,6 @@ function rebuildFallbackBody(room, sized) {
     return body;
 }
 
-let guardHomeTick = -1;
-const guardHomeByDest = Object.create(null);
-
-// Closest owned room that has a spawn for this destination. The same room
-// rebuildGuardHome queues the request from, so eligibility matches.
-function guardHomeName(destination) {
-    if (guardHomeTick !== Game.time) {
-        guardHomeTick = Game.time;
-        for (const k in guardHomeByDest) delete guardHomeByDest[k];
-    }
-    if (destination in guardHomeByDest) return guardHomeByDest[destination];
-    let best = null;
-    if (destination && typeof Game !== 'undefined' && Game.map && Game.map.getRoomLinearDistance) {
-        const rooms = typeof MY_ROOMS !== 'undefined' && Array.isArray(MY_ROOMS) ? MY_ROOMS : [];
-        let bestDist = Infinity;
-        for (let i = 0; i < rooms.length; i++) {
-            const room = Game.rooms[rooms[i]];
-            if (!room || !room.controller || !room.controller.my) continue;
-            if (!room.spawns || !room.spawns.length) continue;
-            const dist = Game.map.getRoomLinearDistance(room.name, destination);
-            if (dist < bestDist) {
-                bestDist = dist;
-                best = room.name;
-            }
-        }
-    }
-    guardHomeByDest[destination] = best;
-    return best;
-}
-
-function isRebuildGuardEntry(entry) {
-    return !!entry && entry.operation === 'rebuild' && entry.role === 'longbow'
-        && entry.misc && entry.misc.soloGuard;
-}
-
-let globalGuardTick = -1;
-let globalGuardList = [];
-
-function globalGuardRequests() {
-    if (globalGuardTick === Game.time) return globalGuardList;
-    globalGuardTick = Game.time;
-    globalGuardList = [];
-    if (typeof CREEP_QUEUES !== 'undefined' && CREEP_QUEUES && CREEP_QUEUES.global) {
-        for (const key in CREEP_QUEUES.global) {
-            const entry = CREEP_QUEUES.global[key];
-            if (isRebuildGuardEntry(entry)) globalGuardList.push({key, entry});
-        }
-    }
-    return globalGuardList;
-}
-
-// Make the shared rebuild-guard request visible to the home room that can
-// service the destination even when the global collector skips it. Other
-// rooms must not spawn a duplicate.
-function injectRebuildGuardRequest(operationQueue, room) {
-    if (!room || !room.name) return;
-    const requests = globalGuardRequests();
-    for (let i = 0; i < requests.length; i++) {
-        const key = requests[i].key;
-        const entry = requests[i].entry;
-        if (!entry || !CREEP_QUEUES.global || CREEP_QUEUES.global[key] !== entry) continue;
-        if (guardHomeName(entry.destination) !== room.name) continue;
-        let present = false;
-        for (const k in operationQueue) {
-            const e = operationQueue[k];
-            if (!e) continue;
-            if (e.operation === 'rebuild' && e.role === 'longbow'
-                && e.destination === entry.destination) {
-                present = true;
-                break;
-            }
-        }
-        if (!present) operationQueue[key] = entry;
-    }
-}
-
 function prepareQueueItems(merged, room) {
     const items = [];
     const recovery = roomInSpawnRecovery(room);
@@ -1194,7 +1118,6 @@ function getQueue(room) {
     if (cached && cached.tick === Game.time) return cached.queue;
 
     const operationQueue = collectGlobalOperations(room);
-    injectRebuildGuardRequest(operationQueue, room);
     const roomQueue = CREEP_QUEUES[room.name] || {};
     const sig = queueSignature(operationQueue, roomQueue, room);
 
@@ -1243,4 +1166,5 @@ module.exports = {
     maxMilitaryReserve,
     clearQueueEntry,
     rebuildGuardSpawning,
+    hasSuitableRebuildGuard,
 };
