@@ -870,6 +870,22 @@ function handleRemoteBuilder(room) {
     const builderRooms = remoteMining.remoteBuilderRooms(colony);
     if (builderRooms.any && !builderRooms.alive) return;
     if (!getCreepCount(undefined, 'remoteHarvester', undefined, undefined, colony)) return;
+    // A road crew walks into whatever remote needs roads. When every assigned
+    // remote is an SK room with no guard on site, there is nowhere safe to
+    // build, so no builder is queued (keepers kill them).
+    let safeWork = false;
+    for (let i = 0; i < remoteTargets.length && !safeWork; i++) {
+        const target = remoteTargets[i];
+        if (!target || !target.room) continue;
+        const guard = remoteMining.skGuardRoom(colony, target.room);
+        if (guard && isSkRoom(guard) && !hasSkAttackerCoverage(guard)) continue;
+        safeWork = true;
+    }
+    if (!safeWork) {
+        clearRoomRoleQueue(colony, 'remoteBuilder');
+        clearRoomRoleQueue(colony, 'roadBuilder');
+        return;
+    }
     if (!colonyNeedsRoadWork(colony)) {
         // Parked or finished remotes leave no road work: drop queued builders too.
         clearRoomRoleQueue(colony, 'remoteBuilder');

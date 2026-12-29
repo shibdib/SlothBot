@@ -3949,17 +3949,31 @@ function shouldRecycleExcessSkCreep(creep) {
  */
 function skDestinationAdmitted(dest, colony) {
     if (!dest) return false;
-    try {
-        const budget = require('remoteBudget');
-        if (budget.netHeld(dest)) return false;
-        if (!budget.admit(dest)) return false;
-    } catch (e) { /* budget optional */
-    }
     if (colony) {
         const assigned = getColonySkRooms(colony);
         if (assigned.length && assigned.indexOf(dest) === -1) return false;
     }
+    try {
+        const budget = require('remoteBudget');
+        // A parked room winds down as its civilians expire. While they are
+        // still on site the guard stays, or keepers kill them unprotected.
+        if (budget.netHeld(dest) || !budget.admit(dest)) return skCiviliansOnSite(dest, colony);
+    } catch (e) { /* budget optional */
+    }
     return true;
+}
+
+/** True when a live, non-recycling guard-dependent civilian works this SK room. */
+function skCiviliansOnSite(dest, colony) {
+    let found = false;
+    eachLiveCreep((creep) => {
+        if (found || !creep || !creep.my || creep.spawning) return;
+        const mem = creep.memory;
+        if (!mem || mem.recycling || !SK_GUARD_DEPENDENT_ROLES.has(mem.role)) return;
+        if (colony && mem.colony !== colony) return;
+        if (skGuardAssignment(creep) === dest) found = true;
+    });
+    return found;
 }
 
 function pickSkReassignDest(creep) {

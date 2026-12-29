@@ -1164,7 +1164,10 @@ function collectRows(prev) {
         const priorDrift = driftOf(name);
         // Only a full staffed window outside a park or a CPU drop is an
         // actual. It feeds the decayed actual/estimate correction.
-        if (!o.unheld && measured && keeperMeasured && isStaffed && !blocked && windowMature(stat)) noteActive(name, stat, mix, now);
+        // A keeper window with no live guard is a gap or recycle window, not
+        // real mining. It must not move the actual/estimate correction.
+        const guardUp = !keeper || !!(mining && mining.hasLiveSkAttacker && mining.hasLiveSkAttacker(name));
+        if (!o.unheld && measured && keeperMeasured && isStaffed && !blocked && guardUp && windowMature(stat)) noteActive(name, stat, mix, now);
         const basis = (mix && mix.estEpc != null)
             ? {net: mix.estNet, cpu: mix.estCpu, epc: mix.estEpc}
             : null;

@@ -418,6 +418,34 @@ try {
     rb.refresh();
     assert(!global.Memory._netPark._act || !global.Memory._netPark._act.E2S1,
         '(k) a parked room with idle negative windows does not write an estimate snapshot');
+
+    // (l) A net-held SK room that still has live civilians keeps its guard
+    // admitted, so the guard is not recycled or left unreplaced under them.
+    {
+        const mining = require(path.join(MOD, 'spawning', 'remoteMining.js'));
+        global.INTEL = {E24N24: {name: 'E24N24', sk: true, sources: 3}};
+        global.MY_ROOMS = ['E23N24'];
+        global.ROOM_REMOTE_TARGETS = {E23N24: [{room: 'E24N24', source: 's1', score: 32}]};
+        global.Memory = {_netPark: {E24N24: {probe: 30000, reset: 0, floor: 1}}};
+        global.Game = {
+            time: 20000,
+            cpu: {bucket: 10000, limit: 20, getUsed() { return 0; }},
+            rooms: {},
+            creeps: {},
+        };
+        assert(mining.skDestinationAdmitted('E24N24', 'E23N24') === false,
+            '(l) a net-held SK room with no civilians is not admitted');
+        global.Game.creeps = {
+            h1: {my: true, spawning: false, memory: {
+                role: 'remoteHarvester', colony: 'E23N24', destination: 'E24N24', other: {source: 's1'},
+            }},
+        };
+        assert(mining.skDestinationAdmitted('E24N24', 'E23N24') === true,
+            '(l) a net-held SK room with a live civilian keeps its guard admitted');
+        global.Game.creeps.h1.memory.recycling = true;
+        assert(mining.skDestinationAdmitted('E24N24', 'E23N24') === false,
+            '(l) a recycling civilian does not hold the guard');
+    }
 } finally {
     Module._load = origLoad;
     if (prev.Game === undefined) delete global.Game; else global.Game = prev.Game;
