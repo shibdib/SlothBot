@@ -768,6 +768,8 @@ function writeSkLife(roomName, life) {
     if (life.parkReason) row.parkReason = life.parkReason;
     if (life.guard) row.guard = life.guard;
     if (life.parkSample) row.parkSample = life.parkSample;
+    if (life.removedAt > 0) row.removedAt = life.removedAt;
+    if (life.removedSample) row.removedSample = life.removedSample;
     Memory._skLife[roomName] = row;
 }
 
@@ -1099,7 +1101,9 @@ function collectRows(prev) {
     if (typeof Game !== 'undefined' && Game.creeps) {
         for (const cname in Game.creeps) {
             const mem = Game.creeps[cname] && Game.creeps[cname].memory;
-            if (mem && mem.role === 'remoteHarvester' && mem.destination) staffed[mem.destination] = 1;
+            if (mem && mem.role === 'remoteHarvester' && mem.destination && !mem.recycling) {
+                staffed[mem.destination] = 1;
+            }
         }
     }
     const cpuMod = loadOptional('remoteCpu');
@@ -1143,6 +1147,17 @@ function collectRows(prev) {
         } catch (e) { /* node harness: remoteEstimate is not resolvable by name */
         }
         const hardFail = !blocked && !staffing && (dead || measuredBad);
+        if (keeper && blocked) {
+            noteSkRemoval(name, 'cpuDrop', {
+                epc: mix ? mix.epc : null,
+                estEpc: mix ? mix.estEpc : null,
+                net: mix ? mix.net : (rawStat ? rawStat.net : null),
+                cpu: mix ? mix.cpu : (rawStat ? rawStat.cpu : null),
+                delivered: rawStat ? rawStat.delivered : null,
+                measured: measured && keeperMeasured,
+                mature: windowMature(stat),
+            });
+        }
         // Drift is read from the snapshot taken BEFORE this window is recorded.
         // Comparing a window with the snapshot it just wrote would measure it
         // against its own estimate and block the first floor park.
@@ -1496,6 +1511,7 @@ function refresh() {
         estEpc: estEpc,
     };
     if (typeof Memory !== 'undefined') Memory._remoteBudget = saved;
+    reconcileSkGuards();
     const sweep = loadOptional('planCleanup');
     if (sweep && sweep.sweepStrandedRemoteSites) {
         try {
@@ -1522,7 +1538,23 @@ function noteSkRemoval(roomName, reason, fields) {
     if (prevReason === reason && now - prevAt < INTERVAL) return;
     life.parkReason = reason;
     life.removedAt = now;
-    if (fields) life.removedSample = parkSampleOf(Object.assign({tick: now, reason: reason}, fields));
+    const f = fields || {};
+    const est = cachedEstimate(roomName);
+    const cpuMod = loadOptional('remoteCpu');
+    const stat = cpuMod ? cpuMod.windowStats(roomName) : null;
+    const sample = Object.assign({
+        tick: now,
+        reason: reason,
+        epc: est ? (est.bEpc != null ? est.bEpc : est.epc) : null,
+        estEpc: est ? est.epc : null,
+        net: est ? (est.bNet != null ? est.bNet : est.net) : (stat ? stat.net : null),
+        cpu: est ? (est.bCpu > 0 ? est.bCpu : est.cpu) : (stat ? stat.cpu : null),
+        delivered: stat ? stat.delivered : null,
+        haulRatio: stat ? stat.haulRatio : null,
+        measured: !!(stat && stat.ticks >= MIN_SAMPLE && stat.energyTicks >= MIN_SAMPLE),
+        mature: windowMature(stat),
+    }, f);
+    life.removedSample = parkSampleOf(sample);
     writeSkLife(roomName, life);
     if (typeof log !== 'undefined' && log && log.a) {
         log.a(roomName + ' SK removed ' + reason, 'REMOTE');
@@ -1542,6 +1574,39 @@ function reconcileSkGuard(roomName, guardAlive, guardQueued) {
     noteSkRemoval(roomName, 'guardGap');
     markSkParked(roomName, 'guardGap', (typeof Game !== 'undefined' && Game.time) || 0);
     return true;
+}
+
+/**
+ * Each budget pass: a measured/kept keeper room with no guard alive or queued
+ * either gets a guard queued (when admitted) or is parked with a reason.
+ */
+function reconcileSkGuards() {
+    const mining = loadOptional('remoteMining');
+    if (!mining) return;
+    const homes = (typeof MY_ROOMS !== 'undefined' && MY_ROOMS) || [];
+    const targets = typeof ROOM_REMOTE_TARGETS !== 'undefined' && ROOM_REMOTE_TARGETS
+        ? ROOM_REMOTE_TARGETS : Object.create(null);
+    const seen = Object.create(null);
+    for (let i = 0; i < homes.length; i++) {
+        const list = targets[homes[i]] || [];
+        for (let j = 0; j < list.length; j++) {
+            const name = list[j] && list[j].room;
+            if (!name || seen[name]) continue;
+            seen[name] = 1;
+            if (!mining.isKeeperYieldRoom || !mining.isKeeperYieldRoom(name)) continue;
+            const life = skLifeOf(name);
+            if (!life || (life.state !== SK_STATES.measured && life.state !== SK_STATES.kept)) continue;
+            const guardAlive = mining.hasLiveSkAttacker ? mining.hasLiveSkAttacker(name) : false;
+            const guardQueued = mining.skReplacementInFlight
+                ? mining.skReplacementInFlight('SKAttacker', name) : false;
+            if (guardAlive || guardQueued) continue;
+            if (admit(name)) {
+                const spawn = loadOptional('spawnRemote');
+                if (spawn && spawn.queueSkGuard && spawn.queueSkGuard(name, homes[i])) continue;
+            }
+            reconcileSkGuard(name, false, false);
+        }
+    }
 }
 
 function holdOf(roomName) {
@@ -1851,4 +1916,7 @@ module.exports = {
     skLifePublish: skLifePublish,
     parkSampleOf: parkSampleOf,
     parkSampleFor: parkSampleFor,
+    noteSkRemoval: noteSkRemoval,
+    reconcileSkGuard: reconcileSkGuard,
+    reconcileSkGuards: reconcileSkGuards,
 };

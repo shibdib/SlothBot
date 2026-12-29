@@ -48,6 +48,16 @@ const resets = [];
 const dropped = [];
 let keeperRooms = {};
 let neighborRooms = {};
+let liveGuards = {};
+let queuedGuards = {};
+const queuedSkGuards = [];
+
+const fakeSpawnRemote = {
+    queueSkGuard(remoteName, colonyName) {
+        queuedSkGuards.push(colonyName + ':' + remoteName);
+        return true;
+    },
+};
 
 const fakeCpu = {
     ENERGY_PER_CPU_FLOOR: rc.ENERGY_PER_CPU_FLOOR,
@@ -58,6 +68,8 @@ const fakeCpu = {
 const fakeMining = {
     isExitNeighbor(colony, room) { return !!neighborRooms[room]; },
     isKeeperYieldRoom(room) { return !!keeperRooms[room]; },
+    hasLiveSkAttacker(room) { return !!liveGuards[room]; },
+    skReplacementInFlight(role, room) { return !!queuedGuards[room]; },
     dropRemoteFromColony(colony, room) {
         dropped.push(colony + ':' + room);
         const list = global.ROOM_REMOTE_TARGETS[colony] || [];
@@ -71,6 +83,7 @@ Module._load = function (request) {
     if (request === 'remoteCpu') return fakeCpu;
     if (request === 'remoteMining') return miningImpl;
     if (request === 'remoteBudget') return rb;
+    if (request === 'spawnRemote') return fakeSpawnRemote;
     if (request === 'pathRoute') return {getRoute() { return null; }, nativeFindRoute() { return []; }};
     if (request === 'spawnFlow') return {ENERGY_ACCRUAL_FLOOR: 4, usableEnergyState() { return 2; }};
     if (request === 'skThreat') return origLoad.apply(this, [path.join(MOD, 'skThreat.js')]);
@@ -92,6 +105,9 @@ function world(o) {
     };
     dropped.length = 0;
     resets.length = 0;
+    queuedSkGuards.length = 0;
+    liveGuards = {};
+    queuedGuards = {};
     stat = null;
 }
 
@@ -374,6 +390,34 @@ try {
     assert(global.Memory._netPark.E24N24.probe === 30000,
         '(i) dropUnchosen does not push an existing floor probe over 5 passes');
     assert(global.Memory._netPark.E24N24.floor === 1, '(i) the floor flag stays');
+
+    // (j) A measured keeper room with a dead guard ends the budget pass with
+    // either a queued guard or a recorded park reason.
+    keeperRooms = {E2S1: true};
+    neighborRooms = {};
+    miningImpl = fakeMining;
+    world({time: 20000, staffed: true});
+    global.Memory._skLife = {E2S1: {state: 'measured', firstHarvestTick: 20000 - MIN, windowStart: 20000 - MIN}};
+    liveGuards = {};
+    queuedGuards = {};
+    stat = {ticks: 1500, energyTicks: 1500, cpu: 2, energyPerCpu: 2.5, net: 5, delivered: 9};
+    rb.refresh();
+    const guardQueued = queuedSkGuards.indexOf('E1S1:E2S1') !== -1;
+    const parkReason = global.Memory._skLife && global.Memory._skLife.E2S1 && global.Memory._skLife.E2S1.parkReason;
+    assert(guardQueued || !!parkReason,
+        '(j) a measured room with a dead guard queues a guard or records a park reason');
+
+    // (k) A parked room with idle negative windows does not get a lower estimate.
+    keeperRooms = {E2S1: true};
+    neighborRooms = {};
+    miningImpl = fakeMining;
+    world({time: 20000, staffed: false});
+    global.Memory._netPark = {E2S1: {probe: 30000, reset: 0, floor: 1}};
+    global.Memory._skLife = {E2S1: {state: 'parked', firstHarvestTick: 18000, windowStart: 18000}};
+    stat = {ticks: 1500, energyTicks: 1500, cpu: 0.6, energyPerCpu: -8, net: -4.8, delivered: 0};
+    rb.refresh();
+    assert(!global.Memory._netPark._act || !global.Memory._netPark._act.E2S1,
+        '(k) a parked room with idle negative windows does not write an estimate snapshot');
 } finally {
     Module._load = origLoad;
     if (prev.Game === undefined) delete global.Game; else global.Game = prev.Game;

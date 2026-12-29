@@ -1981,6 +1981,17 @@ function dropRemoteFromColony(colonyName, remoteName, reason) {
     if (!removed.length && next.length === targets.length) return;
     ROOM_REMOTE_TARGETS[colonyName] = next;
     logRemoteDrop(colonyName, remoteName, reason || 'drop');
+    if (isKeeperYieldRoom(remoteName)) {
+        try {
+            const budget = require('remoteBudget');
+            if (budget.noteSkRemoval) {
+                budget.noteSkRemoval(remoteName, reason || 'drop', {colony: colonyName});
+            }
+            if (budget.markSkParked) {
+                budget.markSkParked(remoteName, reason || 'drop', (typeof Game !== 'undefined' && Game.time) || 0);
+            }
+        } catch (e) { /* budget optional */ }
+    }
     unindexColonyRemote(colonyName, remoteName, removed);
     bumpEstimate(remoteName);
 }

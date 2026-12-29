@@ -187,6 +187,14 @@ function ingestAdjacentSkRooms(room) {
     }
 }
 
+function noteSkQueuePurge(colonyName, guard, reason) {
+    try {
+        const budget = require('remoteBudget');
+        if (budget.noteSkRemoval) budget.noteSkRemoval(guard, reason, {colony: colonyName});
+    } catch (e) { /* budget optional */
+    }
+}
+
 function purgeUnguardedSkQueue(room) {
     const queue = CREEP_QUEUES[room.name];
     if (!queue) return;
@@ -200,30 +208,39 @@ function purgeUnguardedSkQueue(room) {
         if (!guard || !isSkRoom(guard)) continue;
         if (assignedSk.length && assignedSk.indexOf(guard) === -1) {
             recordSkGate(room.name, guard, 'purgeNotAssigned');
+            noteSkQueuePurge(room.name, guard, 'purgeNotAssigned');
             delete queue[key];
             continue;
         }
         if (entry.role === 'SKAttacker') {
             if (remoteMining.remotePersistentBlock(guard)) {
                 recordSkGate(room.name, guard, 'purgePersistentBlock');
+                noteSkQueuePurge(room.name, guard, 'purgePersistentBlock');
                 delete queue[key];
             }
             else {
                 try {
                     const budget = require('remoteBudget');
-                    if (budget.netHeld(guard) || !budget.admit(guard)) delete queue[key];
+                    if (budget.netHeld(guard) || !budget.admit(guard)) {
+                        noteSkQueuePurge(room.name, guard, 'purgeBudget');
+                        delete queue[key];
+                    }
                 } catch (e) { /* budget optional */
                 }
             }
             continue;
         }
         if (entry.role === 'scout') {
-            if (skTowersOrCombatBlock(guard) || scoutBlockedByThreat(dest)) delete queue[key];
+            if (skTowersOrCombatBlock(guard) || scoutBlockedByThreat(dest)) {
+                noteSkQueuePurge(room.name, guard, 'purgeScoutBlocked');
+                delete queue[key];
+            }
             continue;
         }
         if (!remoteMining.SK_GUARD_DEPENDENT_ROLES.has(entry.role)) continue;
         if (hasSkAttackerCoverage(guard)) continue;
         recordSkGate(room.name, guard, 'purgeNoAttackerCoverage');
+        noteSkQueuePurge(room.name, guard, 'purgeNoAttackerCoverage');
         delete queue[key];
     }
 }
@@ -1005,6 +1022,15 @@ function staffSkRoom(room, remoteName) {
     return true;
 }
 
+/** Budget-pass reconciliation: queue only the guard for an admitted SK room. */
+function queueSkGuard(remoteName, colonyName) {
+    const room = Game.rooms[colonyName];
+    if (!room || !remoteName) return false;
+    if (!skShouldQueueGuard(room, remoteName)) return false;
+    handleSkCreeps(room, remoteName, {guardOnly: true});
+    return true;
+}
+
 function attachSectorCenter(room, skRoomName) {
     const center = remoteMining.getAdjacentSectorCenter(skRoomName);
     if (!center) return;
@@ -1727,7 +1753,7 @@ function remoteCreepQueue(room) {
 module.exports = {
     remoteCreepQueue, haulCarryCap, fitHaulBody, sourceNeedsHaulerSpawn,
     assignedRemoteNeedsPatrol, handleInvaderCore,
-    skShouldQueueGuard, staffSkRoom, skCivilianPaper,
+    skShouldQueueGuard, staffSkRoom, skCivilianPaper, queueSkGuard,
     refreshRemoteRoomTargets,
     refreshWorkStats,
     resetRefreshWorkStats,
