@@ -239,6 +239,13 @@ function purgeUnguardedSkQueue(room) {
         }
         if (!remoteMining.SK_GUARD_DEPENDENT_ROLES.has(entry.role)) continue;
         if (hasSkAttackerCoverage(guard)) continue;
+        // staffSkRoom queues miners beside the guard. Keep them while a guard
+        // is alive or queued; skGuardBlocksWork holds them at home until it is
+        // on site. Purging them here undid the staffing pass it just ran.
+        if (!skTowersOrCombatBlock(guard)
+            && (remoteMining.hasLiveSkAttacker(guard) || remoteMining.skReplacementInFlight('SKAttacker', guard))) {
+            continue;
+        }
         recordSkGate(room.name, guard, 'purgeNoAttackerCoverage');
         noteSkQueuePurge(room.name, guard, 'purgeNoAttackerCoverage');
         delete queue[key];

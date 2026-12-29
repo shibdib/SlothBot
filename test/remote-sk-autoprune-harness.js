@@ -419,6 +419,50 @@ try {
     assert(!global.Memory._netPark._act || !global.Memory._netPark._act.E2S1,
         '(k) a parked room with idle negative windows does not write an estimate snapshot');
 
+    // (m) The staffing clock starts at the guard, not at the room paper.
+    keeperRooms = {E2S1: true};
+    neighborRooms = {};
+    miningImpl = fakeMining;
+    world({time: 20000, staffed: false});
+    global.Memory._skLife = {E2S1: {state: 'staffing', staffingSince: 19000}};
+    stat = null;
+    rb.refresh();
+    assert(!global.Memory._netPark,
+        '(m) a keeper still waiting on its guard build is not parked after one staffing timeout');
+    world({time: 20000, staffed: false});
+    liveGuards = {E2S1: true};
+    global.Memory._skLife = {E2S1: {state: 'staffing', staffingSince: 19000, guard: 'g1', guardSince: 19900}};
+    stat = null;
+    rb.refresh();
+    assert(!global.Memory._netPark,
+        '(m) a keeper whose guard arrived 100 ticks ago is not parked for the time spent building it');
+    world({time: 20000, staffed: false});
+    liveGuards = {E2S1: true};
+    global.Memory._skLife = {E2S1: {state: 'staffing', staffingSince: 19000, guard: 'g1'}};
+    stat = null;
+    rb.refresh();
+    park = global.Memory._netPark && global.Memory._netPark.E2S1;
+    assert(park && park.reason === 'staff' && !park.floor,
+        '(m) a keeper with a long-standing guard and no harvest still parks with reason staff');
+
+    // (n) A park clears the old staffing and harvest ticks, so the next
+    // admission is one fair staffing trial and not an expired window.
+    world({time: 20000, staffed: false});
+    rb.writeSkLife('E2S1', {
+        state: 'measured', staffingSince: 4000, firstHarvestTick: 5000, windowStart: 5000,
+        guard: 'g1', guardSince: 4100,
+    });
+    rb.markSkParked('E2S1', 'roomCap', 20000);
+    const parkedLife = rb.skLifeOf('E2S1');
+    assert(parkedLife && parkedLife.state === 'parked' && parkedLife.parkReason === 'roomCap',
+        '(n) a park records its reason');
+    assert(parkedLife && !parkedLife.firstHarvestTick && !parkedLife.staffingSince && !parkedLife.windowStart,
+        '(n) a park clears the stale staffing and harvest ticks');
+    rb.beginStaffing('E2S1', 20000);
+    const restaffed = rb.skLifeOf('E2S1');
+    assert(restaffed && restaffed.state === 'staffing' && restaffed.staffingSince === 20000,
+        '(n) re-admission starts a fresh staffing window');
+
     // (l) A net-held SK room that still has live civilians keeps its guard
     // admitted, so the guard is not recycled or left unreplaced under them.
     {
@@ -445,6 +489,21 @@ try {
         global.Game.creeps.h1.memory.recycling = true;
         assert(mining.skDestinationAdmitted('E24N24', 'E23N24') === false,
             '(l) a recycling civilian does not hold the guard');
+
+        // (o) A room dropped from the colony's SK list keeps its guard while
+        // civilians are still on site, and loses it once they are gone.
+        global.INTEL.E25N24 = {name: 'E25N24', sk: true, sources: 3};
+        global.Game.creeps = {};
+        assert(mining.skDestinationAdmitted('E25N24', 'E23N24') === false,
+            '(o) a dropped SK room with no civilians is not admitted');
+        global.Game.creeps = {
+            h2: {my: true, spawning: false, memory: {
+                role: 'remoteHarvester', colony: 'E23N24', destination: 'E25N24',
+                other: {source: 's2', skRoom: 'E25N24'},
+            }},
+        };
+        assert(mining.skDestinationAdmitted('E25N24', 'E23N24') === true,
+            '(o) a dropped SK room with a live civilian keeps its guard admitted');
     }
 } finally {
     Module._load = origLoad;

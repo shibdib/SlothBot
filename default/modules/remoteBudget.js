@@ -373,6 +373,10 @@ const IDLE_BLOCKED_PASSES = 3;
 // floor park on the guard-only ramp.
 const SK_GUARD_SPAWN = 150;
 const SK_STAFF_TRAVEL_DEFAULT = 150;
+// With no guard alive yet, the room is still waiting on a 4410-energy body to
+// be funded and built. The staffing timeout stretches by this factor until a
+// guard exists, so a slow build is not read as a staffing failure.
+const SK_GUARD_BUILD_FACTOR = 3;
 const SK_STATES = {candidate: 'candidate', staffing: 'staffing', measured: 'measured', kept: 'kept', parked: 'parked'};
 
 function netStaff(wasOut, net, opts) {
@@ -767,6 +771,7 @@ function writeSkLife(roomName, life) {
     if (life.windowStart > 0) row.windowStart = life.windowStart;
     if (life.parkReason) row.parkReason = life.parkReason;
     if (life.guard) row.guard = life.guard;
+    if (life.guardSince > 0) row.guardSince = life.guardSince;
     if (life.parkSample) row.parkSample = life.parkSample;
     if (life.removedAt > 0) row.removedAt = life.removedAt;
     if (life.removedSample) row.removedSample = life.removedSample;
@@ -796,6 +801,19 @@ function skStaffTimeout(remoteName, colonyName) {
     return 2 * (SK_GUARD_SPAWN + travel);
 }
 
+/**
+ * Staffing clock for a keeper remote. The clock starts at the guard's first
+ * sighting when that is later than the room paper, so the time spent funding
+ * and building the guard does not count against the miners. With no guard
+ * alive the timeout is stretched by SK_GUARD_BUILD_FACTOR.
+ */
+function skStaffClock(life, guardAlive, timeout) {
+    const l = life || {};
+    const base = l.staffingSince > 0 ? l.staffingSince : 0;
+    const since = l.guardSince > base ? l.guardSince : base;
+    return {since: since, timeout: guardAlive ? timeout : timeout * SK_GUARD_BUILD_FACTOR};
+}
+
 function beginStaffing(roomName, now) {
     if (!roomName) return null;
     const at = now || ((typeof Game !== 'undefined' && Game.time) || 0);
@@ -817,6 +835,7 @@ function startProbeTrial(roomName, now) {
         state: SK_STATES.staffing,
         staffingSince: at,
         guard: prev.guard,
+        guardSince: prev.guardSince,
         parkSample: prev.parkSample,
     });
 }
@@ -854,6 +873,7 @@ function setSkGuardName(roomName, guardName) {
         return;
     }
     life.guard = guardName;
+    life.guardSince = (typeof Game !== 'undefined' && Game.time) || 0;
     if (!life.state) life.state = SK_STATES.staffing;
     writeSkLife(roomName, life);
 }
@@ -889,6 +909,12 @@ function markSkParked(roomName, reason, now, sample) {
     life.state = SK_STATES.parked;
     if (reason) life.parkReason = reason;
     if (sample) life.parkSample = sample;
+    // The old staffing and harvest ticks belong to the run that just ended.
+    // Left in place, the next admission is judged as an expired staffing
+    // window or a stale measured one and parks again at once.
+    delete life.staffingSince;
+    delete life.firstHarvestTick;
+    delete life.windowStart;
     writeSkLife(roomName, life);
 }
 
@@ -1167,12 +1193,18 @@ function collectRows(prev) {
         // A keeper window with no live guard is a gap or recycle window, not
         // real mining. It must not move the actual/estimate correction.
         const guardUp = !keeper || !!(mining && mining.hasLiveSkAttacker && mining.hasLiveSkAttacker(name));
-        if (!o.unheld && measured && keeperMeasured && isStaffed && !blocked && guardUp && windowMature(stat)) noteActive(name, stat, mix, now);
+        if (!o.unheld && !parked && measured && keeperMeasured && isStaffed && !blocked && guardUp && windowMature(stat)) noteActive(name, stat, mix, now);
         const basis = (mix && mix.estEpc != null)
             ? {net: mix.estNet, cpu: mix.estCpu, epc: mix.estEpc}
             : null;
         const corr = (basis && hold) ? correctedEstimate(basis, snapOf(name), now) : null;
         const estimateOnly = !!(hold && corr && !(measured && keeperMeasured && isStaffed));
+        // The staffing clock starts at the guard, not at the room paper.
+        const staffClock = keeper
+            ? skStaffClock(lifeNow,
+                !!(mining && mining.hasLiveSkAttacker && mining.hasLiveSkAttacker(name)),
+                skStaffTimeout(name, colony))
+            : null;
         const decision = applyNetDecision(hold, {
             net: mix ? mix.net : (stat ? stat.net : 0),
             measured: ((measured && keeperMeasured && isStaffed) || dead),
@@ -1191,8 +1223,8 @@ function collectRows(prev) {
             parked: parked,
             corrected: parked ? corr : null,
             staffing: staffing,
-            staffingSince: lifeNow && lifeNow.staffingSince,
-            staffTimeout: keeper ? skStaffTimeout(name, colony) : 0,
+            staffingSince: staffClock ? staffClock.since : (lifeNow && lifeNow.staffingSince),
+            staffTimeout: staffClock ? staffClock.timeout : 0,
             windowTicks: rawStat ? rawStat.ticks : 0,
             windowNet: rawStat ? rawStat.net : 0,
             delivered: rawStat ? rawStat.delivered : 0,

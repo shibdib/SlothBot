@@ -3951,7 +3951,9 @@ function skDestinationAdmitted(dest, colony) {
     if (!dest) return false;
     if (colony) {
         const assigned = getColonySkRooms(colony);
-        if (assigned.length && assigned.indexOf(dest) === -1) return false;
+        // A room that just left the colony's list winds down like a parked
+        // one: the guard stays while its civilians are still on site.
+        if (assigned.length && assigned.indexOf(dest) === -1) return skCiviliansOnSite(dest, colony);
     }
     try {
         const budget = require('remoteBudget');
