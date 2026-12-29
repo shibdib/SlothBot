@@ -494,7 +494,8 @@ function testWiring() {
     assert(engineSrc.indexOf('stage-stall') !== -1, 'fileToExit steps forward when the staging count stalls instead of holding at the door forever');
     assert(engineSrc.indexOf('noProgress') !== -1, 'squadEngine has the low-tower no-progress counter');
     assert(engineSrc.indexOf('forceReform') !== -1, 'squadEngine keeps forceReform until square forms');
-    assert(engineSrc.indexOf('lowTowerDest(creep.memory && creep.memory.destination)') !== -1, 'squadEngine gates blocked-step fallback behind low-tower dest');
+    assert(engineSrc.indexOf('lowTowerDest(destName)') !== -1, 'squadEngine blocked-step fallback covers low-tower dest');
+    assert(engineSrc.indexOf('onDestExit') !== -1, 'dest-exit tiles also get a blocked-step fallback so a hold does not auto-transfer');
 
     const roleSrc = read('default/roles/role.longbowSquad.js');
     assert(roleSrc.indexOf('latchedCover(ltOp, creep.memory.destination)') !== -1, 'role retreat suppression uses the frozen latched cover snapshot');
@@ -1485,6 +1486,67 @@ function testDestCombatAndDoor() {
             'stage4 door: near body leaves the W0N3 exit tile, '
             + m.name + ' dir=' + dir);
     }
+
+    // stage4 roll-in: front pair at dest y=48 must inland when the rear is
+    // on y=49. Holding the front cancelled the rear onto a holder, which
+    // auto-transferred and flipped enter/exit-cross every tick.
+    const rolling = [
+        {name: 'a', room: 'W0N4', x: 26, y: 48, leader: true, fatigue: 0},
+        {name: 'b', room: 'W0N4', x: 27, y: 48, leader: false, fatigue: 0},
+        {name: 'c', room: 'W0N4', x: 26, y: 49, leader: false, fatigue: 0},
+        {name: 'd', room: 'W0N4', x: 27, y: 49, leader: false, fatigue: 0},
+    ];
+    const rolled = engine.plan({
+        members: rolling,
+        time: 51030,
+        sq: {phase: 'exit-cross', why: 'cross', shape: 'pack',
+            cross: {dir: 1, along: 26, from: 'W0N3', to: 'W0N4'}},
+        committed: true,
+        dest: 'W0N4',
+        goalRoom: 'W0N4',
+        costAt: function () { return engine.PLAIN; },
+        doorCost: function () { return engine.PLAIN; },
+    });
+    for (let i = 0; i < rolling.length; i++) {
+        const m = rolling[i];
+        const dir = stepOf(rolled, m.name).dir || 0;
+        assert(dir === 1, 'stage4 roll-in: ' + m.name + ' at ' + m.x + ',' + m.y
+            + ' inlands with the chain, got ' + JSON.stringify(stepOf(rolled, m.name)));
+    }
+    const splitRoll = [
+        {name: 'a', room: 'W0N4', x: 26, y: 48, leader: true, fatigue: 0},
+        {name: 'b', room: 'W0N4', x: 26, y: 49, leader: false, fatigue: 0},
+        {name: 'c', room: 'W0N3', x: 27, y: 0, leader: false, fatigue: 0},
+        {name: 'd', room: 'W0N3', x: 26, y: 0, leader: false, fatigue: 0},
+    ];
+    const splitPlan = engine.plan({
+        members: splitRoll,
+        time: 51040,
+        sq: {phase: 'exit-cross', why: 'cross', shape: 'pack',
+            cross: {dir: 1, along: 26, from: 'W0N3', to: 'W0N4'}},
+        committed: true,
+        dest: 'W0N4',
+        goalRoom: 'W0N4',
+        costAt: function () { return engine.PLAIN; },
+        costAtFar: function () { return engine.PLAIN; },
+        doorCost: function () { return engine.PLAIN; },
+        doorCostFar: function () { return engine.PLAIN; },
+        costAtFrom: function () { return engine.PLAIN; },
+    });
+    assert((stepOf(splitPlan, 'a').dir || 0) === 1,
+        'stage4 split roll-in: dest y=48 inlands so y=49 is not bounced, got '
+        + JSON.stringify(stepOf(splitPlan, 'a')));
+    assert((stepOf(splitPlan, 'b').dir || 0) === 1,
+        'stage4 split roll-in: dest y=49 inlands off the exit, got '
+        + JSON.stringify(stepOf(splitPlan, 'b')));
+    assert((stepOf(splitPlan, 'c').dir || 0) === 1,
+        'stage4 split roll-in: near-side body still crosses, got '
+        + JSON.stringify(stepOf(splitPlan, 'c')));
+    const pullHold = {a: {dir: 0, source: 'hold', action: 'hold'}};
+    engine.keepInDest(pullHold, [{name: 'a', room: 'W0N3', x: 25, y: 0}], 'W0N4', false, 1, true);
+    assert((pullHold.a.dir || 0) === 0,
+        'keepInDest: a pullback on the near exit is not dest-ward-crossed, got '
+        + JSON.stringify(pullHold.a));
     delete global.SIEGE_LOWTOWER_ENABLED;
 }
 
@@ -1731,8 +1793,17 @@ function testDojoA97eFixes() {
         'hysteresis: remnantHome does not keep a stale enter');
     assert(engine.choosePhase({prev: 'retreat', age: 1, inDest: false, intent: 'retreat', latch: true}) === 'retreat',
         'hysteresis: retreat dwells before enter');
-    assert(engine.choosePhase({prev: 'retreat', age: 8, inDest: false}) === 'enter',
+    assert(engine.choosePhase({prev: 'retreat', age: 8, inDest: false}) === 'retreat',
+        'hysteresis: retreat holds until recovered even after the dwell');
+    assert(engine.choosePhase({prev: 'retreat', age: 8, inDest: false, healed: true}) === 'enter',
         'hysteresis: a recovered non-remnant may enter after the dwell');
+    const rollPhase = engine.stepPhase(
+        {phase: 'exit-cross', since: 100, shape: 'pack', why: 'crossing'},
+        {committed: true, inDest: true, onEdge: true, square: true, anyOutsideDest: false},
+        110
+    );
+    assert(rollPhase.phase === 'exit-cross',
+        'dest-edge roll-in stays exit-cross instead of flipping to reform, got ' + rollPhase.phase);
 
     const roleSrc = read('default/roles/role.longbowSquad.js');
     assert(roleSrc.indexOf('if (this.lowTowerWave(creep)) return true;') !== -1,

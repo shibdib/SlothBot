@@ -333,8 +333,16 @@ function stepPhase(sq, facts, time) {
         next = 'engage';
         why = 'in-dest';
     } else if (f.inDest && (f.onEdge || !f.square)) {
-        next = 'reform';
-        why = 'inland';
+        // Roll-in at the dest edge is one crossing, not reform/enter every
+        // tick. Bodies still on y=49 (or a mate still in the near room)
+        // stay on exit-cross until the arrival ring is clear.
+        if (f.onEdge && (f.anyOutsideDest || prev === 'exit-cross')) {
+            next = 'exit-cross';
+            why = 'roll-in';
+        } else {
+            next = 'reform';
+            why = 'inland';
+        }
     } else if (f.anyInsideDest && f.anyOutsideDest) {
         next = 'exit-cross';
         why = 'door-hold';
@@ -427,8 +435,8 @@ function outwardDir(x, y) {
 // auto-transfers a body that stands on y=49 / y=0 even with dir 0, which
 // bounced the rear pair back into W0N3 (lowtower-1-def / stage4 oscillate).
 // Blocking dir 5 is not enough: they must step inland off the exit.
-function keepInDest(intents, members, dest, retreating, leaveDir) {
-    if (retreating || !dest || !intents) return intents;
+function keepInDest(intents, members, dest, retreating, leaveDir, pullback) {
+    if (!dest || !intents) return intents;
     const list = members || [];
     for (let i = 0; i < list.length; i++) {
         const m = list[i];
@@ -436,6 +444,7 @@ function keepInDest(intents, members, dest, retreating, leaveDir) {
         const step = intents[m.name];
         const dir = step && step.dir || 0;
         if (m.room === dest && onEdge(m.x, m.y)) {
+            if (retreating) continue;
             const nx = dir ? m.x + DX[dir] : m.x;
             const ny = dir ? m.y + DY[dir] : m.y;
             const offExit = !!(dir && !edgeExitStep(m.x, m.y, dir) && !onEdge(nx, ny)
@@ -464,8 +473,10 @@ function keepInDest(intents, members, dest, retreating, leaveDir) {
             continue;
         }
         // Near-side dest-ward exit: holding here auto-transfers into dest
-        // and then bounces (stage4 oscillate pack on y=0).
+        // and then bounces (stage4 oscillate pack on y=0). A pullback or
+        // retreat that already left dest must not be pulled back in.
         if (leaveDir && onEdge(m.x, m.y) && outwardDir(m.x, m.y) === leaveDir && m.room !== dest) {
+            if (retreating || pullback) continue;
             if (!dir) {
                 intents[m.name] = {dir: leaveDir, source: 'pack', action: 'cross', reason: 'keep-dest'};
             }
@@ -2379,13 +2390,18 @@ function destBodyIntent(m, g) {
     if (!m || !g) return null;
     if (g.info && g.info.to) {
         if (m.room !== g.info.to) return null;
-        if (g.unformed && (m.x * DX[g.dir] + m.y * DY[g.dir]) > g.back + 1 && !onEdge(m.x, m.y)) {
+        if (g.unformed && (m.x * DX[g.dir] + m.y * DY[g.dir]) > g.back + 1 && !onEdge(m.x, m.y)
+            && entryDepth(m, g.inward) >= 2) {
             return holdIntent('reform', m.fatigue || 0);
         }
         if (g.skip) return null;
         if ((m.fatigue || 0) > 0) return holdIntent('tired', m.fatigue);
         const depth = entryDepth(m, g.inward);
-        if (g.chain[m.name] || depth === 0 || (!g.outside && depth === g.rear)) {
+        // Depth 1 (first inland row) must roll when the rear is still on
+        // the exit or still crossing. Holding it cancelled the y=49
+        // roll-in onto a holder, which auto-transferred (stage4 oscillate).
+        if (g.chain[m.name] || depth === 0 || (depth === 1 && !g.outside && g.rear === 0)
+            || (!g.outside && depth === g.rear)) {
             return {dir: g.inward, source: 'pack', action: 'inland', reason: 'roll-in'};
         }
         if (g.outside || depth > g.rear) {
@@ -4070,8 +4086,6 @@ function scriptedCross(members, dir, along, fromRoom, toRoom, costAt, saved, cos
                 const inward = dir && (!back || dir !== back.dir) && !edgeExitStep(m.x, m.y, dir)
                     ? dir
                     : inlandDir(m.x, m.y);
-                // Only the arrival edge steps in on its own. Anyone further
-                // inland moves only when the chain needs their tile.
                 intents[m.name] = depth === 0 && inward
                     ? {dir: inward, source: 'pack', action: 'inland', reason: 'roll-in'}
                     : {dir: 0, source: 'hold', action: 'wait', reason: 'room'};
@@ -6017,7 +6031,8 @@ function plan(input) {
             }
         }
     }
-    keepInDest(intents, members, o.dest, !!(o.retreating || o.latch), leaveDir);
+    keepInDest(intents, members, o.dest, !!(o.retreating || o.latch), leaveDir,
+        o.intent === 'pullback' || !!o.pullback);
     const packDist = slotDistance(members, (cross && cross.assign) || (reformSave && reformSave.assign));
     const samePos = sq.posKey != null && posKey === sq.posKey;
     const packStuck = packDist != null && sq.packDist != null && packDist >= sq.packDist;
@@ -6486,9 +6501,12 @@ function issueOne(creep, dir, source, costAt) {
     if (!leaving && (nx < 0 || ny < 0 || nx > 49 || ny > 49)) return false;
     const blockedInfo = stepBlockedAt(creep, dir, costAt);
     if (blockedInfo && blockedInfo.blocked) {
-        const lowTowerStep = !!lowTowerDest(creep.memory && creep.memory.destination);
+        const destName = creep.memory && creep.memory.destination;
+        const inDest = !!(destName && creep.pos.roomName === destName);
+        const onDestExit = inDest && onEdge(creep.pos.x, creep.pos.y);
+        const lowTowerStep = !!lowTowerDest(destName);
         let fb = 0;
-        if (lowTowerStep && _siegeSquad && typeof _siegeSquad.fallbackSquadStep === 'function') {
+        if ((lowTowerStep || onDestExit) && _siegeSquad && typeof _siegeSquad.fallbackSquadStep === 'function') {
             fb = _siegeSquad.fallbackSquadStep({
                 x: creep.pos.x, y: creep.pos.y, dir: dir, target: {x: nx, y: ny},
                 isBlocked: function (d) {
@@ -6501,8 +6519,6 @@ function issueOne(creep, dir, source, costAt) {
                 },
             });
         }
-        const destName = creep.memory && creep.memory.destination;
-        const inDest = !!(destName && creep.pos.roomName === destName);
         if (fb && fb !== dir && inDest && edgeExitStep(creep.pos.x, creep.pos.y, fb)) fb = 0;
         if (fb && fb !== dir) {
             dbg('move', {
@@ -7620,7 +7636,9 @@ function choosePhase(state) {
     const lingered = s.prev === 'enter' && s.inDest ? '' : s.prev;
     const emergency = s.lethal || s.noSafe || (s.doorRetreat && hit) || s.remnant;
     if (!emergency && lingered && lingered !== want && age < PHASE_DWELL) return lingered;
-    if (!emergency && s.prev === 'retreat' && want === 'enter' && age < 8) return 'retreat';
+    // Retreat holds until HP has recovered, not just the 8-tick dwell.
+    // 1-def re-entered dest at 25% HP and flipped retreat/enter every tick.
+    if (!emergency && s.prev === 'retreat' && want === 'enter' && (age < 8 || !s.healed)) return 'retreat';
     return want;
 }
 

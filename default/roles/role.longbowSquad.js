@@ -956,17 +956,20 @@ class RoleLongbowSquad {
         const waitFor = (mem.misc && mem.misc.waitFor) || 0;
         const committed = !!(mem.initialFormUp || (mem.misc && mem.misc.sealed));
         const solo = !(waitFor > 1);
+        const goingHome = !!(mem.retreating || (mem.misc && (mem.misc.intent === 'retreat'
+            || mem.misc.remnantHome)));
         if (roomName === dest) this.noteDojoCombat(creep, false);
-        if (roomName && colony && roomName !== colony && roomName !== dest) this.noteSquad(creep, 'transit', roomName);
+        if (roomName && colony && roomName !== colony && roomName !== dest && !goingHome) {
+            this.noteSquad(creep, 'transit', roomName);
+        }
         if (roomName === dest) {
             // Enter is the approach, before the cross. Inside the room it
             // does not come back; a stale enter label becomes engage.
             const sqPhase = mem.sq && mem.sq.phase;
             const logged = creep._dbgPhase || '';
-            const leaving = (mem.misc && mem.misc.intent === 'retreat') || mem.retreating
-                || sqPhase === 'retreat' || sqPhase === 'exit-cross';
+            const leaving = goingHome || sqPhase === 'retreat' || sqPhase === 'exit-cross';
             if (!leaving && logged.indexOf('enter') === 0) this.noteSquad(creep, 'engage', dest);
-        } else if (dest && roomName && (creep._dbgPhase || '').indexOf('retreat') !== 0
+        } else if (dest && roomName && !goingHome && (creep._dbgPhase || '').indexOf('retreat') !== 0
             && (creep._dbgPhase || '').indexOf('enter') !== 0) {
             if (mem.misc && mem.misc.remnantHome) {
                 this.noteSquad(creep, 'abort', 'remnant');
@@ -5697,7 +5700,9 @@ class RoleLongbowSquad {
             } catch (e) { covered = true; }
             if (covered) {
                 incoming = false;
-                damageOverHeal = false;
+                // Live dump above heal still pullbacks. Freezing damageOverHeal
+                // walked a 144-heal quad into a 600 dump, then flipped
+                // retreat/enter after the 8-tick dwell (lowtower-1-def).
             }
         }
         const inFire = inDestNow && this.squadInTowerFire(creep, fullSquad);
