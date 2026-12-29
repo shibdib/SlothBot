@@ -64,9 +64,18 @@ const LEDGER_COLD_CPU_CAP = 5;
 const LEDGER_CYCLE_CAP = 12;
 
 let ledgerSlice = null;
+let ledgerCycleStart = -1;
+let ledgerCycleSpent = 0;
 
 function beginLedgerSlice(cold) {
-    ledgerSlice = sliceBudget.begin('ledger', cold ? LEDGER_COLD_CPU_CAP : LEDGER_CPU_CAP);
+    if (ledgerCycleStart < 0 || (typeof Game !== 'undefined' && Game.time - ledgerCycleStart >= 50)) {
+        ledgerCycleStart = typeof Game !== 'undefined' ? Game.time : 0;
+        ledgerCycleSpent = 0;
+    }
+    const tickCap = cold ? LEDGER_COLD_CPU_CAP : LEDGER_CPU_CAP;
+    const left = LEDGER_CYCLE_CAP - ledgerCycleSpent;
+    const cap = Math.min(tickCap, Math.max(0, left));
+    ledgerSlice = sliceBudget.begin('ledger', cap);
     return ledgerSlice;
 }
 
@@ -75,8 +84,11 @@ function ledgerOver() {
 }
 
 function endLedgerSlice() {
-    if (ledgerSlice) ledgerSlice.end();
-    ledgerSlice = null;
+    if (ledgerSlice) {
+        const spent = ledgerSlice.end();
+        if (spent > 0) ledgerCycleSpent += spent;
+        ledgerSlice = null;
+    }
 }
 
 const ledgerStats = {
@@ -136,6 +148,8 @@ function resetLedgerHeap() {
     demandIndex = Object.create(null);
     changedRes = Object.create(null);
     rebuild = {phase: null, cursor: 0, names: null, cold: false, planResume: null};
+    ledgerCycleStart = -1;
+    ledgerCycleSpent = 0;
     if (state) state.ledger = makeSeedLedger();
 }
 

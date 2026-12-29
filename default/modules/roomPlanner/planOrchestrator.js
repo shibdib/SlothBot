@@ -322,6 +322,7 @@ function resetOrchStats() {
 
 function resetDirtyIndex() {
     dirtyRooms.clear();
+    dirtyScan = null;
     for (const k in roomFp) delete roomFp[k];
 }
 
@@ -353,14 +354,26 @@ function roomChangeFingerprint(room) {
 
 const dirtyRooms = new Set();
 const roomFp = Object.create(null);
+let dirtyScan = null;
 
 function refreshDirtyIndex(rooms) {
-    dirtyRooms.clear();
     if (constructionLayoutRun()) {
+        dirtyRooms.clear();
+        dirtyScan = null;
         for (let i = 0; i < rooms.length; i++) dirtyRooms.add(rooms[i].name);
         return;
     }
-    for (let i = 0; i < rooms.length; i++) {
+    let i = 0;
+    if (dirtyScan && dirtyScan.pending) {
+        i = dirtyScan.i;
+    } else {
+        dirtyRooms.clear();
+    }
+    for (; i < rooms.length; i++) {
+        if (plannerTickBudgetExhausted()) {
+            dirtyScan = {pending: true, i: i};
+            return;
+        }
         const room = rooms[i];
         const fp = roomChangeFingerprint(room);
         const prev = roomFp[room.name];
@@ -380,6 +393,7 @@ function refreshDirtyIndex(rooms) {
         }
         if (getResume(room.name, 'roomPhases')) dirtyRooms.add(room.name);
     }
+    dirtyScan = null;
 }
 
 function roomIsDirty(name) {
@@ -1253,9 +1267,10 @@ function buildRoomWork() {
 
     const rooms = getVisibleOwnedRooms();
     report.ownedCount = rooms.length;
-    refreshDirtyIndex(rooms);
 
     // Hub bootstrap — bypass every-other-tick throttle (same as V1).
+    // Classify/dirty-index of the empire is not the job; it billed as setup
+    // and left the hub search over budget.
     // Do NOT empire-wide plan-sync first: that dirtied every room.memory.plan every tick.
     const hubBoot = rooms.filter(r => r.controller && r.controller.my && !hasBunkerHub(r));
     if (hubBoot.length) {
@@ -1301,6 +1316,15 @@ function buildRoomWork() {
         }, report);
         tickTracker[room.name] = lastRun;
         noteRecentRoomTurn(room.name, QUEUE.SPAWN_SITE, report.v2, false);
+        report.cpu = Math.round((Game.cpu.getUsed() - cpuStart) * 1000) / 1000;
+        publishProfile(report);
+        return report;
+    }
+
+    refreshDirtyIndex(rooms);
+    if (!constructionLayoutRun() && plannerTickBudgetExhausted() && dirtyScan && dirtyScan.pending) {
+        report.skipped = true;
+        report.skipReason = 'cpu';
         report.cpu = Math.round((Game.cpu.getUsed() - cpuStart) * 1000) / 1000;
         publishProfile(report);
         return report;
