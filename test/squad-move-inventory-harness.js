@@ -45,12 +45,11 @@ function bagEqual(actual, expected, label) {
 }
 
 // Live-creep misc.waitFor = writers. Spawn births copy queue misc onto the
-// body; these five are the later mutations. Slice 2 deletes the combat ones.
+// body; later mutations are spawn bump, boost-timeout shrink, and dest-gone
+// park. Slice 2 deleted the combat waitFor=2 adoptDuo writers.
 const WAITFOR_FIELD_ASSIGNS = [
     'c.memory.misc.waitFor = waitFor;',
     'mem.misc.waitFor = ready.length;',
-    'creep.memory.misc.waitFor = 2;',
-    'follower.memory.misc.waitFor = 2;',
     'creep.memory.misc.waitFor = 0;',
 ];
 
@@ -73,7 +72,6 @@ const WAITFOR_QUEUE_BIRTHS = [
 
 const ROLE_MOVE_CALLS = [
     'creep.move(dir);',
-    'creep.fleeHome(true);',
     'creep.fleeHome(true);',
     'if (!creep.handleMilitaryCreep()) creep.fleeHome();',
     'body.move(step.dir);',
