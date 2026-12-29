@@ -325,55 +325,7 @@ function rebuildGuardSpawningScan(destination) {
     return null;
 }
 
-function rebuildGuardHome(destination) {
-    const rooms = typeof MY_ROOMS !== 'undefined' && Array.isArray(MY_ROOMS) ? MY_ROOMS : [];
-    let best = null;
-    let bestDist = Infinity;
-    let anyIdle = false;
-    let nearestEnergy = 0;
-    let nearestDist = Infinity;
-    let queueHome = null;
-    let queueDist = Infinity;
-    // Nearest room with an idle spawn. The escort is queued here first so a
-    // spawn that can start it now is the one that consumes the entry.
-    let idleHome = null;
-    let idleDist = Infinity;
-    for (let i = 0; i < rooms.length; i++) {
-        const room = Game.rooms[rooms[i]];
-        if (!room || !room.controller || !room.controller.my) continue;
-        if (!room.spawns || !room.spawns.length) continue;
-        const dist = Game.map.getRoomLinearDistance(room.name, destination);
-        if (dist < nearestDist) {
-            nearestDist = dist;
-            nearestEnergy = room.energyAvailable || 0;
-        }
-        // Nearest owned spawn room, idle or busy, owns the queued fallback
-        // request when no spawn can take the guard this tick.
-        if (dist < queueDist) {
-            queueDist = dist;
-            queueHome = room;
-        }
-        let idleSpawn = null;
-        for (let j = 0; j < room.spawns.length; j++) {
-            if (!room.spawns[j].spawning) { idleSpawn = room.spawns[j]; break; }
-        }
-        if (!idleSpawn) continue;
-        anyIdle = true;
-        if (dist < idleDist) {
-            idleDist = dist;
-            idleHome = room;
-        }
-        if ((room.energyAvailable || 0) < 200) continue;
-        if (dist < bestDist) {
-            best = {room, spawn: idleSpawn};
-            bestDist = dist;
-        }
-    }
-    return {home: best, anyIdle, nearestEnergy, queueHome: idleHome || queueHome};
-}
-
-function queueRebuildGuardFallback(spawnInfo, homeRoom) {
-    if (!homeRoom) return false;
+function queueRebuildGuardFallback(spawnInfo) {
     // Solo guard only: drop any duo/squad rebuild entry so the consumer
     // cannot spawn a second guard alongside the queued solo.
     clearOpQueueRole('longbowSquad', spawnInfo.destination, 'rebuild');
@@ -391,7 +343,7 @@ function queueRebuildGuardFallback(spawnInfo, homeRoom) {
     // rebuild-escort pass retries direct dispatch on any owned idle spawn
     // and clears this entry once the guard starts. queueCreep dedupes by
     // cacheKey and refreshes the lease on re-assert, so repeated calls keep
-    // one entry.
+    // one entry. The queue consumer is the only spawner of this guard.
     return queueCreep(undefined, spawnInfo.priority || PRIORITIES.secondary, {
         role: 'longbow',
         destination: spawnInfo.destination,
@@ -404,21 +356,8 @@ function queueRebuildGuardFallback(spawnInfo, homeRoom) {
     }, true, true);
 }
 
-let rebuildGuardHomeTick = -1;
-const rebuildGuardHomeByDest = Object.create(null);
-
-function rebuildGuardHomeCached(destination) {
-    if (rebuildGuardHomeTick !== Game.time) {
-        rebuildGuardHomeTick = Game.time;
-        for (const k in rebuildGuardHomeByDest) delete rebuildGuardHomeByDest[k];
-    }
-    const key = destination || '';
-    if (key in rebuildGuardHomeByDest) return rebuildGuardHomeByDest[key];
-    const picked = rebuildGuardHomeCached(destination);
-    rebuildGuardHomeByDest[key] = picked;
-    return picked;
-}
-
+// One spawner: the normal queue consumer. This only keeps exactly one solo
+// guard entry in the global queue until a guard is live or spawning.
 function ensureRebuildGuard(spawnInfo) {
     const destination = spawnInfo.destination;
     if (hasSuitableRebuildGuard(destination)) {
@@ -427,8 +366,8 @@ function ensureRebuildGuard(spawnInfo) {
         noteRebuildGuardSpawn(destination, 'live');
         return false;
     }
-    // Direct spawn: a spawning guard is not "suitable" yet, so check the
-    // spawns explicitly or every retry would build a duplicate.
+    // A spawning guard is not "suitable" yet; check the spawns explicitly or
+    // the entry would be re-asserted and build a duplicate.
     const spawningName = rebuildGuardSpawning(destination);
     if (spawningName) {
         clearOpQueueRole('longbow', destination, 'rebuild');
@@ -436,55 +375,8 @@ function ensureRebuildGuard(spawnInfo) {
         noteRebuildGuardSpawn(destination, 'spawning ' + spawningName);
         return true;
     }
-    const picked = rebuildGuardHome(destination);
-    if (!picked.home) {
-        // No spawn can take the guard this tick. Persist it as a normal
-        // queued request in the nearest spawn room instead of dropping
-        // it: the room's queue consumer spawns it when a spawn frees up
-        // (or energy arrives), even if this producer is not called again.
-        const queued = queueRebuildGuardFallback(spawnInfo, picked.queueHome);
-        noteRebuildGuardSpawn(destination, (picked.anyIdle
-            ? 'energy ' + picked.nearestEnergy + '/200'
-            : 'no idle spawn') + (queued ? ' queued' : ''));
-        return queued;
-    }
-    const home = picked.home.room;
-    const spawn = picked.home.spawn;
-    // One guard per destination: clear any duo/squad/solo rebuild entry,
-    // including the global bucket, so the consumer cannot also spawn a
-    // queued solo on another spawn this tick. No new entry is queued: the
-    // every-tick pass in spawnGlobal retries here until this succeeds,
-    // which bypasses queue sort/lease/body-gen/boost gates that left the
-    // queued guard unspawned for hundreds of ticks.
-    clearOpQueueRole('longbow', destination, 'rebuild');
-    clearOpQueueRole('longbowSquad', destination, 'rebuild');
-    const body = rebuildFallbackBody(home, true);
-    let name = generateCreepName('longbow', home.level);
-    for (let i = 0; i < 5 && Game.creeps[name]; i++) name = generateCreepName('longbow', home.level);
-    const other = Object.assign({}, spawnInfo.other || {});
-    if (spawnInfo.rebootCondition !== undefined) other.reboot = spawnInfo.rebootCondition;
-    const memory = {
-        role: 'longbow',
-        operation: 'rebuild',
-        destination: destination,
-        colony: home.name,
-        military: true,
-        misc: {boosts: []},
-        other: other
-    };
-    if (spawnInfo.assignment) memory.assignment = spawnInfo.assignment;
-    const err = spawn.spawnCreep(name, body, {memory});
-    if (err === OK) {
-        // Record the new guard so later same-tick checks see it as spawning
-        // and do not start a duplicate.
-        rebuildGuardSpawningByDest[destination || ''] = name;
-        noteRebuildGuardSpawn(destination, 'spawning ' + name);
-        return true;
-    }
-    // The queue entries were cleared above for the direct attempt; persist
-    // the request again so a failed direct spawn is not a terminal loss.
-    const queued = queueRebuildGuardFallback(spawnInfo, home);
-    noteRebuildGuardSpawn(destination, 'spawnCreep err ' + err + (queued ? ' queued' : ''));
+    const queued = queueRebuildGuardFallback(spawnInfo);
+    noteRebuildGuardSpawn(destination, queued ? 'queued' : 'queue failed');
     return queued;
 }
 
