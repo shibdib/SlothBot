@@ -581,7 +581,7 @@ function queueRebuildSquad(key, priority, plan) {
             priority,
             numberNeeded: 1,
             destination: key,
-            closestRoom: false,
+            closestRoom: true,
             operation: 'rebuild',
             misc: {boosts: []}
         });
@@ -808,7 +808,11 @@ function queueRebuildEscortsEveryTick() {
         // squad is queued: that squad can stall without lab stock, and the solo
         // is what engages the harasser. queueRebuildSquad clears the stale squad.
         const armedNow = rebuildArmedHostileCount(key) > 0;
-        if (armedNow ? rebuildGuardQueued(key, true) : rebuildGuardQueued(key)) return;
+        // While armed, an already-queued request must not stop the direct
+        // spawn attempt: a queued fallback sat unserviced in a room bucket.
+        // Each tick the nearest idle spawn with energy can take it, while
+        // ensureRebuildGuard refreshes the shared (global) request on failure.
+        if (!armedNow && rebuildGuardQueued(key)) return;
         const room = Game.rooms[key];
         let priority = operation.priority != null ? operation.priority : 2;
         if (room && room.spawns && room.spawns.length === 0) priority = Math.min(priority, 1);

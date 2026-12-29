@@ -383,15 +383,16 @@ function queueRebuildGuardFallback(spawnInfo, homeRoom) {
     misc.boosts = [];
     // Mark by construction: prepareQueueItems forces the small unboosted
     // fallback body for soloGuard entries instead of the generator body
-    // that the missing-boosts gate dropped. closestRoom=true so the
-    // consumer treats this cross-room destination as assignable to the
-    // chosen home spawn (the solo call site passes closestRoom=false
-    // for the direct-spawn path, which must not leak into the queue).
+    // that the missing-boosts gate dropped.
     misc.soloGuard = true;
-    // queueCreep dedupes by cacheKey and refreshes the lease on re-assert,
-    // so repeated calls while the spawns stay busy keep one entry alive
-    // instead of stacking duplicates or losing the request.
-    return queueCreep(homeRoom, spawnInfo.priority || PRIORITIES.secondary, {
+    // Store the durable request in the shared global bucket, not one room's
+    // queue. A room-bucket entry for a foreign destination was never picked
+    // up by that room's spawner, so the guard stayed queued forever. The
+    // global entry is visible to every eligible home spawn (getQueue
+    // re-injects it for the closest owned spawn room) and the spawn that
+    // services the destination consumes it. queueCreep dedupes by cacheKey
+    // and refreshes the lease on re-assert, so repeated calls keep one entry.
+    return queueCreep(undefined, spawnInfo.priority || PRIORITIES.secondary, {
         role: 'longbow',
         destination: spawnInfo.destination,
         other,
@@ -400,7 +401,22 @@ function queueRebuildGuardFallback(spawnInfo, homeRoom) {
         military: true,
         assignment: spawnInfo.assignment,
         numberNeeded: 1
-    }, false, true);
+    }, true, true);
+}
+
+let rebuildGuardHomeTick = -1;
+const rebuildGuardHomeByDest = Object.create(null);
+
+function rebuildGuardHomeCached(destination) {
+    if (rebuildGuardHomeTick !== Game.time) {
+        rebuildGuardHomeTick = Game.time;
+        for (const k in rebuildGuardHomeByDest) delete rebuildGuardHomeByDest[k];
+    }
+    const key = destination || '';
+    if (key in rebuildGuardHomeByDest) return rebuildGuardHomeByDest[key];
+    const picked = rebuildGuardHomeCached(destination);
+    rebuildGuardHomeByDest[key] = picked;
+    return picked;
 }
 
 function ensureRebuildGuard(spawnInfo) {
@@ -818,6 +834,82 @@ function rebuildFallbackBody(room, sized) {
     return body;
 }
 
+let guardHomeTick = -1;
+const guardHomeByDest = Object.create(null);
+
+// Closest owned room that has a spawn for this destination. The same room
+// rebuildGuardHome queues the request from, so eligibility matches.
+function guardHomeName(destination) {
+    if (guardHomeTick !== Game.time) {
+        guardHomeTick = Game.time;
+        for (const k in guardHomeByDest) delete guardHomeByDest[k];
+    }
+    if (destination in guardHomeByDest) return guardHomeByDest[destination];
+    let best = null;
+    if (destination && typeof Game !== 'undefined' && Game.map && Game.map.getRoomLinearDistance) {
+        const rooms = typeof MY_ROOMS !== 'undefined' && Array.isArray(MY_ROOMS) ? MY_ROOMS : [];
+        let bestDist = Infinity;
+        for (let i = 0; i < rooms.length; i++) {
+            const room = Game.rooms[rooms[i]];
+            if (!room || !room.controller || !room.controller.my) continue;
+            if (!room.spawns || !room.spawns.length) continue;
+            const dist = Game.map.getRoomLinearDistance(room.name, destination);
+            if (dist < bestDist) {
+                bestDist = dist;
+                best = room.name;
+            }
+        }
+    }
+    guardHomeByDest[destination] = best;
+    return best;
+}
+
+function isRebuildGuardEntry(entry) {
+    return !!entry && entry.operation === 'rebuild' && entry.role === 'longbow'
+        && entry.misc && entry.misc.soloGuard;
+}
+
+let globalGuardTick = -1;
+let globalGuardList = [];
+
+function globalGuardRequests() {
+    if (globalGuardTick === Game.time) return globalGuardList;
+    globalGuardTick = Game.time;
+    globalGuardList = [];
+    if (typeof CREEP_QUEUES !== 'undefined' && CREEP_QUEUES && CREEP_QUEUES.global) {
+        for (const key in CREEP_QUEUES.global) {
+            const entry = CREEP_QUEUES.global[key];
+            if (isRebuildGuardEntry(entry)) globalGuardList.push({key, entry});
+        }
+    }
+    return globalGuardList;
+}
+
+// Make the shared rebuild-guard request visible to the home room that can
+// service the destination even when the global collector skips it. Other
+// rooms must not spawn a duplicate.
+function injectRebuildGuardRequest(operationQueue, room) {
+    if (!room || !room.name) return;
+    const requests = globalGuardRequests();
+    for (let i = 0; i < requests.length; i++) {
+        const key = requests[i].key;
+        const entry = requests[i].entry;
+        if (!entry || !CREEP_QUEUES.global || CREEP_QUEUES.global[key] !== entry) continue;
+        if (guardHomeName(entry.destination) !== room.name) continue;
+        let present = false;
+        for (const k in operationQueue) {
+            const e = operationQueue[k];
+            if (!e) continue;
+            if (e.operation === 'rebuild' && e.role === 'longbow'
+                && e.destination === entry.destination) {
+                present = true;
+                break;
+            }
+        }
+        if (!present) operationQueue[key] = entry;
+    }
+}
+
 function prepareQueueItems(merged, room) {
     const items = [];
     const recovery = roomInSpawnRecovery(room);
@@ -869,6 +961,16 @@ function prepareQueueItems(merged, room) {
         const soloGuard = rebuildGuard && creep.role === 'longbow'
             && !(creep.misc && creep.misc.waitFor > 1)
             && (!creep.misc || creep.misc.soloGuard || !creep.misc.boosts || !creep.misc.boosts.length);
+        if (soloGuard) {
+            // A usable or already spawning guard covers the destination, so
+            // the shared request has been consumed. Drop it instead of
+            // spawning a duplicate from the global bucket.
+            if (hasSuitableRebuildGuard(creep.destination)) {
+                clearQueueEntry(cacheKey);
+                continue;
+            }
+            if (rebuildGuardSpawning(creep.destination)) continue;
+        }
         if (rebuildGuard) {
             const raw = rawQueueEntry(cacheKey);
             if (raw) raw.seen = Game.time;
@@ -1092,6 +1194,7 @@ function getQueue(room) {
     if (cached && cached.tick === Game.time) return cached.queue;
 
     const operationQueue = collectGlobalOperations(room);
+    injectRebuildGuardRequest(operationQueue, room);
     const roomQueue = CREEP_QUEUES[room.name] || {};
     const sig = queueSignature(operationQueue, roomQueue, room);
 
