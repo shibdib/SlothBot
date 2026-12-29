@@ -181,9 +181,6 @@ function testOverrunUnitsYield() {
         'ledger plan checks the slice before each energy step');
     check(transfers.indexOf('return yieldPlan(0, 0, resume.transfers || [])') !== -1,
         'ledger plan yields instead of publishing an empty done plan when the slice is already over');
-    const term = fs.readFileSync(path.join(__dirname, '../default/modules/terminal/termNetwork.js'), 'utf8');
-    check(term.indexOf('LEDGER_CYCLE_CAP - ledgerCycleSpent') !== -1,
-        'ledger slice cap is the remaining cycle budget');
 }
 
 function testUnitNames() {

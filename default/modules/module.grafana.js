@@ -1511,13 +1511,8 @@ function stepCollect() {
         const rec = collectOwned(Game.rooms[name], name);
         decorateOwned(rec, name, Game.rooms[name], win, d.roles.rooms[name], d.empireMinerals, prev, d.empireAlerts, slice);
         d.rooms[name] = rec;
-        d.roomCursor++;
         slice.enter('room.json');
         d.roomJson[name] = JSON.stringify(rec);
-        if (slice.over()) {
-            slice.end();
-            return true;
-        }
         d.incomeSum += rec.income || 0;
         d.expenseSum += rec.expense || 0;
         d.spareSum += rec.spare || 0;
@@ -1530,6 +1525,11 @@ function stepCollect() {
         if (rec.lowPower) d.lowPowerRooms++;
         if (gateMod && Game.rooms[name]) {
             if (!gateMod.roomEligible(gateMod.roomView(Game.rooms[name]))) d.offensiveGatedRooms++;
+        }
+        d.roomCursor++;
+        if (slice.over()) {
+            slice.end();
+            return true;
         }
         const list = global.ROOM_REMOTE_TARGETS && global.ROOM_REMOTE_TARGETS[name];
         if (!list || d.remoteCount >= MAX_REMOTES) continue;
@@ -1585,7 +1585,7 @@ function collect(slice) {
     processTrades();
 
     if (slice) slice.enter('room');
-    for (let i = useDraft ? owned.length : 0; i < owned.length; i++) {
+    for (let i = useDraft ? d.roomCursor : 0; i < owned.length; i++) {
         if (slice && slice.over()) break;
         const name = owned[i];
         const rec = collectOwned(Game.rooms[name], name);

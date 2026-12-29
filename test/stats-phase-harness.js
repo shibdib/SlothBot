@@ -218,6 +218,26 @@ function testGrafanaStepCollectCap() {
     Game.cpu.getUsed = () => 0;
 }
 
+function testGrafanaYieldKeepsEmpireTotals() {
+    global.GRAFANA_STATS = true;
+    setGame(20);
+    global.MY_ROOMS = ['W1N1', 'W2N1'];
+    Game.rooms = {
+        W1N1: Object.assign(fakeRoom('W1N1'), {energyInfo: {income: 10, expense: 0, spareIncome: 0}}),
+        W2N1: Object.assign(fakeRoom('W2N1'), {energyInfo: {income: 10, expense: 0, spareIncome: 0}}),
+    };
+    Game.creeps = {};
+    global._grafanaDraft = null;
+    Game.cpu.getUsed = () => Object.keys((global._grafanaDraft && global._grafanaDraft.rooms) || {}).length * 5;
+    grafana.stepCollect();
+    const d = global._grafanaDraft;
+    const n = Object.keys((d && d.rooms) || {}).length;
+    assert(n === 2, 'both rooms are in the draft after an early yield, n=' + n);
+    assert(d.incomeSum === 20, 'empire totals include every serialized room, incomeSum=' + d.incomeSum);
+    global._grafanaDraft = null;
+    Game.cpu.getUsed = () => 0;
+}
+
 function testGrafanaIncrementalStringify() {
     global.GRAFANA_STATS = true;
     setGame(20);
@@ -304,6 +324,7 @@ function testCollectDefenseUsesTypedLists() {
 }
 
 testGrafanaStepCollectCap();
+testGrafanaYieldKeepsEmpireTotals();
 testGrafanaIncrementalStringify();
 testGrafanaReusesPrevWhenSliceTight();
 testCollectDefenseUsesTypedLists();
