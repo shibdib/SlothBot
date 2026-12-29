@@ -22,6 +22,7 @@ const planner = require('module.roomPlanner');
 const {refreshColonyProfiles} = require('module.colonyProfile');
 const season = require('module.season');
 const scheduler = require('module.scheduler');
+const periodicJobs = require('module.periodicJobs');
 const creepFault = require('module.creepFault');
 const militaryBudget = require('militaryBudget');
 let tickTracker = {};
@@ -266,6 +267,8 @@ class World {
         // every tick. Otherwise the period is 5, 10, or 20 from the scheduler:
         // 10 once this tick is past 90% of the account limit, 20 when it is
         // already over the limit or the bucket is under 5000.
+        const layoutRun = typeof Memory !== 'undefined' && Memory.constructionCheck;
+        if (!layoutRun && !periodicJobs.tickOpen()) return;
         if (!bootstrap) {
             const used = Game.cpu.getUsed();
             const limit = Game.cpu.limit || 20;

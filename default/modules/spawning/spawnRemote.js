@@ -40,7 +40,9 @@ const {
 } = require('./spawnRemoteStaffing');
 const {
     countQueuedHarvestersForAssigned, countQueuedRole, countQueuedHaulers, queuedHarvesterForSource,
+    indexColonyQueue, countQueuedRoleFromIndex,
 } = require('./spawnRemoteQueueCounts');
+const periodicJobs = require('module.periodicJobs');
 const {
     maxHaulersForSource, queuedHaulPlan, sourceHaulTally, sourceNeedsHaulerSpawn,
 } = require('./spawnRemoteHaul');
@@ -240,6 +242,7 @@ function colonyAlreadyIngestedRemote(colonyName, rName) {
 }
 
 function ingestColonyRemoteSources(colonyRoom, rName, options = {}) {
+    refreshWorkStats.ingestCalls++;
     ensureSkIntel(rName);
     // A remote parked by netHeld (clearly negative measured net, energy-per-CPU
     // floor, or a CPU drop) is not re-papered by refresh or ingest. The probe
@@ -497,66 +500,140 @@ function assignNeighborRemotes(room) {
     }
 }
 
+const REFRESH_CPU_CAP = 3;
+const REFRESH_COLD_CPU_CAP = 5;
+const DISCOVERY_BATCH = 2;
+
+let refreshTick = {tick: -1, start: 0};
+
+function refreshIsCold() {
+    for (const name in refreshHeap) {
+        if (refreshHeap[name] && !refreshHeap[name].ready) return true;
+    }
+    return false;
+}
+
+function refreshBudgetExhausted() {
+    if (refreshTick.tick !== Game.time) {
+        refreshTick = {tick: Game.time, start: Game.cpu.getUsed()};
+    }
+    const cap = refreshIsCold() ? REFRESH_COLD_CPU_CAP : REFRESH_CPU_CAP;
+    return Game.cpu.getUsed() - refreshTick.start >= cap;
+}
+
+const refreshWorkStats = {
+    ingestCalls: 0,
+    queueWalks: 0,
+    candidateLoops: 0,
+    signatureSkips: 0,
+    fullEvals: 0,
+    indexBuilds: 0,
+};
+
+function resetRefreshWorkStats() {
+    refreshWorkStats.ingestCalls = 0;
+    refreshWorkStats.queueWalks = 0;
+    refreshWorkStats.candidateLoops = 0;
+    refreshWorkStats.signatureSkips = 0;
+    refreshWorkStats.fullEvals = 0;
+    refreshWorkStats.indexBuilds = 0;
+}
+
+/** In-progress refresh per colony. Heap-only; a global reset cold-starts. */
+const refreshHeap = Object.create(null);
+
+function resetRefreshHeap() {
+    for (const key in refreshHeap) delete refreshHeap[key];
+}
+
+function assignedLookup(colonyName) {
+    const set = Object.create(null);
+    const targets = ROOM_REMOTE_TARGETS[colonyName] || [];
+    for (let i = 0; i < targets.length; i++) {
+        if (targets[i] && targets[i].room) set[targets[i].room] = 1;
+    }
+    return set;
+}
+
 function refreshRemoteRoomTargets(room) {
+    if (!periodicJobs.tickOpen()) return;
     if (!ROOM_REMOTE_TARGETS[room.name]) ROOM_REMOTE_TARGETS[room.name] = [];
 
-    const activeRemotes = new Set();
-    const probeNew = remoteMining.shouldProbeNewRemotes(room);
-    const candidates = remoteMining.getCandidateRemotesForProbe(room);
-    let finished = true;
-    const tickLimit = (Game.cpu && Game.cpu.tickLimit) || 500;
+    if (refreshBudgetExhausted()) return;
+    let heap = refreshHeap[room.name];
+    if (!heap) {
+        heap = refreshHeap[room.name] = {sigs: Object.create(null)};
+    }
 
-    for (let i = 0; i < candidates.length; i++) {
-        const used = Game.cpu.getUsed();
-        if (used > tickLimit * 0.7 || tickLimit - used < 80) {
-            finished = false;
-            break;
+    if (!heap.candidates) {
+        refreshWorkStats.indexBuilds++;
+        refreshWorkStats.queueWalks++;
+        heap.assigned = assignedLookup(room.name);
+        heap.queueIndex = indexColonyQueue(room.name);
+        heap.candidates = remoteMining.getCandidateRemotesForProbe(room, {discoveryBatch: DISCOVERY_BATCH});
+        heap.cursor = 0;
+        heap.active = new Set();
+        heap.started = Game.time;
+    }
+
+    const probeNew = remoteMining.shouldProbeNewRemotes(room);
+    const candidates = heap.candidates;
+    const assigned = heap.assigned;
+    const queueIndex = heap.queueIndex;
+
+    while (heap.cursor < candidates.length) {
+        if (refreshBudgetExhausted()) {
+            updateContestedAndBlocked(room);
+            return;
         }
-        const rName = candidates[i];
+        refreshWorkStats.candidateLoops++;
+        const rName = candidates[heap.cursor++];
         ensureSkIntel(rName);
         if (remoteMining.isRemoteClaimedByOther(room.name, rName)) continue;
 
-        const hasAssignment = (ROOM_REMOTE_TARGETS[room.name] || []).some(s => s.room === rName);
-        const hasLiveWork = getCreepCount(undefined, 'remoteHarvester', rName)
-            || getCreepCount(undefined, 'reserver', rName)
-            || countQueuedRole(room.name, 'remoteHarvester', rName);
+        const hasAssignment = !!assigned[rName];
+        const sig = remoteMining.remoteRefreshSignature(room.name, rName);
+        if (hasAssignment && heap.sigs[rName] === sig) {
+            refreshWorkStats.signatureSkips++;
+            remoteMining.noteRemoteParent(rName, room.name);
+            heap.active.add(rName);
+            continue;
+        }
+
+        refreshWorkStats.fullEvals++;
+        const hasLiveWork = remoteMining.hasLiveRemoteWork(room.name, rName)
+            || countQueuedRoleFromIndex(queueIndex, 'remoteHarvester', rName)
+            || countQueuedRoleFromIndex(queueIndex, 'reserver', rName);
         const hasSourceData = remoteMining.hasRemoteSourceDataForColony(room.name, rName);
 
         if (!hasAssignment && !hasLiveWork) {
             if (hasSourceData) {
-                // Prefer free stale/cache; live findRoute only if budget remains.
                 remoteMining.probeMiningRoute(room.name, rName, {allowLive: true});
             } else {
                 if (!probeNew) continue;
                 const rec = remoteMining.probeMiningRoute(room.name, rName, {allowLive: true});
                 if (!rec || !rec.safe || rec.estimateScore > REMOTE_DISTANCE_MAX) continue;
-                // Source IDs come from explorer/observer vision, not a parked scout.
             }
         } else {
-            // Assigned remotes: soft-extend only (no live findRoute).
             remoteMining.probeMiningRoute(room.name, rName, {allowLive: false});
         }
 
         remoteMining.trackRemoteRoom(rName, room);
-        activeRemotes.add(rName);
+        heap.active.add(rName);
         ingestColonyRemoteSources(room, rName);
+        heap.sigs[rName] = remoteMining.remoteRefreshSignature(room.name, rName);
     }
 
     const skRooms = remoteMining.getColonySkRooms(room.name);
     for (let i = 0; i < skRooms.length; i++) attachSectorCenter(room, skRooms[i]);
 
-    if (!finished) {
-        const prev = spawnState.remoteRoomTargets[room.name] || [];
-        for (let i = 0; i < prev.length; i++) activeRemotes.add(prev[i]);
-        spawnState.remoteRoomTargets[room.name] = [...activeRemotes];
-        updateContestedAndBlocked(room);
-        return;
-    }
-
     remoteMining.pruneRoomRemoteTargets(room.name, room);
-    spawnState.remoteRoomTargets[room.name] = [...activeRemotes];
+    spawnState.remoteRoomTargets[room.name] = [...heap.active];
     spawnState.lastRemoteRefresh[room.name] = Game.time;
-
+    heap.candidates = null;
+    heap.cursor = 0;
+    heap.active = null;
+    heap.ready = true;
     updateContestedAndBlocked(room);
 }
 
@@ -1514,12 +1591,18 @@ function remoteCreepQueue(room) {
     const refreshDue = !spawnState.lastRemoteRefresh[room.name]
         || spawnState.lastRemoteRefresh[room.name] + CREEP_LIFE_TIME < Game.time;
     let didRefresh = false;
-    if (since > 1 && (forceRefresh || (refreshDue && remoteMining.refreshStaggerDue(room.name, forceRefresh)))) {
-        const tRf = Game.cpu.getUsed();
-        refreshRemoteRoomTargets(room);
-        didRefresh = true;
-        if (typeof noteHot === 'function') noteHot('rq.rf', room.name, Game.cpu.getUsed() - tRf);
-        if (homeIntel) homeIntel.refreshRemotes = undefined;
+    const refreshInFlight = !!(refreshHeap[room.name] && refreshHeap[room.name].candidates);
+    if (since > 1 && (forceRefresh || refreshInFlight
+        || (refreshDue && remoteMining.refreshStaggerDue(room.name, forceRefresh)))) {
+        if (periodicJobs.tickOpen()) {
+            const tRf = Game.cpu.getUsed();
+            refreshRemoteRoomTargets(room);
+            didRefresh = true;
+            if (typeof noteHot === 'function') noteHot('rq.rf', room.name, Game.cpu.getUsed() - tRf);
+            if (homeIntel && !(refreshHeap[room.name] && refreshHeap[room.name].candidates)) {
+                homeIntel.refreshRemotes = undefined;
+            }
+        }
     }
 
     const tWork = Game.cpu.getUsed();
@@ -1638,4 +1721,11 @@ module.exports = {
     remoteCreepQueue, haulCarryCap, fitHaulBody, sourceNeedsHaulerSpawn,
     assignedRemoteNeedsPatrol, handleInvaderCore,
     skShouldQueueGuard, staffSkRoom, skCivilianPaper,
+    refreshRemoteRoomTargets,
+    refreshWorkStats,
+    resetRefreshWorkStats,
+    resetRefreshHeap,
+    REFRESH_CPU_CAP,
+    REFRESH_COLD_CPU_CAP,
+    DISCOVERY_BATCH,
 };

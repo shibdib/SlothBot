@@ -107,6 +107,9 @@ function cpuBudgetExhausted(reserve) {
 // scale with bucket or tickLimit, so a full bucket cannot let one room's planner
 // consume the whole tick. The baseline resets whenever Game.time changes.
 const PLANNER_CPU_CEILING = 200;
+// Live per-tick work cap. Construction-direct ignores this so layouts stay
+// deterministic. Resume checkpoints pick up the next phase next visit.
+const PLANNER_TICK_BUDGET = 5;
 let plannerTickStart = {tick: -1, used: 0};
 
 /** CPU ms the planner has spent so far this tick. */
@@ -123,6 +126,11 @@ function plannerCeilingExhausted(reserve) {
     if (constructionLayoutRun()) return false;
     const r = reserve != null ? reserve : CPU_RESERVE_BFS;
     return plannerCpuSpent() >= PLANNER_CPU_CEILING - r;
+}
+
+function plannerTickBudgetExhausted() {
+    if (constructionLayoutRun()) return false;
+    return plannerCpuSpent() >= PLANNER_TICK_BUDGET;
 }
 
 // Per-room resume state. Keyed by room name in module state, never on the room
@@ -236,6 +244,8 @@ module.exports = {
     plannerCpuSpent,
     plannerCeilingExhausted,
     PLANNER_CPU_CEILING,
+    PLANNER_TICK_BUDGET,
+    plannerTickBudgetExhausted,
     getResume,
     setResume,
     clearResume,

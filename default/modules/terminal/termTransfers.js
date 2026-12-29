@@ -508,11 +508,43 @@ function addTransfer(transfers, transfer) {
     return true;
 }
 
+const transferStats = {
+    planResourceCalls: 0,
+    profileWalks: 0,
+    demandIndexHits: 0,
+    fullPlans: 0,
+    deltaPlans: 0,
+    reusedPlans: 0,
+};
+
+function resetTransferStats() {
+    transferStats.planResourceCalls = 0;
+    transferStats.profileWalks = 0;
+    transferStats.demandIndexHits = 0;
+    transferStats.fullPlans = 0;
+    transferStats.deltaPlans = 0;
+    transferStats.reusedPlans = 0;
+}
+
 function planResourceTransfers(transfers, resource, profiles, options = {}) {
+    transferStats.planResourceCalls++;
     const {pressureRelief = false, kind = 'resource', bonus = 0, sourceNames = null} = options;
     const deficits = [];
 
-    for (const profile of profiles) {
+    let destList = profiles;
+    try {
+        const {roomsDemanding} = require('termNetwork');
+        const names = roomsDemanding(resource);
+        if (names) {
+            transferStats.demandIndexHits++;
+            destList = [];
+            for (let i = 0; i < names.length; i++) destList.push({name: names[i]});
+            if (!destList.length) return;
+        }
+    } catch (e) { /* demand index optional */ }
+    transferStats.profileWalks += destList.length;
+
+    for (const profile of destList) {
         const room = Game.rooms[profile.name];
         if (!room?.terminal || !canUseTerminal(profile.name)) continue;
         const demand = getRoomResourceDemand(room, resource);
@@ -1746,10 +1778,20 @@ function planCpuOverBudget() {
     return cpu.getUsed() > cpu.limit * PLAN_CPU_FRACTION;
 }
 
-function planTransfers(ledger) {
+function restoreInbound(transfers) {
+    resetInboundIndex();
+    for (let i = 0; i < transfers.length; i++) {
+        const t = transfers[i];
+        if (!t || t.sentAt) continue;
+        let bag = inboundIndex[t.to];
+        if (!bag) bag = inboundIndex[t.to] = Object.create(null);
+        bag[t.resource] = (bag[t.resource] || 0) + t.amount;
+    }
+}
+
+function planTransfers(ledger, options = {}) {
     if (planCpuOverBudget()) return [];
     pruneEnergyFlow();
-    resetInboundIndex();
     const profiles = MY_ROOMS
         .map(name => Game.rooms[name])
         .filter(room => room && room.terminal)
@@ -1757,37 +1799,68 @@ function planTransfers(ledger) {
 
     if (!profiles.length) return [];
 
-    // Only resources sitting in a terminal can be sent. Demand keys include
-    // every hub/core keep boost (~80) even when they live only in storage;
-    // walking those through dest×src scoring was most of the 117 ldgr spike.
+    const changed = options.changedResources;
+    const previous = options.previousTransfers;
+    if (previous && changed && changed.size === 0) {
+        transferStats.reusedPlans++;
+        const kept = previous.filter(t => !t.sentAt);
+        restoreInbound(kept);
+        return kept;
+    }
+
     const resources = terminalHeldResources();
-    // Bars before minerals so inbound bars count against dest mineral need.
     const compressed = compressedSet();
     resources.sort((a, b) => {
         const ac = compressed && compressed.has(a) && a !== RESOURCE_BATTERY ? 0 : 1;
         const bc = compressed && compressed.has(b) && b !== RESOURCE_BATTERY ? 0 : 1;
         return ac - bc;
     });
-    const transfers = [];
 
-    planUrgentTransfers(transfers, ledger, profiles);
-    // Evacuate overfull rooms before normal battery/energy/resource balancing.
-    planPressureTransfers(transfers, profiles);
-    planEnergyRescue(transfers, profiles);
-    planRecoveryRescue(transfers, profiles);
-    planFunnelEnergy(transfers, profiles);
-    planBatteryTransfers(transfers, profiles);
-    planEnergyTransfers(transfers, profiles);
-    planSurplusEnergyToCores(transfers, profiles);
+    const energyTouched = !changed || !previous
+        || changed.has(RESOURCE_ENERGY) || changed.has(RESOURCE_BATTERY);
+    const delta = !!(changed && previous && previous.length && changed.size);
+    const transfers = [];
+    if (delta) {
+        transferStats.deltaPlans++;
+        for (let i = 0; i < previous.length; i++) {
+            const t = previous[i];
+            if (!t || t.sentAt) continue;
+            if (changed.has(t.resource)) continue;
+            transfers.push(t);
+        }
+        restoreInbound(transfers);
+    } else {
+        transferStats.fullPlans++;
+        resetInboundIndex();
+    }
+
+    if (energyTouched) {
+        planUrgentTransfers(transfers, ledger, profiles);
+        planPressureTransfers(transfers, profiles);
+        planEnergyRescue(transfers, profiles);
+        planRecoveryRescue(transfers, profiles);
+        planFunnelEnergy(transfers, profiles);
+        planBatteryTransfers(transfers, profiles);
+        planEnergyTransfers(transfers, profiles);
+        planSurplusEnergyToCores(transfers, profiles);
+    } else if (!delta) {
+        planUrgentTransfers(transfers, ledger, profiles);
+    } else {
+        const urgentChanged = (ledger.urgent || []).some(u => changed.has(u.resource));
+        if (urgentChanged) planUrgentTransfers(transfers, ledger, profiles);
+    }
 
     for (let i = 0; i < resources.length; i++) {
+        if (delta && !changed.has(resources[i])) continue;
         planResourceTransfers(transfers, resources[i], profiles);
     }
 
-    planAllyTransfers(transfers, ledger, profiles);
-    planHubConsolidation(transfers, ledger, profiles);
-    if (typeof IS_SEASON !== 'undefined' && IS_SEASON) {
-        require('module.season').planThoriumTransfers(transfers, profiles);
+    if (energyTouched || !delta) {
+        planAllyTransfers(transfers, ledger, profiles);
+        planHubConsolidation(transfers, ledger, profiles);
+        if (typeof IS_SEASON !== 'undefined' && IS_SEASON) {
+            require('module.season').planThoriumTransfers(transfers, profiles);
+        }
     }
 
     transfers.sort((a, b) => {
@@ -1939,6 +2012,8 @@ profiler.registerObject({planTransfers, executePlannedTransfers, executeTransfer
 module.exports = {
     planTransfers,
     planResourceTransfers,
+    transferStats,
+    resetTransferStats,
     executePlannedTransfers,
     executeTransfer,
     energySpareAboveFloor,

@@ -168,11 +168,38 @@ function testPhaseOverride() {
     }
 }
 
+const jobs = require(path.join(ROOT, 'module.periodicJobs.js'));
+
+function testPeriodicJobsAvoidStats() {
+    jobs._resetForTest();
+    for (let t = 1; t <= 100; t++) {
+        const grafana = memoryPersist.statsWriteDue(t, 1000, true, 20);
+        if (grafana) {
+            assert(!jobs.tickOpen(t), 'periodic jobs stay off grafana t=' + t);
+        }
+        const phase = t % 20;
+        if (phase === 6 || phase === 7) {
+            assert(!jobs.tickOpen(t), 'periodic jobs stay off energy ledger t=' + t);
+        }
+    }
+    global.GRAFANA_PHASE = 15;
+    jobs._resetForTest();
+    try {
+        assert(!jobs.tickOpen(15), 'override grafana 15 is reserved');
+        assert(!jobs.tickOpen(6) && !jobs.tickOpen(7), 'energy ticks stay reserved under override');
+        assert(jobs.tickOpen(13), 'default 13 is free when grafana moves');
+    } finally {
+        delete global.GRAFANA_PHASE;
+        jobs._resetForTest();
+    }
+}
+
 testStatsWriteDue();
 testShouldRunAgrees();
 testSegmentRequests();
 testLedgerPhase();
 testPhaseOverride();
+testPeriodicJobsAvoidStats();
 
 console.log(`stats-phase-harness: ${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

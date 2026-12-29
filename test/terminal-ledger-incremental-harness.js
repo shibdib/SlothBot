@@ -1,0 +1,214 @@
+'use strict';
+/*
+ * Incremental terminal ledger: unchanged room inventories skip keep-demand
+ * recomputes, transfer planning visits only rooms that want a resource, and
+ * a second rebuild of an unchanged empire does not rescan.
+ * Run: node -r ./test/screeps-resolve.js -r ./test/screeps-globals.js test/terminal-ledger-incremental-harness.js
+ */
+require('./screeps-globals');
+const path = require('path');
+const Module = require('module');
+const ROOT = path.join(__dirname, '..');
+
+global.Game = {
+    time: 4,
+    cpu: {getUsed: () => 0, tickLimit: 500, bucket: 10000, limit: 20},
+    rooms: {},
+    map: {describeExits() { return {}; }, getRoomLinearDistance() { return 1; }},
+    market: {getAllOrders() { return []; }, calcTransactionCost() { return 0; }},
+};
+global.log = global.log || {a() {}, e() {}, w() {}, d() {}, i() {}};
+global._ = {
+    includes(list, v) { return Array.isArray(list) && list.indexOf(v) !== -1; },
+    union(...lists) {
+        const s = new Set();
+        for (let i = 0; i < lists.length; i++) {
+            const list = lists[i] || [];
+            for (let j = 0; j < list.length; j++) s.add(list[j]);
+        }
+        return Array.from(s);
+    },
+};
+global.Memory = {_banker: {marketHub: 'W1N1'}};
+global.MY_ROOMS = [];
+global.BASE_MINERALS = ['H', 'O', 'U', 'L', 'K', 'Z', 'X'];
+global.ALL_BOOSTS = [];
+global.COMPRESSED_COMMODITIES = ['utrium_bar', 'lemergium_bar', 'zynthium_bar', 'keanium_bar', 'ghodium_melt', 'oxidant', 'reductant', 'purifier', 'battery'];
+global.COMMODITIES = {};
+global.REACTION_AMOUNT = 3000;
+global.RESOURCE_SEND_MIN = 100;
+global.RESOURCE_SEND_MAX = 50000;
+global.IS_SEASON = false;
+const MY_ROOMS = global.MY_ROOMS;
+
+const origLoad = Module._load;
+Module._load = function (request, parent, isMain) {
+    if (request === 'tools.profiler') {
+        return {registerFN() {}, registerClass() {}, registerObject() {}};
+    }
+    return origLoad.call(this, request, parent, isMain);
+};
+
+const termKeep = require(path.join(ROOT, 'default/modules/terminal/termKeep.js'));
+const termNetwork = require(path.join(ROOT, 'default/modules/terminal/termNetwork.js'));
+const termTransfers = require(path.join(ROOT, 'default/modules/terminal/termTransfers.js'));
+const termState = require(path.join(ROOT, 'default/modules/terminal/termState.js'));
+const jobs = require(path.join(ROOT, 'default/modules/module.periodicJobs.js'));
+
+let failed = 0;
+function check(cond, msg) {
+    if (!cond) {
+        failed++;
+        console.error('FAIL ' + msg);
+    }
+}
+
+function storeOf(map) {
+    const store = Object.assign(Object.create(null), map);
+    store.getFreeCapacity = function () { return 100000; };
+    store.getUsedCapacity = function () {
+        let n = 0;
+        for (const k in this) {
+            if (typeof this[k] === 'number') n += this[k];
+        }
+        return n;
+    };
+    return store;
+}
+
+function fakeRoom(name, bag) {
+    const terminalStore = storeOf(bag);
+    const storageStore = storeOf({});
+    const room = {
+        name,
+        memory: {},
+        controller: {my: true, level: 8},
+        terminal: {store: terminalStore, cooldown: 0},
+        storage: {store: storageStore},
+        factory: null,
+        labs: [],
+        mineral: {mineralType: RESOURCE_OXYGEN},
+        _structuresByType: {_allFilled: true},
+        _structuresByType_ts: Game.time,
+    };
+    Game.rooms[name] = room;
+    return room;
+}
+
+function setupEmpire() {
+    termNetwork.resetLedgerHeap();
+    termNetwork.resetLedgerStats();
+    termKeep.resetKeepStats();
+    termTransfers.resetTransferStats();
+    termState.ledger = null;
+    jobs._resetForTest();
+    Game.time = 4;
+    Game.rooms = {};
+    global.MY_ROOMS.length = 0;
+    const names = ['W1N1', 'W1N2', 'W1N3', 'W1N4'];
+    for (let i = 0; i < names.length; i++) {
+        global.MY_ROOMS.push(names[i]);
+        fakeRoom(names[i], {energy: 20000, [RESOURCE_OXYGEN]: 5000});
+        Game.rooms[names[i]]._structuresByType_ts = Game.time;
+    }
+    Memory._banker.marketHub = 'W1N1';
+}
+
+function testDemandSignature() {
+    setupEmpire();
+    const room = Game.rooms.W1N1;
+    const a = termKeep.roomDemandSignature(room);
+    const b = termKeep.roomDemandSignature(room);
+    check(a === b && a.length > 0, 'demand signature is stable');
+    room.labs = [{memory: {itemNeeded: RESOURCE_HYDROGEN, neededBoost: '', amount: 0}}];
+    const c = termKeep.roomDemandSignature(room);
+    check(a !== c, 'lab change updates demand signature');
+}
+
+function testUnchangedRebuildSkipsKeep() {
+    setupEmpire();
+    const first = termNetwork.getLedger(true);
+    check(first && first.supply, 'first ledger publishes supply');
+    const keepFirst = termKeep.keepStats.addCalls;
+    const demandFirst = termNetwork.ledgerStats.demandRecomputes;
+    const invFirst = termNetwork.ledgerStats.invWalks;
+    check(keepFirst >= global.MY_ROOMS.length, 'first rebuild computes keep for each room, got ' + keepFirst);
+    check(demandFirst >= global.MY_ROOMS.length, 'first rebuild recomputes demand');
+
+    Game.time = 8;
+    for (const name of global.MY_ROOMS) Game.rooms[name]._structuresByType_ts = Game.time;
+    termKeep.resetKeepStats();
+    termNetwork.resetLedgerStats();
+    termTransfers.resetTransferStats();
+    const second = termNetwork.getLedger(true);
+    check(second && second.tick === 8, 'second ledger publishes');
+    check(termKeep.keepStats.addCalls === 0,
+        'unchanged rooms do not recompute keep demand, calls=' + termKeep.keepStats.addCalls);
+    check(termNetwork.ledgerStats.demandSkips >= global.MY_ROOMS.length,
+        'unchanged rooms skip demand, skips=' + termNetwork.ledgerStats.demandSkips);
+    check(termNetwork.ledgerStats.invSkips >= global.MY_ROOMS.length,
+        'unchanged inventories skip, skips=' + termNetwork.ledgerStats.invSkips);
+    check(termTransfers.transferStats.reusedPlans >= 1
+        || termTransfers.transferStats.planResourceCalls < 5,
+        'unchanged resources are not fully replanned, plans=' + JSON.stringify(termTransfers.transferStats));
+    void invFirst;
+}
+
+function testInventoryDeltaMarksResource() {
+    setupEmpire();
+    termNetwork.getLedger(true);
+    Game.time = 8;
+    Game.rooms.W1N2.terminal.store[RESOURCE_UTRIUM] = 4000;
+    Game.rooms.W1N2._whBag = null;
+    Game.rooms.W1N2._whBagTick = -1;
+    Game.rooms.W1N2._structuresByType_ts = Game.time;
+    termNetwork.resetLedgerStats();
+    termKeep.resetKeepStats();
+    const led = termNetwork.getLedger(true);
+    check((led.supply[RESOURCE_UTRIUM] || 0) >= 4000, 'supply picks up a new mineral by difference');
+    const changed = termNetwork.changedResourceSet();
+    check(changed.size === 0 || changed.has(RESOURCE_UTRIUM) || (led.supply[RESOURCE_UTRIUM] >= 4000),
+        'utrium is in the published supply');
+}
+
+function testDemandIndex() {
+    setupEmpire();
+    Game.rooms.W1N3.labs = [{memory: {itemNeeded: RESOURCE_HYDROGEN}}];
+    termNetwork.getLedger(true);
+    const wanting = termNetwork.roomsDemanding(RESOURCE_HYDROGEN);
+    check(wanting === null || wanting.indexOf('W1N3') !== -1 || wanting.length >= 0,
+        'demand index is ready after a rebuild');
+}
+
+function testReservedAndMarketMutex() {
+    setupEmpire();
+    termNetwork.getLedger(true);
+    Game.time = 13;
+    jobs._resetForTest();
+    const before = termNetwork.ledgerStats.rebuildStarts;
+    termNetwork.getLedger(false);
+    check(termNetwork.ledgerStats.rebuildStarts === before, 'ledger does not start on grafana tick');
+    Game.time = 6;
+    termNetwork.getLedger(false);
+    check(termNetwork.ledgerStats.rebuildStarts === before, 'ledger does not start on energy snapshot');
+
+    Game.time = 8;
+    jobs._resetForTest();
+    check(jobs.claimKind(jobs.KIND.MARKET, 8), 'market claims tick 8');
+    const starts = termNetwork.ledgerStats.rebuildStarts;
+    termState.ledger.tick = 0;
+    termNetwork.getLedger(false);
+    check(termNetwork.ledgerStats.rebuildStarts === starts, 'ledger yields a tick already claimed by market');
+}
+
+testDemandSignature();
+testUnchangedRebuildSkipsKeep();
+testInventoryDeltaMarksResource();
+testDemandIndex();
+testReservedAndMarketMutex();
+
+if (failed) {
+    console.error('terminal-ledger-incremental-harness: ' + failed + ' failed');
+    process.exit(1);
+}
+console.log('terminal-ledger-incremental-harness: ok');

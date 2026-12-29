@@ -5,7 +5,10 @@
  */
 
 const state = require('termState');
-const {getRoomKeepAmount, addRoomKeepDemand, boostSet, warehouseBag, warehouseAmount} = require('termKeep');
+const {
+    getRoomKeepAmount, addRoomKeepDemand, boostSet, warehouseBag, warehouseAmount,
+    roomDemandSignature,
+} = require('termKeep');
 const FactoryControl = require('module.factoryController');
 const profiler = require('tools.profiler');
 
@@ -53,6 +56,43 @@ function buildEquivalenceMap() {
 let trackedResTick = -1;
 let trackedResCache = null;
 
+const LEDGER_CPU_CAP = 3;
+const LEDGER_COLD_CPU_CAP = 5;
+
+const ledgerStats = {
+    invWalks: 0,
+    invSkips: 0,
+    demandRecomputes: 0,
+    demandSkips: 0,
+    rebuildStarts: 0,
+    publishes: 0,
+};
+
+function resetLedgerStats() {
+    ledgerStats.invWalks = 0;
+    ledgerStats.invSkips = 0;
+    ledgerStats.demandRecomputes = 0;
+    ledgerStats.demandSkips = 0;
+    ledgerStats.rebuildStarts = 0;
+    ledgerStats.publishes = 0;
+}
+
+const roomInv = Object.create(null);
+const roomDemandCache = Object.create(null);
+let empireSupply = Object.create(null);
+let demandIndex = Object.create(null);
+let changedRes = Object.create(null);
+let rebuild = {phase: null, cursor: 0, names: null, cold: false};
+
+function resetLedgerHeap() {
+    for (const k in roomInv) delete roomInv[k];
+    for (const k in roomDemandCache) delete roomDemandCache[k];
+    empireSupply = Object.create(null);
+    demandIndex = Object.create(null);
+    changedRes = Object.create(null);
+    rebuild = {phase: null, cursor: 0, names: null, cold: false};
+}
+
 function trackedResources() {
     if (trackedResTick === Game.time && trackedResCache) return trackedResCache;
     const set = new Set([
@@ -83,95 +123,212 @@ function trackedResources() {
     return set;
 }
 
-function collectSupply(resources) {
-    const supply = {};
-    const names = typeof MY_ROOMS !== 'undefined' ? MY_ROOMS : [];
-    for (let i = 0; i < names.length; i++) {
-        const room = Game.rooms[names[i]];
-        if (!room) continue;
-        const bag = warehouseBag(room);
-        if (!bag) continue;
-        for (const resource in bag) {
-            if (resources && !resources.has(resource)) continue;
-            supply[resource] = (supply[resource] || 0) + bag[resource];
-        }
-    }
-    return supply;
+function bagSignature(bag) {
+    if (!bag) return '';
+    const keys = Object.keys(bag).sort();
+    let s = '';
+    for (let i = 0; i < keys.length; i++) s += keys[i] + ':' + bag[keys[i]] + ';';
+    return s;
 }
 
-function collectDemand(resources) {
-    const {getRoomEffective, getRoomResourceDemand} = require('termTransfers');
-    const demand = {};
-    const urgent = [];
-    const resourceSet = resources instanceof Set ? resources : new Set(resources);
+function copyBag(bag) {
+    const out = Object.create(null);
+    if (!bag) return out;
+    for (const r in bag) out[r] = bag[r];
+    return out;
+}
 
-    for (const name of MY_ROOMS) {
-        const room = Game.rooms[name];
-        if (!room) continue;
-        addRoomKeepDemand(room, demand, resourceSet);
+function markChanged(resource) {
+    if (resource) changedRes[resource] = 1;
+}
+
+function applySupplyDelta(oldBag, newBag, resources) {
+    const seen = Object.create(null);
+    for (const r in newBag) {
+        seen[r] = 1;
+        if (resources && !resources.has(r)) continue;
+        const d = (newBag[r] || 0) - ((oldBag && oldBag[r]) || 0);
+        if (d) {
+            empireSupply[r] = (empireSupply[r] || 0) + d;
+            markChanged(r);
+        }
+    }
+    if (oldBag) {
+        for (const r in oldBag) {
+            if (seen[r]) continue;
+            if (resources && !resources.has(r)) continue;
+            empireSupply[r] = (empireSupply[r] || 0) - oldBag[r];
+            markChanged(r);
+        }
+    }
+}
+
+function refreshRoomInventory(room, resources) {
+    ledgerStats.invWalks++;
+    const bag = warehouseBag(room);
+    const sig = bagSignature(bag);
+    const prev = roomInv[room.name];
+    if (prev && prev.sig === sig) {
+        ledgerStats.invSkips++;
+        return false;
+    }
+    applySupplyDelta(prev && prev.bag, bag, resources);
+    roomInv[room.name] = {sig: sig, bag: copyBag(bag)};
+    return true;
+}
+
+function dropRoomInventory(name, resources) {
+    const prev = roomInv[name];
+    if (!prev) return;
+    applySupplyDelta(prev.bag, Object.create(null), resources);
+    delete roomInv[name];
+}
+
+function indexDemandAdd(roomName, resource, amt) {
+    if (!amt) return;
+    let bag = demandIndex[resource];
+    if (!bag) bag = demandIndex[resource] = Object.create(null);
+    bag[roomName] = amt;
+}
+
+function indexDemandRemove(roomName, resource) {
+    const bag = demandIndex[resource];
+    if (!bag) return;
+    delete bag[roomName];
+}
+
+function applyDemandIndexDelta(roomName, oldDemand, newDemand) {
+    const seen = Object.create(null);
+    for (const r in newDemand) {
+        seen[r] = 1;
+        const prev = oldDemand && oldDemand[r];
+        if (prev !== newDemand[r]) {
+            indexDemandAdd(roomName, r, newDemand[r]);
+            markChanged(r);
+        }
+    }
+    if (oldDemand) {
+        for (const r in oldDemand) {
+            if (seen[r]) continue;
+            indexDemandRemove(roomName, r);
+            markChanged(r);
+        }
+    }
+}
+
+function collectRoomDemandExtras(room, demand, urgent) {
+    const {getRoomEffective, getRoomResourceDemand} = require('termTransfers');
+    const name = room.name;
+    const roomLabNeeds = new Set();
+    for (const lab of room.labs || []) {
+        if (lab.memory && lab.memory.itemNeeded) roomLabNeeds.add(lab.memory.itemNeeded);
+    }
+    for (const resource of roomLabNeeds) {
+        const target = REACTION_AMOUNT;
+        const roomDemand = getRoomResourceDemand(room, resource);
+        const keepOnly = getRoomKeepAmount(room, resource);
+        if (roomDemand > keepOnly) {
+            demand[resource] = (demand[resource] || 0) + (roomDemand - keepOnly);
+        }
+        if (!room.terminal) continue;
+        const stored = getRoomEffective(room, resource);
+        if (stored < target * 0.5) {
+            urgent.push({resource, room: name, deficit: target - stored});
+        }
     }
 
-    for (const name of MY_ROOMS) {
-        const room = Game.rooms[name];
-        if (!room) continue;
-
-        const roomLabNeeds = new Set();
-        for (const lab of room.labs || []) {
-            if (lab.memory && lab.memory.itemNeeded) roomLabNeeds.add(lab.memory.itemNeeded);
-        }
-        for (const resource of roomLabNeeds) {
-            const target = REACTION_AMOUNT;
-            const roomDemand = getRoomResourceDemand(room, resource);
-            const keepOnly = getRoomKeepAmount(room, resource);
-            if (roomDemand > keepOnly) {
-                demand[resource] = (demand[resource] || 0) + (roomDemand - keepOnly);
+    const batteryNeed = FactoryControl.factoryBatteryInboundNeed(room);
+    if (batteryNeed > 0) {
+        demand[RESOURCE_BATTERY] = Math.max(demand[RESOURCE_BATTERY] || 0, batteryNeed);
+        if (room.terminal) {
+            const stored = warehouseAmount(room, RESOURCE_BATTERY);
+            if (stored < batteryNeed * 0.5) {
+                urgent.push({resource: RESOURCE_BATTERY, room: name, deficit: batteryNeed - stored});
             }
+        }
+    }
 
-            if (!room.terminal) continue;
+    if (room.terminal) {
+        const boostNeed = {};
+        for (const lab of room.labs || []) {
+            const mem = lab.memory;
+            if (!mem || !mem.neededBoost) continue;
+            boostNeed[mem.neededBoost] = (boostNeed[mem.neededBoost] || 0) + (mem.amount || 0);
+        }
+        try {
+            const standing = require('module.labRole').standingNeed(room);
+            if (standing) {
+                for (const res in standing) {
+                    if ((standing[res] || 0) > (boostNeed[res] || 0)) boostNeed[res] = standing[res];
+                }
+            }
+        } catch (e) { /* standing need optional */ }
+        for (const resource in boostNeed) {
+            const target = boostNeed[resource];
+            if (!target) continue;
             const stored = getRoomEffective(room, resource);
-            if (stored < target * 0.5) {
+            if (stored < target) {
                 urgent.push({resource, room: name, deficit: target - stored});
             }
         }
-
-        const batteryNeed = FactoryControl.factoryBatteryInboundNeed(room);
-        if (batteryNeed > 0) {
-            demand[RESOURCE_BATTERY] = Math.max(demand[RESOURCE_BATTERY] || 0, batteryNeed);
-            if (room.terminal) {
-                const stored = warehouseAmount(room, RESOURCE_BATTERY);
-                if (stored < batteryNeed * 0.5) {
-                    urgent.push({resource: RESOURCE_BATTERY, room: name, deficit: batteryNeed - stored});
-                }
-            }
-        }
-
-        if (room.terminal) {
-            const boostNeed = {};
-            for (const lab of room.labs || []) {
-                const mem = lab.memory;
-                if (!mem || !mem.neededBoost) continue;
-                boostNeed[mem.neededBoost] = (boostNeed[mem.neededBoost] || 0) + (mem.amount || 0);
-            }
-            try {
-                const standing = require('module.labRole').standingNeed(room);
-                if (standing) {
-                    for (const res in standing) {
-                        if ((standing[res] || 0) > (boostNeed[res] || 0)) boostNeed[res] = standing[res];
-                    }
-                }
-            } catch (e) { /* standing need optional */ }
-            for (const resource in boostNeed) {
-                const target = boostNeed[resource];
-                if (!target) continue;
-                const stored = getRoomEffective(room, resource);
-                if (stored < target) {
-                    urgent.push({resource, room: name, deficit: target - stored});
-                }
-            }
-        }
     }
+}
 
+function refreshRoomDemand(room, resourceSet) {
+    const sig = roomDemandSignature(room);
+    const prev = roomDemandCache[room.name];
+    if (prev && prev.sig === sig) {
+        ledgerStats.demandSkips++;
+        return false;
+    }
+    ledgerStats.demandRecomputes++;
+    const demand = {};
+    const urgent = [];
+    addRoomKeepDemand(room, demand, resourceSet);
+    collectRoomDemandExtras(room, demand, urgent);
+    applyDemandIndexDelta(room.name, prev && prev.demand, demand);
+    roomDemandCache[room.name] = {sig: sig, demand: demand, urgent: urgent};
+    return true;
+}
+
+function dropRoomDemand(name) {
+    const prev = roomDemandCache[name];
+    if (!prev) return;
+    applyDemandIndexDelta(name, prev.demand, {});
+    delete roomDemandCache[name];
+}
+
+function collectDemandFromCache() {
+    const demand = {};
+    const urgent = [];
+    const names = typeof MY_ROOMS !== 'undefined' ? MY_ROOMS : [];
+    for (let i = 0; i < names.length; i++) {
+        const cached = roomDemandCache[names[i]];
+        if (!cached) continue;
+        for (const r in cached.demand) {
+            demand[r] = (demand[r] || 0) + cached.demand[r];
+        }
+        const u = cached.urgent;
+        for (let j = 0; j < u.length; j++) urgent.push(u[j]);
+    }
     return {demand, urgent};
+}
+
+function roomsDemanding(resource) {
+    let ready = false;
+    for (const k in roomDemandCache) { ready = true; break; }
+    if (!ready) return null;
+    const bag = demandIndex[resource];
+    if (!bag) return [];
+    const out = [];
+    for (const name in bag) out.push(name);
+    return out;
+}
+
+function changedResourceSet() {
+    const out = new Set();
+    for (const r in changedRes) out.add(r);
+    return out;
 }
 
 function computeEffectiveSupply(supply, equivalence) {
@@ -186,12 +343,10 @@ function computeEffectiveSupply(supply, equivalence) {
     return effective;
 }
 
-function buildLedger(options = {}) {
-    const t0 = Game.cpu.getUsed();
+function publishLedger(options, t0) {
     const equivalence = buildEquivalenceMap();
-    const resources = trackedResources();
-    const supply = collectSupply(resources);
-    const {demand, urgent} = collectDemand(resources);
+    const supply = Object.assign({}, empireSupply);
+    const {demand, urgent} = collectDemandFromCache();
     const effectiveSupply = computeEffectiveSupply(supply, equivalence);
 
     const {selectMarketHub} = require('termMarket');
@@ -199,6 +354,7 @@ function buildLedger(options = {}) {
     const {buildSendBudget} = require('termBudget');
 
     const marketHub = selectMarketHub();
+    const changed = changedResourceSet();
     const ledgerDraft = {
         tick: Game.time,
         supply,
@@ -208,7 +364,10 @@ function buildLedger(options = {}) {
         equivalence,
         marketHub,
     };
-    const plannedTransfers = planTransfers(ledgerDraft);
+    const plannedTransfers = planTransfers(ledgerDraft, {
+        changedResources: rebuild.cold ? null : changed,
+        previousTransfers: state.ledger && state.ledger.plannedTransfers,
+    });
     const sendBudget = buildSendBudget();
 
     const ledger = {
@@ -218,20 +377,113 @@ function buildLedger(options = {}) {
     };
 
     state.ledger = ledger;
+    ledgerStats.publishes++;
+    rebuild.phase = null;
+    rebuild.cursor = 0;
+    rebuild.names = null;
+    changedRes = Object.create(null);
     const spent = Game.cpu.getUsed() - t0;
-    // TerminalControl.run() times this rebuild as tm.ldgr. Do not addBag the
-    // same spend twice as bare ldgr; other callers keep the old tag.
     if (!options.attributed && typeof noteHot === 'function') noteHot('ldgr', marketHub || '?', spent);
     return state.ledger;
 }
 
+let ledgerTick = {tick: -1, start: 0};
+
+function ledgerBudgetExhausted(cold) {
+    if (ledgerTick.tick !== Game.time) {
+        ledgerTick = {tick: Game.time, start: Game.cpu.getUsed()};
+    }
+    const cap = cold ? LEDGER_COLD_CPU_CAP : LEDGER_CPU_CAP;
+    return Game.cpu.getUsed() - ledgerTick.start >= cap;
+}
+
+function dropMissing(cache, names, dropFn) {
+    const live = Object.create(null);
+    for (let i = 0; i < names.length; i++) live[names[i]] = 1;
+    for (const name in cache) {
+        if (!live[name]) dropFn(name);
+    }
+}
+
+function stepLedger(options = {}) {
+    const t0 = Game.cpu.getUsed();
+    const resources = trackedResources();
+
+    if (!rebuild.phase) {
+        ledgerStats.rebuildStarts++;
+        rebuild.phase = 'inventory';
+        rebuild.cursor = 0;
+        rebuild.names = (typeof MY_ROOMS !== 'undefined' && MY_ROOMS) ? MY_ROOMS.slice() : [];
+        rebuild.cold = !state.ledger;
+        changedRes = Object.create(null);
+    }
+
+    if (rebuild.phase === 'inventory') {
+        const names = rebuild.names;
+        while (rebuild.cursor < names.length) {
+            if (ledgerBudgetExhausted(rebuild.cold)) return state.ledger;
+            const name = names[rebuild.cursor++];
+            const room = Game.rooms[name];
+            if (room) refreshRoomInventory(room, resources);
+        }
+        dropMissing(roomInv, names, (name) => dropRoomInventory(name, resources));
+        rebuild.phase = 'demand';
+        rebuild.cursor = 0;
+    }
+
+    if (rebuild.phase === 'demand') {
+        const names = rebuild.names;
+        while (rebuild.cursor < names.length) {
+            if (ledgerBudgetExhausted(rebuild.cold)) return state.ledger;
+            const name = names[rebuild.cursor++];
+            const room = Game.rooms[name];
+            if (room) refreshRoomDemand(room, resources);
+        }
+        dropMissing(roomDemandCache, names, dropRoomDemand);
+        rebuild.phase = 'plan';
+    }
+
+    if (rebuild.phase === 'plan') {
+        if (ledgerBudgetExhausted(rebuild.cold)) return state.ledger;
+        return publishLedger(options, t0);
+    }
+    return state.ledger;
+}
+
+function buildLedger(options = {}) {
+    resetLedgerHeap();
+    rebuild.phase = 'inventory';
+    rebuild.cursor = 0;
+    rebuild.names = (typeof MY_ROOMS !== 'undefined' && MY_ROOMS) ? MY_ROOMS.slice() : [];
+    rebuild.cold = true;
+    const resources = trackedResources();
+    for (let i = 0; i < rebuild.names.length; i++) {
+        const room = Game.rooms[rebuild.names[i]];
+        if (room) {
+            refreshRoomInventory(room, resources);
+            refreshRoomDemand(room, resources);
+        }
+    }
+    rebuild.phase = 'plan';
+    return publishLedger(options, Game.cpu.getUsed());
+}
+
 function getLedger(force = false, options = {}) {
-    if (state.ledger && state.ledger.tick === Game.time) return state.ledger;
-    if (!force && state.ledger && state.ledger.tick + LEDGER_TTL > Game.time) return state.ledger;
+    if (state.ledger && state.ledger.tick === Game.time && !rebuild.phase) return state.ledger;
+    if (!force && state.ledger && state.ledger.tick + LEDGER_TTL > Game.time && !rebuild.phase) {
+        return state.ledger;
+    }
+    try {
+        const jobs = require('module.periodicJobs');
+        if (!jobs.tickOpen()) return state.ledger;
+        if (!jobs.claimKind(jobs.KIND.LEDGER)) return state.ledger;
+    } catch (e) { /* schedule optional in isolated tests */ }
     const used = Game.cpu.getUsed();
     const tickLimit = (Game.cpu && Game.cpu.tickLimit) || 500;
-    if (state.ledger && (used > tickLimit * 0.7 || tickLimit - used < 80)) return state.ledger;
-    return buildLedger(options);
+    if (state.ledger && (used > tickLimit * 0.7 || tickLimit - used < 80) && !rebuild.phase) {
+        return state.ledger;
+    }
+    return stepLedger(options);
 }
 
 function getEffectiveSupply(resource, ledger = state.ledger) {
@@ -310,4 +562,14 @@ module.exports = {
     getEffectiveSupply,
     getEmpireDemand,
     compressedSellableUnits,
+    roomsDemanding,
+    changedResourceSet,
+    ledgerStats,
+    resetLedgerStats,
+    resetLedgerHeap,
+    LEDGER_TTL,
+    LEDGER_CPU_CAP,
+    LEDGER_COLD_CPU_CAP,
+    refreshRoomInventory,
+    refreshRoomDemand,
 };
