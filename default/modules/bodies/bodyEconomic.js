@@ -1128,8 +1128,8 @@ function buildUpgrader(gen) {
 
     // A closed funnel drain does not rebuild the pack that was burning
     // batteries. 1 WORK holds the controller. The 5 WORK floor is above this.
-    // Temple rooms use the same 1-WORK keeper body, regardless of pad feed.
-    if (isTempleRoom(gen.room) || funnelSpendHeld(gen.room)) {
+    // Temple rooms already returned their 1-WORK keeper body at the top.
+    if (funnelSpendHeld(gen.room)) {
         work = 1;
         carry = 1;
         if (move > 1) move = 1;

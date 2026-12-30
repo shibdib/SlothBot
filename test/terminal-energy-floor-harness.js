@@ -25,6 +25,7 @@ const stubs = {
         liquidSpend: (room) => ({raw: room.raw, target: TARGET, grade: 2, donate: false, want: false}),
     },
     'tools.profiler': {registerObject() {}},
+    temple: {isTempleRoom: () => false, TEMPLE_ENERGY_TARGET: 20000},
     termNodes: {resolveDest: (from, to) => to, canSend: () => true},
     'module.energyGovernor': {
         balanceExit: () => BALANCE_EXIT,

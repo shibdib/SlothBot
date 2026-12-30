@@ -494,7 +494,8 @@ class RoleUpgrader {
     spendHeldNow() {
         if (!this.creep.memory.other) this.creep.memory.other = {};
         const other = this.creep.memory.other;
-        const held = !!isTempleRoom(this.room) || !!funnelSpendHeld(this.room) || this.rebuildSpendHeld();
+        // A temple keeper is always held; it only spends on the bounded release below.
+        const held = isTempleRoom(this.room) || !!funnelSpendHeld(this.room) || this.rebuildSpendHeld();
         if (!held) {
             other.holdTicks = 0;
             other.holdSince = undefined;

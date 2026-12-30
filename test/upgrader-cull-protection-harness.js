@@ -13,6 +13,7 @@ const src = fs.readFileSync(ROLE, 'utf8');
 
 const stubs = {
     'tools.profiler': {registerClass() {}},
+    temple: require('../default/modules/temple'),
     bodyEconomic: {
         planUpgraderNeed: () => ({count: 1, maxWork: 12}),
         funnelSpendHeld: () => false,

@@ -103,6 +103,10 @@ function load(opts) {
             liquidSpend: function () { return spend; },
         },
         'tools.profiler': {registerObject: function () {}},
+        temple: {
+            isTempleRoom: function () { return false; },
+            TEMPLE_ENERGY_TARGET: 20000,
+        },
         termNodes: {
             resolveDest: function (from, to) { return to; },
             canSend: function () { return true; },

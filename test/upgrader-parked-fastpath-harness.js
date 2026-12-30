@@ -110,6 +110,7 @@ creep.room = room;
 
 const stubs = {
     'tools.profiler': {registerClass() {}},
+    temple: require('../default/modules/temple'),
     bodyEconomic: {
         planUpgraderNeed: () => ({count: 1, maxWork: 5}),
         funnelSpendHeld: () => false,

@@ -1933,11 +1933,11 @@ function planTransfers(ledger, options = {}) {
     return transfers;
 }
 
-function isTempleTransferRoom(room) {
-    return require('temple').isTempleRoom(room);
-}
+const {isTempleRoom, TEMPLE_ENERGY_TARGET} = require('temple');
 
-const TEMPLE_ENERGY_TARGET = require('temple').TEMPLE_ENERGY_TARGET;
+function isTempleTransferRoom(room) {
+    return isTempleRoom(room);
+}
 
 function planTempleEnergyTransfers(transfers, profiles) {
     const usedSources = Object.create(null);

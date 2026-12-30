@@ -10,16 +10,16 @@
  * To clear the mode:  delete Memory.rooms[roomName].temple
  */
 
-/**
- * True only when the owned room has the explicit temple flag set.
- * @param {Room|string} room - a Room object or a room name.
- * @returns {boolean}
- */
 const TEMPLE_RCL_CAP = 7;
 const TEMPLE_UPGRADER_COUNT = 1;
 const TEMPLE_UPGRADER_WORK = 1;
 const TEMPLE_ENERGY_TARGET = 20000;
 
+/**
+ * True only when the owned room has the explicit temple flag set.
+ * @param {Room|string} room - a Room object or a room name.
+ * @returns {boolean}
+ */
 function isTempleRoom(room) {
     if (!room) return false;
     if (typeof room === 'object' && room.memory) {

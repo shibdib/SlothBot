@@ -30,6 +30,8 @@ const roadRooms = [];
 const towerRooms = [];
 
 const STUBS = {
+    // planOrchestrator reads the temple flag through the shared helper.
+    temple: require('../default/modules/temple'),
     planState: {
         tickTracker: tickTracker,
         beginPlannerCpu() {},

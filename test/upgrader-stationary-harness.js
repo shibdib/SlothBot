@@ -80,6 +80,7 @@ global.roomHeap = function (name) { return heapMap['room:' + name] || (heapMap['
 
 const stubs = {
     'tools.profiler': {registerClass: function () {}},
+    'temple': require('../default/modules/temple'),
     'bodyEconomic': {
         planUpgraderNeed: function (room) { return room._planNeed || {count: 1, maxWork: 0}; },
         funnelSpendHeld: function () { return false; },
