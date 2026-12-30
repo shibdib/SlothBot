@@ -477,6 +477,28 @@ function shibMove(creep, heading, options = {}, pathOnly = false) {
         return false;
     }
 
+    // Fast path: unchanged same-room target with a live heap path. Replay
+    // executePath directly instead of recomputing plan/hop/portal/weight
+    // state every tick. Target/range changes, stale paths
+    // (pathPosTime >= 2), exit tiles, portal/detour state, and special
+    // routing fall through to the full path below.
+    if (!pathOnly && !options.flee && !options.portal && !options.tunnel && !options.getPath
+        && !options.hopExitDir && !creep.spawning
+        && !(creep.memory && creep.memory.repathing)
+        && origin.roomName === target.roomName && !onExitTile(origin)) {
+        const fastPathState = getShibMove(creep);
+        if (fastPathState && fastPathState.path && fastPathState.path.length
+            && fastPathState.target
+            && fastPathState.target.x === target.x
+            && fastPathState.target.y === target.y
+            && fastPathState.target.roomName === target.roomName
+            && (fastPathState.pathOptions?.range ?? 1) === (options.range ?? 1)
+            && (fastPathState.pathPosTime || 0) < 2
+            && !fastPathState.portalShortcut && !fastPathState.sameRoomDetour) {
+            return executePath(creep, fastPathState, options, origin, heading, target);
+        }
+    }
+
     // C3: same-room owned-room fields. Flag off never loads pathField.js.
     // Military, squads, grouped, flee, tunnel, portal, and pathOnly keep today's path.
     if (!pathOnly && !options.flee && !options.tunnel && !options.portal
