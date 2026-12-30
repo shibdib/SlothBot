@@ -410,6 +410,32 @@ function operateLabFires(opts) {
     return !!opts.hasFreeCapacity;
 }
 
+// OPERATE_CONTROLLER lifts upgrade for a fixed window. Recast only once the
+// window is nearly spent so a cast does not overlap a live one.
+const OPERATE_CONTROLLER_REFRESH = 10;
+
+/**
+ * OPERATE_CONTROLLER on an owned RCL8 controller. This is the one gate for
+ * every cast decision: no upgrade block, no threat-level defense, ops in hand,
+ * no effect already running, some upgrader capacity to consume the boost, and
+ * storage above the governor's surplus floor with discretionary spend allowed.
+ */
+function operateControllerFires(opts) {
+    const o = opts || {};
+    if (!(o.controllerLevel >= 8) || o.upgradeBlocked) return false;
+    if (threatDefense(o.threatLevel)) return false;
+    if ((o.effectTicks || 0) >= OPERATE_CONTROLLER_REFRESH) return false;
+    if ((o.carriedOps || 0) < (o.opsCost || 0)) return false;
+    if (!(o.consumerCapacity > 0)) return false;
+    if (!(o.storageEnergy > o.surplusFloor)) return false;
+    return !!o.governorSurplus;
+}
+
+/** True while an OPERATE_CONTROLLER effect has ticks left on the controller. */
+function controllerOpActive(ticksRemaining) {
+    return (ticksRemaining || 0) > 0;
+}
+
 module.exports = {
     POWER_FRESH_RANGE,
     POWER_FAR_MIN_AMOUNT,
@@ -442,4 +468,7 @@ module.exports = {
     powerPlanBoostMult,
     labFlagBlocked,
     operateLabFires,
+    operateControllerFires,
+    controllerOpActive,
+    OPERATE_CONTROLLER_REFRESH,
 };

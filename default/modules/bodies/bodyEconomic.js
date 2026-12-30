@@ -19,6 +19,7 @@ const {
     roomNeedsRcl3StructureDump,
 } = require('bodyHelpers');
 const {getRegenSourceOperatorForRoom} = require('powerSpec');
+const {controllerOpActive} = require('powerPlan');
 const harvestCpu = require('harvestCpu');
 const {
     ENERGY_ACCRUAL_FLOOR,
@@ -632,6 +633,18 @@ function upgradeDumpBacklog(room) {
 }
 
 
+/** Ticks left on an OPERATE_CONTROLLER effect on the room controller. */
+function controllerOpTicks(room) {
+    const effects = (room && room.controller && room.controller.effects) || [];
+    for (let i = 0; i < effects.length; i++) {
+        const e = effects[i];
+        if (e && (e.effect === PWR_OPERATE_CONTROLLER || e.power === PWR_OPERATE_CONTROLLER)) {
+            return e.ticksRemaining || 0;
+        }
+    }
+    return 0;
+}
+
 /**
  * How many upgraders a room should run. Prefer one fed body; extras only when
  * the room is at/above target so the pad/link is actually being filled.
@@ -642,7 +655,9 @@ function planUpgraderNeed(room, flow = {}) {
     ensureBootstrapExtensionSites(room);
     const rcl = (room.controller && room.controller.level) || room.level || 0;
     const maxWork = maxStationaryUpgraderWork(room);
-    if (rcl >= 8) return {count: 1, maxWork, backlog: 0};
+    // While OPERATE_CONTROLLER runs, a second upgrader consumes the boost.
+    // The extra body is culled by the normal grace/cull once the effect ends.
+    if (rcl >= 8) return {count: controllerOpActive(controllerOpTicks(room)) ? 2 : 1, maxWork, backlog: 0};
     if (rcl >= 2 && bootstrapEconomy(room)) {
         // Two mobile, self-fetching bodies keep build/upgrade WORK moving even
         // when no pad feed exists. These are not parked pad consumers; normal

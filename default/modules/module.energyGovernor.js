@@ -714,6 +714,17 @@ function funnelSpendShouldHold(isSink, finishedUnpack, pool) {
     return !funnelUpgradeAllowed(pool);
 }
 
+/**
+ * Storage energy an OPERATE_CONTROLLER cast must sit above: the room's raw
+ * operating target at the spare-stock line (1.5x). Below it the room keeps
+ * its energy for its own spending.
+ */
+function controllerSurplusFloor(room) {
+    if (!room) return 0;
+    const profile = require('module.colonyProfile');
+    return (profile.rawEnergyTarget(room) || 0) * PACK_ENTER_MULT;
+}
+
 function discretionarySpendAllowed() {
     try {
         return !!refresh().allowed;
@@ -792,5 +803,6 @@ module.exports = {
     batterySpendEnergy: batterySpendEnergy,
     empireTrend: empireTrend,
     discretionarySpendAllowed: discretionarySpendAllowed,
+    controllerSurplusFloor: controllerSurplusFloor,
     view: view,
 };

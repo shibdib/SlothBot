@@ -43,8 +43,9 @@ const {
     threatDefense, operateTowerFires, operateSpawnFires, operatePowerFires,
     operatorHoldsRampart, opsWithdrawAmount,
     operateStorageFires, operateTerminalFires, operateFactoryFires,
-    operateLabFires,
+    operateLabFires, operateControllerFires,
 } = require('powerPlan');
+const energyGov = require('module.energyGovernor');
 
 const SOURCE_REFRESH = 40;
 const LAB_REFRESH = 80;
@@ -60,6 +61,7 @@ const ECO_PLAN = [
     {power: PWR_OPERATE_EXTENSION, max: 5},
     {power: PWR_OPERATE_TOWER, max: 1},
     {power: PWR_FORTIFY, max: 2},
+    {power: PWR_OPERATE_CONTROLLER, max: 1},
 ];
 
 const LAB_PLAN = [
@@ -88,6 +90,7 @@ const GENERALIST_PLAN = [
     {power: PWR_REGEN_MINERAL, max: 3},
     {power: PWR_OPERATE_LAB, max: 5},
     {power: PWR_FORTIFY, max: 2},
+    {power: PWR_OPERATE_CONTROLLER, max: 1},
 ];
 
 function ensureSpecialty(powerCreep) {
@@ -705,6 +708,41 @@ function tryMineral(powerCreep) {
     return abilitySwitch(powerCreep, PWR_REGEN_MINERAL, mineral);
 }
 
+/**
+ * Upgrader capacity that can consume an OPERATE_CONTROLLER boost: a live
+ * upgrader, or a spawn that the RCL8 planner will fill with one (count 1).
+ */
+function upgradeConsumerCapacity(room) {
+    const creeps = room.myCreeps || [];
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        if (c && !c.spawning && c.memory && c.memory.role === 'upgrader') return 1;
+    }
+    return room.spawns && room.spawns.length ? 1 : 0;
+}
+
+function tryOperateController(powerCreep) {
+    if (!canUse(powerCreep, PWR_OPERATE_CONTROLLER)) return false;
+    const room = powerCreep.room;
+    const controller = room && room.controller;
+    if (!controller || !controller.my) return false;
+    const fires = operateControllerFires({
+        controllerLevel: controller.level,
+        upgradeBlocked: (controller.upgradeBlocked || 0) > Game.time,
+        threatLevel: liveThreat(room),
+        effectTicks: powerEffectTicks(controller, PWR_OPERATE_CONTROLLER),
+        carriedOps: powerCreep.store[RESOURCE_OPS] || 0,
+        opsCost: (POWER_INFO[PWR_OPERATE_CONTROLLER] && POWER_INFO[PWR_OPERATE_CONTROLLER].ops) || 0,
+        consumerCapacity: upgradeConsumerCapacity(room),
+        storageEnergy: (room.storage && room.storage.store[RESOURCE_ENERGY]) || 0,
+        surplusFloor: energyGov.controllerSurplusFloor(room),
+        governorSurplus: energyGov.discretionarySpendAllowed(),
+    });
+    if (!fires) return false;
+    powerCreep.say('CTRL', true);
+    return abilitySwitch(powerCreep, PWR_OPERATE_CONTROLLER, controller);
+}
+
 function tryFactory(powerCreep) {
     if (!canUse(powerCreep, PWR_OPERATE_FACTORY)) return false;
     const level = powerCreep.powers[PWR_OPERATE_FACTORY].level;
@@ -866,6 +904,7 @@ function doEcoWork(powerCreep, generalist) {
     if (tryOperatePower(powerCreep)) return true;
     if (trySource(powerCreep, pickRoomSource(powerCreep.room))) return true;
     if (tryExtensions(powerCreep)) return true;
+    if (tryOperateController(powerCreep)) return true;
     if (generalist && tryMineral(powerCreep)) return true;
     if (generalist && tryFactory(powerCreep)) return true;
     if (generalist && tryLab(powerCreep)) return true;
