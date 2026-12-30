@@ -657,7 +657,13 @@ function planUpgraderNeed(room, flow = {}) {
     const maxWork = maxStationaryUpgraderWork(room);
     // While OPERATE_CONTROLLER runs, a second upgrader consumes the boost.
     // The extra body is culled by the normal grace/cull once the effect ends.
-    if (rcl >= 8) return {count: controllerOpActive(controllerOpTicks(room)) ? 2 : 1, maxWork, backlog: 0};
+    if (rcl >= 8) {
+        // Second upgrader only while OPERATE_CONTROLLER is live, and never
+        // while the funnel drain is held for a negative empire pool. The
+        // extra body is culled by the normal grace/cull once the effect ends.
+        const boosted = controllerOpActive(controllerOpTicks(room)) && !funnelSpendHeld(room);
+        return {count: boosted ? 2 : 1, maxWork, backlog: upgradeDumpBacklog(room)};
+    }
     if (rcl >= 2 && bootstrapEconomy(room)) {
         // Two mobile, self-fetching bodies keep build/upgrade WORK moving even
         // when no pad feed exists. These are not parked pad consumers; normal

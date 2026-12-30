@@ -725,6 +725,19 @@ function controllerSurplusFloor(room) {
     return (profile.rawEnergyTarget(room) || 0) * PACK_ENTER_MULT;
 }
 
+/**
+ * Per-room surplus predicate for OPERATE_CONTROLLER: storage strictly above
+ * the surplus floor, a known (non-zero) floor, and the empire governor's
+ * discretionary-spend signal on. Fails closed when the floor is unknown.
+ */
+function controllerSurplusAllowed(room, storageEnergy) {
+    if (!room) return false;
+    const floor = controllerSurplusFloor(room);
+    if (!(floor > 0)) return false;
+    if (!((storageEnergy || 0) > floor)) return false;
+    return discretionarySpendAllowed();
+}
+
 function discretionarySpendAllowed() {
     try {
         return !!refresh().allowed;
@@ -804,5 +817,6 @@ module.exports = {
     empireTrend: empireTrend,
     discretionarySpendAllowed: discretionarySpendAllowed,
     controllerSurplusFloor: controllerSurplusFloor,
+    controllerSurplusAllowed: controllerSurplusAllowed,
     view: view,
 };

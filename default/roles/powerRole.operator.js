@@ -714,10 +714,14 @@ function tryMineral(powerCreep) {
  */
 function upgradeConsumerCapacity(room) {
     const creeps = room.myCreeps || [];
+    let work = 0;
     for (let i = 0; i < creeps.length; i++) {
         const c = creeps[i];
-        if (c && !c.spawning && c.memory && c.memory.role === 'upgrader') return 1;
+        if (c && !c.spawning && c.memory && c.memory.role === 'upgrader') {
+            work += c.getActiveBodyparts ? c.getActiveBodyparts(WORK) : 1;
+        }
     }
+    if (work > 0) return work;
     return room.spawns && room.spawns.length ? 1 : 0;
 }
 
@@ -726,6 +730,7 @@ function tryOperateController(powerCreep) {
     const room = powerCreep.room;
     const controller = room && room.controller;
     if (!controller || !controller.my) return false;
+    const storageEnergy = (room.storage && room.storage.store[RESOURCE_ENERGY]) || 0;
     const fires = operateControllerFires({
         controllerLevel: controller.level,
         upgradeBlocked: (controller.upgradeBlocked || 0) > Game.time,
@@ -734,9 +739,9 @@ function tryOperateController(powerCreep) {
         carriedOps: powerCreep.store[RESOURCE_OPS] || 0,
         opsCost: (POWER_INFO[PWR_OPERATE_CONTROLLER] && POWER_INFO[PWR_OPERATE_CONTROLLER].ops) || 0,
         consumerCapacity: upgradeConsumerCapacity(room),
-        storageEnergy: (room.storage && room.storage.store[RESOURCE_ENERGY]) || 0,
+        storageEnergy: storageEnergy,
         surplusFloor: energyGov.controllerSurplusFloor(room),
-        governorSurplus: energyGov.discretionarySpendAllowed(),
+        governorSurplus: energyGov.controllerSurplusAllowed(room, storageEnergy),
     });
     if (!fires) return false;
     powerCreep.say('CTRL', true);
@@ -1142,6 +1147,7 @@ function handleRenew(powerCreep) {
 
 module.exports.handleRenew = handleRenew;
 module.exports.upgradePowers = upgradePowers;
+module.exports.tryOperateController = tryOperateController;
 
 module.exports.role = function (powerCreep) {
     if (!powerCreep.ticksToLive) return;

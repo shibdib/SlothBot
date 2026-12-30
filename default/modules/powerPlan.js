@@ -410,9 +410,12 @@ function operateLabFires(opts) {
     return !!opts.hasFreeCapacity;
 }
 
-// OPERATE_CONTROLLER lifts upgrade for a fixed window. Recast only once the
+ // OPERATE_CONTROLLER lifts upgrade for a fixed window. Recast only once the
 // window is nearly spent so a cast does not overlap a live one.
 const OPERATE_CONTROLLER_REFRESH = 10;
+// Screeps cost of OPERATE_CONTROLLER. Used when a caller does not supply
+// opsCost, so the pure gate fails closed below the real cast cost.
+const OPERATE_CONTROLLER_OPS_COST = 200;
 
 /**
  * OPERATE_CONTROLLER on an owned RCL8 controller. This is the one gate for
@@ -425,7 +428,8 @@ function operateControllerFires(opts) {
     if (!(o.controllerLevel >= 8) || o.upgradeBlocked) return false;
     if (threatDefense(o.threatLevel)) return false;
     if ((o.effectTicks || 0) >= OPERATE_CONTROLLER_REFRESH) return false;
-    if ((o.carriedOps || 0) < (o.opsCost || 0)) return false;
+    const opsCost = o.opsCost > 0 ? o.opsCost : OPERATE_CONTROLLER_OPS_COST;
+    if ((o.carriedOps || 0) < opsCost) return false;
     if (!(o.consumerCapacity > 0)) return false;
     if (!(o.storageEnergy > o.surplusFloor)) return false;
     return !!o.governorSurplus;
@@ -471,4 +475,5 @@ module.exports = {
     operateControllerFires,
     controllerOpActive,
     OPERATE_CONTROLLER_REFRESH,
+    OPERATE_CONTROLLER_OPS_COST,
 };
