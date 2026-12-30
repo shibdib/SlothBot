@@ -4,12 +4,13 @@
  * Regression harness for Creep.prototype.haulerDelivery in
  * default/prototypes/prototype.creep.js.
  *
- * Bug: on a successful transfer the delivery destination was always deleted
- * and the current path cleared, so the next tick replanned the same fill
- * (haulerFillTargets / extensionFillTarget) from scratch. The fix keeps
- * storageDestination on OK (full targets clear via ERR_FULL / free-capacity
- * checks) and caches, per room per tick, whether any tower is under the fill
- * floor so later haulers skip the closest-tower search.
+ * A transfer without an amount moves min(carried, free), so after an OK
+ * transfer the hauler is empty or the target is full. The destination must
+ * be cleared (and the path reset) so a refilled hauler replans by fill
+ * priority instead of reusing a stale target such as storage while spawns
+ * and extensions are hungry. The harness also checks that the per-room
+ * per-tick negative tower cache lets later haulers skip the closest-tower
+ * search without ever caching a positive tower.
  *
  * Transfers are applied at the end of the tick (like the real game), so
  * store reads inside a tick are pre-transfer.
@@ -257,8 +258,7 @@ function makeCreep(name, room, x, y, energy) {
   creep.hits = 1000;
   creep.hitsMax = 1000;
   creep.fatigue = 0;
-  // Without an explicit amount a call moves at most a 100-energy chunk, so
-  // both the creep and the target can keep capacity across ticks.
+  // Without an explicit amount a call moves min(have, free), like the game.
   creep.transfer = function (target, resourceType, amount) {
     state.transferCalls++;
     state.lastTransferTarget = target && target.id;
@@ -268,7 +268,7 @@ function makeCreep(name, room, x, y, energy) {
     const free = target.store.getFreeCapacity(resourceType);
     if (free <= 0) return ERR_FULL;
     if (have <= 0) return ERR_NOT_ENOUGH_RESOURCES;
-    const amt = amount == null ? Math.min(have, free, 100) : Math.min(amount, have, free);
+    const amt = amount == null ? Math.min(have, free) : Math.min(amount, have, free);
     state.pending.push({creep, target, res: resourceType, amt});
     return OK;
   };
@@ -392,69 +392,71 @@ const prototypePath = path.join(__dirname, '..', 'default', 'prototypes', 'proto
 delete require.cache[require.resolve(prototypePath)];
 require(prototypePath);
 
-function scenarioPersistence() {
+function scenarioDrainClears() {
   resetState();
   Game.time = 1000;
   const ext = makeStructure('ext1', STRUCTURE_EXTENSION, 10, 10, 'W1N1', 1000, 0);
   const room = makeRoom('W1N1', [ext], []);
   const creep = makeCreep('hau1', room, 10, 11, 500);
   room.myCreeps = [creep];
+  creep.memory.storageDestination = 'ext1';
 
   creep.haulerDelivery();
   advance();
-  assert.equal(creep.memory.storageDestination, 'ext1', 'tick1: planning sets destination');
-  assert.equal(state.planningCalls, 1, 'tick1: planning ran once');
-  assert.equal(state.transferCalls, 0, 'tick1: no transfer on planning tick');
-
-  creep.haulerDelivery();
-  advance();
-  assert.equal(state.transferCalls, 1, 'tick2: transfer ran');
-  assert.equal(creep.memory.storageDestination, 'ext1',
-    'tick2: destination persists after OK while creep keeps energy and target has room');
-  assert.equal(state.planningCalls, 1, 'tick2: planning not rerun');
-  assert.equal(state.clearCalls, 0, 'tick2: path not cleared on OK');
-
-  creep.haulerDelivery();
-  advance();
-  assert.equal(state.transferCalls, 2, 'tick3: second transfer ran');
-  assert.equal(creep.memory.storageDestination, 'ext1', 'tick3: destination still persists');
-  assert.equal(state.planningCalls, 1, 'tick3: planning still not rerun');
-  assert.equal(state.clearCalls, 0, 'tick3: path still not cleared');
-  assert.ok(creep.store[RESOURCE_ENERGY] > 0, 'creep still has energy');
-  assert.ok(ext.store.getFreeCapacity(RESOURCE_ENERGY) > 0, 'extension still has free capacity');
+  assert.equal(state.transferCalls, 1, 'drain: transfer ran');
+  assert.equal(creep.store[RESOURCE_ENERGY], 0, 'drain: transfer emptied the hauler');
+  assert.ok(ext.store.getFreeCapacity(RESOURCE_ENERGY) > 0, 'drain: extension still has room');
+  assert.equal(creep.memory.storageDestination, undefined,
+    'drain: destination cleared when the transfer empties the hauler');
+  assert.ok(state.clearCalls >= 1, 'drain: path cleared on the draining transfer');
 }
 
-function scenarioDrainClearsAndReplans() {
+function scenarioTargetFillsFirst() {
+  resetState();
+  Game.time = 1500;
+  const ext = makeStructure('ext1', STRUCTURE_EXTENSION, 10, 10, 'W1N1', 300, 0);
+  const room = makeRoom('W1N1', [ext], []);
+  const creep = makeCreep('hau1', room, 10, 11, 500);
+  room.myCreeps = [creep];
+  creep.memory.storageDestination = 'ext1';
+
+  creep.haulerDelivery();
+  advance();
+  assert.equal(ext.store.getFreeCapacity(RESOURCE_ENERGY), 0, 'fills-first: target is now full');
+  assert.equal(creep.store[RESOURCE_ENERGY], 200, 'fills-first: hauler keeps the remainder');
+  assert.equal(creep.memory.storageDestination, undefined,
+    'fills-first: destination cleared once the target is full');
+  assert.ok(state.clearCalls >= 1, 'fills-first: path cleared');
+}
+
+function scenarioRefilledHaulerReplans() {
   resetState();
   Game.time = 2000;
   const storage = makeStructure('storage1', STRUCTURE_STORAGE, 10, 10, 'W1N1', 100000, 0);
   const ext = makeStructure('ext2', STRUCTURE_EXTENSION, 14, 10, 'W1N1', 1000, 0);
   const room = makeRoom('W1N1', [ext], []);
   room.storage = storage;
-  // 80 energy is below the 100 chunk cap, so this transfer drains the creep
-  // into a target that still has plenty of free capacity. The destination is
-  // kept anyway; replanning happens only once the target is full.
   const creep = makeCreep('hau1', room, 10, 11, 80);
   room.myCreeps = [creep];
   creep.memory.storageDestination = 'storage1';
 
   creep.haulerDelivery();
   advance();
-  assert.equal(state.lastTransferTarget, 'storage1', 'drain: transfer went to storage');
-  assert.equal(creep.store[RESOURCE_ENERGY], 0, 'drain: creep is empty after the transfer');
-  assert.ok(storage.store.getFreeCapacity(RESOURCE_ENERGY) > 0, 'drain: storage still has room');
-  assert.equal(creep.memory.storageDestination, 'storage1',
-    'drain: destination kept on OK; an empty hauler is handled by role pickup');
-  assert.equal(state.clearCalls, 0, 'drain: path not cleared on OK');
+  assert.equal(state.lastTransferTarget, 'storage1', 'refill: transfer went to storage');
+  assert.equal(creep.store[RESOURCE_ENERGY], 0, 'refill: creep is empty after the transfer');
+  assert.ok(storage.store.getFreeCapacity(RESOURCE_ENERGY) > 0, 'refill: storage still has room');
+  assert.equal(creep.memory.storageDestination, undefined,
+    'refill: draining transfer clears the destination');
+  assert.ok(state.clearCalls >= 1, 'refill: path cleared on the draining transfer');
 
-  // Once the kept target reports full, the next delivery clears and replans.
+  // The hauler is refilled while storage still has room: fill priority must
+  // be replanned and the hungry extension chosen, not the stale storage.
   creep.store[RESOURCE_ENERGY] = 500;
-  state.errFullIds.add('storage1');
   const planningBefore = state.planningCalls;
   creep.haulerDelivery();
   assert.equal(creep.memory.storageDestination, 'ext2',
-    'full kept target clears and replans to the hungry extension');
-  assert.equal(state.planningCalls, planningBefore + 1, 'planning reran after the target filled');
+    'refilled hauler plans the hungry extension while storage has room');
+  assert.equal(state.planningCalls, planningBefore + 1, 'planning reran for the refilled hauler');
 }
 
 function scenarioFullDestinationClears() {
@@ -568,10 +570,12 @@ function scenarioTowerPositiveNotCached() {
   assert.equal(b.memory.storageDestination, 'tower1', 'second hauler preempted to tower');
 }
 
-scenarioPersistence();
-console.log('PASS destination persists across ticks without replanning');
-scenarioDrainClearsAndReplans();
-console.log('PASS drained hauler keeps destination; full target clears and replans');
+scenarioDrainClears();
+console.log('PASS draining transfer clears the destination');
+scenarioTargetFillsFirst();
+console.log('PASS target filling first clears the destination');
+scenarioRefilledHaulerReplans();
+console.log('PASS refilled hauler replans to a hungry extension');
 scenarioFullDestinationClears();
 console.log('PASS full destination clears and replans');
 scenarioErrFullClears();
