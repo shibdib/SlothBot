@@ -499,7 +499,9 @@ function scenarioTowerPreempts() {
   const tower = makeStructure('tower1', STRUCTURE_TOWER, 10, 10, 'W1N1', 1000, 100);
   const ext = makeStructure('ext1', STRUCTURE_EXTENSION, 12, 10, 'W1N1', 1000, 0);
   const room = makeRoom('W1N1', [ext], [tower]);
-  const creep = makeCreep('hau1', room, 11, 10, 500);
+  // Out of transfer range: the hauler walks to the tower, so the
+  // destination is legitimately kept.
+  const creep = makeCreep('hau1', room, 20, 10, 500);
   room.myCreeps = [creep];
   creep.memory.storageDestination = 'ext1';
 
@@ -516,8 +518,9 @@ function scenarioTowerNegativeCache() {
   const tower = makeStructure('tower1', STRUCTURE_TOWER, 10, 10, 'W1N1', 1000, 900);
   const ext = makeStructure('ext1', STRUCTURE_EXTENSION, 11, 11, 'W1N1', 1000, 0);
   const room = makeRoom('W1N1', [ext], [tower]);
-  const a = makeCreep('hauA', room, 10, 11, 500);
-  const b = makeCreep('hauB', room, 11, 10, 500);
+  // Out of transfer range so the destination persists (no draining transfer).
+  const a = makeCreep('hauA', room, 20, 20, 500);
+  const b = makeCreep('hauB', room, 21, 20, 500);
   room.myCreeps = [a, b];
   a.memory.storageDestination = 'ext1';
   b.memory.storageDestination = 'ext1';
@@ -536,7 +539,8 @@ function scenarioTowerDropsBelowFloorNextTick() {
   const tower = makeStructure('tower1', STRUCTURE_TOWER, 10, 10, 'W1N1', 1000, 900);
   const ext = makeStructure('ext1', STRUCTURE_EXTENSION, 12, 10, 'W1N1', 1000, 0);
   const room = makeRoom('W1N1', [ext], [tower]);
-  const creep = makeCreep('hau1', room, 11, 10, 500);
+  // Out of transfer range so the destination persists across ticks.
+  const creep = makeCreep('hau1', room, 20, 10, 500);
   room.myCreeps = [creep];
   creep.memory.storageDestination = 'ext1';
 
@@ -556,8 +560,9 @@ function scenarioTowerPositiveNotCached() {
   const tower = makeStructure('tower1', STRUCTURE_TOWER, 10, 10, 'W1N1', 1000, 100);
   const ext = makeStructure('ext1', STRUCTURE_EXTENSION, 11, 11, 'W1N1', 1000, 0);
   const room = makeRoom('W1N1', [ext], [tower]);
-  const a = makeCreep('hauA', room, 10, 11, 500);
-  const b = makeCreep('hauB', room, 11, 10, 500);
+  // Out of transfer range so the destination persists (no draining transfer).
+  const a = makeCreep('hauA', room, 20, 20, 500);
+  const b = makeCreep('hauB', room, 21, 20, 500);
   room.myCreeps = [a, b];
   a.memory.storageDestination = 'ext1';
   b.memory.storageDestination = 'ext1';
