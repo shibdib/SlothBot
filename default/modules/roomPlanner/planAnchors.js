@@ -6274,11 +6274,16 @@ function ensureTowerHubs(room, options) {
         }
         return keepExistingTowerHubs(room, existingNow, 'post_reset_hold');
     }
-    // Healthy existing hubs keep their seal without a min-cut. Recalculating
-    // here solely because ROOM_RAMPART_SPOTS is cold (after a global reset)
-    // paid the full cut before the wait_seal_cache guard below could keep
-    // them. A stuck seal, a spawn reseat, or a forced search still recalculates.
-    const healthyExistingHubs = !!(existingNow.length && !stampStuck && !reseatSpawn && !opts.forceSearch);
+    // A complete set of healthy existing hubs keeps its seal without a min-cut.
+    // Refilling the cache here solely because ROOM_RAMPART_SPOTS is cold (after
+    // a global reset) paid the full cut before the wait_seal_cache guard below
+    // could keep them. A stuck seal, a spawn reseat, a forced search, or an
+    // incomplete hub set (RCL allows more towers) still refills the cache.
+    const allowedTowerHubs = room.controller
+        ? (CONTROLLER_STRUCTURES[STRUCTURE_TOWER][room.controller.level] || 0) : 0;
+    const requiredHubs = Math.min(MAX_TOWER_HUBS, allowedTowerHubs);
+    const healthyExistingHubs = !!(existingNow.length && existingNow.length >= requiredHubs
+        && !stampStuck && !reseatSpawn && !opts.forceSearch);
     // Never start a min-cut past the live per-tick CPU limit. plannerShouldStop
     // gates the refill branch on planner CPU; the rev branch had no CPU gate.
     const cpuOverLimit = !!(typeof Game !== 'undefined' && Game.cpu
@@ -6286,7 +6291,7 @@ function ensureTowerHubs(room, options) {
         && Game.cpu.limit > 0 && Game.cpu.getUsed() >= Game.cpu.limit);
     try {
         const geom = require('planGeomRamparts');
-        if (!healthyExistingHubs && !cpuOverLimit && atBunker && room.memory.perimeterPlanRev !== geom.PERIMETER_PLAN_REV) {
+        if (!cpuOverLimit && atBunker && room.memory.perimeterPlanRev !== geom.PERIMETER_PLAN_REV) {
             require('planRamparts').recalculateRampartsForRoom(room, undefined, {destroyOffPlan: true});
             room.memory.perimeterPlanRev = geom.PERIMETER_PLAN_REV;
         } else if (!healthyExistingHubs && !cpuOverLimit && atBunker && !hasCachedSealSpots(room) && !plannerShouldStop() && canAffordMinCut()) {

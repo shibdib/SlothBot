@@ -355,6 +355,35 @@ check('min-cut still runs when needed and CPU is under limit', function () {
     assert(state.recalcCalls >= 1, 'expected min-cut to run when CPU under limit, got ' + state.recalcCalls);
 });
 
+check('stale perimeterPlanRev still recalculates with healthy hubs under the CPU limit', function () {
+    const state = {
+        existingHubs: [{x: 10, y: 10}, {x: 12, y: 12}, {x: 40, y: 40}],
+        cpuUsed: 5, cpuLimit: 20,
+        plannerShouldStop: false, canAffordMinCut: true,
+        terrainWall: false, recalcCalls: 0, recalcOpts: []
+    };
+    const room = makeRoom({perimeterPlanRev: 0});
+    const anchors = loadAnchors(state, room);
+    anchors.ensureTowerHubs(room, {});
+    assertEq(state.recalcCalls, 1, 'recalculateRampartsForRoom calls for revision bump');
+    assertEq(state.recalcOpts[0].destroyOffPlan, true, 'revision bump destroys off-plan');
+    assertEq(room.memory.perimeterPlanRev, 1, 'perimeterPlanRev updated');
+});
+
+check('incomplete hub set with uncached seal spots still refills the cache', function () {
+    const state = {
+        existingHubs: [{x: 10, y: 10}],
+        cpuUsed: 5, cpuLimit: 20,
+        plannerShouldStop: false, canAffordMinCut: true,
+        terrainWall: false, recalcCalls: 0, recalcOpts: []
+    };
+    const room = makeRoom({perimeterPlanRev: 1});
+    const anchors = loadAnchors(state, room);
+    anchors.ensureTowerHubs(room, {});
+    assertEq(state.recalcCalls, 1, 'recalculateRampartsForRoom calls for incomplete hubs');
+    assertEq(state.recalcOpts[0].destroyOffPlan, false, 'refill must not destroy off-plan');
+});
+
 if (failures) {
     console.log(failures + ' failure(s)');
     process.exit(1);
