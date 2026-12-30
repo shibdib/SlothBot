@@ -3295,6 +3295,12 @@ function refreshRemotePlanMissing(room, plan) {
     } else if (plan.complete && countRoadConstructionSites(room) === 0 && intel && !intel.roadsBuilt) {
         setRoadsBuiltFlag(room, true);
     }
+    // Stamp the refresh so other callers this tick (several remoteBuilders
+    // reading the same cached plan) reuse `missing` instead of re-walking every
+    // desired tile. A direct call here (after sites are placed) always runs and
+    // re-stamps, so it is never served from the memo.
+    plan._missingTick = Game.time;
+    plan._missingSig = roomStructureFingerprint(room.name);
     return plan;
 }
 
@@ -3304,7 +3310,14 @@ function getRemoteRoadPlan(room, colony, context = {}) {
     const fingerprint = remoteRoadGeometryFingerprint(room, colony, context);
     if (cached && cached.fingerprint === fingerprint) {
         const retryIncomplete = cached.plan.pathIncomplete && shouldRetryFailedPaths(cached.plan);
-        if (!retryIncomplete) return refreshRemotePlanMissing(room, cached.plan);
+        if (!retryIncomplete) {
+            const hit = cached.plan;
+            // Already refreshed this tick against the same road/site signature.
+            if (hit._missingTick === Game.time && hit._missingSig === roomStructureFingerprint(room.name)) {
+                return hit;
+            }
+            return refreshRemotePlanMissing(room, hit);
+        }
     }
 
     const targets = getRemoteRoadTargets(room, colony, context);
