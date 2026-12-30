@@ -10,7 +10,7 @@ const {
     roomBootstrapping, bootstrapDefersStructure,
 } = require('bodyHelpers');
 const {towerFillFloor, closestTowerUnder, lowestTowerUnder, TOWER_FILL_URGENT} = require('spawnFlow');
-const {rebuildIsSafe} = require('hcAuxiliaryOps');
+const {rebuildIsSafe, rebuildDroneTravel} = require('hcAuxiliaryOps');
 // Stateless public-say gate (Memory.sayDebug only). Fall back to a no-op if a
 // stubbed harness cannot resolve publicSay, so loading a role never throws.
 let publicStatusSay;
@@ -106,9 +106,21 @@ class RoleDrone {
                 this.creep.memory.destination = undefined;
                 return this.creep.goToHub();
             }
-            const destination = new RoomPosition(25, 25, this.creep.memory.destination);
-            this.creep.shibMove(destination, {range: 20});
-            return true;
+            const travel = rebuildDroneTravel(this.creep.memory.destination);
+            if (travel === 'flee') {
+                clearDroneTaskForUpgrade(this.creep);
+                this.creep.memory.destination = undefined;
+                return this.creep.goToHub();
+            }
+            if (travel === 'wait') {
+                // Armed hostile and no cover yet: keep the destination and hold.
+                // Inside an owned room the drone works locally; elsewhere it goes home.
+                if (!MY_ROOMS.includes(this.room.name)) return this.creep.goToHub();
+            } else {
+                const destination = new RoomPosition(25, 25, this.creep.memory.destination);
+                this.creep.shibMove(destination, {range: 20});
+                return true;
+            }
         }
         if (this.creep.memory.destination === this.room.name && rebuildDronesShouldFlee(this.room.name)) {
             this.creep.memory.destination = undefined;
@@ -877,12 +889,17 @@ function rebuildArmedHostiles(room) {
 }
 
 // Armed hostiles close enough to kill a drone this tick.
+// Once a drone starts fleeing it keeps fleeing until no armed hostile is within
+// REBUILD_FLEE_RANGE, so it does not step back into range the next tick.
 function rebuildNearbyArmed(creep) {
     const armed = rebuildArmedHostiles(creep.room);
+    const range = creep.memory.rebuildFlee ? REBUILD_FLEE_RANGE : REBUILD_HOSTILE_RANGE;
     const near = [];
     for (let i = 0; i < armed.length; i++) {
-        if (creep.pos.getRangeTo(armed[i]) <= REBUILD_HOSTILE_RANGE) near.push(armed[i]);
+        if (creep.pos.getRangeTo(armed[i]) <= range) near.push(armed[i]);
     }
+    if (near.length) creep.memory.rebuildFlee = true;
+    else if (creep.memory.rebuildFlee) delete creep.memory.rebuildFlee;
     return near;
 }
 

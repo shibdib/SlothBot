@@ -110,6 +110,72 @@ function rebuildIsSafe(roomName) {
     return true;
 }
 
+const REBUILD_ESCORT_ROLES = {longbow: true, longbowSquad: true};
+let rebuildTravelTick = -1;
+const rebuildTravelByRoom = Object.create(null);
+
+function hasArmedPart(creep) {
+    const body = creep.body || [];
+    for (let i = 0; i < body.length; i++) {
+        const p = body[i];
+        if (p.hits > 0 && (p.type === ATTACK || p.type === RANGED_ATTACK)) return true;
+    }
+    return false;
+}
+
+// A powered tower or one of our own ranged escorts standing in the room.
+function rebuildRoomCovered(room) {
+    const towers = room.towers || [];
+    for (let i = 0; i < towers.length; i++) {
+        const t = towers[i];
+        if (t && t.my && t.store && t.store[RESOURCE_ENERGY] >= TOWER_ENERGY_COST) return true;
+    }
+    const mine = room.myCreeps || [];
+    for (let i = 0; i < mine.length; i++) {
+        const c = mine[i];
+        if (!c || c.spawning || !c.memory || !REBUILD_ESCORT_ROLES[c.memory.role]) continue;
+        if (c.getActiveBodyparts && c.getActiveBodyparts(RANGED_ATTACK) > 0) return true;
+    }
+    return false;
+}
+
+function rebuildTravelState(roomName) {
+    const aux = Memory.auxiliaryTargets && Memory.auxiliaryTargets[roomName];
+    if (!aux || aux.type !== 'rebuild') return 'go';
+    const room = Game.rooms[roomName];
+    if (room) {
+        const hostiles = room.find(FIND_HOSTILE_CREEPS);
+        let armed = false;
+        for (let i = 0; i < hostiles.length && !armed; i++) armed = hasArmedPart(hostiles[i]);
+        if (!armed) return 'go';
+        if (rebuildRoomCovered(room)) return 'go';
+        return aux.cannotHold ? 'flee' : 'wait';
+    }
+    const intel = typeof INTEL !== 'undefined' ? INTEL[roomName] : null;
+    if (!intel) return 'go';
+    const armedSeen = !!(intel.armedHostile && intel.armedHostile + CREEP_LIFE_TIME > Game.time);
+    const outgunned = (intel.hostilePower || 0) > (intel.friendlyPower || 0) && (intel.threatLevel || 0) > 0;
+    if (!armedSeen && !outgunned) return 'go';
+    return aux.cannotHold ? 'flee' : 'wait';
+}
+
+/**
+ * Drone travel gate for a rebuild room. Separate from rebuildIsSafe (op-level):
+ * 'go' travel, 'wait' hold at home and keep the destination until the room is
+ * covered, 'flee' drop the destination and go home. Cached per room per tick.
+ */
+function rebuildDroneTravel(roomName) {
+    if (rebuildTravelTick !== Game.time) {
+        rebuildTravelTick = Game.time;
+        for (const key in rebuildTravelByRoom) delete rebuildTravelByRoom[key];
+    }
+    const hit = rebuildTravelByRoom[roomName];
+    if (hit) return hit;
+    const state = rebuildTravelState(roomName);
+    rebuildTravelByRoom[roomName] = state;
+    return state;
+}
+
 function rebuildShouldAbandon(room, op) {
     if (!room || !op || op.manual) return false;
     if (typeof FORCE_CLAIM !== 'undefined' && FORCE_CLAIM && FORCE_CLAIM === room.name) return false;
@@ -647,6 +713,7 @@ module.exports = {
     auxiliaryOperations,
     powerDebug,
     rebuildIsSafe,
+    rebuildDroneTravel,
     rebuildShouldAbandon,
     REBUILD_TRIVIAL_HOSTILE,
 

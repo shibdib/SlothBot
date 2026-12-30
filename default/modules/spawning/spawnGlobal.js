@@ -373,18 +373,83 @@ function logRebuildHold(operation, message) {
     log.a(message, 'HIGH COMMAND: ');
 }
 
-function queueRebuildSquad(key, priority, plan) {
-    if (plan.waitFor === 1) {
-        queueCreepIfNeeded({
-            role: 'longbow',
-            priority,
-            numberNeeded: 1,
-            destination: key,
-            closestRoom: true,
-            operation: 'rebuild'
-        });
-        return;
+// A lone trivial harasser is answered by one cheap escort. It is spawned
+// directly (reconcileRebuildEscorts), never queued, so it cannot sit behind
+// queue sorting or assignment.
+function rebuildSoloEscortWanted(key) {
+    if (!rebuildIsSafe(key)) return false;
+    if (!(rebuildNeedsGuard(key) || rebuildLacksDefense(key))) return false;
+    return rebuildGuardPlan(key).waitFor === 1;
+}
+
+// Live or still-spawning escorts for this rebuild destination.
+function rebuildEscortCount(key) {
+    let n = 0;
+    for (const name in Game.creeps) {
+        const mem = Game.creeps[name].memory;
+        if (mem && mem.role === 'longbow' && mem.operation === 'rebuild' && mem.destination === key) n++;
     }
+    return n;
+}
+
+function spawnRebuildEscort(key) {
+    const pair = BODYPART_COST[RANGED_ATTACK] + BODYPART_COST[MOVE];
+    const owned = typeof MY_ROOMS !== 'undefined' ? MY_ROOMS : [];
+    let best = null;
+    let bestDist = Infinity;
+    let bestEnergy = -1;
+    for (let i = 0; i < owned.length; i++) {
+        const room = Game.rooms[owned[i]];
+        if (!room || !room.spawns || (room.energyAvailable || 0) < pair) continue;
+        let free = null;
+        for (let s = 0; s < room.spawns.length; s++) {
+            const spawn = room.spawns[s];
+            if (spawn && spawn.my && !spawn.spawning) {
+                free = spawn;
+                break;
+            }
+        }
+        if (!free) continue;
+        const dist = Game.map.getRoomLinearDistance(room.name, key);
+        if (dist < bestDist || (dist === bestDist && room.energyAvailable > bestEnergy)) {
+            best = {room, spawn: free};
+            bestDist = dist;
+            bestEnergy = room.energyAvailable;
+        }
+    }
+    if (!best) return false;
+    const pairs = Math.min(3, Math.floor(best.room.energyAvailable / pair));
+    const body = [];
+    for (let i = 0; i < pairs; i++) body.push(RANGED_ATTACK);
+    for (let i = 0; i < pairs; i++) body.push(MOVE);
+    const rc = best.spawn.spawnCreep(body, `rebuildEscort_${key}_${Game.time}`, {
+        memory: {
+            role: 'longbow',
+            operation: 'rebuild',
+            destination: key,
+            colony: best.room.name,
+            military: true,
+        }
+    });
+    return rc === OK;
+}
+
+// Single owner of the solo rebuild escort. Runs on every global queue call,
+// outside the full-scan gate. Nothing is reserved: a failed spawn simply
+// retries on the next call.
+function reconcileRebuildEscorts() {
+    const aux = Memory.auxiliaryTargets;
+    if (!aux) return;
+    for (const key in aux) {
+        const op = aux[key];
+        if (!op || op.type !== 'rebuild') continue;
+        if (!rebuildSoloEscortWanted(key)) continue;
+        if (rebuildEscortCount(key)) continue;
+        spawnRebuildEscort(key);
+    }
+}
+
+function queueRebuildSquad(key, priority, plan) {
     const misc = {waitFor: plan.waitFor};
     if (plan.boosted) misc.boosts = [RANGED_ATTACK, HEAL, MOVE];
     queueCreepIfNeeded({
@@ -569,6 +634,7 @@ function globalCreepQueue() {
 
     pruneQueueCache();
     pruneEmptyOperations();
+    reconcileRebuildEscorts();
 
     const signature = buildOperationsSignature();
     const fullScan = signature !== spawnState.lastGlobalOpSignature || Game.time % spawnState.GLOBAL_QUEUE_FULL_SCAN_INTERVAL === 0;
@@ -671,7 +737,11 @@ function globalCreepQueue() {
                     if (operation.waitFor) delete operation.waitFor;
                     if (rebuildNeedsGuard(key) || rebuildLacksDefense(key)) {
                         // With or ahead of the drones: never a worse priority than theirs.
-                        queueRebuildSquad(key, Math.min(priority + 1, rebuildPriority), rebuildGuardPlan(key));
+                        // A solo escort is spawned directly by reconcileRebuildEscorts.
+                        const guard = rebuildGuardPlan(key);
+                        if (guard.waitFor > 1) {
+                            queueRebuildSquad(key, Math.min(priority + 1, rebuildPriority), guard);
+                        }
                     }
                 } else {
                     clearOpQueueRole('drone', key);
@@ -1195,4 +1265,4 @@ function queuePowerOperation(operation, key, priority) {
     }
 }
 
-module.exports = {globalCreepQueue};
+module.exports = {globalCreepQueue, reconcileRebuildEscorts};
