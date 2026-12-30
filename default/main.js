@@ -164,11 +164,21 @@ function requestBootSegments() {
     }
 }
 
+// One corrupt-object sweep per tick. bootTickTowers can run after the loop's own
+// sweep (cooldown and pixel ticks); a second call would advance the slice cursor
+// twice or repeat a full pass. The full pass after a global reset is decided
+// inside the sweep from ticksSinceLastGlobalReset.
+function sweepCorruptOnce() {
+    if (!global.sweepCorruptOwnedStructures || global._corruptSweepTick === Game.time) return;
+    global._corruptSweepTick = Game.time;
+    global.sweepCorruptOwnedStructures();
+}
+
 // Towers still fire on parse/boot ticks so a global reset does not leave rooms undefended.
 function bootTickTowers() {
     if (tickLimitHeadroom() < scaledReserve(30)) return;
     try {
-        if (global.purgeCorruptOwnedStructures) global.purgeCorruptOwnedStructures();
+        sweepCorruptOnce();
         const towerCtrl = require('module.towerController');
         for (const name in Game.rooms) {
             if (tickLimitHeadroom() < scaledReserve(15)) break;
@@ -247,7 +257,8 @@ module.exports.loop = function () {
 
         profiler.wrap(function () {
             // Purge broken owner refs before any room.find() rebuilds driver FIND caches.
-            if (global.purgeCorruptOwnedStructures) global.purgeCorruptOwnedStructures();
+            // Scheduled sweep: full pass after reset, otherwise a bounded slice per tick.
+            sweepCorruptOnce();
             // The engine sets room.storage/terminal to ANY storage/terminal, so a
             // claimed room's leftover enemy store looked like our bank. Park them on
             // _hostileStorage/_hostileTerminal; hostileLootTargets drains them.

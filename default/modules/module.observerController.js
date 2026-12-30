@@ -674,9 +674,20 @@ function getRoomsWithMyCreeps(currentTime) {
         return creepVisionCache.rooms;
     }
     const rooms = new Set(global.MY_ROOMS || []);
-    for (const name in Game.creeps) {
-        const creep = Game.creeps[name];
-        if (creep.my) rooms.add(creep.pos.roomName);
+    // World's per-tick census already holds every friendly creep, military included.
+    // Walking Game.creeps here is a full for-in scan of the account every observer call.
+    // Keep that walk only as a fallback for when World has not populated the census.
+    const census = global.world && global.world.allCreeps;
+    if (census && census.length) {
+        for (let i = 0; i < census.length; i++) {
+            const creep = census[i];
+            if (creep && creep.my && creep.pos) rooms.add(creep.pos.roomName);
+        }
+    } else {
+        for (const name in Game.creeps) {
+            const creep = Game.creeps[name];
+            if (creep.my) rooms.add(creep.pos.roomName);
+        }
     }
     creepVisionCache = {tick: currentTime, rooms};
     return rooms;
@@ -797,4 +808,6 @@ function chebyshev(a, b) {
 }
 
 profiler.registerClass(ObserverControl, 'ObserverControl');
+// Exposed for the observer creep-vision regression harness.
+ObserverControl.getRoomsWithMyCreeps = getRoomsWithMyCreeps;
 module.exports = ObserverControl;

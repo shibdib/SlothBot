@@ -62,6 +62,9 @@ function roomHasResolvableCombatThreat(room) {
     if (!room) return false;
     if (room.hostileCreeps.length) return true;
     if (roomHasInvaderThreat(room)) return true;
+    // A friendly room with no invader threat cannot hold a combat-hostile
+    // structure, so do not walk impassibleStructures for it.
+    if (friendlyRoomBlocksCombat(room)) return false;
     return room.impassibleStructures.some(s =>
         s.structureType === STRUCTURE_TOWER && isStructureCombatHostile(s) && structActive(s)
     );
@@ -155,13 +158,17 @@ function getRoomHostileCache(room, cacheKey) {
         if (c.pos.checkForRampart()) ramparted.push(c);
         else direct.push(c);
     }
+    // A friendly room with no invader threat cannot hold a combat-hostile
+    // structure. Skip the impassibleStructures walk entirely: an owned RCL8
+    // room has hundreds of structures and every longbow paid for the scan.
+    const hostileStructures = friendlyRoomBlocksCombat(room) ? [] : room.impassibleStructures.filter(s =>
+        isStructureCombatHostile(s) &&
+        ![STRUCTURE_KEEPER_LAIR, STRUCTURE_CONTROLLER, STRUCTURE_POWER_BANK].includes(s.structureType)
+    );
     const cache = {
         directHostileCreeps: direct,
         rampartedHostileCreeps: ramparted,
-        hostileStructures: room.impassibleStructures.filter(s =>
-            isStructureCombatHostile(s) &&
-            ![STRUCTURE_KEEPER_LAIR, STRUCTURE_CONTROLLER, STRUCTURE_POWER_BANK].includes(s.structureType)
-        ),
+        hostileStructures: hostileStructures,
     };
     room._hostileCache = cache;
     room._hostileCache_key = cacheKey;
@@ -353,13 +360,14 @@ Creep.prototype.findClosestEnemy = function (structuresOnly = false, ignoreBorde
     const inRange = c => !guardLocation || c.pos.getRangeTo(guardLocation) <= guardRange;
     const onBorder = pos => pos.x <= 0 || pos.x >= 49 || pos.y <= 0 || pos.y >= 49;
 
-    const roomCacheKey = [
-        Game.time,
-        structuresOnly ? 1 : 0,
-        ignoreBorder ? 1 : 0,
-    ].join(':');
+    // The room-level lists do not depend on structuresOnly/ignoreBorder, so
+    // key them on the tick alone. Two callers with different flags share one
+    // scan instead of rebuilding it.
+    const roomCacheKey = String(Game.time);
     const hostileCacheKey = [
         roomCacheKey,
+        structuresOnly ? 1 : 0,
+        ignoreBorder ? 1 : 0,
         guardLocation ? `${guardLocation.x},${guardLocation.y},${guardLocation.roomName}` : '',
         guardRange,
     ].join(':');

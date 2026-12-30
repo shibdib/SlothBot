@@ -476,20 +476,43 @@ function haulInvalidReason(state) {
     return '';
 }
 
+// Resolve routeStructureHash once instead of requiring pathMatrix on every
+// haul follow. The hash itself is cached across ticks in pathMatrix.
+let cachedRouteStructureHash = null;
+function resolveRouteStructureHash() {
+    if (cachedRouteStructureHash) return cachedRouteStructureHash;
+    try {
+        const pm = require('pathMatrix');
+        if (pm && typeof pm.routeStructureHash === 'function') cachedRouteStructureHash = pm.routeStructureHash;
+    } catch (e) { /* pathMatrix unavailable */ }
+    return cachedRouteStructureHash;
+}
+
+let liveHashMemoTick = -1;
+let liveHashMemo = Object.create(null);
+
 function liveRouteHash(rooms) {
     if (!rooms || !rooms.length) return null;
-    let routeStructureHash;
-    try {
-        routeStructureHash = require('pathMatrix').routeStructureHash;
-    } catch (e) {
-        return null;
+    // Per-tick memo, like threatOnRoute: two tryFixedHaul hits in one tick
+    // on the same route share one routeStructureHash pass per room.
+    // Structures are a tick snapshot, so this cannot go stale mid-tick;
+    // the next tick recomputes and a new wall changes the stamp.
+    if (liveHashMemoTick !== Game.time) {
+        liveHashMemoTick = Game.time;
+        liveHashMemo = Object.create(null);
     }
+    const key = rooms.join(',');
+    const hit = liveHashMemo[key];
+    if (hit !== undefined) return hit;
+    const routeStructureHash = resolveRouteStructureHash();
+    if (!routeStructureHash) return null;
     let stamp = '';
     for (let i = 0; i < rooms.length; i++) {
         const room = Game.rooms[rooms[i]];
         if (!room) return null;
         stamp += rooms[i] + '=' + routeStructureHash(room) + ';';
     }
+    liveHashMemo[key] = stamp;
     return stamp;
 }
 
@@ -826,6 +849,7 @@ module.exports = {
     PATH_CACHE_TTL,
     roomObstacleVersion,
     tryFixedHaul,
+    liveRouteHash,
     haulFollowRow,
     haulInvalidReason,
     decodeHaulSteps,
