@@ -16,6 +16,14 @@ try {
     publicStatusSay = function () {};
 }
 
+// Temple policy; when a stubbed harness cannot resolve it, no room is a temple.
+let templePolicy;
+try {
+    templePolicy = require('temple');
+} catch (e) {
+    templePolicy = {isTempleRoom: () => false};
+}
+
 // Same-tick "no energy" share for owned-room locateEnergy misses.
 // Claims only grow within a tick, so a hauler with at least as much free
 // capacity as one that already found nothing would also find nothing.
@@ -118,7 +126,11 @@ class RoleHauler {
         }
         // The newer body is the tender. Once the bank catches up it
         // recycles instead of idling beside the veteran for a full life.
-        if (this.retireBurstTender()) return;
+        // A temple hauler is the room's dedicated tender: never burst-recycled,
+        // and it runs its own storage/terminal -> upgrader pad loop.
+        const temple = templePolicy.isTempleRoom(this.creep.room);
+        if (!temple && this.retireBurstTender()) return;
+        if (temple && this.runTempleLoop()) return;
         // Towers and an empty spawn still get this creep. A full room does
         // not spend it scanning pads to pack more energy into storage.
         if (lowPower.workerShouldIdle(this.idleView())) {
@@ -316,6 +328,55 @@ class RoleHauler {
         const amount = Math.min(carried, dest.store.getFreeCapacity(duty.resource) || 0);
         if (amount > 0) creep.transfer(dest, duty.resource, amount);
         creep.memory.labDuty = undefined;
+        return true;
+    }
+
+    // Temple loop: storage/terminal energy to the controller pad (container or
+    // link). Returns false to fall through to the generic path for tower/spawn
+    // emergencies, loaded non-energy cargo, or a room with no pad at all.
+    // A pad that exists but is full idles instead of scanning for remote energy.
+    runTempleLoop() {
+        const creep = this.creep;
+        const room = creep.room;
+        if (this.emergencyEnergyNeed(room)) return false;
+        const pads = templePolicy.templeFeedPads(room);
+        if (!pads.length) return false;
+        let pad = null;
+        for (let i = 0; i < pads.length; i++) {
+            if ((pads[i].store.getFreeCapacity(RESOURCE_ENERGY) || 0) > 0) {
+                pad = pads[i];
+                break;
+            }
+        }
+        const carried = creep.store[RESOURCE_ENERGY] || 0;
+        if (carried > 0) {
+            const target = pad || pads[0];
+            if (!creep.pos.isNearTo(target)) {
+                creep.shibMove(target, {range: 1});
+                return true;
+            }
+            if (!pad) {
+                this.idleNoWork();
+                return true;
+            }
+            creep.transfer(pad, RESOURCE_ENERGY);
+            return true;
+        }
+        if (creep.store.getUsedCapacity() > 0) return false;
+        if (!pad || haulerTooOldToPickup(creep)) {
+            this.idleNoWork();
+            return true;
+        }
+        const source = templePolicy.templeEnergySource(room);
+        if (!source) {
+            this.idleNoWork();
+            return true;
+        }
+        if (!creep.pos.isNearTo(source)) {
+            creep.shibMove(source, {range: 1});
+            return true;
+        }
+        creep.withdraw(source, RESOURCE_ENERGY);
         return true;
     }
 

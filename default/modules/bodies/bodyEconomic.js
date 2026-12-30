@@ -20,6 +20,7 @@ const {
 } = require('bodyHelpers');
 const {getRegenSourceOperatorForRoom} = require('powerSpec');
 const harvestCpu = require('harvestCpu');
+const temple = require('temple');
 const {
     ENERGY_ACCRUAL_FLOOR,
     upgraderFeedWorkCap,
@@ -502,6 +503,8 @@ function upgraderCarryCount(room, energyAmount) {
 function maxStationaryUpgraderWork(room, energyAmount) {
     if (!room) return 1;
     const energy = energyAmount != null ? energyAmount : (room.energyCapacityAvailable || 0);
+    // Temple: the dense 20W block, scaled only by the energy budget.
+    if (temple.isTempleRoom(room)) return temple.templeUpgraderPlan(energy).work;
     const carry = upgraderCarryCount(room, energy);
     const carryCost = BODYPART_COST[CARRY] * carry;
     let work = Math.max(1, Math.min(49, Math.floor((energy - carryCost) / BODYPART_COST[WORK]) || 1));
@@ -541,6 +544,8 @@ function upgradeStandCount(room, container, hasLink) {
 }
 
 function isFunnelUpgradeRoom(room) {
+    // A temple consumes its own energy and is never a funnel target.
+    if (temple.isTempleRoom(room)) return false;
     try {
         return require('module.colonyProfile').isFunnelRoom(room);
     } catch (e) {
@@ -555,6 +560,8 @@ function isFunnelUpgradeRoom(room) {
  */
 function funnelSpendHeld(room) {
     if (!room) return false;
+    // Temple spend is governed by the temple RCL cap, never the funnel hold.
+    if (temple.isTempleRoom(room)) return false;
     if (room._funnelHoldTick === Game.time) return room._funnelHold === 1;
     const mem = room.memory;
     const memory = typeof Memory !== 'undefined' ? Memory : null;
@@ -642,6 +649,8 @@ function planUpgraderNeed(room, flow = {}) {
     ensureBootstrapExtensionSites(room);
     const rcl = (room.controller && room.controller.level) || room.level || 0;
     const maxWork = maxStationaryUpgraderWork(room);
+    // Temple: its own count and WORK, no surplus/funnel/bootstrap sizing.
+    if (temple.isTempleRoom(room)) return temple.templeUpgraderNeed(room, maxWork);
     if (rcl >= 8) return {count: 1, maxWork, backlog: 0};
     if (rcl >= 2 && bootstrapEconomy(room)) {
         // Two mobile, self-fetching bodies keep build/upgrade WORK moving even
@@ -990,6 +999,18 @@ function buildUpgrader(gen) {
     const energyBudget = gen.energyAmount > 0 ? gen.energyAmount : (gen.room.energyCapacityAvailable || 0);
     let work, carry, move, halfMove;
 
+    if (temple.isTempleRoom(gen.room)) {
+        // Dense temple block. Never reduced to a 1-WORK keeper by funnel or
+        // recovery latches. With a controller pad and a tow truck able to pull
+        // it the body has 0 MOVE and is towed into place; otherwise it walks.
+        const plan = temple.templeUpgraderPlan(energyBudget);
+        work = plan.work;
+        carry = plan.carry;
+        move = plan.move;
+        if ((hasLink || hasContainer) && roomCanTowWeight(gen.room, work + carry)) move = 0;
+        return {work, carry, move, halfMove};
+    }
+
     const bootRcl = (gen.room.controller && gen.room.controller.level) || 0;
     if (bootRcl >= 2 && bootstrapEconomy(gen.room)) {
         // Bootstrap mobile upgrader, even when a pad exists: a 0-MOVE pad
@@ -1323,6 +1344,10 @@ function leanHaulerMode(room) {
 }
 
 function buildHauler(gen) {
+    if (temple.isTempleRoom(gen.room)) {
+        const plan = temple.templeHaulerPlan(gen.energyAmount > 0 ? gen.energyAmount : gen.room.energyCapacityAvailable);
+        return {carry: plan.carry, move: plan.move};
+    }
     const roadsBuilt = colonyRoadsBuilt(gen.room.name);
     let carry = Math.floor(gen.energyAmount / (BODYPART_COST[CARRY] + (roadsBuilt ? BODYPART_COST[MOVE] * 0.5 : BODYPART_COST[MOVE]))) || 1;
     const maxHaulerCarry = gen.room.level >= 7

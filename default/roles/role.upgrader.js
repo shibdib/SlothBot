@@ -11,6 +11,14 @@ const {
     linkUpgradeStandPenalty,
 } = require('planUtils');
 const {clearTrailerTowState} = require('pathUtils');
+// Same stubbed-harness fallback as publicSay in role.hauler: when the temple
+// policy cannot be resolved, no room is a temple.
+let templePolicy;
+try {
+    templePolicy = require('temple');
+} catch (e) {
+    templePolicy = {isTempleRoom: () => false, templeHoldsUpgrade: () => false};
+}
 
 /**
  * Nearest queued RCL2 extension site under bootstrap, or null. Build-first
@@ -358,7 +366,8 @@ class RoleUpgrader {
             // and cover downgrade, so this slot is recycled.
             this.retireForPadRebuild();
             step = 'up.ret';
-        } else if (!early && noMove && !this.isYoung() && !this.protectedFromCull() && !padDown) {
+        } else if (!early && noMove && !this.isYoung() && !this.protectedFromCull() && !padDown
+            && !templePolicy.isTempleRoom(this.room)) {
             this.creep.recycleCreep();
             step = 'up.rec';
         } else {
@@ -452,6 +461,8 @@ class RoleUpgrader {
 
     shouldRetire() {
         if (this.creep.spawning) return false;
+        // Temple bodies are the room's purpose: no surplus, rebuild or reboot culling.
+        if (templePolicy.isTempleRoom(this.room)) return false;
         if ((this.creep.ticksToLive || 1500) < 200) return false;
         // A fresh body is never surplus-culled; the spawn energy is already spent.
         if (this.isYoung()) return false;
@@ -484,6 +495,13 @@ class RoleUpgrader {
     spendHeldNow() {
         if (!this.creep.memory.other) this.creep.memory.other = {};
         const other = this.creep.memory.other;
+        // Temple: the level/progress cap is absolute. The bounded hold window
+        // below never releases it, or the controller would cross the very
+        // boundary it is holding at.
+        if (templePolicy.isTempleRoom(this.room)) {
+            return templePolicy.templeHoldsUpgrade(this.room,
+                this.creep.getActiveBodyparts(WORK), this.creep.store[RESOURCE_ENERGY] || 0);
+        }
         const held = !!funnelSpendHeld(this.room) || this.rebuildSpendHeld();
         if (!held) {
             other.holdTicks = 0;
@@ -514,6 +532,12 @@ class RoleUpgrader {
     retireForPadRebuild() {
         // Bootstrap: never recycle/wait for a pad that does not exist yet.
         if (bootstrapEconomy(this.room)) {
+            this.mobileUpgrading();
+            return;
+        }
+        // Temple bodies are never recycled for a pad rebuild; keep upgrading
+        // (or request a tow) until the pad is back.
+        if (templePolicy.isTempleRoom(this.room)) {
             this.mobileUpgrading();
             return;
         }
