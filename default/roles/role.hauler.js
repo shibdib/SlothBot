@@ -16,13 +16,7 @@ try {
     publicStatusSay = function () {};
 }
 
-// Temple policy; when a stubbed harness cannot resolve it, no room is a temple.
-let templePolicy;
-try {
-    templePolicy = require('temple');
-} catch (e) {
-    templePolicy = {isTempleRoom: () => false};
-}
+const templePolicy = require('temple');
 
 // Same-tick "no energy" share for owned-room locateEnergy misses.
 // Claims only grow within a tick, so a hauler with at least as much free

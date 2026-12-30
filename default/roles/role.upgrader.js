@@ -11,14 +11,7 @@ const {
     linkUpgradeStandPenalty,
 } = require('planUtils');
 const {clearTrailerTowState} = require('pathUtils');
-// Same stubbed-harness fallback as publicSay in role.hauler: when the temple
-// policy cannot be resolved, no room is a temple.
-let templePolicy;
-try {
-    templePolicy = require('temple');
-} catch (e) {
-    templePolicy = {isTempleRoom: () => false, templeHoldsUpgrade: () => false};
-}
+const templePolicy = require('temple');
 
 /**
  * Nearest queued RCL2 extension site under bootstrap, or null. Build-first

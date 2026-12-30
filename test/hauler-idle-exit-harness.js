@@ -20,6 +20,7 @@ let labPlan = null;
 
 const stubs = {
     'tools.profiler': {registerClass: function () {}},
+    temple: require(path.join(ROOT, 'default/modules/temple.js')),
     'module.lowPower': {
         isOn: function () { return false; },
         workerShouldIdle: function () { return lowPowerIdle; },
@@ -46,6 +47,7 @@ Module.prototype.require = function (id) {
 
 global.OK = 0;
 global.RESOURCE_ENERGY = 'energy';
+global.resolveControllerContainer = function (room) { return room._container || null; };
 global.ICONS = {haul: 'H'};
 global.RoomPosition = function (x, y, roomName) {
     this.x = x;
@@ -92,7 +94,7 @@ function freshRoom(name) {
 
 function run(opts) {
     const room = opts.room;
-    const log = {idle: 0, withdraw: 0, deliver: 0, recycle: 0, locate: 0, walk: 0, labWithdraw: 0};
+    const log = {idle: 0, withdraw: 0, deliver: 0, recycle: 0, locate: 0, walk: 0, labWithdraw: 0, transfer: 0};
     const creep = {
         name: opts.name || 'hau1',
         room: room,
@@ -114,6 +116,7 @@ function run(opts) {
         locateEnergy: function () { log.locate++; return !!opts.found; },
         withdrawResource: function () { log.withdraw++; return true; },
         withdraw: function () { log.labWithdraw++; return OK; },
+        transfer: function () { log.transfer++; return OK; },
         recycleCreep: function () { log.recycle++; return true; },
         opportunisticFill: function () {},
     };
@@ -183,12 +186,56 @@ assert(r.log.labWithdraw === 1 && r.parks === 0 && r.log.idle === 0,
     'lab duty pickup does not take the idle exit');
 labPlan = null;
 
-// Source checks: one direct park call, four routed no-work sites.
+// Temple rooms: the dedicated tender loop feeds the controller pad from
+// storage/terminal and is never burst-recycled. Ordinary rooms are unchanged.
+function padRoom(name, isTemple, padEnergy, storage) {
+    const room = freshRoom(name);
+    room.memory = isTemple ? {temple: true} : {};
+    room._container = {id: 'pad-' + name, store: makeStore(padEnergy, 2000)};
+    room.storage = storage || null;
+    return room;
+}
+
+// 3a. Temple, empty, pad has room, storage has energy: withdraw, never recycle.
+burstAnswer = 'retire';
+r = run({room: padRoom('T1', true, 0, {store: makeStore(5000, 1000000)})});
+assert(r.log.labWithdraw === 1 && r.parks === 0 && r.log.locate === 0 && r.log.recycle === 0,
+    'temple hauler withdraws from storage and is not burst-recycled');
+burstAnswer = 'keep';
+
+// 3b. Temple, loaded, pad has room: transfer to the pad, no generic delivery.
+r = run({room: padRoom('T2', true, 0, {store: makeStore(5000, 1000000)}), used: 40});
+assert(r.log.transfer === 1 && r.log.deliver === 0 && r.parks === 0,
+    'loaded temple hauler feeds the pad');
+
+// 3c. Temple, empty, pad full: single idle exit, no withdraw, no locate.
+r = run({room: padRoom('T3', true, 2000, {store: makeStore(5000, 1000000)})});
+assert(r.parks === 1 && r.log.labWithdraw === 0 && r.log.locate === 0,
+    'temple hauler with a full pad idles through the idle exit');
+
+// 3d. Temple, empty, no energy source: single idle exit.
+r = run({room: padRoom('T4', true, 0, null)});
+assert(r.parks === 1 && r.log.labWithdraw === 0 && r.log.locate === 0,
+    'temple hauler with no storage energy idles through the idle exit');
+
+// 3e. Ordinary room with identical fixtures keeps the generic path.
+r = run({room: padRoom('T5', false, 0, {store: makeStore(5000, 1000000)}), found: false});
+assert(r.log.transfer === 0 && r.log.labWithdraw === 0 && r.log.locate === 1 && r.parks === 1,
+    'ordinary room does not run the temple loop');
+
+// Source checks: one direct park call, seven routed no-work sites:
+// four generic ones plus three inside the temple loop.
 const src = fs.readFileSync(ROLE_PATH, 'utf8');
 const direct = src.split('this.parkIdle()').length - 1;
 assert(direct === 1, 'only idleNoWork calls this.parkIdle() (found ' + direct + ')');
+const templeStart = src.indexOf('runTempleLoop() {');
+const templeEnd = src.indexOf('retireBurstTender() {');
+const templeBody = src.slice(templeStart, templeEnd);
+const templeRouted = templeBody.split('this.idleNoWork()').length - 1;
+assert(templeRouted === 3, 'three temple loop paths call this.idleNoWork() (found ' + templeRouted + ')');
 const routed = src.split('this.idleNoWork()').length - 1;
-assert(routed === 4, 'four no-work paths call this.idleNoWork() (found ' + routed + ')');
+assert(routed - templeRouted === 4,
+    'four ordinary no-work paths call this.idleNoWork() (found ' + (routed - templeRouted) + ')');
 
 if (failed) {
     console.error(failed + ' failed');

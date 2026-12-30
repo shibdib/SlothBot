@@ -80,6 +80,7 @@ global.roomHeap = function (name) { return heapMap['room:' + name] || (heapMap['
 
 const stubs = {
     'tools.profiler': {registerClass: function () {}},
+    'temple': require('../default/modules/temple.js'),
     'bodyEconomic': {
         planUpgraderNeed: function (room) { return room._planNeed || {count: 1, maxWork: 0}; },
         funnelSpendHeld: function () { return false; },
@@ -336,6 +337,36 @@ test('pad-rebuild protection kept', function () {
     const role = makeRole(creep, room, null, null);
     role.retireForPadRebuild();
     assert('protected pad-rebuild does not recycle', !creep._recycled && !creep._suicided);
+});
+
+test('temple upgrader is never surplus-culled', function () {
+    Game.time = 2700;
+    const room = makeRoom('W9N1', {controller: makeController(makePos(25, 25, 'W9N1')), planNeed: {count: 0, maxWork: 8}});
+    room.memory.temple = true;
+    const body = [];
+    for (let i = 0; i < 15; i++) body.push({type: 'work', hits: 100});
+    body.push({type: 'carry', hits: 100});
+    const creep = makeCreep('upgTemple1', {pos: makePos(24, 26, 'W9N1'), room: room, body: body, ttl: 1000});
+    room.myCreeps = [creep];
+    const role = makeRole(creep, room, null, null);
+    assert('temple first tick not retired', role.shouldRetire() === false);
+    Game.time = 2760;
+    assert('temple not retired after surplus grace', role.shouldRetire() === false);
+});
+test('temple level cap holds upgrade spend', function () {
+    Game.time = 2800;
+    const ctrl = makeController(makePos(25, 25, 'W10N1'));
+    ctrl.level = 6; ctrl.progress = 99; ctrl.progressTotal = 100;
+    const room = makeRoom('W10N1', {controller: ctrl});
+    room.memory.temple = true;
+    const body = [];
+    for (let i = 0; i < 15; i++) body.push({type: 'work', hits: 100});
+    body.push({type: 'carry', hits: 100});
+    const creep = makeCreep('upgTemple2', {pos: makePos(24, 26, 'W10N1'), room: room, body: body, energy: 50});
+    const role = makeRole(creep, room, null, null);
+    assert('temple at cap holds spend', role.spendHeldNow() === true);
+    ctrl.progress = 10;
+    assert('temple with headroom spends', role.spendHeldNow() === false);
 });
 
 console.log(passes + ' passed, ' + failures + ' failed');
