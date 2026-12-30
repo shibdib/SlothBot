@@ -20,8 +20,19 @@ const index = Object.create(null);
 })(root);
 
 const REAL = {hcAuxiliaryOps: true, spawnGlobal: true};
+const cleared = [];
+const STUBS = {
+    spawnQueue: {
+        queueCreepIfNeeded() {},
+        pruneQueueCache() {},
+        clearOpQueueRole(role, key, operation) {
+            cleared.push(`${role}:${key}:${operation}`);
+        },
+    },
+};
 const origLoad = Module._load;
 Module._load = function (request, parent, isMain) {
+    if (STUBS[request]) return STUBS[request];
     if (REAL[request]) return origLoad.call(this, index[request], parent, isMain);
     if (request.startsWith('.') || path.isAbsolute(request) || Module.builtinModules.includes(request)) {
         return origLoad.call(this, request, parent, isMain);
@@ -52,6 +63,7 @@ Module._load = origLoad;
 // Direct spawn
 const calls = [];
 const spawn = {
+    id: 'sp1',
     my: true,
     spawning: null,
     spawnCreep(body, name, opts) {
@@ -60,6 +72,7 @@ const spawn = {
     },
 };
 Game.rooms.W0N1 = {name: 'W0N1', spawns: [spawn], energyAvailable: 300};
+spawn.room = Game.rooms.W0N1;
 
 spawnGlobal.reconcileRebuildEscorts();
 assert.strictEqual(calls.length, 1, 'escort is spawned directly, not queued');
@@ -83,6 +96,46 @@ assert.strictEqual(calls.length, 1, 'busy spawn is skipped');
 spawn.spawning = null;
 spawnGlobal.reconcileRebuildEscorts();
 assert.strictEqual(calls.length, 2, 'retries when the spawn frees up');
+
+// Queued rebuild escorts (legacy longbow, leftover duo) are cleared for a solo plan.
+assert(cleared.includes('longbow:W0N2:rebuild'), 'queued rebuild longbow cleared');
+assert(cleared.includes('longbowSquad:W0N2:rebuild'), 'queued rebuild duo cleared');
+
+// A spawn already ordered this tick (colony spawn path) is not overwritten.
+Game.time++;
+spawnGlobal.noteSpawnOrder(spawn, ['move']);
+spawnGlobal.reconcileRebuildEscorts();
+assert.strictEqual(calls.length, 2, 'spawn already used this tick is skipped');
+Game.time++;
+spawnGlobal.reconcileRebuildEscorts();
+assert.strictEqual(calls.length, 3, 'spawns on a later tick');
+
+// Energy already committed this tick is not available to the escort.
+Game.time++;
+const spawn2 = {
+    id: 'sp2',
+    my: true,
+    spawning: null,
+    room: Game.rooms.W0N1,
+    spawnCreep(body, name, opts) {
+        calls.push({body, name, opts});
+        return 0;
+    },
+};
+Game.rooms.W0N1.spawns = [spawn, spawn2];
+spawnGlobal.noteSpawnOrder(spawn, ['move', 'move', 'move']);
+spawnGlobal.reconcileRebuildEscorts();
+assert.strictEqual(calls.length, 3, 'committed energy leaves too little for the escort');
+Game.rooms.W0N1.spawns = [spawn];
+
+// Two rebuild ops cannot both claim the one free spawn.
+Game.time++;
+Memory.auxiliaryTargets.W0N3 = {type: 'rebuild'};
+INTEL.W0N3 = {threatLevel: 1, hostilePower: 300, friendlyPower: 0};
+const beforeTwo = calls.length;
+spawnGlobal.reconcileRebuildEscorts();
+assert.strictEqual(calls.length, beforeTwo + 1, 'second op does not overwrite the first escort order');
+delete Memory.auxiliaryTargets.W0N3;
 
 // Drone withdrawal
 const armedHostile = {body: [{type: 'ranged_attack', hits: 100}]};

@@ -114,8 +114,12 @@ class RoleDrone {
             }
             if (travel === 'wait') {
                 // Armed hostile and no cover yet: keep the destination and hold.
-                // Inside an owned room the drone works locally; elsewhere it goes home.
-                if (!MY_ROOMS.includes(this.room.name)) return this.creep.goToHub();
+                // Inside an owned room the drone works locally; elsewhere it goes home
+                // and does nothing else this tick, so it cannot wander back toward the harasser.
+                if (!MY_ROOMS.includes(this.room.name)) {
+                    this.creep.goToHub();
+                    return true;
+                }
             } else {
                 const destination = new RoomPosition(25, 25, this.creep.memory.destination);
                 this.creep.shibMove(destination, {range: 20});

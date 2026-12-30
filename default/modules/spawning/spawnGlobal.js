@@ -15,7 +15,7 @@ const {
     tallyLiveHarassers,
 } = require('harassUtils');
 const {getCreepCount, getBodyAbilityPower} = require('spawnCounts');
-const {rebuildIsSafe} = require('hcAuxiliaryOps');
+const {rebuildIsSafe, rebuildEscortCount} = require('hcAuxiliaryOps');
 const {haulersDue} = require('powerPlan');
 const {queueCreepIfNeeded, pruneQueueCache, clearOpQueueRole} = require('spawnQueue');
 const {buildOperationsSignature, pruneEmptyOperations, getPriority, resolvePendingAssignments} = require('spawnOperations');
@@ -382,43 +382,86 @@ function rebuildSoloEscortWanted(key) {
     return rebuildGuardPlan(key).waitFor === 1;
 }
 
-// Live or still-spawning escorts for this rebuild destination.
-function rebuildEscortCount(key) {
-    let n = 0;
-    for (const name in Game.creeps) {
-        const mem = Game.creeps[name].memory;
-        if (mem && mem.role === 'longbow' && mem.operation === 'rebuild' && mem.destination === key) n++;
+// Spawn orders issued this tick. spawn.spawning is only set on the next tick,
+// so a second spawnCreep on the same spawn would silently replace the first
+// (an essential colony creep, or another rebuild escort). Every successful
+// order is recorded here: by the StructureSpawn.spawnCreep wrapper below for
+// the colony spawn path, and by spawnRebuildEscort for the direct escort.
+function spawnOrders() {
+    if (!global._spawnOrders || global._spawnOrders.tick !== Game.time) {
+        global._spawnOrders = {tick: Game.time, ids: Object.create(null), energy: Object.create(null)};
     }
-    return n;
+    return global._spawnOrders;
 }
+
+function spawnKey(spawn) {
+    return spawn.id || spawn.name;
+}
+
+function spawnOrderedThisTick(spawn) {
+    const orders = global._spawnOrders;
+    return !!(orders && orders.tick === Game.time && orders.ids[spawnKey(spawn)]);
+}
+
+// Idempotent per spawn per tick, so the wrapper and the escort path can both note it.
+function noteSpawnOrder(spawn, body) {
+    const orders = spawnOrders();
+    const key = spawnKey(spawn);
+    if (orders.ids[key]) return;
+    orders.ids[key] = 1;
+    let cost = 0;
+    for (let i = 0; i < body.length; i++) cost += BODYPART_COST[body[i]] || 0;
+    const roomName = spawn.room && spawn.room.name;
+    if (roomName) orders.energy[roomName] = (orders.energy[roomName] || 0) + cost;
+}
+
+function installSpawnOrderMark() {
+    if (typeof StructureSpawn === 'undefined' || !StructureSpawn.prototype) return;
+    const proto = StructureSpawn.prototype;
+    const orig = proto.spawnCreep;
+    if (typeof orig !== 'function' || orig._orderMarked) return;
+    const wrapped = function (body, name, opts) {
+        const rc = orig.call(this, body, name, opts);
+        if (rc === OK && !(opts && opts.dryRun)) noteSpawnOrder(this, body);
+        return rc;
+    };
+    wrapped._orderMarked = true;
+    proto.spawnCreep = wrapped;
+}
+
+installSpawnOrderMark();
 
 function spawnRebuildEscort(key) {
     const pair = BODYPART_COST[RANGED_ATTACK] + BODYPART_COST[MOVE];
     const owned = typeof MY_ROOMS !== 'undefined' ? MY_ROOMS : [];
+    const committedByRoom = spawnOrders().energy;
     let best = null;
     let bestDist = Infinity;
     let bestEnergy = -1;
     for (let i = 0; i < owned.length; i++) {
         const room = Game.rooms[owned[i]];
-        if (!room || !room.spawns || (room.energyAvailable || 0) < pair) continue;
+        if (!room || !room.spawns) continue;
+        // Energy already promised to orders issued this tick is not available.
+        const avail = (room.energyAvailable || 0) - (committedByRoom[room.name] || 0);
+        if (avail < pair) continue;
         let free = null;
         for (let s = 0; s < room.spawns.length; s++) {
             const spawn = room.spawns[s];
-            if (spawn && spawn.my && !spawn.spawning) {
+            if (spawn && spawn.my && !spawn.spawning && !spawnOrderedThisTick(spawn)) {
                 free = spawn;
                 break;
             }
         }
         if (!free) continue;
         const dist = Game.map.getRoomLinearDistance(room.name, key);
-        if (dist < bestDist || (dist === bestDist && room.energyAvailable > bestEnergy)) {
-            best = {room, spawn: free};
+        if (dist < bestDist || (dist === bestDist && avail > bestEnergy)) {
+            best = {room, spawn: free, avail};
             bestDist = dist;
-            bestEnergy = room.energyAvailable;
+            bestEnergy = avail;
         }
     }
     if (!best) return false;
-    const pairs = Math.min(3, Math.floor(best.room.energyAvailable / pair));
+    const pairs = Math.min(3, Math.floor(best.avail / pair));
     const body = [];
     for (let i = 0; i < pairs; i++) body.push(RANGED_ATTACK);
     for (let i = 0; i < pairs; i++) body.push(MOVE);
@@ -431,6 +474,7 @@ function spawnRebuildEscort(key) {
             military: true,
         }
     });
+    if (rc === OK) noteSpawnOrder(best.spawn, body);
     return rc === OK;
 }
 
@@ -440,10 +484,16 @@ function spawnRebuildEscort(key) {
 function reconcileRebuildEscorts() {
     const aux = Memory.auxiliaryTargets;
     if (!aux) return;
+    installSpawnOrderMark();
     for (const key in aux) {
         const op = aux[key];
         if (!op || op.type !== 'rebuild') continue;
         if (!rebuildSoloEscortWanted(key)) continue;
+        // The direct escort is the only one. A queued rebuild longbow (persisted
+        // from older code) or a duo left over from a larger plan must not also
+        // spawn alongside it.
+        clearOpQueueRole('longbow', key, 'rebuild');
+        clearOpQueueRole('longbowSquad', key, 'rebuild');
         if (rebuildEscortCount(key)) continue;
         spawnRebuildEscort(key);
     }
@@ -1265,4 +1315,4 @@ function queuePowerOperation(operation, key, priority) {
     }
 }
 
-module.exports = {globalCreepQueue, reconcileRebuildEscorts};
+module.exports = {globalCreepQueue, reconcileRebuildEscorts, noteSpawnOrder};

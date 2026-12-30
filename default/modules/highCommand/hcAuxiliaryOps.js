@@ -114,6 +114,17 @@ const REBUILD_ESCORT_ROLES = {longbow: true, longbowSquad: true};
 let rebuildTravelTick = -1;
 const rebuildTravelByRoom = Object.create(null);
 
+// Live or still-spawning solo escorts for a rebuild destination. Spawning creeps
+// are already in Game.creeps, so an escort in the spawn queue's last stretch counts.
+function rebuildEscortCount(roomName) {
+    let n = 0;
+    for (const name in Game.creeps) {
+        const mem = Game.creeps[name].memory;
+        if (mem && mem.role === 'longbow' && mem.operation === 'rebuild' && mem.destination === roomName) n++;
+    }
+    return n;
+}
+
 function hasArmedPart(creep) {
     const body = creep.body || [];
     for (let i = 0; i < body.length; i++) {
@@ -714,6 +725,7 @@ module.exports = {
     powerDebug,
     rebuildIsSafe,
     rebuildDroneTravel,
+    rebuildEscortCount,
     rebuildShouldAbandon,
     REBUILD_TRIVIAL_HOSTILE,
 
