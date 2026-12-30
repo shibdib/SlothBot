@@ -80,6 +80,7 @@ global.roomHeap = function (name) { return heapMap['room:' + name] || (heapMap['
 
 const stubs = {
     'tools.profiler': {registerClass: function () {}},
+    // Real temple policy module: it is pure, so the stub stays honest. role.upgrader.js requires it by the bare id 'temple'.
     'temple': require('../default/modules/temple.js'),
     'bodyEconomic': {
         planUpgraderNeed: function (room) { return room._planNeed || {count: 1, maxWork: 0}; },

@@ -13,6 +13,7 @@ const src = fs.readFileSync(ROLE, 'utf8');
 
 const stubs = {
     'tools.profiler': {registerClass() {}},
+    // Real temple policy module: it is pure, so the stub stays honest. role.upgrader.js requires it by the bare id 'temple'.
     temple: require('../default/modules/temple.js'),
     bodyEconomic: {
         planUpgraderNeed: () => ({count: 1, maxWork: 12}),

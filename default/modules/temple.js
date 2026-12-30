@@ -11,6 +11,8 @@
  * This module requires nothing so any role, body builder or harness can load it.
  * Harnesses that stub module requires should load this real module instead of a
  * partial mock; it reads only room.memory.temple and room.controller.my.
+ * Roles require it by the bare Screeps module id 'temple', so a harness stub map
+ * must map that id to this file, e.g. temple: require('../default/modules/temple.js').
  */
 
 const WORK_COST = 100;

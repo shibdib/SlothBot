@@ -11,6 +11,7 @@ const ROLE_SRC = fs.readFileSync(ROLE_PATH, 'utf8');
 function loadHauler() {
     const stubs = {
         'tools.profiler': {registerClass() {}},
+        // Real temple policy module: it is pure, so the stub stays honest. role.hauler.js requires it by the bare id 'temple'.
         'temple': require(path.join(__dirname, '..', 'default', 'modules', 'temple.js')),
         'module.lowPower': {isOn: () => false, workerShouldIdle: () => false},
         'spawnFlow': {
