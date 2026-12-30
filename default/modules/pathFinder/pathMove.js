@@ -649,6 +649,8 @@ function shibMove(creep, heading, options = {}, pathOnly = false) {
                 ? 1
                 : (allowedRooms.length ? allowedRooms.length + 2 : (options.maxRooms || 16)),
         );
+        // Path options pass through unchanged. An idle hauler's walk is decided
+        // by the role, not by this search.
         return applySameRoomDetour(origin, target, result, options, (rooms, maxOps) =>
             pathOnlySearch(rooms, maxOps, rooms.length));
     }
