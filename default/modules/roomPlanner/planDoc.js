@@ -536,6 +536,20 @@ function rebuildOnPlanCore(room, hub, type, pos) {
     return packedHas(room, 'specials', pos);
 }
 
+// Types the fastfill core stamp does not hold on its own: the lab anchor, the
+// specials layer or the core stamp answer for them (rebuildOnPlanCore).
+const FASTFILL_PLAN_SPECIALS = {lab: 1, factory: 1, powerSpawn: 1, nuker: 1, observer: 1};
+
+/**
+ * Fastfill verdict for labs and specials. true when any authoritative plan
+ * source holds the tile, otherwise false from the stamp (never null, so
+ * rebuildGate* cannot hold forever as 'plan-unknown').
+ */
+function rebuildOnPlanFastfillSpecial(room, hub, type, pos, t, rot, variant) {
+    if (rebuildOnPlanCore(room, hub, type, pos) === true) return true;
+    return !!t.isOnFastfillStamp(hub, pos, type, rot, variant);
+}
+
 function rebuildOnPlan(room, type, pos) {
     if (!room || !pos) return null;
     const hub = getHub(room);
@@ -567,6 +581,14 @@ function rebuildOnPlan(room, type, pos) {
                 room._rbExtKeep = {key, set};
             }
             return set.has(pos.x + ',' + pos.y);
+        }
+        // Labs and specials are placed by the lab anchor / specials layer /
+        // core stamp, not only by the fastfill core stamp. Answer true when
+        // any authoritative plan source holds this tile; otherwise false
+        // (the stamp answered), not null, or rebuildGate* holds forever
+        // as 'plan-unknown'. A throw still falls to the outer catch -> null.
+        if (FASTFILL_PLAN_SPECIALS[type]) {
+            return rebuildOnPlanFastfillSpecial(room, hub, type, pos, t, rot, variant);
         }
         return !!t.isOnFastfillStamp(hub, pos, type, rot, variant);
     } catch (e) {
@@ -753,8 +775,11 @@ function rebuildBarrierGate(room, obj) {
 }
 
 /** Site types whose place on the new plan rebuildOnPlan can answer. */
+// Every type listed here has an authoritative answer in rebuildOnPlan for both
+// fastfill and non-fastfill plans (stamp, tower/extension layers, lab anchor,
+// specials layer). Do not add a type without that answer: null would be read
+// as "not off plan" and a stray site would never be cancelled.
 const REBUILD_SITE_TYPES = {spawn: 1, tower: 1, extension: 1, storage: 1, terminal: 1, lab: 1, factory: 1, powerSpawn: 1, nuker: 1, observer: 1};
-const REBUILD_FASTFILL_SITE_TYPES = {spawn: 1, tower: 1, extension: 1, storage: 1, terminal: 1};
 
 /**
  * A construction site for a structure the new plan does not hold. Only while a
@@ -763,8 +788,9 @@ const REBUILD_FASTFILL_SITE_TYPES = {spawn: 1, tower: 1, extension: 1, storage: 
 function rebuildOffPlanSite(room, site) {
     if (!rebuildActive(room) || !site || !site.pos) return false;
     const type = site.structureType;
-    const types = getPlanMode(room) === 'fastfill' ? REBUILD_FASTFILL_SITE_TYPES : REBUILD_SITE_TYPES;
-    if (!types[type]) return false;
+    // One site rule for both modes: a stray lab/factory/powerSpawn site
+    // recreated off plan would refill the cap the retirement just freed.
+    if (!REBUILD_SITE_TYPES[type]) return false;
     return rebuildOnPlan(room, type, site.pos) === false;
 }
 
@@ -860,7 +886,12 @@ function rebuildPhaseHold(room, what) {
     return null;
 }
 
-/** Specials a staged rebuild moves; one of each, so the old one goes first. */
+/**
+ * Specials a staged rebuild moves; one of each, so the old one goes first.
+ * Only these count toward rebuildStatus().remaining and are retired through
+ * rebuildGate. Nuker and observer are deliberately not listed: their gate is
+ * 'unwatched', so they never hold a rebuild open.
+ */
 const REBUILD_SPECIALS = ['factory', 'powerSpawn'];
 
 function labMineralsHeld(lab) {
@@ -901,7 +932,9 @@ function labOnDuty(room, lab) {
  *  - at most REBUILD_LAB_MAX per window.
  */
 function rebuildGateLab(room, obj, reason, opts) {
-    if (getPlanMode(room) === 'fastfill') return {ok: true, why: 'unwatched'};
+    // Unified rule: fastfill labs retire through the same seal, duty,
+    // evacuation and replacement-pack checks as dynamic labs. Exempting
+    // fastfill left off-plan labs standing after the rebuild cleared.
     const onPlan = rebuildOnPlan(room, 'lab', obj.pos);
     if (onPlan === null) return {ok: false, why: 'plan-unknown'};
     if (onPlan) return {ok: false, why: 'on-plan'};
@@ -965,8 +998,9 @@ function rebuildGateLab(room, obj, reason, opts) {
  * one is gone (controller cap 1), so the room loses it for one build.
  */
 function rebuildGateSpecial(room, obj, type, opts) {
-    // Fastfill rebuilds leave specials to the existing specials pass.
-    if (getPlanMode(room) === 'fastfill') return {ok: true, why: 'unwatched'};
+    // Unified rule: fastfill factory/powerSpawn retire through the same
+    // on-plan and stock checks as dynamic specials. The specials pass
+    // places the replacement once the cap slot frees.
     const onPlan = rebuildOnPlan(room, type, obj.pos);
     if (onPlan === null) return {ok: false, why: 'plan-unknown'};
     if (onPlan) return {ok: false, why: 'on-plan'};
@@ -1028,19 +1062,25 @@ function rebuildStatus(room) {
         spawn: room.spawns, storage: room.storage ? [room.storage] : [],
         terminal: room.terminal ? [room.terminal] : [], tower: room.towers, extension: room.extensions,
     };
-    if (getPlanMode(room) !== 'fastfill') {
+    // One completion rule for both modes: labs and specials count toward
+    // remaining in fastfill too, so finishRebuildIfDone cannot clear while
+    // an off-plan lab/factory/powerSpawn still stands. Only the old-seal
+    // stray-barrier accounting stays dynamic-only.
+    {
         const structs = room.structures || [];
-        // old seal: barriers the new plan does not keep
-        try {
-            const geom = require('planGeomRamparts');
-            const st = geom.rebuildSealState(room);
-            if (st.spots) {
-                out.seal = {spots: st.spots, built: st.built, complete: st.complete};
-                groups.rampart = structs.filter((s) => s && s.pos
-                    && (s.structureType === STRUCTURE_RAMPART || s.structureType === STRUCTURE_WALL)
-                    && geom.isRemovableStrayBarrier(s.pos, room, st.set));
-            }
-        } catch (e) { /* optional */ }
+        if (getPlanMode(room) !== 'fastfill') {
+            // old seal: barriers the new plan does not keep
+            try {
+                const geom = require('planGeomRamparts');
+                const st = geom.rebuildSealState(room);
+                if (st.spots) {
+                    out.seal = {spots: st.spots, built: st.built, complete: st.complete};
+                    groups.rampart = structs.filter((s) => s && s.pos
+                        && (s.structureType === STRUCTURE_RAMPART || s.structureType === STRUCTURE_WALL)
+                        && geom.isRemovableStrayBarrier(s.pos, room, st.set));
+                }
+            } catch (e) { /* optional */ }
+        }
         for (let i = 0; i < REBUILD_SPECIALS.length; i++) {
             const t = REBUILD_SPECIALS[i];
             groups[t] = structs.filter((s) => s && s.structureType === t);
