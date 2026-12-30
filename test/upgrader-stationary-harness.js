@@ -369,5 +369,16 @@ test('temple level cap holds upgrade spend', function () {
     assert('temple with headroom spends', role.spendHeldNow() === false);
 });
 
+test('isTempleRoom requires the temple flag and an owned controller', function () {
+    const plain = makeRoom('W11N1', {controller: makeController(makePos(25, 25, 'W11N1'))});
+    assert('room without temple flag is not a temple', stubs.temple.isTempleRoom(plain) === false);
+    const flagged = makeRoom('W12N1', {controller: makeController(makePos(25, 25, 'W12N1'))});
+    flagged.memory.temple = true;
+    assert('flagged owned room is a temple', stubs.temple.isTempleRoom(flagged) === true);
+    const unowned = makeRoom('W13N1', {controller: {pos: makePos(25, 25, 'W13N1'), level: 5, my: false}});
+    unowned.memory.temple = true;
+    assert('flagged unowned room is not a temple', stubs.temple.isTempleRoom(unowned) === false);
+});
+
 console.log(passes + ' passed, ' + failures + ' failed');
 process.exit(failures ? 1 : 0);
