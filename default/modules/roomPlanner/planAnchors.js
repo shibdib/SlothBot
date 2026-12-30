@@ -1944,7 +1944,8 @@ function findHub(room, isHubCheck) {
 
         // A lone spawn on a bootstrap room is not a committed bunker: let the
         // fastfill stamp search run first (bunker and dynamic follow it).
-        const fastfillFirst = roomEligibleForFastfill(room) && !(room.memory && room.memory._ffNone);
+        const fastfillFirst = roomEligibleForFastfill(room) && !(room.memory && room.memory._ffNone)
+            && !(room.controller && room.controller.level < 3 && !room.storage);
         const inferred = inferHubFromLiveCollar(room);
         if (inferred && inferred.hub && hubTileClearOfObstacles(room, inferred.hub.x, inferred.hub.y)
             && !(fastfillFirst && inferred.from === 'spawn')) {

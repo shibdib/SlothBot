@@ -113,6 +113,10 @@ for (let i = 0; i < ROOMS.length; i++) {
     room.controller.level = 2;
     assert.strictEqual(planDoc.roomEligibleForFastfill(room), true,
         name + ': RCL2 spawn-in room is eligible (opening gate lives in planAnchors)');
+    // The opening gate in planAnchors.findHub: a RCL2 spawn-in room with no
+    // storage must not take the fastfill-first collar path.
+    assert.strictEqual(room.controller.level < 3 && !room.storage, true,
+        name + ': RCL2 spawn-in room with no storage is an opening room');
 
     // Explicit staged rebuild still forces fastfill on a developed room.
     room = makeRoom(name, {
