@@ -772,6 +772,8 @@ function roomSpareIncome(room) {
  */
 function canDonateEnergy(room) {
     if (!room) return false;
+    // A temple is an energy sink, never a donor.
+    if (isTempleRoom(room)) return false;
     const rcl = (room.controller && room.controller.level) || room.level || 0;
     // Climbing rooms keep spare energy for a second upgrader, not empire fills.
     if (rcl < 8) return false;
@@ -783,6 +785,7 @@ function canDonateEnergy(room) {
 /** Liquid surplus above 1.5× the raw target can feed a short room on flat income. */
 function canDonateStockpile(room) {
     if (!room || room.memory.dangerousAttack) return false;
+    if (isTempleRoom(room)) return false;
     const rcl = (room.controller && room.controller.level) || room.level || 0;
     if (rcl < 8) return false;
     return liquidSpend(room).grade >= 3;

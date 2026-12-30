@@ -545,6 +545,8 @@ function upgradeStandCount(room, container, hasLink) {
 }
 
 function isFunnelUpgradeRoom(room) {
+    // A temple holds its controller at the cap; it is never the RCL funnel.
+    if (isTempleRoom(room)) return false;
     try {
         return require('module.colonyProfile').isFunnelRoom(room);
     } catch (e) {

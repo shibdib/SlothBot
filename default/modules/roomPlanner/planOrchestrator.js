@@ -340,7 +340,7 @@ function roomChangeFingerprint(room) {
         sites,
         rev,
         mem.dynamicLayout ? 1 : 0,
-        mem.temple === true ? 1 : 0, // same flag isTempleRoom reads
+        isTempleRoom(room) ? 1 : 0,
         mem.plannerForce ? 1 : 0,
         mem.rebuild && mem.rebuild.on ? 1 : 0,
         room.spawns ? room.spawns.length : 0,
