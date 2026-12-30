@@ -264,7 +264,6 @@ function loadHarness() {
     };
 
     const fallbackMod = stubModule({
-        pfSearch: (origin, goals, opts) => PathFinder.search(origin, goals, opts),
         roomAllowCallback: (rooms, cb) => cb,
         searchHeuristic: () => 1.2,
         getMatrix: () => new CostMatrix(),
@@ -288,6 +287,7 @@ function loadHarness() {
         RoomPosition,
         Creep,
         PathFinder,
+        pfSearch: (origin, goals, opts) => PathFinder.search(origin, goals, opts),
         OK: 0,
         ERR_BUSY: -4,
         ERR_TIRED: -11,

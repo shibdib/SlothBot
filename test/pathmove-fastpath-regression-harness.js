@@ -130,6 +130,7 @@ function posAfterMove(pos, dir) {
 
 function makeRequire() {
     const profilerStub = stubModule({
+        registerFN: function (fn) { return fn; },
         registerObject: function (obj) { captured.registered = obj; },
         registerClass: function () {},
     });
@@ -266,6 +267,10 @@ function loadApi() {
                 counters.pfSearch++;
                 return {path: [], incomplete: true, ops: 42, cost: 0};
             },
+        },
+        pfSearch: function () {
+            counters.pfSearch++;
+            return {path: [], incomplete: true, ops: 42, cost: 0};
         },
         INTEL: {},
         FRIENDLIES: [],
