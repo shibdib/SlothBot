@@ -177,8 +177,10 @@ function maskKey(mask) {
     return s;
 }
 
-// Same result as searchPathRaw. Only grids from the per-tick costFor cache are
-// memoized. Callers get a copy of path, so the cached entry is never mutated.
+// Same result as searchPathRaw. Grids from the per-tick costFor cache are
+// memoized per grid identity, and grids carrying a stable key and occupancy
+// fingerprint are also reused across ticks. Callers get a copy of path, so a
+// cached entry is never mutated.
 function searchPath(start, goal, costAt, mask, range, maxOps) {
     if (!start || !goal || !costAt || !mask) {
         return searchPathRaw(start, goal, costAt, mask, range, maxOps);

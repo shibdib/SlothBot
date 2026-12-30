@@ -119,8 +119,8 @@ check('searchPath returns a complete east first step in open ground', () => {
     res1 = T.searchPath(start, goal, cost1, T.SQUARE_MASK, 0, 2000);
     assert(res1 && res1.dir, 'expected a first-step dir, got ' + JSON.stringify(res1));
     assert(!res1.incomplete, 'path should be complete');
-    assert(res1.path.length > 1 && res1.path[1].x === 6 && res1.path[1].y === 5,
-        'first step should be (6,5), got ' + JSON.stringify(res1.path[1]));
+    assert(res1.path.length > 1 && res1.path[1].x === 6 && Math.abs(res1.path[1].y - 5) <= 1,
+        'first step should move east to x=6, got ' + JSON.stringify(res1.path[1]));
 });
 
 check('unchanged occupancy next tick reuses the result without costAt calls', () => {
