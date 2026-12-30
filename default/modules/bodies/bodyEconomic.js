@@ -20,6 +20,7 @@ const {
 } = require('bodyHelpers');
 const {getRegenSourceOperatorForRoom} = require('powerSpec');
 const harvestCpu = require('harvestCpu');
+const {isTempleRoom} = require('temple');
 const {
     ENERGY_ACCRUAL_FLOOR,
     upgraderFeedWorkCap,
@@ -501,6 +502,9 @@ function upgraderCarryCount(room, energyAmount) {
 
 function maxStationaryUpgraderWork(room, energyAmount) {
     if (!room) return 1;
+    // Temple keeper: a single WORK part is the whole body plan. See
+    // planUpgraderNeed / buildUpgrader for the matching count and cap.
+    if (isTempleRoom(room)) return 1;
     const energy = energyAmount != null ? energyAmount : (room.energyCapacityAvailable || 0);
     const carry = upgraderCarryCount(room, energy);
     const carryCost = BODYPART_COST[CARRY] * carry;
@@ -649,6 +653,12 @@ function planUpgraderNeed(room, flow = {}) {
         // one-body planning resumes as soon as bootstrapEconomy clears.
         // RCL1 falls through so the baseline RCL2 tick cannot move.
         return {count: 2, maxWork: mobileUpgraderWork(room), backlog: upgradeDumpBacklog(room)};
+    }
+
+    if (isTempleRoom(room)) {
+        // Temple: one 1-WORK keeper. It prevents downgrade without
+        // progressing the controller toward RCL8.
+        return {count: 1, maxWork: 1, backlog: upgradeDumpBacklog(room)};
     }
 
     const container = liveControllerContainer(room);
@@ -1115,7 +1125,8 @@ function buildUpgrader(gen) {
 
     // A closed funnel drain does not rebuild the pack that was burning
     // batteries. 1 WORK holds the controller. The 5 WORK floor is above this.
-    if (funnelSpendHeld(gen.room)) {
+    // Temple rooms use the same 1-WORK keeper body, regardless of pad feed.
+    if (isTempleRoom(gen.room) || funnelSpendHeld(gen.room)) {
         work = 1;
         carry = 1;
         if (move > 1) move = 1;

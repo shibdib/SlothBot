@@ -1920,6 +1920,10 @@ function planTransfers(ledger, options = {}) {
         step = 13;
     }
 
+    if (energyTouched || !delta) {
+        planTempleEnergyTransfers(transfers, profiles);
+    }
+
     transfers.sort((a, b) => {
         const rank = (PRIORITY_RANK[a.kind] || 9) - (PRIORITY_RANK[b.kind] || 9);
         if (rank !== 0) return rank;
@@ -1927,6 +1931,59 @@ function planTransfers(ledger, options = {}) {
     });
 
     return transfers;
+}
+
+function isTempleTransferRoom(room) {
+    return require('temple').isTempleRoom(room);
+}
+
+const TEMPLE_ENERGY_TARGET = 20000;
+
+function planTempleEnergyTransfers(transfers, profiles) {
+    const usedSources = Object.create(null);
+    for (let i = 0; i < profiles.length; i++) {
+        const destName = profiles[i].name;
+        const destRoom = Game.rooms[destName];
+        if (!destRoom || !destRoom.terminal || !canUseTerminal(destName)) continue;
+        if (!isTempleTransferRoom(destRoom)) continue;
+        if (destRoom.memory && destRoom.memory.dangerousAttack) continue;
+        if (isRoomCapacityPressured(destRoom)) continue;
+        const destFree = destRoom.terminal.store.getFreeCapacity(RESOURCE_ENERGY);
+        if (destFree < ENERGY_SEND_MIN) continue;
+        const inbound = inboundOf(destName, RESOURCE_ENERGY);
+        const need = TEMPLE_ENERGY_TARGET - cheapRawEnergy(destRoom) - inbound;
+        if (need < ENERGY_SEND_MIN) continue;
+        const desired = Math.min(need, destFree, RESOURCE_SEND_MAX * 2);
+        const candidates = [];
+        for (let s = 0; s < profiles.length; s++) {
+            const srcName = profiles[s].name;
+            if (srcName === destName || usedSources[srcName]) continue;
+            const srcRoom = Game.rooms[srcName];
+            if (!srcRoom || !srcRoom.terminal || !canUseTerminal(srcName)) continue;
+            if (srcRoom.memory && srcRoom.memory.dangerousAttack) continue;
+            if (isTempleTransferRoom(srcRoom)) continue;
+            if (!canBalanceDonate(srcRoom)) continue;
+            const amount = terminalExportableEnergy(srcRoom.terminal, destName, desired);
+            if (amount < ENERGY_SEND_MIN) continue;
+            const cost = txCost(srcName, destName, amount);
+            if (cost > amount * energyGov().feeCapFor('balance')) continue;
+            candidates.push({
+                from: srcName,
+                to: destName,
+                resource: RESOURCE_ENERGY,
+                amount: amount,
+                kind: 'energy',
+                temple: true,
+                score: scoreTransfer(need, cost, 5),
+            });
+        }
+        candidates.sort((a, b) => b.score - a.score);
+        for (const c of candidates) {
+            if (!addTransfer(transfers, c)) continue;
+            usedSources[c.from] = true;
+            break;
+        }
+    }
 }
 
 function recordTransferEnergyCost(terminal, resource, amount, destRoom) {
@@ -1977,6 +2034,12 @@ function energySpareAboveFloor(room) {
         if (gov && typeof gov.balanceExit === 'function') exit = gov.balanceExit(target) || 0;
     } catch (e) { /* governor optional; bare target still floors */ }
     const floor = target + exit;
+    if (isTempleTransferRoom(room)) {
+        // Temple rooms are energy sinks, never energy donors. Their
+        // export floor sits above every send, so executeTransfer
+        // refuses every energy send from a temple terminal.
+        return {spend, target, floor: (spend.raw || 0) + ENERGY_SEND_MIN, spare: -ENERGY_SEND_MIN};
+    }
     return {spend, target, floor, spare: (spend.raw || 0) - floor};
 }
 

@@ -6,6 +6,7 @@
 
 const {findRoute} = require('pathRoute');
 const {getMiningRouteRooms} = require('remoteMining');
+const {isTempleRoom} = require('temple');
 
 let _cacheTick = -1;
 let _roadsBuiltCache = {};
@@ -172,7 +173,9 @@ function roomExpectsUpgradePad(room) {
     }
     const rcl = (room.controller && room.controller.level) || 0;
     room._upgraderExpectsPadTick = Game.time;
-    room._upgraderExpectsPad = rcl >= 2;
+    // Temple keeper is mobile by design; a pad is welcome but never expected,
+    // so a missing pad must not trigger pad-rebuild retirement.
+    room._upgraderExpectsPad = !isTempleRoom(room) && rcl >= 2;
     return room._upgraderExpectsPad;
 }
 

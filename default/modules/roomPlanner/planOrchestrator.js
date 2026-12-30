@@ -27,6 +27,7 @@ const plannerTickBudgetExhausted = planState.plannerTickBudgetExhausted || funct
 const constructionLayoutRun = planState.constructionLayoutRun || function () { return false; };
 const {isColonyEarlyRush} = require('bodyHelpers');
 const {listVisibleOwnedRooms} = require('planUtils');
+const {isTempleRoom} = require('temple');
 
 const {computeLayoutPending} = require('planLayout');
 
@@ -338,6 +339,7 @@ function roomChangeFingerprint(room) {
         sites,
         rev,
         mem.dynamicLayout ? 1 : 0,
+        mem.temple ? 1 : 0,
         mem.plannerForce ? 1 : 0,
         mem.rebuild && mem.rebuild.on ? 1 : 0,
         room.spawns ? room.spawns.length : 0,
@@ -426,6 +428,7 @@ function classifyRoom(room) {
     const value = {
         room: room.name,
         owned: true,
+        temple: isTempleRoom(room),
         hasHub: hub,
         needsHub: !hub,
         needsSpawnSite: spawnSite,
@@ -780,6 +783,7 @@ function runRoomPhases(room, lastRun, ctx, report) {
     report.v2Anchors = true;
     report.placementPath = 'v2';
     report.shadow = shadow;
+    report.temple = isTempleRoom(room);
 
     safeRun(PHASE.PLAN_SYNC, () => {
         ensurePlan(room, {resync: true});
@@ -984,7 +988,8 @@ function runRoomPhases(room, lastRun, ctx, report) {
         // for dynamic AND fastfill rooms. Gate on the layout mode, not the
         // legacy dynamicLayout flag (commitCoreHub never sets it for fastfill,
         // so fastfill rooms never placed their RCL7-8 specials).
-        if (wantsPlannedSpecials(room) && room.controller.level >= 7) {
+        if (wantsPlannedSpecials(room) && room.controller.level >= 7
+            && !(isTempleRoom(room) && room.controller.level >= 8)) {
             safeRun(PHASE.SPECIALS, () => {
                 const specRes = coreLayer.placeSpecials(room);
                 report.specialsDetail = specRes;
@@ -1147,6 +1152,8 @@ function runRoomPhases(room, lastRun, ctx, report) {
     // Heap report (getLastTickReport) still has detail; plan meta is a short breadcrumb.
     const plan = getPlan(room);
     if (plan) {
+        plan.meta = plan.meta || {};
+        plan.meta.temple = isTempleRoom(room) || undefined;
         plan.meta.lastRun = {
             tick: Game.time,
             queue: ctx && ctx.queue,

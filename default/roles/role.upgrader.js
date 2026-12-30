@@ -4,6 +4,7 @@
 
 const profiler = require("tools.profiler");
 const {planUpgraderNeed, funnelSpendHeld, bootstrapEconomy, bootstrapExtensionSitesQueued} = require('bodyEconomic');
+const {isTempleRoom} = require('temple');
 const {liveControllerLink, roomExpectsUpgradePad} = require('bodyHelpers');
 const {
     pickLinkUpgradeStand,
@@ -334,7 +335,10 @@ class RoleUpgrader {
         // of looping spawn -> recycle while no pad is ever built.
         const bootstrap = bootstrapEconomy(this.room);
         const early = !!(this.room.controller && !this.room.storage) || bootstrap;
-        const expectsPad = !!this.room._upgraderPadExpects && !early;
+        const temple = isTempleRoom(this.room);
+        // Temple keeper is mobile when its pad is down: it is the sole
+        // downgrade guard, so pad-rebuild recycling must not retire it.
+        const expectsPad = !!this.room._upgraderPadExpects && !early && !temple;
         const noMove = !!this.creep.memory.other.noMove || !this.creep.hasActiveBodyparts(MOVE);
         const padDown = padDownFallback(this.room, expectsPad, canStation);
         let step;
@@ -358,7 +362,7 @@ class RoleUpgrader {
             // and cover downgrade, so this slot is recycled.
             this.retireForPadRebuild();
             step = 'up.ret';
-        } else if (!early && noMove && !this.isYoung() && !this.protectedFromCull() && !padDown) {
+        } else if (!early && !temple && noMove && !this.isYoung() && !this.protectedFromCull() && !padDown) {
             this.creep.recycleCreep();
             step = 'up.rec';
         } else {
@@ -484,7 +488,7 @@ class RoleUpgrader {
     spendHeldNow() {
         if (!this.creep.memory.other) this.creep.memory.other = {};
         const other = this.creep.memory.other;
-        const held = !!funnelSpendHeld(this.room) || this.rebuildSpendHeld();
+        const held = !!isTempleRoom(this.room) || !!funnelSpendHeld(this.room) || this.rebuildSpendHeld();
         if (!held) {
             other.holdTicks = 0;
             other.holdSince = undefined;
@@ -514,6 +518,11 @@ class RoleUpgrader {
     retireForPadRebuild() {
         // Bootstrap: never recycle/wait for a pad that does not exist yet.
         if (bootstrapEconomy(this.room)) {
+            this.mobileUpgrading();
+            return;
+        }
+        // Temple: the sole keeper goes mobile instead of recycling for a pad.
+        if (isTempleRoom(this.room)) {
             this.mobileUpgrading();
             return;
         }
