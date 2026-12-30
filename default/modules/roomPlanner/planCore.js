@@ -819,6 +819,27 @@ function retireOffPlanExtension(room, hub) {
     return pick.destroy() === OK;
 }
 
+/**
+ * Staged rebuild: factory / power spawn that are off the new plan. One rule
+ * for fastfill and dynamic; mayRemoveBuilt runs rebuildGate (stock, hostiles).
+ * The core stamp pass places the on-plan replacement once the cap slot frees.
+ * @returns {number} structures destroyed
+ */
+function retireOffPlanSpecials(room) {
+    let destroyed = 0;
+    const specials = (room.structures || []).filter((s) => s && s.pos
+        && (s.structureType === STRUCTURE_FACTORY || s.structureType === STRUCTURE_POWER_SPAWN));
+    for (let i = 0; i < specials.length; i++) {
+        const sp = specials[i];
+        if (rebuildOnPlan(room, sp.structureType, sp.pos) !== false) continue;
+        try {
+            if (require('planRoads').mayRemoveBuilt(room, sp, 'fastfill-replace')
+                && sp.destroy && sp.destroy() === OK) destroyed++;
+        } catch (e) { /* ignore */ }
+    }
+    return destroyed;
+}
+
 function replaceOffPlanFastfillCore(room, hub) {
     if (!room || !room.memory) return {destroyed: 0};
     if (room.memory.keepLiveLayout) return {destroyed: 0};
@@ -885,18 +906,8 @@ function replaceOffPlanFastfillCore(room, hub) {
             } catch (e) { /* ignore */ }
         }
         // Factory / power spawn off the specials plan (rebuildGate checks stock).
-        // Unified rule: fastfill specials retire here too; the core stamp
-        // pass places the on-plan replacement once the cap slot frees.
-        const specials = (room.structures || []).filter((s) => s && s.pos
-            && (s.structureType === STRUCTURE_FACTORY || s.structureType === STRUCTURE_POWER_SPAWN));
-        for (let i = 0; i < specials.length; i++) {
-            const sp = specials[i];
-            if (rebuildOnPlan(room, sp.structureType, sp.pos) !== false) continue;
-            try {
-                if (require('planRoads').mayRemoveBuilt(room, sp, 'fastfill-replace')
-                    && sp.destroy && sp.destroy() === OK) destroyed++;
-            } catch (e) { /* ignore */ }
-        }
+        // Unified rule: fastfill specials retire here too.
+        destroyed += retireOffPlanSpecials(room);
         // Dynamic rebuild: old extensions only came down when something else
         // wanted their tile, so a moved base sat at the cap with the new tiles
         // unbuilt. Retire one off-plan extension per beat (rebuildGate paces

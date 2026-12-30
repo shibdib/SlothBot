@@ -8,6 +8,8 @@
  *        [--rcl 8] [--ticks 600] [--opts '{"minExt":40}'] [--json out.json]
  *        [--render out.txt] [--seed-specials]
  *
+ * Specials are seeded by default (pass --no-seed-specials to skip). The run
+ * also fails when rebuildOnPlan has no verdict (null) for a seeded special.
  * --seed-specials converts old-layout extension tiles into a factory, a power
  * spawn and labs (off plan, at the cap). The run then fails when the rebuild
  * never clears while they stand (stuck) or when a special type is destroyed
@@ -139,6 +141,7 @@ function run(botDir, roomName, rcl, ticks, opts, seed) {
     let sealBuiltTick = null;
     let oldSealGoneTick = null;
     let structsAtPlan = null;
+    let planVerdicts = null;
     let labsMin = Infinity;
     let labs0 = count(world, 'lab');
     let labDropsBeforeSeal = 0;
@@ -198,6 +201,12 @@ function run(botDir, roomName, rcl, ticks, opts, seed) {
                 planRender = render(r, doc, world);
                 structsAtPlan = r.find(FIND_STRUCTURES).map((o) => ({type: o.structureType, x: o.pos.x, y: o.pos.y,
                     off: KEY_TYPES.indexOf(o.structureType) !== -1 && doc.rebuildOnPlan(r, o.structureType, o.pos) === false}));
+                // Every lab/factory/powerSpawn needs a real verdict: null would hold
+                // the gates as 'plan-unknown' and the rebuild could never clear.
+                planVerdicts = r.find(FIND_STRUCTURES)
+                    .filter((o) => SPECIAL_TYPES.indexOf(o.structureType) !== -1)
+                    .map((o) => ({type: o.structureType, x: o.pos.x, y: o.pos.y,
+                        onPlan: doc.rebuildOnPlan(r, o.structureType, o.pos)}));
             }
         }
         if (started && planSummary) {
@@ -245,6 +254,7 @@ function run(botDir, roomName, rcl, ticks, opts, seed) {
         specials: {violations: specialViolations, clearedTick: rebuildClearedTick, offPlanAtClear,
             offPlanEnd: started ? offPlanSpecials(endRoom, doc) : null,
             seeded, stuck: specialsStuck, lost: specialsLost,
+            planVerdicts, nullVerdicts: (planVerdicts || []).filter((v) => v.onPlan === null),
             types0: specialTypes0, typesEnd: specialTypesEnd},
         oldSeal, sealPlanned, sealBuiltTick, oldSealGoneTick, structsAtPlan,
         finalStructs: endRoom.find(FIND_STRUCTURES).map((o) => ({type: o.structureType, x: o.pos.x, y: o.pos.y})),
@@ -327,7 +337,7 @@ function render(room, doc, world) {
 if (require.main === module) {
     const bot = path.resolve(arg('bot', path.resolve(__dirname, '../..')));
     const res = run(bot, arg('room', 'E43S9'), Number(arg('rcl', 0)) || 0, Number(arg('ticks', 600)),
-        JSON.parse(arg('opts', '{}')), process.argv.indexOf('--seed-specials') >= 0);
+        JSON.parse(arg('opts', '{}')), process.argv.indexOf('--no-seed-specials') < 0);
     console.log(JSON.stringify(res, null, 1));
     const rnd = arg('render', null);
     if (rnd) {
@@ -340,7 +350,7 @@ if (require.main === module) {
     if (out) fs.writeFileSync(out, JSON.stringify(res, null, 1));
     const sp = res.specials || {};
     process.exit(res.errors.length || res.spawnGapTicks || sp.violations || sp.stuck
-        || (sp.lost && sp.lost.length) ? 1 : 0);
+        || (sp.lost && sp.lost.length) || (sp.nullVerdicts && sp.nullVerdicts.length) ? 1 : 0);
 }
 
 module.exports = {run, offPlanSpecials};

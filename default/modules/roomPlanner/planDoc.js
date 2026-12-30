@@ -536,6 +536,20 @@ function rebuildOnPlanCore(room, hub, type, pos) {
     return packedHas(room, 'specials', pos);
 }
 
+// Types the fastfill core stamp does not hold on its own: the lab anchor, the
+// specials layer or the core stamp answer for them (rebuildOnPlanCore).
+const FASTFILL_PLAN_SPECIALS = {lab: 1, factory: 1, powerSpawn: 1, nuker: 1, observer: 1};
+
+/**
+ * Fastfill verdict for labs and specials. true when any authoritative plan
+ * source holds the tile, otherwise false from the stamp (never null, so
+ * rebuildGate* cannot hold forever as 'plan-unknown').
+ */
+function rebuildOnPlanFastfillSpecial(room, hub, type, pos, t, rot, variant) {
+    if (rebuildOnPlanCore(room, hub, type, pos) === true) return true;
+    return !!t.isOnFastfillStamp(hub, pos, type, rot, variant);
+}
+
 function rebuildOnPlan(room, type, pos) {
     if (!room || !pos) return null;
     const hub = getHub(room);
@@ -573,13 +587,8 @@ function rebuildOnPlan(room, type, pos) {
         // any authoritative plan source holds this tile; otherwise false
         // (the stamp answered), not null, or rebuildGate* holds forever
         // as 'plan-unknown'. A throw still falls to the outer catch -> null.
-        if (type === 'lab' || type === STRUCTURE_LAB
-            || type === 'factory' || type === STRUCTURE_FACTORY
-            || type === 'powerSpawn' || type === STRUCTURE_POWER_SPAWN
-            || type === 'nuker' || type === STRUCTURE_NUKER
-            || type === 'observer' || type === STRUCTURE_OBSERVER) {
-            if (rebuildOnPlanCore(room, hub, type, pos) === true) return true;
-            return !!t.isOnFastfillStamp(hub, pos, type, rot, variant);
+        if (FASTFILL_PLAN_SPECIALS[type]) {
+            return rebuildOnPlanFastfillSpecial(room, hub, type, pos, t, rot, variant);
         }
         return !!t.isOnFastfillStamp(hub, pos, type, rot, variant);
     } catch (e) {
