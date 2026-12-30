@@ -107,16 +107,12 @@ for (let i = 0; i < ROOMS.length; i++) {
     assert.strictEqual(planDoc.roomEligibleForFastfill(room), false,
         name + ': room with a dynamic layout is not eligible');
 
-    // Opening rooms (RCL < 3, no storage) remain eligible for the planner's
-    // fresh-claim check, but planAnchors skips the fastfill-first order for them.
+    // Opening rooms (RCL < 3, no storage) are eligible for fastfill like any
+    // other fresh claim; fit is decided by the selection checks below.
     room = makeRoom(name, {structures: [struct('controller'), struct('spawn')]});
     room.controller.level = 2;
     assert.strictEqual(planDoc.roomEligibleForFastfill(room), true,
-        name + ': RCL2 spawn-in room is eligible (opening gate lives in planAnchors)');
-    // The opening gate in planAnchors.findHub: a RCL2 spawn-in room with no
-    // storage must not take the fastfill-first collar path.
-    assert.strictEqual(room.controller.level < 3 && !room.storage, true,
-        name + ': RCL2 spawn-in room with no storage is an opening room');
+        name + ': RCL2 spawn-in room is eligible');
 
     // Explicit staged rebuild still forces fastfill on a developed room.
     room = makeRoom(name, {
@@ -125,6 +121,36 @@ for (let i = 0; i < ROOMS.length; i++) {
     });
     assert.strictEqual(planDoc.roomEligibleForFastfill(room), true,
         name + ': forceFastfill still wins');
+}
+
+// Selection decision: a fresh RCL1/RCL2 claim with a fitting stamp chooses
+// fastfill, and falls back to bunker/dynamic when no stamp fits.
+for (const freshName of ROOMS) {
+    for (const freshLevel of [1, 2]) {
+        const fresh = makeRoom(freshName, {structures: [struct('controller'), struct('spawn')]});
+        fresh.controller.level = freshLevel;
+        const label = freshName + ' RCL' + freshLevel;
+
+        assert.strictEqual(planDoc.roomEligibleForFastfill(fresh), true,
+            label + ': fresh claim is eligible for fastfill');
+
+        const fits = planDoc.selectFreshPlanMode(fresh, {fastfillFits: true, bunkerFits: false});
+        assert.strictEqual(fits.mode, 'fastfill',
+            label + ': fresh claim with a fitting stamp chooses fastfill');
+
+        const noFit = planDoc.selectFreshPlanMode(fresh, {fastfillFits: false, bunkerFits: true});
+        assert.notStrictEqual(noFit.mode, 'fastfill',
+            label + ': fresh claim without a fitting stamp does not choose fastfill');
+    }
+}
+
+// Developed rooms never reach the fastfill search, even when a stamp would fit.
+for (const devName of ROOMS) {
+    const developedRoom = makeRoom(devName, {
+        structures: [struct('controller'), struct('spawn'), struct('storage')],
+    });
+    assert.strictEqual(planDoc.roomEligibleForFastfill(developedRoom), false,
+        devName + ': developed room with storage is not eligible for fastfill');
 }
 
 console.log('fastfill-fresh-claim-blocker-harness: ok');

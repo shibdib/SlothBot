@@ -1970,11 +1970,10 @@ function findHub(room, isHubCheck) {
     }
 
     // Order for a room with no committed layout: fastfill stamp first (even with
-    // the spawn-in spawn built), then bunker, then dynamic. A room still in the
-    // opening (RCL 1-2 with no storage) keeps the bunker/dynamic order: fastfill
-    // is not allowed to reshape the early layout until its own fit is proven.
-    const earlyOpening = !!(room.controller && room.controller.level < 3 && !room.storage);
-    if (!isHubCheck && !earlyOpening && roomEligibleForFastfill(room) && !(room.memory && room.memory._ffNone)) {
+    // the spawn-in spawn built), then bunker, then dynamic. Fastfill is taken only
+    // when the room is eligible and a stamp fits; otherwise the bunker/dynamic
+    // fallback runs. Early-game fit is enforced by the fastfill fit checks.
+    if (!isHubCheck && roomEligibleForFastfill(room) && !(room.memory && room.memory._ffNone)) {
         const spot = findFastfillAnchor(room);
         if (spot && spot.pending) return finishHubSearch(room, t0, false, false);
         const decision = selectFreshPlanMode(room, {fastfillFits: !!(spot && !spot.pending), bunkerFits: false});
