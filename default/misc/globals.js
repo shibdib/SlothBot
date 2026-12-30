@@ -1588,10 +1588,17 @@ let globals = function () {
         }
     };
 
+    // Heap-only one-shot. A find failure means a corrupt object may sit outside
+    // the current sweep slice, so the next sweep is a full pass. The sweep clears
+    // it whether or not it purged anything, so a lingering Memory._corruptFindRooms
+    // entry cannot force a full walk every tick.
+    let sweepFullRequested = false;
+
     global.reportCorruptFind = function (roomName, findType, err) {
         global.reportCorruptObject({id: `${roomName}:${findType}`, pos: {roomName}}, 'find', err);
         if (!Memory._corruptFindRooms) Memory._corruptFindRooms = {};
         Memory._corruptFindRooms[roomName] = Game.time;
+        sweepFullRequested = true;
     };
 
     // Corrupt owned objects make room.find() and owner/my reads throw. A full
@@ -1634,6 +1641,10 @@ let globals = function () {
     // Structures first, then construction sites, as one index space.
     // full: check everything. Otherwise check SWEEP_SLICE entries from the cursor.
     function sweepCorruptOwned(full) {
+        if (sweepFullRequested) {
+            full = true;
+            sweepFullRequested = false;
+        }
         const structures = Game.structures;
         const sites = Game.constructionSites;
         const sids = Object.keys(structures);
