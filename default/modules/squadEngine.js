@@ -65,6 +65,7 @@ function resetHeap() {
     heap.holdRun = Object.create(null);
     heap.paths = Object.create(null);
     heap.tiles = Object.create(null);
+    heap.siegeLowTower = undefined;
 }
 
 
@@ -384,6 +385,17 @@ function stepPhase(sq, facts, time) {
 
     if (f.choke && (next === 'travel' || next === 'reform')) why = 'choke';
     if (f.duo) shape = 'file';
+    // Held transit is travel/enter until siegeLowTower.transitState
+    // releases. Not a fourth machine, and not a local depth re-check
+    // (that re-oscillated the door). Split or on-edge is enter
+    // (exit-cross); anything else stays travel or the enter inland
+    // reform the table already chose.
+    if (f.transit) {
+        if (next === 'retreat' || next === 'regroup' || next === 'engage' || next === 'assemble') {
+            next = (f.split || f.onEdge || f.nearExit) ? 'exit-cross' : 'travel';
+            why = 'transit';
+        }
+    }
 
     const changed = next !== prev;
     return {
@@ -4751,6 +4763,7 @@ function plan(input) {
         intentPull: o.intent === 'pullback',
         safeDepth: leader && o.safeRoom && leader.room === o.safeRoom ? edgeDepth(leader.x, leader.y) : 0,
         reformTimeout: !!sq.reformTimeout,
+        transit: !!o.transit,
     };
     if (inSafe && safeDepth < 99) facts.safeDepth = safeDepth;
     const hereNow = [];
@@ -5331,6 +5344,21 @@ function plan(input) {
     const stall = (phaseChanged || giveUp || fatigueWait || waitingTired) ? 0
         : ((samePos || packStuck) ? (sq.stall || 0) + 1 : 0);
     if (square && o.committed && o.colony && here === o.colony && phase.phase !== 'regroup') reformSave = null;
+    // The table is the last phase write. plan() must not leave pullback as
+    // an exit-cross, or held transit as engage/retreat.
+    if (facts.pullback || facts.intentPull) {
+        if (phase.phase === 'exit-cross') {
+            phase.phase = 'retreat';
+            phase.why = 'pullback';
+        }
+    } else if (facts.transit) {
+        if (phase.phase === 'retreat' || phase.phase === 'regroup'
+            || phase.phase === 'engage' || phase.phase === 'assemble') {
+            phase.phase = (facts.split || facts.onEdge || facts.nearExit) ? 'exit-cross' : 'travel';
+            phase.why = 'transit';
+        }
+    }
+    applyEngageOption(intents, sameRoom, o, phase, costAt, hop);
     const nextSq = {
         phase: phase.phase,
         why: choke ? 'choke' : phase.why,
@@ -5384,6 +5412,7 @@ function plan(input) {
         } : undefined,
     };
     if (choke) nextSq.why = 'choke';
+    if (o.defenseWhy) nextSq.defenseWhy = o.defenseWhy;
     return {
         phase: nextSq.phase,
         why: nextSq.why,
@@ -5397,6 +5426,8 @@ function plan(input) {
         sq: nextSq,
         goal: goal,
         hop: hop,
+        orientation: o.orientation,
+        rotLeft: o.rotLeft,
     };
 }
 
@@ -5833,6 +5864,152 @@ function snapshot(role) {
     return members;
 }
 
+// One boolean from siegeLowTower.transitState. No local depth or square
+// re-check: a second definition re-oscillated the door. Missing module
+// or missing op is not held.
+function loadSiegeLowTower() {
+    if (heap.siegeLowTower !== undefined) return heap.siegeLowTower;
+    let lt = null;
+    try { lt = require('siegeLowTower'); } catch (e) { lt = null; }
+    if (!lt) {
+        try { lt = require('./siegeLowTower.js'); } catch (e2) { lt = null; }
+    }
+    heap.siegeLowTower = lt || null;
+    return heap.siegeLowTower;
+}
+
+function transitHeld(members, dest) {
+    if (!dest) return false;
+    const lt = loadSiegeLowTower();
+    if (!lt || typeof lt.transitState !== 'function') return false;
+    const rooms = typeof Memory !== 'undefined' && Memory && Memory.targetRooms;
+    const op = rooms && rooms[dest];
+    if (!op) return false;
+    const state = lt.transitState(op, dest, members);
+    return !!(state && state.held);
+}
+
+// Slip and kite are engage options, not a post-plan rewrite in run().
+function applyEngageOption(intents, members, o, phase, costAt, hop) {
+    if (!intents || !phase || phase.phase !== 'engage') return;
+    if (!o || o.transit || o.intent === 'retreat' || o.intent === 'pullback') return;
+    const list = members || [];
+    // A wall slip beside the home door is this state's step inland, not a
+    // post-plan rewrite. choosePhase is still the only home retreat.
+    if (!o.reengaging && !o.retreating && !(o.misc && o.misc.pullCycle) && list.length) {
+        const here = list[0].room;
+        const home = o.stagingRoom || o.colony;
+        const homeExit = here && home && home !== here ? exitToward(here, home) : null;
+        let leader = null;
+        for (let i = 0; i < list.length && !leader; i++) if (list[i].leader) leader = list[i];
+        if (!leader) leader = list[0];
+        const leaderDir = (leader && intents[leader.name] && intents[leader.name].dir) || 0;
+        let fighting = false;
+        if (o.goal && o.goal.range > 0) {
+            let nearest = 99;
+            for (let i = 0; i < list.length; i++) {
+                const d = chebyshev(list[i].x, list[i].y, o.goal.x, o.goal.y);
+                if (d < nearest) nearest = d;
+            }
+            fighting = nearest <= o.goal.range;
+        }
+        if (!fighting && homeExit && homeEdge(list, homeExit) && !movesInward(leaderDir, homeExit)) {
+            const inward = oppositeDir(homeExit.dir);
+            if (inward) {
+                const keys = Object.keys(intents);
+                for (let i = 0; i < keys.length; i++) {
+                    const step = intents[keys[i]];
+                    if (!step || movesInward(step.dir || 0, homeExit)) continue;
+                    step.dir = inward;
+                    step.source = 'pack';
+                    step.action = 'inland';
+                    step.reason = 'edge';
+                }
+            }
+        }
+    }
+    const towers = o.towers || [];
+    const misc = o.misc;
+    const time = o.time || 0;
+    if (towers.length && isSquare(list) && !anyFatigue(list)) {
+        const open = function (x, y) {
+            return x > 0 && y > 0 && x < 49 && y < 49 && costAt && costAt(x, y) < BLOCKED;
+        };
+        const defense = defenseIntents(list, o.defenseModel, towers, o.threats || [], open);
+        o.defenseWhy = defense && defense.why || (defense && defense.kind) || 'none';
+        if (defense && defense.intents) {
+            const names = Object.keys(defense.intents);
+            let any = false;
+            for (let i = 0; i < names.length; i++) {
+                if (defense.intents[names[i]] && defense.intents[names[i]].dir) any = true;
+            }
+            const fallback = defense.tier && defense.tier !== 'gain' && defense.tier !== 'face';
+            const leaving = o.intent === 'retreat' || o.intent === 'pullback'
+                || o.retreating || phase.phase === 'retreat' || phase.phase === 'exit-cross'
+                || !!hop;
+            let hitsNow = 0;
+            for (let h = 0; h < list.length; h++) hitsNow += list[h].hits || 0;
+            const took = misc && ((misc.slipHits != null && hitsNow < misc.slipHits)
+                || (misc.slipHits2 != null && hitsNow < misc.slipHits2));
+            if (misc) {
+                misc.slipHits2 = misc.slipHits;
+                misc.slipHits = hitsNow;
+            }
+            let inFight = false;
+            for (let t = 0; t < towers.length && !inFight; t++) {
+                for (let p = 0; p < list.length; p++) {
+                    if (chebyshev(list[p].x, list[p].y, towers[t].x, towers[t].y) < 20) inFight = true;
+                }
+            }
+            let aim = o.goal && o.goal.x != null ? {x: o.goal.x, y: o.goal.y} : null;
+            if (!aim && towers.length) {
+                let sx = 0;
+                let sy = 0;
+                for (let t = 0; t < towers.length; t++) { sx += towers[t].x; sy += towers[t].y; }
+                aim = {x: sx / towers.length, y: sy / towers.length};
+            }
+            let further = false;
+            if (aim && defense.dir) {
+                let before = 0;
+                let after = 0;
+                let n = 0;
+                for (let p = 0; p < list.length; p++) {
+                    before += chebyshev(list[p].x, list[p].y, aim.x, aim.y);
+                    after += chebyshev(list[p].x + DX[defense.dir], list[p].y + DY[defense.dir], aim.x, aim.y);
+                    n++;
+                }
+                further = n && after > before;
+            }
+            const damageSlip = took || inFight;
+            if (any && !(fallback && (leaving || o.reengaging || !damageSlip || further)) && !further) {
+                for (let i = 0; i < names.length; i++) intents[names[i]] = defense.intents[names[i]];
+                if (defense.orientation != null) o.orientation = defense.orientation;
+                const spun = {tick: time};
+                let turned = false;
+                for (let i = 0; i < list.length; i++) {
+                    const step = intents[list[i].name];
+                    if (step && (step.source === 'rotate' || step.source === 'slip') && step.dir) {
+                        spun[list[i].id] = {x: list[i].x, y: list[i].y};
+                        turned = true;
+                    }
+                }
+                if (turned) o.rotLeft = spun;
+            }
+        }
+    }
+    const kite = o.kiteDir || 0;
+    if (kite) {
+        const names = Object.keys(intents);
+        for (let i = 0; i < names.length; i++) {
+            const step = intents[names[i]];
+            if (!step) continue;
+            step.baseDir = step.dir || 0;
+            step.dir = kite;
+            step.source = 'kite';
+        }
+    }
+}
+
 function run(role) {
     if (!role || !role.creep || !role.creep.memory) return false;
     const creep = role.creep;
@@ -5854,6 +6031,14 @@ function run(role) {
     let retreating = intent ? intent === 'retreat' : !!mem.retreating;
     const dest = mem.destination;
     const inDest = !!(dest && creep.pos && creep.pos.roomName === dest);
+    // One boolean. The table treats held as travel/enter; this does not
+    // re-check depth or square, and does not force a phase after plan.
+    const held = transitHeld(members, dest);
+    if (held) {
+        intent = '';
+        order = '';
+        retreating = false;
+    }
     let latch = false;
     if (retreating) {
         try {
@@ -5954,13 +6139,29 @@ function run(role) {
     const pullback = (explicitPull || legacyPull)
         ? {towers: towers, threats: threats, critical: critical, heal: healOut, mustStep: !!misc.mustStep}
         : null;
+    const left = misc.rotLeft && misc.rotLeft.tick === now - 1 ? misc.rotLeft : null;
     const plain = members.map(function (m) {
+        const body = m.creep;
+        let heal = m.heal || 0;
+        let tough = 0;
+        const parts = body && body.body || [];
+        for (let p = 0; p < parts.length; p++) {
+            if (!parts[p] || (parts[p].hits != null && !(parts[p].hits > 0))) continue;
+            if (!m.heal && (parts[p].type === 'heal' || parts[p].type === 'HEAL')) heal++;
+            else if (parts[p].type === 'tough' || parts[p].type === 'TOUGH') tough += parts[p].hits || 100;
+        }
         return {
             name: m.name, id: m.id, x: m.x, y: m.y, room: m.room, leader: m.leader,
             fatigue: m.fatigue, weapon: m.weapon, movePower: m.movePower, weight: m.weight,
-            heal: m.heal || 0,
+            heal: heal,
+            tough: tough,
+            hits: body && body.hits != null ? body.hits : 1,
+            hitsMax: body && body.hitsMax != null ? body.hitsMax : 1,
+            back: (left && left[m.id]) || undefined,
         };
     });
+    let kiteDir = 0;
+    if (inDest && !held && role.engageKiteDir) kiteDir = role.engageKiteDir(creep) || 0;
     let decided = plan({
         members: plain,
         time: now,
@@ -5999,42 +6200,16 @@ function run(role) {
         choke: mem.sq && mem.sq.shape === 'file',
         intent: intent,
         pullback: pullback,
+        transit: held,
+        kiteDir: kiteDir,
+        towers: towers,
+        threats: threats,
+        reengaging: reengaging,
+        stagingRoom: misc.stagingRoom || colony,
+        misc: mem.misc || (mem.misc = {}),
     });
-    // An exit-cross is a retreat move. It cannot start on a pullback tick.
-    if (order === 'pullback' && decided.phase === 'exit-cross') {
-        decided.phase = 'retreat';
-        decided.why = 'pullback';
-        if (decided.sq) {
-            decided.sq.phase = 'retreat';
-            decided.sq.why = 'pullback';
-            decided.sq.cross = undefined;
-        }
-    }
-    // A wall slip beside the home door steps inland. choosePhase is the only
-    // place that sends the squad home, and only after a real hit.
-    const homeName = misc.stagingRoom || colony;
-    const homeExit = creep.pos && homeName && homeName !== creep.pos.roomName
-        ? exitToward(creep.pos.roomName, homeName) : null;
-    const leaderStep = decided.intents && creep.name && decided.intents[creep.name];
-    const leaderDir = leaderStep && leaderStep.dir || 0;
-    const slidingEdge = homeExit && homeEdge(plain, homeExit) && !movesInward(leaderDir, homeExit);
-    if (!misc.pullCycle && inDest && order !== 'pullback' && !reengaging && !retreating && homeExit
-        && decided.phase === 'engage' && slidingEdge) {
-        const inward = oppositeDir(homeExit.dir);
-        if (inward && decided.intents) {
-            const keys = Object.keys(decided.intents);
-            for (let i = 0; i < keys.length; i++) {
-                const step = decided.intents[keys[i]];
-                if (!step || movesInward(step.dir || 0, homeExit)) continue;
-                step.dir = inward;
-                step.source = 'pack';
-                step.action = 'inland';
-                step.reason = 'edge';
-            }
-        }
-    }
-    // The role owns the return. A hold whose hits are flat stays in pullback
-    // until 95% and two quiet ticks, or until the heal stall says retreat.
+    // The table is the last phase write. Slip and kite are engage options
+    // inside plan. run() does not force transit, pullback, or dest-edge.
 
     if (decided.changed) {
         dbg('squad', {
@@ -6056,136 +6231,10 @@ function run(role) {
         mem.misc.retreatOut = now - 40;
     }
     creep.memory.squadMoveTick = now;
-
-    if (decided.phase === 'engage' && inDest) {
-        let model = null;
-        try {
-            const dm = require('defenderModel');
-            model = dm.forRoom(dest);
-        } catch (e) {
-            try { model = require('./defenderModel.js').forRoom(dest); } catch (e2) { model = null; }
-        }
-        // Tiles each body left on last tick's rotate. A rotate never steps back onto one.
-        const left = misc.rotLeft && misc.rotLeft.tick === now - 1 ? misc.rotLeft : null;
-        const rich = [];
-        for (let i = 0; i < members.length; i++) {
-            const body = members[i].creep;
-            let heal = 0;
-            let tough = 0;
-            const parts = body && body.body || [];
-            for (let p = 0; p < parts.length; p++) {
-                if (!parts[p] || (parts[p].hits != null && !(parts[p].hits > 0))) continue;
-                if (parts[p].type === 'heal' || parts[p].type === 'HEAL') heal++;
-                else if (parts[p].type === 'tough' || parts[p].type === 'TOUGH') tough += parts[p].hits || 100;
-            }
-            rich.push({
-                name: members[i].name,
-                id: members[i].id,
-                x: members[i].x,
-                y: members[i].y,
-                fatigue: members[i].fatigue,
-                weapon: members[i].weapon,
-                leader: members[i].leader,
-                hits: body ? body.hits : 1,
-                hitsMax: body ? body.hitsMax : 1,
-                heal: heal,
-                tough: tough,
-                back: (left && left[members[i].id]) || undefined,
-            });
-        }
-        const defense = defenseIntents(rich, model, towers, threats, function (x, y) {
-            return x > 0 && y > 0 && x < 49 && y < 49 && costAt(x, y) < BLOCKED;
-        });
-        if (mem.sq) mem.sq.defenseWhy = defense && defense.why || (defense && defense.kind) || 'none';
-        dbg('squad', {defense: mem.sq && mem.sq.defenseWhy, phase: decided.phase, squad: creep.id});
-        if (inDest && towers.length && !(defense && defense.kind === 'slip')) {
-            dbg('slip', {why: 'no-slip', phase: decided.phase, defense: defense && (defense.why || defense.kind) || 'none'});
-        }
-        if (defense && defense.intents && !anyFatigue(plain)) {
-            const moved = Object.keys(defense.intents);
-            let any = false;
-            for (let i = 0; i < moved.length; i++) {
-                if (defense.intents[moved[i]] && defense.intents[moved[i]].dir) any = true;
-            }
-            // A no-gain slip fills tower focus, including a square that is
-            // walking into range and would then park. Retreat and pullback
-            // keep the step they already have.
-            const fallback = defense.tier && defense.tier !== 'gain' && defense.tier !== 'face';
-            // Low residual fire still produces a lateral slip. That must not
-            // replace a retreat or a pullback that already has a goal.
-            const leaving = order === 'retreat' || order === 'pullback' || retreating
-                || decided.phase === 'retreat' || decided.phase === 'exit-cross'
-                || !!(decided.hop);
-            // Slip is a damage response. A healthy engage closes on the
-            // target, and a slip never walks further from it.
-            let hitsNow = 0;
-            for (let h = 0; h < members.length; h++) {
-                const body = members[h].creep;
-                hitsNow += body && body.hits || 0;
-            }
-            const took = (misc.slipHits != null && hitsNow < misc.slipHits)
-                || (misc.slipHits2 != null && hitsNow < misc.slipHits2);
-            misc.slipHits2 = misc.slipHits;
-            misc.slipHits = hitsNow;
-            let inFight = false;
-            for (let t = 0; t < towers.length && !inFight; t++) {
-                for (let p = 0; p < plain.length; p++) {
-                    if (chebyshev(plain[p].x, plain[p].y, towers[t].x, towers[t].y) < 20) inFight = true;
-                }
-            }
-            let aim = goal && goal.x != null ? {x: goal.x, y: goal.y} : null;
-            if (!aim && towers.length) {
-                let sx = 0;
-                let sy = 0;
-                for (let t = 0; t < towers.length; t++) { sx += towers[t].x; sy += towers[t].y; }
-                aim = {x: sx / towers.length, y: sy / towers.length};
-            }
-            let further = false;
-            if (aim && defense.dir) {
-                let before = 0;
-                let after = 0;
-                let n = 0;
-                for (let p = 0; p < plain.length; p++) {
-                    before += chebyshev(plain[p].x, plain[p].y, aim.x, aim.y);
-                    after += chebyshev(plain[p].x + DX[defense.dir], plain[p].y + DY[defense.dir], aim.x, aim.y);
-                    n++;
-                }
-                further = n && after > before;
-            }
-            const damageSlip = took || inFight;
-            if (any && !(fallback && (leaving || reengaging || !damageSlip || further)) && !further) {
-                for (let i = 0; i < moved.length; i++) decided.intents[moved[i]] = defense.intents[moved[i]];
-                if (defense.orientation != null) mem.squadOrientation = defense.orientation;
-                const spun = {tick: now};
-                let turned = false;
-                for (let i = 0; i < rich.length; i++) {
-                    const step = decided.intents[rich[i].name];
-                    if (step && (step.source === 'rotate' || step.source === 'slip') && step.dir) {
-                        spun[rich[i].id] = {x: rich[i].x, y: rich[i].y};
-                        turned = true;
-                    }
-                }
-                if (turned) {
-                    if (!mem.misc) mem.misc = {};
-                    mem.misc.rotLeft = spun;
-                }
-            }
-        }
-    }
-
-    let kite = 0;
-    if (decided.phase === 'engage' && role.engageKiteDir) {
-        try { kite = role.engageKiteDir(creep) || 0; } catch (e) { kite = 0; }
-    }
-    if (kite && decided.phase === 'engage') {
-        const kited = Object.keys(decided.intents);
-        for (let i = 0; i < kited.length; i++) {
-            const intent = decided.intents[kited[i]];
-            if (!intent) continue;
-            intent.baseDir = intent.dir || 0;
-            intent.dir = kite;
-            intent.source = 'kite';
-        }
+    if (decided.orientation != null) mem.squadOrientation = decided.orientation;
+    if (decided.rotLeft) {
+        if (!mem.misc) mem.misc = {};
+        mem.misc.rotLeft = decided.rotLeft;
     }
     if (decided.phase !== 'exit-cross') {
         lockFormedSquare(decided.intents, members, costAt, intent === 'pullback', decided.goal);
@@ -6510,6 +6559,9 @@ function pullbackEnd(state) {
 
 function choosePhase(state) {
     const s = state || {};
+    // Same table as stepPhase: held transit is enter until release.
+    // Combat dwell and pullback do not mint a fourth machine.
+    if (s.transit) return 'enter';
     const end = pullbackEnd(s);
     const pulling = !!(s.inDest && (
         s.damageOverHeal || s.sustained || (s.kite && s.hurt) || (s.underFire && s.hurt)
@@ -6603,6 +6655,7 @@ module.exports = {
     pullbackPark: pullbackPark,
     guardCombatExit: guardCombatExit,
     intentDisagrees: intentDisagrees,
+    transitHeld: transitHeld,
     openCost: openCost,
     defenseIntents: defenseIntents,
     pickAnchor: pickAnchor,
