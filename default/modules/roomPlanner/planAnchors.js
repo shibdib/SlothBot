@@ -5940,7 +5940,10 @@ function refreshPerimeterAfterTowerHubs(room) {
     if (!atSeal) {
         return;
     }
-    if (plannerShouldStop() || !canAffordMinCut()) {
+    const cpuOverLimit = typeof Game !== 'undefined' && Game.cpu
+        && typeof Game.cpu.getUsed === 'function' && typeof Game.cpu.limit === 'number'
+        && Game.cpu.limit > 0 && Game.cpu.getUsed() >= Game.cpu.limit;
+    if (cpuOverLimit || plannerShouldStop() || !canAffordMinCut()) {
         if (room.memory) room.memory._perimeterDirty = 1;
         return;
     }
@@ -6271,12 +6274,22 @@ function ensureTowerHubs(room, options) {
         }
         return keepExistingTowerHubs(room, existingNow, 'post_reset_hold');
     }
+    // Healthy existing hubs keep their seal without a min-cut. Recalculating
+    // here solely because ROOM_RAMPART_SPOTS is cold (after a global reset)
+    // paid the full cut before the wait_seal_cache guard below could keep
+    // them. A stuck seal, a spawn reseat, or a forced search still recalculates.
+    const healthyExistingHubs = !!(existingNow.length && !stampStuck && !reseatSpawn && !opts.forceSearch);
+    // Never start a min-cut past the live per-tick CPU limit. plannerShouldStop
+    // gates the refill branch on planner CPU; the rev branch had no CPU gate.
+    const cpuOverLimit = !!(typeof Game !== 'undefined' && Game.cpu
+        && typeof Game.cpu.getUsed === 'function' && typeof Game.cpu.limit === 'number'
+        && Game.cpu.limit > 0 && Game.cpu.getUsed() >= Game.cpu.limit);
     try {
         const geom = require('planGeomRamparts');
-        if (atBunker && room.memory.perimeterPlanRev !== geom.PERIMETER_PLAN_REV) {
+        if (!healthyExistingHubs && !cpuOverLimit && atBunker && room.memory.perimeterPlanRev !== geom.PERIMETER_PLAN_REV) {
             require('planRamparts').recalculateRampartsForRoom(room, undefined, {destroyOffPlan: true});
             room.memory.perimeterPlanRev = geom.PERIMETER_PLAN_REV;
-        } else if (atBunker && !hasCachedSealSpots(room) && !plannerShouldStop() && canAffordMinCut()) {
+        } else if (!healthyExistingHubs && !cpuOverLimit && atBunker && !hasCachedSealSpots(room) && !plannerShouldStop() && canAffordMinCut()) {
             // Refill heap cache after a global reset. Never destroyOffPlan here —
             // the old ring is still the live seal.
             require('planRamparts').recalculateRampartsForRoom(room, undefined, {destroyOffPlan: false});
