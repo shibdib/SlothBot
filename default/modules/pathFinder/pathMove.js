@@ -482,11 +482,14 @@ function shibMove(creep, heading, options = {}, pathOnly = false) {
     // executePath directly instead of recomputing plan/hop/portal/weight
     // state every tick. Target/range changes, stale paths
     // (pathPosTime >= 2), exit tiles, portal/detour state, and special
-    // routing fall through to the full path below.
+    // routing fall through to the full path below. Squad, grouped and combat
+    // creeps keep the full path (formation and wall checks live there).
     if (!pathOnly && !options.flee && !options.portal && !options.tunnel && !options.getPath
         && !options.showMatrix && !options.avoidHostiles
         && !options.hopExitDir && !creep.spawning
-        && !(creep.memory && creep.memory.repathing)
+        && !(creep.memory && (creep.memory.repathing || creep.memory.grouped || creep.memory.military
+            || (creep.memory.squadMembers && creep.memory.squadMembers.length)
+            || (typeof COMBAT_ROLES !== 'undefined' && COMBAT_ROLES.includes(creep.memory.role))))
         && origin.roomName === target.roomName && !onExitTile(origin)) {
         const fastPathState = getShibMove(creep);
         if (fastPathState && fastPathState.path && fastPathState.path.length
@@ -498,7 +501,7 @@ function shibMove(creep, heading, options = {}, pathOnly = false) {
             && !(fastPathState.pathOptions && fastPathState.pathOptions.avoidHostiles)
             && (fastPathState.pathPosTime || 0) < 2
             && !fastPathState.portalShortcut && !fastPathState.sameRoomDetour) {
-            return executePath(creep, fastPathState, options, origin, heading, target);
+            return executePath(creep, fastPathState, options, origin, heading, target, true);
         }
     }
 
@@ -1080,7 +1083,9 @@ function occupantSkipBump(occupant) {
     return false;
 }
 
-function executePath(creep, pathInfo, options, origin, heading, target) {
+// replay: called from the shibMove fast path, which already excludes squad,
+// grouped and combat creeps, so the squad wall refusal is not needed there.
+function executePath(creep, pathInfo, options, origin, heading, target, replay) {
     if (!options.flee && heading && inRangeSameRoom(creep.pos, heading, options.range ?? 1)) {
         clearShibMove(creep);
         clearTrailerTowState(creep);
@@ -1189,7 +1194,7 @@ function executePath(creep, pathInfo, options, origin, heading, target) {
         // follow/swap/no-op is how a hub ring keeps moving.
     }
 
-    if (refuseSquadWall(creep, nextDirection)) return false;
+    if (!replay && refuseSquadWall(creep, nextDirection)) return false;
     // Stamp the tick so a second shibMove this tick returns early (see shibMove).
     creep._shibMovedTick = Game.time;
     const moveResult = creep.move(nextDirection);
