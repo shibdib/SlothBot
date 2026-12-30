@@ -434,6 +434,7 @@ function testFatiguedCreepDoesNotCorruptFastPath() {
     assert(creep._idles.length === 1 && creep._idles[0] === 1, 'fatigued non-military creep should idleFor(1)');
     assert(heapMoves[creep.name].pathPosTime === 0, 'fatigued tick 1 must not increment pathPosTime');
     assert(counts.getMoveWeight === 0 && counts.isSquadCreep === 0, 'fatigued tick 1 must skip plan/weight');
+    assert(counts.pathFinderSearch === 0, 'fatigued tick 1 must not search');
 
     creep.fatigue = 4;
     Game.time = 202;

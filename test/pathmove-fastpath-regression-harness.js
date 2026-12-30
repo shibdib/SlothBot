@@ -240,6 +240,23 @@ const Game = {
 };
 const Memory = {};
 
+// Greedy straight-line search shared by PathFinder.search and the pfSearch global.
+function searchStub(origin, goals) {
+    counters.pfSearch++;
+    const goal = Array.isArray(goals) ? goals[0] : goals;
+    const targetPos = goal && goal.pos ? goal.pos : goal;
+    const range = (goal && goal.range != null) ? goal.range : 1;
+    const steps = [];
+    let cx = origin.x;
+    let cy = origin.y;
+    while (Math.max(Math.abs(cx - targetPos.x), Math.abs(cy - targetPos.y)) > range && steps.length < 50) {
+        cx += Math.sign(targetPos.x - cx);
+        cy += Math.sign(targetPos.y - cy);
+        steps.push(new FakeRoomPosition(cx, cy, origin.roomName));
+    }
+    return {path: steps, incomplete: false, ops: steps.length * 2, cost: steps.length};
+}
+
 function loadApi() {
     const candidates = [
         path.join(__dirname, '..', 'default', 'modules', 'pathFinder', 'pathMove.js'),
@@ -263,15 +280,9 @@ function loadApi() {
         RoomPosition: FakeRoomPosition,
         Creep: FakeCreep,
         PathFinder: {
-            search: function () {
-                counters.pfSearch++;
-                return {path: [], incomplete: true, ops: 42, cost: 0};
-            },
+            search: searchStub,
         },
-        pfSearch: function () {
-            counters.pfSearch++;
-            return {path: [], incomplete: true, ops: 42, cost: 0};
-        },
+        pfSearch: searchStub,
         INTEL: {},
         FRIENDLIES: [],
         FRIENDLIES_SET: new Set(),
@@ -377,19 +388,9 @@ if (!api || typeof api.shibMove !== 'function') {
     Game.time = 1003;
     const beforeWeight = counters.getMoveWeight;
     const beforePf = counters.pfSearch;
-    let tick3Error = null;
-    try {
-        shibMove(creep, new FakeRoomPosition(5, 10, 'W1N1'), {range: 1});
-    } catch (e) {
-        tick3Error = e;
-        console.error('target-change tick threw after entering full path: ' + (e && e.stack || e));
-    }
+    shibMove(creep, new FakeRoomPosition(5, 10, 'W1N1'), {range: 1});
     assert(counters.getMoveWeight > beforeWeight, 'target-change tick bypasses fast path (getMoveWeight called)');
-    const repathed = counters.pfSearch > beforePf
-        || creep._testPathState !== originalPathState
-        || (creep._testPathState && creep._testPathState.target && creep._testPathState.target.x === 5)
-        || !!tick3Error;
-    assert(repathed, 'target-change tick enters repath handling (PathFinder search or new path state)');
+    assert(counters.pfSearch > beforePf, 'target-change tick repaths via pfSearch');
 }
 
 process.exitCode = failures ? 1 : 0;
