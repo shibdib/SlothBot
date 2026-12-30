@@ -476,14 +476,22 @@ function haulInvalidReason(state) {
     return '';
 }
 
+// Resolve routeStructureHash once instead of requiring pathMatrix on every
+// haul follow. The hash itself is cached across ticks in pathMatrix.
+let cachedRouteStructureHash = null;
+function resolveRouteStructureHash() {
+    if (cachedRouteStructureHash) return cachedRouteStructureHash;
+    try {
+        const pm = require('pathMatrix');
+        if (pm && typeof pm.routeStructureHash === 'function') cachedRouteStructureHash = pm.routeStructureHash;
+    } catch (e) { /* pathMatrix unavailable */ }
+    return cachedRouteStructureHash;
+}
+
 function liveRouteHash(rooms) {
     if (!rooms || !rooms.length) return null;
-    let routeStructureHash;
-    try {
-        routeStructureHash = require('pathMatrix').routeStructureHash;
-    } catch (e) {
-        return null;
-    }
+    const routeStructureHash = resolveRouteStructureHash();
+    if (!routeStructureHash) return null;
     let stamp = '';
     for (let i = 0; i < rooms.length; i++) {
         const room = Game.rooms[rooms[i]];
