@@ -45,7 +45,6 @@ const {
     operateStorageFires, operateTerminalFires, operateFactoryFires,
     operateLabFires, operateControllerFires,
 } = require('powerPlan');
-const energyGov = require('module.energyGovernor');
 
 const SOURCE_REFRESH = 40;
 const LAB_REFRESH = 80;
@@ -731,6 +730,9 @@ function tryOperateController(powerCreep) {
     const controller = room && room.controller;
     if (!controller || !controller.my) return false;
     const storageEnergy = (room.storage && room.storage.store[RESOURCE_ENERGY]) || 0;
+    // Loaded here, not at module scope, so the role loads without the governor
+    // until a cast is actually evaluated.
+    const energyGov = require('module.energyGovernor');
     const fires = operateControllerFires({
         controllerLevel: controller.level,
         upgradeBlocked: (controller.upgradeBlocked || 0) > Game.time,
