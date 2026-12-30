@@ -198,7 +198,7 @@ module.exports.towerController = function (room) {
         // Heal beats repair, but not attack. While hostiles are in the room, topping a
         // combat creep to full is how invader pairs live — the friendly cannot break
         // their heal and the towers are not shooting. Emergency-only in combat.
-        if (healTower) {
+        if (healTower && attacked) {
             fireHealShots([healTower], healTargets);
         } else if (!attacked && cache.injuredFriendlies.length) {
             const healCandidates = selectHealCandidates(cache.injuredFriendlies, cache.hasHostiles);
