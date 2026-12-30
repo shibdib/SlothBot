@@ -1018,6 +1018,38 @@ function survivorRecycle(live, inHome, inDest) {
     return live > 0 && live < 4 && !inHome && !inDest;
 }
 
+// Two sealed bodies of one commit. Identity is dest/op/loadout and
+// committedSize (waitFor is spawn/commit only and must not split a remnant).
+function isCommitMate(mem, other) {
+    if (!mem || !other) return false;
+    if ((mem.destination || '') !== (other.destination || '')) return false;
+    if ((mem.operation || '') !== (other.operation || '')) return false;
+    const sealedA = !!(mem.initialFormUp || (mem.misc && mem.misc.sealed));
+    const sealedB = !!(other.initialFormUp || (other.misc && other.misc.sealed));
+    if (!sealedA || !sealedB) return false;
+    const loadA = (mem.misc && mem.misc.loadout) || '';
+    const loadB = (other.misc && other.misc.loadout) || '';
+    if (loadA !== loadB) return false;
+    const sizeA = (mem.misc && mem.misc.committedSize) || 0;
+    const sizeB = (other.misc && other.misc.committedSize) || 0;
+    if (sizeA > 1 && sizeB > 1) return sizeA === sizeB;
+    const waitA = (mem.misc && mem.misc.waitFor) || 0;
+    const waitB = (other.misc && other.misc.waitFor) || 0;
+    return waitA === waitB && waitA > 1;
+}
+
+// Quad remnant (committedSize > 2). A complete commit never disbands — a
+// leftover remnantHome from a room-transfer tick must not latch. A mate
+// that already left, or a bleed outside dest, disbands. A pair still in
+// dest keeps fighting (0-def chip). Spawned duos never disband on this rule.
+function shouldDisband(live, committedSize, inDest, mateLeft) {
+    if (!(committedSize > 2)) return false;
+    if (!(live > 0) || live >= committedSize) return false;
+    if (mateLeft) return true;
+    if (inDest) return false;
+    return true;
+}
+
 // A shibMove and the creep.move inside it are one engine intent.
 // A second bare move or a second shibMove in the same tick is another.
 // A move() that returned an error (ERR_TIRED and the rest) is not an
@@ -1407,6 +1439,8 @@ module.exports = {
     winningMove: winningMove,
     retreatLatch: retreatLatch,
     survivorRecycle: survivorRecycle,
+    isCommitMate: isCommitMate,
+    shouldDisband: shouldDisband,
     dojoFault: dojoFault,
     engineIntent: engineIntent,
     watchBaseline: watchBaseline,

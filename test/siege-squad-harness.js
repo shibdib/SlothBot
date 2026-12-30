@@ -494,6 +494,24 @@ function testMoveGuards() {
     testColonyTraffic(engine);
     assert(shape.survivorRecycle(2, false, false) === true, 'two survivors outside home and the target go home');
     assert(shape.survivorRecycle(2, false, true) === false, 'a pair still in the target is not pulled home by this rule');
+    const quad = {destination: 'W0N3', operation: 'roomDenial', initialFormUp: true,
+        misc: {waitFor: 2, committedSize: 4, sealed: true, loadout: 'ranged'}};
+    const homeMate = {destination: 'W0N3', operation: 'roomDenial', initialFormUp: true,
+        misc: {waitFor: 4, committedSize: 4, sealed: true, loadout: 'ranged'}};
+    assert(shape.isCommitMate(quad, homeMate) === true,
+        'a waitFor:2 leftover still matches its waitFor:4 commit mate');
+    assert(shape.shouldDisband(2, 4, true, true) === true,
+        'a dest leftover with a home-walking mate disbands');
+    assert(shape.shouldDisband(2, 4, true, false) === false,
+        'a dest pair with no mate left stays to chip');
+    assert(shape.shouldDisband(2, 4, false, false) === true,
+        'a corridor remnant of a quad goes home');
+    assert(shape.shouldDisband(2, 2, false, false) === false,
+        'a spawned duo does not disband on committedSize 2');
+    assert(shape.shouldDisband(4, 4, false, true) === false,
+        'a full commit never disbands, even with a leftover remnantHome latch');
+    assert(shape.shouldDisband(4, 4, false, false) === false,
+        'a full commit in staging is not a remnant');
 }
 
 function testColonyTraffic(engine) {
