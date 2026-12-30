@@ -1640,6 +1640,18 @@ function recoverIncompletePath(creep, pathInfo) {
         }
     }
     if (pathInfo) delete pathInfo._incPartial;
+    // The route is deliberately crossing this exit into the destination room.
+    // Stepping inland and dropping the route sends the creep back out of the
+    // room it just entered (reserver bounce on the south border).
+    if (creep.pos && onExitTile(creep.pos) && routeCrossingDestExit(creep)) {
+        const state = getShibMove(creep);
+        const dir = parseInt(state.path[0], 10);
+        if (dir && !(creep.fatigue > 0)) {
+            creep._shibMovedTick = Game.time;
+            creep.move(dir);
+        }
+        return true;
+    }
     if (creep.pos && onExitTile(creep.pos) && stepInlandOffExit(creep)) {
         markMoveBlocked(creep);
         clearShibMove(creep);
@@ -1862,4 +1874,6 @@ module.exports = {
     dropUnreachableWorkDest,
     workDestSkipped,
     skipWorkDest,
+    routeCrossingDestExit,
+    recoverIncompletePath,
 };
