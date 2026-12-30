@@ -1251,21 +1251,41 @@ function skStepOut(creep) {
 const ROUTE_HASH_CACHE = Object.create(null);
 const ROUTE_HASH_RECHECK = 500;
 
+let cachedRoomObstacleVersion = null;
+
 function routeObstacleVersion(room) {
-    try {
-        const cache = require('pathPathCache');
-        if (cache && typeof cache.roomObstacleVersion === 'function') return cache.roomObstacleVersion(room);
-    } catch (e) { /* fall through to a rebuild */ }
-    return -1;
+    if (!cachedRoomObstacleVersion) {
+        try {
+            const cache = require('pathPathCache');
+            if (cache && typeof cache.roomObstacleVersion === 'function') cachedRoomObstacleVersion = cache.roomObstacleVersion;
+        } catch (e) { /* fall through to a rebuild */ }
+    }
+    return cachedRoomObstacleVersion ? cachedRoomObstacleVersion(room) : -1;
 }
 
 function routeStructureHash(room) {
     if (!room) return '0';
+    const structs = room.structures || [];
+    const sites = room.constructionSites || [];
+    const structCount = structs.length;
+    const totalSites = sites.length;
+    const version = routeObstacleVersion(room);
+    const now = (typeof Game !== 'undefined' && Game && typeof Game.time === 'number') ? Game.time : 0;
+    const prev = ROUTE_HASH_CACHE[room.name];
+    // Fast path: roomObstacleVersion is memoized per tick in pathPathCache
+    // and bumps on structure-count, obstacle-site, or destroyed-structure
+    // changes, so an unchanged version with unchanged raw counts means the
+    // road/rampart/wall composition is unchanged too. Structures do not
+    // change mid-tick. Skip the per-structure recount and re-hash that
+    // every haul hit used to pay; the slow path below still runs on the
+    // long recheck interval as a safety net.
+    if (prev && version >= 0 && prev.version === version && prev.structCount === structCount
+        && prev.totalSites === totalSites && now - prev.tick < ROUTE_HASH_RECHECK) {
+        return prev.stamp;
+    }
     const road = typeof STRUCTURE_ROAD !== 'undefined' ? STRUCTURE_ROAD : 'road';
     const rampart = typeof STRUCTURE_RAMPART !== 'undefined' ? STRUCTURE_RAMPART : 'rampart';
     const wall = typeof STRUCTURE_WALL !== 'undefined' ? STRUCTURE_WALL : 'constructedWall';
-    const structs = room.structures || [];
-    const sites = room.constructionSites || [];
     let roadCount = 0;
     let rampartCount = 0;
     let wallCount = 0;
@@ -1282,9 +1302,6 @@ function routeStructureHash(room) {
         const site = sites[i];
         if (site && site.structureType === wall) siteCount++;
     }
-    const version = routeObstacleVersion(room);
-    const now = (typeof Game !== 'undefined' && Game && typeof Game.time === 'number') ? Game.time : 0;
-    const prev = ROUTE_HASH_CACHE[room.name];
     if (prev && prev.version === version && prev.roadCount === roadCount
         && prev.rampartCount === rampartCount && prev.wallCount === wallCount
         && prev.siteCount === siteCount && now - prev.tick < ROUTE_HASH_RECHECK) {
@@ -1303,7 +1320,7 @@ function routeStructureHash(room) {
     }
     const stamp = (hashStructures(list) || '0') + '/' + roomObstacleHash(room);
     ROUTE_HASH_CACHE[room.name] = {
-        version, roadCount, rampartCount, wallCount, siteCount, stamp, tick: now,
+        version, structCount, totalSites, roadCount, rampartCount, wallCount, siteCount, stamp, tick: now,
     };
     return stamp;
 }
