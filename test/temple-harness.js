@@ -31,9 +31,32 @@ function ctrl(level, ttd, progress, total) {
     return {level, ticksToDowngrade: ttd, progress: progress || 0, progressTotal: total || 0, my: true};
 }
 const holdRoom = (c, temple) => ({name: 'E1N1', memory: temple === false ? {} : {temple: true}, controller: c});
+assert.strictEqual(temple.templeSafeModeLimit(7), 70000, 'RCL7 safe-mode floor is 150000/2 - 5000');
 assert.strictEqual(temple.templeUpgradeHeld(holdRoom(ctrl(7, 100000))), true, 'RCL7 temple holds while timer is healthy');
-assert.strictEqual(temple.templeUpgradeHeld(holdRoom(ctrl(7, 3000))), false, 'RCL7 temple spends to reset a low timer');
-assert.strictEqual(temple.templeUpgradeHeld(holdRoom(ctrl(7, 3000, 999999, 1000000))), true, 'never spends the level-up point');
+assert.strictEqual(temple.templeUpgradeHeld(holdRoom(ctrl(7, 90000))), true, 'RCL7 temple holds above the restore line');
+assert.strictEqual(temple.templeUpgradeHeld(holdRoom(ctrl(7, 70000))), false, 'RCL7 temple at the safe-mode floor must spend');
+assert.strictEqual(temple.templeUpgradeHeld(holdRoom(ctrl(7, 75000))), false, 'RCL7 temple spends before the timer reaches the floor');
+assert.strictEqual(temple.templeUpgradeHeld(holdRoom(ctrl(7, 3000))), false, 'RCL7 temple spends to restore a low timer');
+
+// Hysteresis: once restoring, the keeper keeps spending until the high line.
+const hystRoom = holdRoom(ctrl(7, 75000));
+assert.strictEqual(temple.templeUpgradeHeld(hystRoom), false, 'starts restoring below the low line');
+assert.strictEqual(hystRoom.memory.templeRestore, true, 'restore latch is set');
+hystRoom.controller.ticksToDowngrade = 90000;
+assert.strictEqual(temple.templeUpgradeHeld(hystRoom), false, 'keeps spending between the low and high lines');
+hystRoom.controller.ticksToDowngrade = 100000;
+assert.strictEqual(temple.templeUpgradeHeld(hystRoom), true, 'holds again once the timer is healthy');
+assert.strictEqual(hystRoom.memory.templeRestore, undefined, 'restore latch is cleared');
+assert.strictEqual(temple.templeSafeModeReady(hystRoom), true, 'safe mode is available at a healthy timer');
+assert.strictEqual(temple.templeSafeModeReady(holdRoom(ctrl(7, 60000))), false, 'safe mode is not available under the floor');
+
+// Level-up point: never spent, reported on the room.
+const capRoom = holdRoom(ctrl(7, 3000, 999999, 1000000));
+assert.strictEqual(temple.templeUpgradeHeld(capRoom), true, 'never spends the level-up point');
+assert.strictEqual(capRoom.memory.templeLevelCap, 100, 'level-up block is reported in room memory');
+capRoom.controller.progress = 500000;
+temple.templeUpgradeHeld(capRoom);
+assert.strictEqual(capRoom.memory.templeLevelCap, undefined, 'report clears once progress drops');
 assert.strictEqual(temple.templeUpgradeHeld(holdRoom(ctrl(6, 100000))), false, 'below the cap nothing is held');
 assert.strictEqual(temple.templeUpgradeHeld(holdRoom(ctrl(7, 100000), false)), false, 'non-temple is never held');
 

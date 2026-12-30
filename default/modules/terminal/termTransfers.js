@@ -1963,6 +1963,8 @@ function planTempleEnergyTransfers(transfers, profiles) {
             if (srcRoom.memory && srcRoom.memory.dangerousAttack) continue;
             if (isTempleTransferRoom(srcRoom)) continue;
             if (!canBalanceDonate(srcRoom)) continue;
+            // A donor that is itself rebuilding its bank does not feed a temple.
+            if (energyGov().roomInEnergyRecovery(srcRoom)) continue;
             if (balancePairBlocked(srcName, destName, RESOURCE_ENERGY, destRoom)) continue;
             const already = plannedOutboundAmount(transfers, srcName, RESOURCE_ENERGY);
             const spare = energySpareAboveFloor(srcRoom).spare - already;

@@ -649,7 +649,8 @@ function planUpgraderNeed(room, flow = {}) {
     if (isTempleRoom(room)) {
         // Temple: one 1-WORK keeper. The RCL hold lives in role.upgrader
         // (spendHeldNow -> temple.templeUpgradeHeld): at the cap it spends only
-        // to reset the downgrade timer.
+        // to restore the downgrade timer to a safe-mode-capable level (with
+        // hysteresis), so one WORK is enough and the room never levels up.
         return {count: TEMPLE_UPGRADER_COUNT, maxWork: TEMPLE_UPGRADER_WORK, backlog: upgradeDumpBacklog(room)};
     }
     if (rcl >= 8) return {count: 1, maxWork, backlog: 0};

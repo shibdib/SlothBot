@@ -27,7 +27,7 @@ const plannerTickBudgetExhausted = planState.plannerTickBudgetExhausted || funct
 const constructionLayoutRun = planState.constructionLayoutRun || function () { return false; };
 const {isColonyEarlyRush} = require('bodyHelpers');
 const {listVisibleOwnedRooms} = require('planUtils');
-const {isTempleRoom, templeRclCap} = require('temple');
+const {isTempleRoom, templeRclCap, templeSafeModeReady} = require('temple');
 
 const {computeLayoutPending} = require('planLayout');
 
@@ -1159,6 +1159,10 @@ function runRoomPhases(room, lastRun, ctx, report) {
     if (plan) {
         plan.meta = plan.meta || {};
         plan.meta.temple = isTempleRoom(room) || undefined;
+        // Temple diagnostics: is safe mode still available, and did the RCL hold
+        // ever reach the last progress point.
+        plan.meta.templeSafeMode = report.temple ? templeSafeModeReady(room) : undefined;
+        plan.meta.templeCapBlocked = (report.temple && room.memory && room.memory.templeLevelCap) || undefined;
         plan.meta.lastRun = {
             tick: Game.time,
             queue: ctx && ctx.queue,

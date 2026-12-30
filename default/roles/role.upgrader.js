@@ -495,8 +495,9 @@ class RoleUpgrader {
         if (!this.creep.memory.other) this.creep.memory.other = {};
         const other = this.creep.memory.other;
         // Temple: the RCL cap decides, with no bounded release. At the cap the
-        // keeper spends only to reset the downgrade timer, so it never adds
-        // progress toward RCL8. Below the cap it spends normally.
+        // keeper spends only to restore the downgrade timer to a level where
+        // safe mode still works (hysteresis in templeUpgradeHeld), so it never
+        // pushes the room toward RCL8. Below the cap it spends normally.
         if (isTempleRoom(this.room)) {
             other.holdTicks = 0;
             other.holdSince = undefined;
@@ -548,7 +549,8 @@ class RoleUpgrader {
         }
         const controller = this.room.controller;
         const inRange = controller && this.creep.pos.getRangeTo(controller) <= 3;
-        if (this.creep.store[RESOURCE_ENERGY] > 0 && inRange && !funnelSpendHeld(this.room)) {
+        if (this.creep.store[RESOURCE_ENERGY] > 0 && inRange && !funnelSpendHeld(this.room)
+            && !templeUpgradeHeld(this.room)) {
             this.creep.upgradeController(controller);
             return;
         }
