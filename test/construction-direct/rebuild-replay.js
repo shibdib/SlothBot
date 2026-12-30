@@ -6,7 +6,12 @@
  *
  *   node --no-node-snapshot rebuild-replay.js --bot <repo> --room E43S9 \
  *        [--rcl 8] [--ticks 600] [--opts '{"minExt":40}'] [--json out.json]
- *        [--render out.txt]
+ *        [--render out.txt] [--seed-specials]
+ *
+ * --seed-specials converts old-layout extension tiles into a factory, a power
+ * spawn and labs (off plan, at the cap). The run then fails when the rebuild
+ * never clears while they stand (stuck) or when a special type is destroyed
+ * and never rebuilt (lost), in addition to the cleared-while-off-plan check.
  *
  * --opts '{"mode":"dynamic"}' replays a dynamic-layout rebuild (new hub).
  *
@@ -49,8 +54,48 @@ function offPlanSpecials(room, doc) {
     return out;
 }
 
-function run(botDir, roomName, rcl, ticks, opts) {
+function structType(s) {
+    return s.structureType !== undefined ? s.structureType : s.type;
+}
+
+function setStructType(s, type) {
+    if (s.structureType !== undefined) s.structureType = type;
+    else s.type = type;
+}
+
+const SPECIAL_TYPES = ['lab', 'factory', 'powerSpawn'];
+
+/**
+ * Turn the last extension entries of the fixture into a factory, a power
+ * spawn and three labs (types the fixture does not already have). Those tiles
+ * belong to the old layout, so they are off plan and sit at the cap: the
+ * stamp plan has nothing to place and only the rebuild retirement can free
+ * them. Returns the list of seeded types.
+ */
+function seedOffPlanSpecials(fx) {
+    const list = fx.structures || [];
+    const want = [['factory', 1], ['powerSpawn', 1], ['lab', 3]];
+    const exts = list.filter((s) => structType(s) === 'extension');
+    let next = exts.length - 1;
+    const seeded = [];
+    for (const [type, n] of want) {
+        if (list.some((s) => structType(s) === type)) continue;
+        for (let i = 0; i < n && next >= 0; i++, next--) {
+            setStructType(exts[next], type);
+            seeded.push(type);
+        }
+    }
+    return seeded;
+}
+
+function specialAllowed(type, level) {
+    if (typeof CONTROLLER_STRUCTURES === 'undefined' || !CONTROLLER_STRUCTURES[type]) return true;
+    return (CONTROLLER_STRUCTURES[type][level] || 0) > 0;
+}
+
+function run(botDir, roomName, rcl, ticks, opts, seed) {
     const fx = JSON.parse(fs.readFileSync(path.resolve(process.env.RB_FIXTURE_DIR || path.resolve(__dirname, '../fixtures/live-rooms'), roomName + '.json'), 'utf8'));
+    const seeded = seed ? seedOffPlanSpecials(fx) : [];
     const engine = load();
     const layout = {
         id: fx.id, room: fx.room, terrain: fx.terrain, controller: fx.controller, sources: fx.sources,
@@ -84,6 +129,8 @@ function run(botDir, roomName, rcl, ticks, opts) {
     let planSummary = null;
     let planRender = null;
     const towers0 = count(world, 'tower');
+    const specialTypes0 = {};
+    for (const t of SPECIAL_TYPES) specialTypes0[t] = count(world, t);
     const ramparts0 = count(world, 'rampart');
     const xyOf = (o) => (o.pos ? o.pos.x + ',' + o.pos.y : o.x + ',' + o.y);
     const oldSeal = world.snapshotObjects().filter((o) => o.structureType === 'rampart'
@@ -178,6 +225,17 @@ function run(botDir, roomName, rcl, ticks, opts) {
         }
     }
     const endRoom = Game.rooms[world.roomName];
+    // A rebuild that started with off-plan labs/factory/powerSpawn must clear
+    // (stuck = deadlock), and every special type the room had must be rebuilt
+    // on plan afterwards (lost = destroyed and never replaced).
+    const offAtPlan = (structsAtPlan || []).filter((o) => SPECIAL_TYPES.indexOf(o.type) !== -1 && o.off);
+    const specialsStuck = started && offAtPlan.length > 0 && rebuildClearedTick === null;
+    const specialTypesEnd = {};
+    const specialsLost = [];
+    for (const t of SPECIAL_TYPES) {
+        specialTypesEnd[t] = count(world, t);
+        if (started && specialTypes0[t] > 0 && specialTypesEnd[t] === 0 && specialAllowed(t, level)) specialsLost.push(t);
+    }
     return {room: roomName, rcl: level, opts: opts || {}, result, spawnsAtStart, spawnGapTicks: spawnGap,
         spawnUptime: ran ? +(spawnUp / ran).toFixed(4) : 0,
         defenses: {towers0, towersMin: towersMin === Infinity ? null : towersMin, towersEnd: count(world, 'tower'),
@@ -185,7 +243,9 @@ function run(botDir, roomName, rcl, ticks, opts) {
         planSummary, finalSummary: started ? summarizePlan(endRoom, doc, ran) : null,
         labs: {labs0, labsMin: labsMin === Infinity ? null : labsMin, labsEnd: count(world, 'lab'), dropsBeforeSeal: labDropsBeforeSeal},
         specials: {violations: specialViolations, clearedTick: rebuildClearedTick, offPlanAtClear,
-            offPlanEnd: started ? offPlanSpecials(endRoom, doc) : null},
+            offPlanEnd: started ? offPlanSpecials(endRoom, doc) : null,
+            seeded, stuck: specialsStuck, lost: specialsLost,
+            types0: specialTypes0, typesEnd: specialTypesEnd},
         oldSeal, sealPlanned, sealBuiltTick, oldSealGoneTick, structsAtPlan,
         finalStructs: endRoom.find(FIND_STRUCTURES).map((o) => ({type: o.structureType, x: o.pos.x, y: o.pos.y})),
         crosses: countCrosses(endRoom.find(FIND_STRUCTURES).filter((o) => o.structureType === 'extension')),
@@ -267,7 +327,7 @@ function render(room, doc, world) {
 if (require.main === module) {
     const bot = path.resolve(arg('bot', path.resolve(__dirname, '../..')));
     const res = run(bot, arg('room', 'E43S9'), Number(arg('rcl', 0)) || 0, Number(arg('ticks', 600)),
-        JSON.parse(arg('opts', '{}')));
+        JSON.parse(arg('opts', '{}')), process.argv.indexOf('--seed-specials') >= 0);
     console.log(JSON.stringify(res, null, 1));
     const rnd = arg('render', null);
     if (rnd) {
@@ -278,7 +338,9 @@ if (require.main === module) {
     }
     const out = arg('json', null);
     if (out) fs.writeFileSync(out, JSON.stringify(res, null, 1));
-    process.exit(res.errors.length || res.spawnGapTicks || (res.specials && res.specials.violations) ? 1 : 0);
+    const sp = res.specials || {};
+    process.exit(res.errors.length || res.spawnGapTicks || sp.violations || sp.stuck
+        || (sp.lost && sp.lost.length) ? 1 : 0);
 }
 
 module.exports = {run, offPlanSpecials};

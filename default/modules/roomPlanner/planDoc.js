@@ -766,8 +766,11 @@ function rebuildBarrierGate(room, obj) {
 }
 
 /** Site types whose place on the new plan rebuildOnPlan can answer. */
+// Every type listed here has an authoritative answer in rebuildOnPlan for both
+// fastfill and non-fastfill plans (stamp, tower/extension layers, lab anchor,
+// specials layer). Do not add a type without that answer: null would be read
+// as "not off plan" and a stray site would never be cancelled.
 const REBUILD_SITE_TYPES = {spawn: 1, tower: 1, extension: 1, storage: 1, terminal: 1, lab: 1, factory: 1, powerSpawn: 1, nuker: 1, observer: 1};
-const REBUILD_FASTFILL_SITE_TYPES = {spawn: 1, tower: 1, extension: 1, storage: 1, terminal: 1};
 
 /**
  * A construction site for a structure the new plan does not hold. Only while a
@@ -874,7 +877,12 @@ function rebuildPhaseHold(room, what) {
     return null;
 }
 
-/** Specials a staged rebuild moves; one of each, so the old one goes first. */
+/**
+ * Specials a staged rebuild moves; one of each, so the old one goes first.
+ * Only these count toward rebuildStatus().remaining and are retired through
+ * rebuildGate. Nuker and observer are deliberately not listed: their gate is
+ * 'unwatched', so they never hold a rebuild open.
+ */
 const REBUILD_SPECIALS = ['factory', 'powerSpawn'];
 
 function labMineralsHeld(lab) {

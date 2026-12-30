@@ -1021,7 +1021,10 @@ function placeCoreStamps(room, options) {
         // off-plan lab/factory counts toward the room-wide cap, so the
         // stamp plan is empty precisely while it still needs to come
         // down. Without this, unified rebuild completion deadlocks.
-        if (!shadow && hub) replaceOffPlanFastfillCore(room, hub);
+        if (!shadow && hub) {
+            const retired = replaceOffPlanFastfillCore(room, hub);
+            if (retired && retired.destroyed) details.push({status: 'rebuild-retired', destroyed: retired.destroyed});
+        }
         let bufPlaced = 0;
         if (getPlanMode(room) === 'fastfill' && hub) {
             retireOrphanContainers(room, hub);
