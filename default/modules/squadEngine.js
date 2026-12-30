@@ -5653,7 +5653,8 @@ function costForRaw(roomName, squadIds, opts) {
     // Stable cross-tick keying for searchPath: the grid token covers
     // room/ownPass/squadIds, the fingerprint covers the terrain grid
     // plus the exact tired+obstacle occupancy (sorted blocked indices),
-    // so a moved blocking creep changes the fingerprint and misses.
+    // so a moved blocking creep changes the fingerprint and misses. The
+    // per-tick soft closure itself is never reused across ticks.
     let gridHash = 0;
     for (let i = 0; i < 2500; i++) {
         gridHash = Math.imul(gridHash ^ ((grid && grid[i]) || 0), 16777619);
