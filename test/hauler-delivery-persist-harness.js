@@ -7,9 +7,9 @@
  * Bug: on a successful transfer the delivery destination was always deleted
  * and the current path cleared, so the next tick replanned the same fill
  * (haulerFillTargets / extensionFillTarget) from scratch. The fix keeps
- * storageDestination on OK only while the creep still carries the resource
- * and the target still has room, and caches, per room per tick, whether any
- * tower is under the fill floor so later haulers skip the closest-tower search.
+ * storageDestination on OK (full targets clear via ERR_FULL / free-capacity
+ * checks) and caches, per room per tick, whether any tower is under the fill
+ * floor so later haulers skip the closest-tower search.
  *
  * Transfers are applied at the end of the tick (like the real game), so
  * store reads inside a tick are pre-transfer.
@@ -432,7 +432,8 @@ function scenarioDrainClearsAndReplans() {
   const room = makeRoom('W1N1', [ext], []);
   room.storage = storage;
   // 80 energy is below the 100 chunk cap, so this transfer drains the creep
-  // into a target that still has plenty of free capacity.
+  // into a target that still has plenty of free capacity. The destination is
+  // kept anyway; replanning happens only once the target is full.
   const creep = makeCreep('hau1', room, 10, 11, 80);
   room.myCreeps = [creep];
   creep.memory.storageDestination = 'storage1';
@@ -442,17 +443,18 @@ function scenarioDrainClearsAndReplans() {
   assert.equal(state.lastTransferTarget, 'storage1', 'drain: transfer went to storage');
   assert.equal(creep.store[RESOURCE_ENERGY], 0, 'drain: creep is empty after the transfer');
   assert.ok(storage.store.getFreeCapacity(RESOURCE_ENERGY) > 0, 'drain: storage still has room');
-  assert.equal(creep.memory.storageDestination, undefined,
-    'drain: destination cleared when the transfer empties the hauler');
-  assert.ok(state.clearCalls >= 1, 'drain: path cleared');
+  assert.equal(creep.memory.storageDestination, 'storage1',
+    'drain: destination kept on OK; an empty hauler is handled by role pickup');
+  assert.equal(state.clearCalls, 0, 'drain: path not cleared on OK');
 
-  // Refill and deliver again: the stale storage target must not be reused.
+  // Once the kept target reports full, the next delivery clears and replans.
   creep.store[RESOURCE_ENERGY] = 500;
+  state.errFullIds.add('storage1');
   const planningBefore = state.planningCalls;
   creep.haulerDelivery();
   assert.equal(creep.memory.storageDestination, 'ext2',
-    'after refill delivery replans to the hungry extension');
-  assert.equal(state.planningCalls, planningBefore + 1, 'planning reran after the drain');
+    'full kept target clears and replans to the hungry extension');
+  assert.equal(state.planningCalls, planningBefore + 1, 'planning reran after the target filled');
 }
 
 function scenarioFullDestinationClears() {
@@ -569,7 +571,7 @@ function scenarioTowerPositiveNotCached() {
 scenarioPersistence();
 console.log('PASS destination persists across ticks without replanning');
 scenarioDrainClearsAndReplans();
-console.log('PASS draining transfer clears destination and replans after refill');
+console.log('PASS drained hauler keeps destination; full target clears and replans');
 scenarioFullDestinationClears();
 console.log('PASS full destination clears and replans');
 scenarioErrFullClears();

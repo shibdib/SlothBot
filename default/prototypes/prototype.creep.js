@@ -1992,19 +1992,12 @@ Creep.prototype.haulerDelivery = function () {
                 let result = this.transfer(storageItem, resourceType);
                 if (result === OK) {
                     noteNukerEnergyDeposit(storageItem, resourceType, moved);
-                    // Keep the destination (and path) only when this creep will
-                    // still carry the resource after the transfer and the target
-                    // will still have room. Store values are pre-transfer here.
-                    // Otherwise drop it so the next trip replans fill priority
-                    // instead of reusing a stale target.
-                    const carriedBefore = this.store[resourceType] || 0;
-                    const freeBefore = storageItem.store && storageItem.store.getFreeCapacity
-                        ? storageItem.store.getFreeCapacity(resourceType) : 0;
-                    const keepDestination = moved < carriedBefore && moved < (freeBefore || 0);
-                    if (!keepDestination) {
-                        delete this.memory.storageDestination;
-                        clearShibMove(this);
-                    }
+                    // Keep storageDestination (and the current path) so the
+                    // next call transfers again while capacity remains
+                    // instead of replanning the same fill from scratch.
+                    // A full target clears via the ERR_FULL and
+                    // free-capacity branches, and tower preemption above
+                    // still wins on the next call.
                     return true;
                 } else if (result === ERR_NOT_IN_RANGE) {
                     this.shibMove(storageItem);
