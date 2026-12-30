@@ -1600,8 +1600,10 @@ function routeCrossingDestExit(creep) {
     if (!dest || !creep.pos || creep.pos.roomName === dest) return false;
     const state = getShibMove(creep);
     if (!state || !state.path || !state.path.length) return false;
-    const next = nextPosFromPath(state, creep);
-    return !!(next && next.roomName !== creep.pos.roomName && next.roomName === dest);
+    const dir = parseInt(state.path[0], 10);
+    if (!dir) return false;
+    const landing = exitStepRoom(creep.pos, dir);
+    return !!(landing && landing !== creep.pos.roomName && landing === dest);
 }
 
 function isEconomyPathMover(creep) {
@@ -1640,6 +1642,18 @@ function recoverIncompletePath(creep, pathInfo) {
         }
     }
     if (pathInfo) delete pathInfo._incPartial;
+    // The route is deliberately crossing this exit into the destination room.
+    // Stepping inland and dropping the route sends the creep back out of the
+    // room it just entered (reserver bounce on the south border).
+    if (creep.pos && onExitTile(creep.pos) && routeCrossingDestExit(creep)) {
+        const state = getShibMove(creep);
+        const dir = parseInt(state.path[0], 10);
+        if (dir && !(creep.fatigue > 0)) {
+            creep._shibMovedTick = Game.time;
+            creep.move(dir);
+        }
+        return true;
+    }
     if (creep.pos && onExitTile(creep.pos) && stepInlandOffExit(creep)) {
         markMoveBlocked(creep);
         clearShibMove(creep);
@@ -1650,6 +1664,17 @@ function recoverIncompletePath(creep, pathInfo) {
     }
     clearShibMove(creep);
     return false;
+}
+
+// Room a single step lands in. stepXY returns null for an exit step, so the
+// neighbor room is read from the map (cardinal directions only).
+function exitStepRoom(pos, dir) {
+    if (!pos || !dir) return null;
+    const next = stepXY(pos, dir);
+    if (next) return next.roomName;
+    if (typeof Game === 'undefined' || !Game.map || !Game.map.describeExits) return null;
+    const exits = Game.map.describeExits(pos.roomName);
+    return (exits && exits[dir]) || null;
 }
 
 function nextPosFromPath(pathInfo, creep) {
@@ -1862,4 +1887,6 @@ module.exports = {
     dropUnreachableWorkDest,
     workDestSkipped,
     skipWorkDest,
+    routeCrossingDestExit,
+    recoverIncompletePath,
 };
