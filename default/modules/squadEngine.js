@@ -111,6 +111,59 @@ const SP_PARENT = new Int16Array(2500);
 // new grids, so the memo is dropped with them.
 const SEARCH_MEMO = new WeakMap();
 
+// Bounded cross-tick cache for searchPath results. Keyed by the stable
+// grid token + fingerprint attached by costForRaw (room, ownPass,
+// squadIds, terrain grid, tired+obstacle occupancy), plus start, goal,
+// mask, range and maxOps, so a hit returns the identical
+// dir/path/incomplete/cost without re-running the search. A changed
+// blocking creep changes the fingerprint and misses. COST_CACHE stays
+// per-tick: soft closures are never reused across ticks, only this
+// result cache is. Paths are copied on store and on return.
+const SEARCH_CROSS_TICK = new Map();
+const SEARCH_CROSS_TICK_LIMIT = 512;
+const SEARCH_CROSS_TICK_TTL = 100;
+
+function searchCrossTickNow() {
+    return typeof Game !== 'undefined' && Game && typeof Game.time === 'number' ? Game.time : null;
+}
+
+function searchCrossTickKey(start, goal, costAt, mask, range, maxOps) {
+    const gridKey = costAt && costAt._squadGridKey;
+    const fingerprint = costAt && costAt._squadFingerprint;
+    if (typeof gridKey !== 'string' || typeof fingerprint !== 'string') return null;
+    return gridKey + '|' + fingerprint + '|' + start.x + ',' + start.y + '>' + goal.x + ',' + goal.y
+        + '|' + maskKey(mask) + '|' + range + '|' + maxOps;
+}
+
+function searchCrossTickGet(key) {
+    const hit = SEARCH_CROSS_TICK.get(key);
+    if (!hit) return null;
+    const now = searchCrossTickNow();
+    if (now !== null && hit.tick !== null && now - hit.tick > SEARCH_CROSS_TICK_TTL) {
+        SEARCH_CROSS_TICK.delete(key);
+        return null;
+    }
+    SEARCH_CROSS_TICK.delete(key);
+    SEARCH_CROSS_TICK.set(key, hit);
+    return hit;
+}
+
+function searchCrossTickSet(key, result) {
+    if (SEARCH_CROSS_TICK.has(key)) {
+        SEARCH_CROSS_TICK.delete(key);
+    } else if (SEARCH_CROSS_TICK.size >= SEARCH_CROSS_TICK_LIMIT) {
+        const oldest = SEARCH_CROSS_TICK.keys().next().value;
+        if (oldest !== undefined) SEARCH_CROSS_TICK.delete(oldest);
+    }
+    SEARCH_CROSS_TICK.set(key, {
+        tick: searchCrossTickNow(),
+        dir: result.dir,
+        incomplete: result.incomplete,
+        cost: result.cost,
+        path: result.path ? result.path.map(function (t) { return {x: t.x, y: t.y}; }) : [],
+    });
+}
+
 // Masks are constant arrays or short-lived per-call arrays. Key strings are
 // cached per array identity so the same mask is not re-stringified each search.
 const MASK_KEYS = new WeakMap();
@@ -124,11 +177,30 @@ function maskKey(mask) {
     return s;
 }
 
-// Same result as searchPathRaw. Only grids from the per-tick costFor cache are
-// memoized. Callers get a copy of path, so the cached entry is never mutated.
+// Same result as searchPathRaw. Grids from the per-tick costFor cache are
+// memoized per grid identity, and grids carrying a stable key and occupancy
+// fingerprint are also reused across ticks. Callers get a copy of path, so a
+// cached entry is never mutated.
 function searchPath(start, goal, costAt, mask, range, maxOps) {
-    if (!start || !goal || !costAt || !mask || !isCacheableGrid(costAt)) {
+    if (!start || !goal || !costAt || !mask) {
         return searchPathRaw(start, goal, costAt, mask, range, maxOps);
+    }
+    const crossKey = searchCrossTickKey(start, goal, costAt, mask, range, maxOps);
+    if (crossKey) {
+        const crossHit = searchCrossTickGet(crossKey);
+        if (crossHit) {
+            return {
+                dir: crossHit.dir,
+                path: crossHit.path.map(function (t) { return {x: t.x, y: t.y}; }),
+                incomplete: crossHit.incomplete,
+                cost: crossHit.cost,
+            };
+        }
+    }
+    if (!isCacheableGrid(costAt)) {
+        const raw = searchPathRaw(start, goal, costAt, mask, range, maxOps);
+        if (crossKey) searchCrossTickSet(crossKey, raw);
+        return {dir: raw.dir, path: raw.path.slice(), incomplete: raw.incomplete, cost: raw.cost};
     }
     let memo = SEARCH_MEMO.get(costAt);
     if (!memo) {
@@ -142,6 +214,7 @@ function searchPath(start, goal, costAt, mask, range, maxOps) {
         hit = searchPathRaw(start, goal, costAt, mask, range, maxOps);
         memo.set(key, hit);
     }
+    if (crossKey) searchCrossTickSet(crossKey, hit);
     return {dir: hit.dir, path: hit.path.slice(), incomplete: hit.incomplete, cost: hit.cost};
 }
 
@@ -5543,8 +5616,12 @@ function roomScan(room, roomName) {
 function costForRaw(roomName, squadIds, opts) {
     const ownPass = !!(opts && opts.ownPass);
     const grid = plainTiles(roomName);
-    const tired = Object.create(null);
-    const obstacle = Object.create(null);
+    // Numeric occupancy grids: index y*50+x, no per-lookup string keys.
+    // tired and obstacle are kept separate to preserve the exact
+    // return values of the previous string-map version.
+    const tired = new Uint8Array(2500);
+    const obstacle = new Uint8Array(2500);
+    const blockedList = [];
     const room = typeof Game !== 'undefined' && Game.rooms ? Game.rooms[roomName] : null;
     if (room && room.find) {
         const scan = roomScan(room, roomName);
@@ -5553,18 +5630,40 @@ function costForRaw(roomName, squadIds, opts) {
             const c = creeps[i];
             if (!c || !c.pos || (squadIds && squadIds[c.id])) continue;
             if (ownPass && c.my && canShove(c)) continue;
-            tired[c.pos.x + ',' + c.pos.y] = 1;
+            const idx = c.pos.y * 50 + c.pos.x;
+            if (idx >= 0 && idx < 2500 && !tired[idx]) {
+                tired[idx] = 1;
+                blockedList.push(idx);
+            }
         }
         const sites = scan.sites;
         for (let i = 0; i < sites.length; i++) {
             const site = sites[i];
-            if (isOwnObstacleSite(site)) obstacle[site.pos.x + ',' + site.pos.y] = 1;
+            if (!isOwnObstacleSite(site)) continue;
+            const idx = site.pos.y * 50 + site.pos.x;
+            if (idx >= 0 && idx < 2500 && !obstacle[idx]) {
+                obstacle[idx] = 1;
+                if (!tired[idx]) blockedList.push(idx);
+            }
         }
     }
     const soft = function (x, y) {
-        if (tired[x + ',' + y] || obstacle[x + ',' + y]) return BLOCKED;
-        return grid[y * 50 + x] || PLAIN;
+        const idx = y * 50 + x;
+        if (idx >= 0 && idx < 2500 && (tired[idx] || obstacle[idx])) return BLOCKED;
+        return grid[idx] || PLAIN;
     };
+    // Stable cross-tick keying for searchPath: the grid token covers
+    // room/ownPass/squadIds, the fingerprint covers the terrain grid
+    // plus the exact tired+obstacle occupancy (sorted blocked indices),
+    // so a moved blocking creep changes the fingerprint and misses. The
+    // per-tick soft closure itself is never reused across ticks.
+    let gridHash = 0;
+    for (let i = 0; i < 2500; i++) {
+        gridHash = Math.imul(gridHash ^ ((grid && grid[i]) || 0), 16777619);
+    }
+    blockedList.sort(function (a, b) { return a - b; });
+    soft._squadGridKey = roomName + '|' + (ownPass ? 1 : 0) + '|' + squadIdKey(squadIds);
+    soft._squadFingerprint = (gridHash >>> 0) + ':' + blockedList.join(',');
     return soft;
 }
 
