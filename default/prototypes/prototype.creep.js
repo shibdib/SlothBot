@@ -1959,7 +1959,20 @@ Creep.prototype.haulerDelivery = function () {
         }
     } else if (carriedEnergy > 0 && this.room.controller && this.room.controller.my && this.room.controller.level >= 3) {
         const floor = towerFillFloor(this.room);
-        const tower = closestTowerUnder(this.pos, this.room, floor);
+        // Per-room, per-tick negative cache: if no tower was under the floor
+        // for an earlier hauler this tick, skip the closest-tower search for
+        // later haulers. A positive result is never cached as a tower object,
+        // because the closest tower depends on creep position.
+        let tower = null;
+        const towerRoom = this.room;
+        const towerCacheHit = towerRoom._towerUnderFloorTick === Game.time
+            && towerRoom._towerUnderFloorFloor === floor;
+        if (!towerCacheHit || towerRoom._towerUnderFloor) {
+            tower = closestTowerUnder(this.pos, towerRoom, floor);
+            towerRoom._towerUnderFloorTick = Game.time;
+            towerRoom._towerUnderFloorFloor = floor;
+            towerRoom._towerUnderFloor = !!tower;
+        }
         if (tower && this.memory.storageDestination !== tower.id) {
             const current = this.memory.storageDestination && Game.getObjectById(this.memory.storageDestination);
             const stickTower = current && current.structureType === STRUCTURE_TOWER
@@ -1979,8 +1992,19 @@ Creep.prototype.haulerDelivery = function () {
                 let result = this.transfer(storageItem, resourceType);
                 if (result === OK) {
                     noteNukerEnergyDeposit(storageItem, resourceType, moved);
-                    delete this.memory.storageDestination;
-                    clearShibMove(this);
+                    // Keep the destination (and path) only when this creep will
+                    // still carry the resource after the transfer and the target
+                    // will still have room. Store values are pre-transfer here.
+                    // Otherwise drop it so the next trip replans fill priority
+                    // instead of reusing a stale target.
+                    const carriedBefore = this.store[resourceType] || 0;
+                    const freeBefore = storageItem.store && storageItem.store.getFreeCapacity
+                        ? storageItem.store.getFreeCapacity(resourceType) : 0;
+                    const keepDestination = moved < carriedBefore && moved < (freeBefore || 0);
+                    if (!keepDestination) {
+                        delete this.memory.storageDestination;
+                        clearShibMove(this);
+                    }
                     return true;
                 } else if (result === ERR_NOT_IN_RANGE) {
                     this.shibMove(storageItem);
