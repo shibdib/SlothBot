@@ -1111,6 +1111,16 @@ const BOOTSTRAP_OK_TYPES = {
     spawn: 1, road: 1, rampart: 1, container: 1, wall: 1, constructedWall: 1,
 };
 
+/**
+ * Types the player never builds and that do not make a room developed:
+ * the controller (owned from the claim), the neutral terminal node on
+ * season shards, and map/terrain objects. Skipped by the blocker scan.
+ */
+const NON_BUILDABLE_TYPES = {
+    controller: 1, terminalNode: 1, portal: 1, invaderCore: 1, keeperLair: 1, source: 1,
+    mineral: 1, deposit: 1, powerBank: 1, ruin: 1, tombstone: 1, nuke: 1,
+};
+
 function roomHasFastfillBlocker(room) {
     if (!room) return false;
     if (room.storage || room.terminal) return true;
@@ -1121,7 +1131,8 @@ function roomHasFastfillBlocker(room) {
             const type = structs[i] && structs[i].structureType;
             if (!type) continue;
             if (type === 'storage' || type === 'terminal') return true;
-            if (!BOOTSTRAP_OK_TYPES[type]) return true;
+            if (NON_BUILDABLE_TYPES[type] || BOOTSTRAP_OK_TYPES[type]) continue;
+            return true;
         }
     }
     return false;
