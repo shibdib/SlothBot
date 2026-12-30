@@ -107,6 +107,13 @@ for (let i = 0; i < ROOMS.length; i++) {
     assert.strictEqual(planDoc.roomEligibleForFastfill(room), false,
         name + ': room with a dynamic layout is not eligible');
 
+    // Opening rooms (RCL < 3, no storage) remain eligible for the planner's
+    // fresh-claim check, but planAnchors skips the fastfill-first order for them.
+    room = makeRoom(name, {structures: [struct('controller'), struct('spawn')]});
+    room.controller.level = 2;
+    assert.strictEqual(planDoc.roomEligibleForFastfill(room), true,
+        name + ': RCL2 spawn-in room is eligible (opening gate lives in planAnchors)');
+
     // Explicit staged rebuild still forces fastfill on a developed room.
     room = makeRoom(name, {
         structures: [struct('controller'), struct('storage')],
