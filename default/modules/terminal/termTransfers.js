@@ -1937,7 +1937,7 @@ function isTempleTransferRoom(room) {
     return require('temple').isTempleRoom(room);
 }
 
-const TEMPLE_ENERGY_TARGET = 20000;
+const TEMPLE_ENERGY_TARGET = require('temple').TEMPLE_ENERGY_TARGET;
 
 function planTempleEnergyTransfers(transfers, profiles) {
     const usedSources = Object.create(null);
@@ -1963,7 +1963,11 @@ function planTempleEnergyTransfers(transfers, profiles) {
             if (srcRoom.memory && srcRoom.memory.dangerousAttack) continue;
             if (isTempleTransferRoom(srcRoom)) continue;
             if (!canBalanceDonate(srcRoom)) continue;
-            const amount = terminalExportableEnergy(srcRoom.terminal, destName, desired);
+            const already = plannedOutboundAmount(transfers, srcName, RESOURCE_ENERGY);
+            const spare = energySpareAboveFloor(srcRoom).spare - already;
+            if (spare < ENERGY_SEND_MIN) continue;
+            const rawAmount = terminalExportableEnergy(srcRoom.terminal, destName, Math.min(desired, spare));
+            const amount = clampSendToEnergy(srcName, destName, RESOURCE_ENERGY, rawAmount, spare);
             if (amount < ENERGY_SEND_MIN) continue;
             const cost = txCost(srcName, destName, amount);
             if (cost > amount * energyGov().feeCapFor('balance')) continue;

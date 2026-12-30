@@ -17,14 +17,31 @@
  */
 const TEMPLE_RCL_CAP = 7;
 const TEMPLE_UPGRADER_COUNT = 1;
+const TEMPLE_UPGRADER_WORK = 1;
+const TEMPLE_ENERGY_TARGET = 20000;
 
 function isTempleRoom(room) {
     if (!room) return false;
-    if (typeof room === 'object' && room.memory && room.memory.temple === true) return true;
+    if (typeof room === 'object' && room.memory) {
+        if (room.memory.temple === true) return true;
+        if (room.memory.temple === false) return false;
+    }
     const name = typeof room === 'string' ? room : room.name;
     if (!name || typeof Memory === 'undefined' || !Memory.rooms) return false;
     const mem = Memory.rooms[name];
     return !!(mem && mem.temple === true);
+}
+
+function clearTempleRoom(room) {
+    if (!room) return false;
+    if (typeof room === 'object' && room.memory && 'temple' in room.memory) {
+        delete room.memory.temple;
+    }
+    const name = typeof room === 'string' ? room : room.name;
+    if (name && typeof Memory !== 'undefined' && Memory.rooms && Memory.rooms[name] && 'temple' in Memory.rooms[name]) {
+        delete Memory.rooms[name].temple;
+    }
+    return true;
 }
 
 function templeRclCap(room) {
@@ -33,7 +50,10 @@ function templeRclCap(room) {
 
 module.exports = {
     isTempleRoom,
+    clearTempleRoom,
     templeRclCap,
     TEMPLE_RCL_CAP,
     TEMPLE_UPGRADER_COUNT,
+    TEMPLE_UPGRADER_WORK,
+    TEMPLE_ENERGY_TARGET,
 };

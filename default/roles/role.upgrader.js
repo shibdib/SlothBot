@@ -4,7 +4,7 @@
 
 const profiler = require("tools.profiler");
 const {planUpgraderNeed, funnelSpendHeld, bootstrapEconomy, bootstrapExtensionSitesQueued} = require('bodyEconomic');
-const {isTempleRoom} = require('temple');
+const {isTempleRoom, TEMPLE_UPGRADER_WORK} = require('temple');
 const {liveControllerLink, roomExpectsUpgradePad} = require('bodyHelpers');
 const {
     pickLinkUpgradeStand,
@@ -205,12 +205,15 @@ function getUpgraderRetireState(room) {
             }
         }
     }
+    const temple = isTempleRoom(room);
     const over = pack.length > plan.count;
     let hasLeftover = false;
     if (over) {
         for (let i = 0; i < pack.length; i++) {
             const w = pack[i].getActiveBodyparts(WORK);
-            if (w <= CULL_TINY_WORK || (bestLiveWork >= 8 && w < bestLiveWork * 0.5)) {
+            if (temple
+                ? w > TEMPLE_UPGRADER_WORK
+                : (w <= CULL_TINY_WORK || (bestLiveWork >= 8 && w < bestLiveWork * 0.5))) {
                 hasLeftover = true;
                 break;
             }
@@ -221,7 +224,10 @@ function getUpgraderRetireState(room) {
     const cull = {};
     if (cullNow) {
         pack.sort((a, b) => {
-            const dw = b.getActiveBodyparts(WORK) - a.getActiveBodyparts(WORK);
+            // In temple mode keep the smallest WORK keeper and retire oversized bodies.
+            const dw = temple
+                ? (a.getActiveBodyparts(WORK) - b.getActiveBodyparts(WORK))
+                : (b.getActiveBodyparts(WORK) - a.getActiveBodyparts(WORK));
             if (dw) return dw;
             return (b.ticksToLive || 0) - (a.ticksToLive || 0);
         });
@@ -242,7 +248,7 @@ function getUpgraderRetireState(room) {
         cull,
         bestLiveWork,
         surplusSince,
-        cullReboot: rcl < 8 && plan.maxWork >= 8 && ((room.energyState || 0) >= 1 || stored)
+        cullReboot: !temple && rcl < 8 && plan.maxWork >= 8 && ((room.energyState || 0) >= 1 || stored)
             && cap && avail >= cap * 0.85,
     };
     retireCache[room.name] = state;

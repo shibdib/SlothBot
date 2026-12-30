@@ -20,7 +20,7 @@ const {
 } = require('bodyHelpers');
 const {getRegenSourceOperatorForRoom} = require('powerSpec');
 const harvestCpu = require('harvestCpu');
-const {isTempleRoom} = require('temple');
+const {isTempleRoom, TEMPLE_UPGRADER_COUNT, TEMPLE_UPGRADER_WORK} = require('temple');
 const {
     ENERGY_ACCRUAL_FLOOR,
     upgraderFeedWorkCap,
@@ -504,7 +504,7 @@ function maxStationaryUpgraderWork(room, energyAmount) {
     if (!room) return 1;
     // Temple keeper: a single WORK part is the whole body plan. See
     // planUpgraderNeed / buildUpgrader for the matching count and cap.
-    if (isTempleRoom(room)) return 1;
+    if (isTempleRoom(room)) return TEMPLE_UPGRADER_WORK;
     const energy = energyAmount != null ? energyAmount : (room.energyCapacityAvailable || 0);
     const carry = upgraderCarryCount(room, energy);
     const carryCost = BODYPART_COST[CARRY] * carry;
@@ -646,6 +646,11 @@ function planUpgraderNeed(room, flow = {}) {
     ensureBootstrapExtensionSites(room);
     const rcl = (room.controller && room.controller.level) || room.level || 0;
     const maxWork = maxStationaryUpgraderWork(room);
+    if (isTempleRoom(room)) {
+        // Temple: one 1-WORK keeper. It prevents downgrade without
+        // progressing the controller toward RCL8.
+        return {count: TEMPLE_UPGRADER_COUNT, maxWork: TEMPLE_UPGRADER_WORK, backlog: upgradeDumpBacklog(room)};
+    }
     if (rcl >= 8) return {count: 1, maxWork, backlog: 0};
     if (rcl >= 2 && bootstrapEconomy(room)) {
         // Two mobile, self-fetching bodies keep build/upgrade WORK moving even
@@ -653,12 +658,6 @@ function planUpgraderNeed(room, flow = {}) {
         // one-body planning resumes as soon as bootstrapEconomy clears.
         // RCL1 falls through so the baseline RCL2 tick cannot move.
         return {count: 2, maxWork: mobileUpgraderWork(room), backlog: upgradeDumpBacklog(room)};
-    }
-
-    if (isTempleRoom(room)) {
-        // Temple: one 1-WORK keeper. It prevents downgrade without
-        // progressing the controller toward RCL8.
-        return {count: 1, maxWork: 1, backlog: upgradeDumpBacklog(room)};
     }
 
     const container = liveControllerContainer(room);
@@ -995,6 +994,10 @@ function walkingUpgraderSize(room, energy, work, carry) {
 }
 
 function buildUpgrader(gen) {
+    // Temple rooms keep a single 1-WORK mobile keeper regardless of pad feed or RCL.
+    if (isTempleRoom(gen.room)) {
+        return {work: TEMPLE_UPGRADER_WORK, carry: 1, move: 1};
+    }
     const hasLink = !!liveControllerLink(gen.room);
     const hasContainer = !!liveControllerContainer(gen.room);
     const energyBudget = gen.energyAmount > 0 ? gen.energyAmount : (gen.room.energyCapacityAvailable || 0);

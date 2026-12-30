@@ -155,6 +155,7 @@ function hubMemoFingerprint(room) {
         room.spawns ? room.spawns.length : 0,
         room.storage ? 1 : 0,
         room.terminal ? 1 : 0,
+        isTempleRoom(room) ? 1 : 0,
     ];
     for (let i = 0; i < HUB_MEMO_MEMORY_FIELDS.length; i++) {
         const v = mem[HUB_MEMO_MEMORY_FIELDS[i]];
@@ -339,7 +340,7 @@ function roomChangeFingerprint(room) {
         sites,
         rev,
         mem.dynamicLayout ? 1 : 0,
-        mem.temple ? 1 : 0,
+        isTempleRoom(room) ? 1 : 0,
         mem.plannerForce ? 1 : 0,
         mem.rebuild && mem.rebuild.on ? 1 : 0,
         room.spawns ? room.spawns.length : 0,
@@ -989,7 +990,7 @@ function runRoomPhases(room, lastRun, ctx, report) {
         // legacy dynamicLayout flag (commitCoreHub never sets it for fastfill,
         // so fastfill rooms never placed their RCL7-8 specials).
         if (wantsPlannedSpecials(room) && room.controller.level >= 7
-            && !(isTempleRoom(room) && room.controller.level >= 8)) {
+            && !isTempleRoom(room)) {
             safeRun(PHASE.SPECIALS, () => {
                 const specRes = coreLayer.placeSpecials(room);
                 report.specialsDetail = specRes;
