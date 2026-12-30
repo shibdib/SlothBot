@@ -1102,6 +1102,7 @@ function handleRenew(powerCreep) {
 }
 
 module.exports.handleRenew = handleRenew;
+module.exports.upgradePowers = upgradePowers;
 
 module.exports.role = function (powerCreep) {
     if (!powerCreep.ticksToLive) return;
