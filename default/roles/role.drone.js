@@ -886,6 +886,24 @@ function rebuildNearbyArmed(creep) {
     return near;
 }
 
+// Every exit tile is blocked, so a flee step can never carry the drone out of
+// the room it is rebuilding. The matrix is the same every tick, so it is built
+// once per global.
+let rebuildFleeMatrix = null;
+
+function rebuildFleeCosts() {
+    if (rebuildFleeMatrix) return rebuildFleeMatrix;
+    const matrix = new PathFinder.CostMatrix();
+    for (let i = 0; i < 50; i++) {
+        matrix.set(i, 0, 255);
+        matrix.set(i, 49, 255);
+        matrix.set(0, i, 255);
+        matrix.set(49, i, 255);
+    }
+    rebuildFleeMatrix = matrix;
+    return matrix;
+}
+
 // Step away from the threats, limited to the current room.
 function rebuildFlee(creep, threats) {
     const goals = [];
@@ -896,6 +914,7 @@ function rebuildFlee(creep, threats) {
         flee: true,
         maxRooms: 1,
         maxOps: REBUILD_FLEE_MAX_OPS,
+        roomCallback: rebuildFleeCosts,
     });
     if (!result.path || !result.path.length) return false;
     return creep.move(creep.pos.getDirectionTo(result.path[0])) === OK;
