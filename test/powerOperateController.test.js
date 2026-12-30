@@ -80,11 +80,6 @@ if (failed) {
 } else {
     console.log('test: regression test passes');
 }
-'use strict';
-
-const assert = require('assert');
-const fs = require('fs');
-const path = require('path');
 const Module = require('module');
 
 function run() {

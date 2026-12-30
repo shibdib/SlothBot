@@ -410,7 +410,7 @@ function operateLabFires(opts) {
     return !!opts.hasFreeCapacity;
 }
 
- // OPERATE_CONTROLLER lifts upgrade for a fixed window. Recast only once the
+// OPERATE_CONTROLLER lifts upgrade for a fixed window. Recast only once the
 // window is nearly spent so a cast does not overlap a live one.
 const OPERATE_CONTROLLER_REFRESH = 10;
 // Screeps cost of OPERATE_CONTROLLER. Used when a caller does not supply
