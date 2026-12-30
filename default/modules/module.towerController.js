@@ -152,12 +152,31 @@ module.exports.towerController = function (room) {
         let attacked = false;
         // Safemode blocks hostile actions, not tower shots. Healers still soak
         // and drain energy, so do not chase kills — a defender cleans up.
-        if (cache.hasHostiles && !ownSafeModeActive(room)) {
+        const attackAllowed = cache.hasHostiles && !ownSafeModeActive(room);
+        // An injured combat creep gets one reserved tower to heal it. The tower is
+        // chosen before targeting, so the attack choice never spends it. Needs a
+        // second energized tower to attack with. One targeting pass per tick.
+        let healTower = null;
+        let healTargets = null;
+        let attackTowers = towers;
+        if (attackAllowed) {
             noteEdgeDancers(room, cache.hostiles);
             noteHealerFocus(room, cache.hostiles);
-            const pick = findBestTarget(room, towers, cache.hostiles, roomDrain, room.friendlyCreeps);
+            const emergency = cache.injuredFriendlies.length
+                ? combatFriendlies(selectHealCandidates(cache.injuredFriendlies, true))
+                : [];
+            if (emergency.length && countEnergized(towers) > 1) {
+                healTower = pickHealTower(towers, emergency[0]);
+                if (healTower) {
+                    healTargets = emergency;
+                    attackTowers = towers.filter(t => t !== healTower);
+                }
+            }
+        }
+        if (attackAllowed && attackTowers.length) {
+            const pick = findBestTarget(room, attackTowers, cache.hostiles, roomDrain, room.friendlyCreeps);
             if (pick && pick.target) {
-                const baited = pick.mode !== 'kill' && maybeBait(room, towers, pick);
+                const baited = pick.mode !== 'kill' && maybeBait(room, attackTowers, pick);
                 if (baited) {
                     attacked = true;
                     room._towersEngaged = true;
@@ -165,8 +184,8 @@ module.exports.towerController = function (room) {
                 } else {
                     updateDrainTracking(roomDrain, pick.target, currentTime, pick.expectProgress);
                     const fired = pick.mode === 'kill'
-                        ? fireKillShots(towers, pick.target, pick.heal, pick.ally)
-                        : fireAllShots(towers, pick.target);
+                        ? fireKillShots(attackTowers, pick.target, pick.heal, pick.ally)
+                        : fireAllShots(attackTowers, pick.target);
                     if (fired) {
                         attacked = true;
                         room._towersEngaged = true;
@@ -179,7 +198,9 @@ module.exports.towerController = function (room) {
         // Heal beats repair, but not attack. While hostiles are in the room, topping a
         // combat creep to full is how invader pairs live — the friendly cannot break
         // their heal and the towers are not shooting. Emergency-only in combat.
-        if (!attacked && cache.injuredFriendlies.length) {
+        if (healTower) {
+            fireHealShots([healTower], healTargets);
+        } else if (!attacked && cache.injuredFriendlies.length) {
             const healCandidates = selectHealCandidates(cache.injuredFriendlies, cache.hasHostiles);
             if (healCandidates.length) fireHealShots(towers, healCandidates);
         }
@@ -343,6 +364,30 @@ function nearestRepairTarget(tower, list, claimed) {
         }
     }
     return best || fallback;
+}
+
+function countEnergized(towers) {
+    let n = 0;
+    for (let i = 0; i < towers.length; i++) {
+        if ((towers[i].store[RESOURCE_ENERGY] || 0) >= TOWER_ENERGY_COST) n++;
+    }
+    return n;
+}
+
+/** Tower with the shortest range to the target that still has energy for a heal. */
+function pickHealTower(towers, target) {
+    let best = null;
+    let bestRange = Infinity;
+    for (let i = 0; i < towers.length; i++) {
+        const tower = towers[i];
+        if ((tower.store[RESOURCE_ENERGY] || 0) < TOWER_ENERGY_COST) continue;
+        const range = tower.pos.getRangeTo(target);
+        if (range < bestRange) {
+            bestRange = range;
+            best = tower;
+        }
+    }
+    return best;
 }
 
 function ownSafeModeActive(room) {
