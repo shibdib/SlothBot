@@ -1963,10 +1963,13 @@ function planTempleEnergyTransfers(transfers, profiles) {
             if (srcRoom.memory && srcRoom.memory.dangerousAttack) continue;
             if (isTempleTransferRoom(srcRoom)) continue;
             if (!canBalanceDonate(srcRoom)) continue;
+            if (balancePairBlocked(srcName, destName, RESOURCE_ENERGY, destRoom)) continue;
             const already = plannedOutboundAmount(transfers, srcName, RESOURCE_ENERGY);
             const spare = energySpareAboveFloor(srcRoom).spare - already;
             if (spare < ENERGY_SEND_MIN) continue;
-            const rawAmount = terminalExportableEnergy(srcRoom.terminal, destName, Math.min(desired, spare));
+            // Inbound temple energy is sized by the donor's spare above its own
+            // surplus floor, not by ordinary colony keep targets.
+            const rawAmount = Math.min(desired, spare, srcRoom.terminal.store[RESOURCE_ENERGY] || 0);
             const amount = clampSendToEnergy(srcName, destName, RESOURCE_ENERGY, rawAmount, spare);
             if (amount < ENERGY_SEND_MIN) continue;
             const cost = txCost(srcName, destName, amount);

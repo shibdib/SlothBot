@@ -25,17 +25,146 @@ if (typeof temple.templeRclCap === 'function') {
 }
 
 const root = path.join(__dirname, '..');
-const consumers = [
-    'default/modules/roomPlanner/planOrchestrator.js',
-    'default/modules/terminal/termTransfers.js',
-    'default/modules/bodies/bodyEconomic.js',
-    'default/roles/role.upgrader.js',
-];
-for (const rel of consumers) {
-    const src = fs.readFileSync(path.join(root, rel), 'utf8');
-    assert.ok(src.includes('isTempleRoom'), rel + ' must consult isTempleRoom');
-}
-const orch = fs.readFileSync(path.join(root, consumers[0]), 'utf8');
-assert.ok(orch.includes('mem.temple'), 'planOrchestrator fingerprint must include mem.temple');
 
+// ---- RCL hold -------------------------------------------------------------
+function ctrl(level, ttd, progress, total) {
+    return {level, ticksToDowngrade: ttd, progress: progress || 0, progressTotal: total || 0, my: true};
+}
+const holdRoom = (c, temple) => ({name: 'E1N1', memory: temple === false ? {} : {temple: true}, controller: c});
+assert.strictEqual(temple.templeUpgradeHeld(holdRoom(ctrl(7, 100000))), true, 'RCL7 temple holds while timer is healthy');
+assert.strictEqual(temple.templeUpgradeHeld(holdRoom(ctrl(7, 3000))), false, 'RCL7 temple spends to reset a low timer');
+assert.strictEqual(temple.templeUpgradeHeld(holdRoom(ctrl(7, 3000, 999999, 1000000))), true, 'never spends the level-up point');
+assert.strictEqual(temple.templeUpgradeHeld(holdRoom(ctrl(6, 100000))), false, 'below the cap nothing is held');
+assert.strictEqual(temple.templeUpgradeHeld(holdRoom(ctrl(7, 100000), false)), false, 'non-temple is never held');
+
+// ---- module stubs ---------------------------------------------------------
+global.RESOURCE_ENERGY = 'energy';
+global.RESOURCE_BATTERY = 'battery';
+global.RESOURCE_OPS = 'ops';
+global.OK = 0;
+global.WORK = 'work';
+global.CARRY = 'carry';
+global.MOVE = 'move';
+global.BODYPART_COST = {work: 100, carry: 50, move: 50};
+global.TERMINAL_CAPACITY = 300000;
+global.STORAGE_CAPACITY = 1000000;
+global.MY_ROOMS = [];
+
+function loose(over) {
+    return new Proxy(over || {}, {
+        get(t, k) {
+            if (k in t) return t[k];
+            if (k === 'then' || typeof k === 'symbol') return undefined;
+            return function () {};
+        },
+    });
+}
+
+const pad = {link: null, container: null};
+const stubs = {
+    bodyHelpers: loose({
+        colonyRoadsBuilt: () => false,
+        liveControllerLink: () => pad.link,
+        liveControllerContainer: () => pad.container,
+        roomHasCriticalBuildSites: () => false,
+        roomNeedsRcl3StructureDump: () => false,
+        maxBodyNonMoveParts: () => 25,
+        clampWorkCarryPair: (w, c) => ({work: w, carry: c}),
+    }),
+    powerSpec: loose(),
+    harvestCpu: loose(),
+    spawnFlow: loose({
+        ENERGY_ACCRUAL_FLOOR: 1,
+        RCL8_BARRIER_FLOOR: 10000000,
+        usableEnergyState: () => 2,
+        barrierEnergyState: () => 2,
+        spawnEnergyHungry: () => false,
+        upgraderFeedWorkCap: () => 0,
+        rcl8SurplusUpgradeWork: () => 1,
+        roomLowIncomeEconomy: () => false,
+        liquidSpend: () => ({raw: 50000, target: 20000, grade: 3}),
+    }),
+    'module.colonyProfile': loose({isFunnelRoom: () => false}),
+    'module.energyGovernor': loose({
+        roomInEnergyRecovery: () => false,
+        balanceExit: () => 5000,
+        feeCapFor: () => 0.5,
+    }),
+    termState: loose({usedTerminals: {}}),
+    termKeep: loose(),
+    termCache: loose(),
+    'module.factoryController': loose(),
+    'tools.profiler': loose(),
+    termNodes: loose(),
+    termBudget: loose(),
+};
+const Module = require('module');
+const origLoad = Module._load;
+Module._load = function (request) {
+    if (request === 'temple') return temple;
+    if (Object.prototype.hasOwnProperty.call(stubs, request)) return stubs[request];
+    return origLoad.apply(this, arguments);
+};
+
+global.Memory = {rooms: {E1N1: {temple: true}}};
+global.Game = {time: 100, rooms: {}, map: {getRoomLinearDistance: () => 1}};
+
+function templeUpgradeRoom() {
+    return {
+        name: 'E1N1',
+        level: 7,
+        memory: {temple: true},
+        controller: {level: 7, my: true, ticksToDowngrade: 100000},
+        energyCapacityAvailable: 2300,
+        extensions: [],
+        constructionSites: [],
+        myCreeps: [],
+        droppedEnergy: [],
+        containers: [],
+    };
+}
+
+// ---- upgrader count and body ----------------------------------------------
+const eco = require('../default/modules/bodies/bodyEconomic');
+
+pad.container = {id: 'c1', store: {energy: 0}};
+let need = eco.planUpgraderNeed(templeUpgradeRoom(), {});
+assert.strictEqual(need.count, 1, 'temple plans exactly one upgrader');
+assert.strictEqual(need.maxWork, 1, 'temple keeper is 1 WORK');
+
+let body = eco.build('upgrader', {room: templeUpgradeRoom(), energyAmount: 2300, level: 7, spareIncome: 50});
+assert.deepStrictEqual([body.work, body.carry, body.move], [1, 1, 0],
+    'temple keeper with a controller container is 0-MOVE (towed)');
+
+pad.container = null;
+body = eco.build('upgrader', {room: templeUpgradeRoom(), energyAmount: 2300, level: 7, spareIncome: 50});
+assert.strictEqual(body.work, 1);
+assert.strictEqual(body.carry, 1);
+assert.ok(body.move <= 1, 'with no pad the keeper walks with at most 1 MOVE');
+
+// ---- terminal energy: temple never exports, inbound planner is separate -----
+const tt = require('../default/modules/terminal/termTransfers');
+const tRoom = {name: 'E1N1', memory: {temple: true}};
+const nRoom = {name: 'E2N2', memory: {}};
+const tSpare = tt.energySpareAboveFloor(tRoom).spare;
+assert.ok(tSpare < 5000, 'temple has no exportable energy');
+assert.ok(tt.energySpareAboveFloor(nRoom).spare >= 5000, 'ordinary room keeps its surplus export');
+
+let sent = 0;
+const tempTerminal = {
+    pos: {roomName: 'E1N1'},
+    store: {energy: 60000},
+    send() { sent++; return 0; },
+};
+tRoom.terminal = tempTerminal;
+tempTerminal.room = tRoom;
+global.Game.rooms = {
+    E1N1: tRoom,
+    E5N5: {name: 'E5N5', memory: {}, terminal: {store: {getFreeCapacity: () => 100000}}},
+};
+const refused = tt.executeTransfer(tempTerminal, {from: 'E1N1', to: 'E5N5', resource: 'energy', amount: 20000, kind: 'energy'});
+assert.strictEqual(refused, false, 'executeTransfer refuses a temple energy export');
+assert.strictEqual(sent, 0, 'no terminal.send from a temple');
+
+Module._load = origLoad;
 console.log('temple-harness: ok');

@@ -27,7 +27,7 @@ const plannerTickBudgetExhausted = planState.plannerTickBudgetExhausted || funct
 const constructionLayoutRun = planState.constructionLayoutRun || function () { return false; };
 const {isColonyEarlyRush} = require('bodyHelpers');
 const {listVisibleOwnedRooms} = require('planUtils');
-const {isTempleRoom} = require('temple');
+const {isTempleRoom, templeRclCap} = require('temple');
 
 const {computeLayoutPending} = require('planLayout');
 
@@ -785,6 +785,7 @@ function runRoomPhases(room, lastRun, ctx, report) {
     report.placementPath = 'v2';
     report.shadow = shadow;
     report.temple = isTempleRoom(room);
+    report.templeCap = report.temple ? templeRclCap(room) : undefined;
 
     safeRun(PHASE.PLAN_SYNC, () => {
         ensurePlan(room, {resync: true});
@@ -989,6 +990,9 @@ function runRoomPhases(room, lastRun, ctx, report) {
         // for dynamic AND fastfill rooms. Gate on the layout mode, not the
         // legacy dynamicLayout flag (commitCoreHub never sets it for fastfill,
         // so fastfill rooms never placed their RCL7-8 specials).
+        // Temple stamp is scoped out: a temple keeps the room's normal plan and
+        // only skips the RCL7-8 specials. Its RCL cap is held by the upgrader
+        // (temple.templeUpgradeHeld), not by the planner.
         if (wantsPlannedSpecials(room) && room.controller.level >= 7
             && !isTempleRoom(room)) {
             safeRun(PHASE.SPECIALS, () => {

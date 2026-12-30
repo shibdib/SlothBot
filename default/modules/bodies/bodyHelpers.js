@@ -6,8 +6,6 @@
 
 const {findRoute} = require('pathRoute');
 const {getMiningRouteRooms} = require('remoteMining');
-const {isTempleRoom} = require('temple');
-
 let _cacheTick = -1;
 let _roadsBuiltCache = {};
 let _haulersBySource = {};
@@ -173,9 +171,10 @@ function roomExpectsUpgradePad(room) {
     }
     const rcl = (room.controller && room.controller.level) || 0;
     room._upgraderExpectsPadTick = Game.time;
-    // Temple keeper is mobile by design; a pad is welcome but never expected,
-    // so a missing pad must not trigger pad-rebuild retirement.
-    room._upgraderExpectsPad = !isTempleRoom(room) && rcl >= 2;
+    // A temple keeper uses the normal controller pad (container/link, 0-MOVE,
+    // towed). role.upgrader keeps the keeper mobile while the pad is down, so
+    // a missing pad never retires it.
+    room._upgraderExpectsPad = rcl >= 2;
     return room._upgraderExpectsPad;
 }
 

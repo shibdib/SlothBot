@@ -48,10 +48,35 @@ function templeRclCap(room) {
     return isTempleRoom(room) ? TEMPLE_RCL_CAP : 8;
 }
 
+// At or above the cap the keeper spends only when the downgrade timer is this
+// close to running out. One upgrade tick resets the timer.
+const TEMPLE_DOWNGRADE_MARGIN = 5000;
+
+/**
+ * RCL hold. True when a temple controller is at its level cap and upgrading
+ * would only add progress. The keeper then spends only to reset the downgrade
+ * timer, and never on the last progress point (that would level the room up).
+ * Below the cap, and for non-temple rooms, nothing is held.
+ * @param {Room} room
+ * @returns {boolean}
+ */
+function templeUpgradeHeld(room) {
+    if (!isTempleRoom(room)) return false;
+    const ctrl = room && room.controller;
+    if (!ctrl) return false;
+    if ((ctrl.level || 0) < templeRclCap(room)) return false;
+    const total = ctrl.progressTotal || 0;
+    if (total && total - (ctrl.progress || 0) <= 1) return true;
+    if (ctrl.ticksToDowngrade == null) return true;
+    return ctrl.ticksToDowngrade > TEMPLE_DOWNGRADE_MARGIN;
+}
+
 module.exports = {
     isTempleRoom,
     clearTempleRoom,
     templeRclCap,
+    templeUpgradeHeld,
+    TEMPLE_DOWNGRADE_MARGIN,
     TEMPLE_RCL_CAP,
     TEMPLE_UPGRADER_COUNT,
     TEMPLE_UPGRADER_WORK,

@@ -647,8 +647,9 @@ function planUpgraderNeed(room, flow = {}) {
     const rcl = (room.controller && room.controller.level) || room.level || 0;
     const maxWork = maxStationaryUpgraderWork(room);
     if (isTempleRoom(room)) {
-        // Temple: one 1-WORK keeper. It prevents downgrade without
-        // progressing the controller toward RCL8.
+        // Temple: one 1-WORK keeper. The RCL hold lives in role.upgrader
+        // (spendHeldNow -> temple.templeUpgradeHeld): at the cap it spends only
+        // to reset the downgrade timer.
         return {count: TEMPLE_UPGRADER_COUNT, maxWork: TEMPLE_UPGRADER_WORK, backlog: upgradeDumpBacklog(room)};
     }
     if (rcl >= 8) return {count: 1, maxWork, backlog: 0};
@@ -994,10 +995,6 @@ function walkingUpgraderSize(room, energy, work, carry) {
 }
 
 function buildUpgrader(gen) {
-    // Temple rooms keep a single 1-WORK mobile keeper regardless of pad feed or RCL.
-    if (isTempleRoom(gen.room)) {
-        return {work: TEMPLE_UPGRADER_WORK, carry: 1, move: 1};
-    }
     const hasLink = !!liveControllerLink(gen.room);
     const hasContainer = !!liveControllerContainer(gen.room);
     const energyBudget = gen.energyAmount > 0 ? gen.energyAmount : (gen.room.energyCapacityAvailable || 0);
@@ -1126,9 +1123,17 @@ function buildUpgrader(gen) {
         ({work, move} = walkingUpgraderSize(gen.room, energyBudget, work, carry));
     }
 
+    // Temple keeper: a single WORK holds the controller. With a controller
+    // container or link it is a 0-MOVE body that is towed onto its stand, like
+    // every pad upgrader. Only a room with no pad at all keeps one MOVE.
+    if (isTempleRoom(gen.room)) {
+        work = TEMPLE_UPGRADER_WORK;
+        carry = 1;
+        move = (hasLink || hasContainer) ? 0 : Math.min(move, 1);
+    }
+
     // A closed funnel drain does not rebuild the pack that was burning
     // batteries. 1 WORK holds the controller. The 5 WORK floor is above this.
-    // Temple rooms already returned their 1-WORK keeper body at the top.
     if (funnelSpendHeld(gen.room)) {
         work = 1;
         carry = 1;

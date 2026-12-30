@@ -4,7 +4,7 @@
 
 const profiler = require("tools.profiler");
 const {planUpgraderNeed, funnelSpendHeld, bootstrapEconomy, bootstrapExtensionSitesQueued} = require('bodyEconomic');
-const {isTempleRoom, TEMPLE_UPGRADER_WORK} = require('temple');
+const {isTempleRoom, TEMPLE_UPGRADER_WORK, templeUpgradeHeld} = require('temple');
 const {liveControllerLink, roomExpectsUpgradePad} = require('bodyHelpers');
 const {
     pickLinkUpgradeStand,
@@ -494,8 +494,15 @@ class RoleUpgrader {
     spendHeldNow() {
         if (!this.creep.memory.other) this.creep.memory.other = {};
         const other = this.creep.memory.other;
-        // A temple keeper is always held; it only spends on the bounded release below.
-        const held = isTempleRoom(this.room) || !!funnelSpendHeld(this.room) || this.rebuildSpendHeld();
+        // Temple: the RCL cap decides, with no bounded release. At the cap the
+        // keeper spends only to reset the downgrade timer, so it never adds
+        // progress toward RCL8. Below the cap it spends normally.
+        if (isTempleRoom(this.room)) {
+            other.holdTicks = 0;
+            other.holdSince = undefined;
+            return templeUpgradeHeld(this.room);
+        }
+        const held = !!funnelSpendHeld(this.room) || this.rebuildSpendHeld();
         if (!held) {
             other.holdTicks = 0;
             other.holdSince = undefined;

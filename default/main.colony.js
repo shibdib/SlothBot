@@ -22,6 +22,7 @@ const evacuate = require('module.evacuate');
 const safeModeStock = require('module.safeModeStock');
 const creepFault = require('module.creepFault');
 const lowPower = require('module.lowPower');
+const {isTempleRoom} = require('temple');
 
 // Idle-reuse preemption. A reused remote builder already in its assigned work
 // room with any carried energy stays and spends it there instead of walking to
@@ -278,7 +279,10 @@ class Colony {
         };
 
         runQueue('essentialSpawning', spawning.essentialCreepQueue, spawnState.essentialTick, spawnState.ESSENTIAL_INTERVAL, '_colonySpawnEssCpu');
-        runQueue('remoteSpawning', spawning.remoteCreepQueue, spawnState.remoteTick, spawnState.REMOTE_INTERVAL, '_colonySpawnRemoteCpu');
+        // A temple holds a fixed posture: no remote economy.
+        if (!isTempleRoom(this.room)) {
+            runQueue('remoteSpawning', spawning.remoteCreepQueue, spawnState.remoteTick, spawnState.REMOTE_INTERVAL, '_colonySpawnRemoteCpu');
+        }
         runQueue('miscSpawning', spawning.miscCreepQueue, spawnState.miscTick, spawnState.MISC_INTERVAL, '_colonySpawnMiscCpu');
     }
 
