@@ -210,7 +210,8 @@ class RoleHauler {
     }
 
     // Empty, or loaded with nowhere to stand: off the exit, then off-road
-    // near the hub. Never sit on an exit or a road chokepoint.
+    // near the hub. Never sit on an exit or a road chokepoint. An empty
+    // hauler that found no energy idles where it stands instead.
     parkIdle() {
         const creep = this.creep;
         const pos = creep.pos;
@@ -223,7 +224,9 @@ class RoleHauler {
             || (room.terminal && room.terminal.pos)
             || (room.spawns && room.spawns[0] && room.spawns[0].pos));
         const range = hub && pos && pos.getRangeTo ? pos.getRangeTo(hub) : 0;
-        if (hub && haulerShouldWalkToHub(range)) {
+        // Walking an empty hauler to the hub only re-runs the same empty
+        // search on arrival. A loaded hauler still needs a spot near the hub.
+        if (hub && haulerShouldWalkToHub(range) && creep.store.getUsedCapacity() > 0) {
             creep.shibMove(hub, {range: 4, offRoad: true});
             return true;
         }
