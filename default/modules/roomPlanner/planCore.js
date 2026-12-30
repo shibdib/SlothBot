@@ -885,7 +885,9 @@ function replaceOffPlanFastfillCore(room, hub) {
             } catch (e) { /* ignore */ }
         }
         // Factory / power spawn off the specials plan (rebuildGate checks stock).
-        const specials = fastfill ? [] : (room.structures || []).filter((s) => s && s.pos
+        // Unified rule: fastfill specials retire here too; the core stamp
+        // pass places the on-plan replacement once the cap slot frees.
+        const specials = (room.structures || []).filter((s) => s && s.pos
             && (s.structureType === STRUCTURE_FACTORY || s.structureType === STRUCTURE_POWER_SPAWN));
         for (let i = 0; i < specials.length; i++) {
             const sp = specials[i];
@@ -906,20 +908,21 @@ function replaceOffPlanFastfillCore(room, hub) {
             } catch (e) { /* ignore */ }
         }
         // Labs: an off-plan lab goes once the gate says the new pack is on
-        // its way (seal built, drained, no duty, paced).
-        if (!fastfill) {
-            try {
-                const labs = room.labs || [];
-                for (let i = 0; i < labs.length; i++) {
-                    const l = labs[i];
-                    if (!l || !l.pos || rebuildOnPlan(room, 'lab', l.pos) !== false) continue;
-                    if (require('planRoads').mayRemoveBuilt(room, l, 'rebuild-retire') && l.destroy() === OK) {
-                        destroyed++;
-                        break;
-                    }
+        // its way (seal built, drained, no duty, paced). Unified rule:
+        // fastfill labs use the same gate via mayRemoveBuilt; the lab
+        // layer places the replacement pack as slots free, one lab at a
+        // time at the cap. Never destroy here without that gate.
+        try {
+            const labs = room.labs || [];
+            for (let i = 0; i < labs.length; i++) {
+                const l = labs[i];
+                if (!l || !l.pos || rebuildOnPlan(room, 'lab', l.pos) !== false) continue;
+                if (require('planRoads').mayRemoveBuilt(room, l, 'rebuild-retire') && l.destroy() === OK) {
+                    destroyed++;
+                    break;
                 }
-            } catch (e) { /* ignore */ }
-        }
+            }
+        } catch (e) { /* ignore */ }
         // Old seal: strays of the replanned seal retire at the start, a few per
         // beat. Never while the seal set is empty (rebuildGate and
         // isRemovableStrayBarrier both refuse that).
@@ -1014,6 +1017,11 @@ function placeCoreStamps(room, options) {
     })();
 
     if (!stampPlan.length) {
+        // Retirement must run even when no stamp deficit remains: an
+        // off-plan lab/factory counts toward the room-wide cap, so the
+        // stamp plan is empty precisely while it still needs to come
+        // down. Without this, unified rebuild completion deadlocks.
+        if (!shadow && hub) replaceOffPlanFastfillCore(room, hub);
         let bufPlaced = 0;
         if (getPlanMode(room) === 'fastfill' && hub) {
             retireOrphanContainers(room, hub);

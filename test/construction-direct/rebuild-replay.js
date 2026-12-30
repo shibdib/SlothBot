@@ -29,6 +29,26 @@ function count(world, type) {
     return world.snapshotObjects().filter((o) => o.structureType === type).length;
 }
 
+/**
+ * Labs/factory/powerSpawn that are not known to be on the rebuild plan.
+ * A rebuild must stay active while this is non-empty (unified rule for
+ * fastfill and dynamic) and may clear only once every such structure is
+ * on plan. `onPlan` is rebuildOnPlan's verdict: false = off plan,
+ * null = plan unknown (also blocks completion).
+ */
+function offPlanSpecials(room, doc) {
+    const out = [];
+    if (!room || typeof room.find !== 'function' || !doc || typeof doc.rebuildOnPlan !== 'function') return out;
+    const structs = room.find(FIND_STRUCTURES) || [];
+    for (const s of structs) {
+        if (!s || !s.pos) continue;
+        if (s.structureType !== 'lab' && s.structureType !== 'factory' && s.structureType !== 'powerSpawn') continue;
+        const onPlan = doc.rebuildOnPlan(room, s.structureType, s.pos);
+        if (onPlan !== true) out.push({type: s.structureType, x: s.pos.x, y: s.pos.y, onPlan});
+    }
+    return out;
+}
+
 function run(botDir, roomName, rcl, ticks, opts) {
     const fx = JSON.parse(fs.readFileSync(path.resolve(process.env.RB_FIXTURE_DIR || path.resolve(__dirname, '../fixtures/live-rooms'), roomName + '.json'), 'utf8'));
     const engine = load();
@@ -76,6 +96,9 @@ function run(botDir, roomName, rcl, ticks, opts) {
     let labs0 = count(world, 'lab');
     let labDropsBeforeSeal = 0;
     let labsPrev = labs0;
+    let specialViolations = 0;
+    let rebuildClearedTick = null;
+    let offPlanAtClear = null;
     let ran = 0;
     for (let i = 0; i < ticks; i++) {
         world.beginTick();
@@ -106,6 +129,18 @@ function run(botDir, roomName, rcl, ticks, opts) {
             labsMin = Math.min(labsMin, nl);
             if (nl < labsPrev && sealBuiltTick === null) labDropsBeforeSeal++;
             labsPrev = nl;
+        }
+        if (started) {
+            const rNow = Game.rooms[world.roomName];
+            const stNow = planner.rebuildStatus(rNow);
+            const offNow = offPlanSpecials(rNow, doc);
+            if (stNow && !stNow.active && rebuildClearedTick === null) {
+                rebuildClearedTick = i;
+                offPlanAtClear = offNow;
+            }
+            // Unified completion: cleared while an off-plan (or unknown)
+            // lab/factory/powerSpawn stands is the fastfill exemption bug.
+            if (stNow && !stNow.active && offNow.length) specialViolations++;
         }
         rampartsMin = Math.min(rampartsMin, count(world, 'rampart'));
         if (!planSummary && started) {
@@ -149,6 +184,8 @@ function run(botDir, roomName, rcl, ticks, opts) {
             ramparts0, rampartsMin: rampartsMin === Infinity ? null : rampartsMin, rampartsEnd: count(world, 'rampart')},
         planSummary, finalSummary: started ? summarizePlan(endRoom, doc, ran) : null,
         labs: {labs0, labsMin: labsMin === Infinity ? null : labsMin, labsEnd: count(world, 'lab'), dropsBeforeSeal: labDropsBeforeSeal},
+        specials: {violations: specialViolations, clearedTick: rebuildClearedTick, offPlanAtClear,
+            offPlanEnd: started ? offPlanSpecials(endRoom, doc) : null},
         oldSeal, sealPlanned, sealBuiltTick, oldSealGoneTick, structsAtPlan,
         finalStructs: endRoom.find(FIND_STRUCTURES).map((o) => ({type: o.structureType, x: o.pos.x, y: o.pos.y})),
         crosses: countCrosses(endRoom.find(FIND_STRUCTURES).filter((o) => o.structureType === 'extension')),
@@ -241,7 +278,7 @@ if (require.main === module) {
     }
     const out = arg('json', null);
     if (out) fs.writeFileSync(out, JSON.stringify(res, null, 1));
-    process.exit(res.errors.length || res.spawnGapTicks ? 1 : 0);
+    process.exit(res.errors.length || res.spawnGapTicks || (res.specials && res.specials.violations) ? 1 : 0);
 }
 
-module.exports = {run};
+module.exports = {run, offPlanSpecials};
