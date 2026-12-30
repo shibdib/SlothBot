@@ -354,4 +354,46 @@ function resetTick(time) {
     check(counts.hostileReads === 1, 'next tick scans once more, not per creep');
 }
 
+// --- Friendly owned room: no hostile structures scan when nothing is hostile ---
+{
+    resetTick(1008);
+    const room = makeRoom();
+    const bows = [
+        longbow(room, 'ownLb1', 20, 20),
+        longbow(room, 'ownLb2', 25, 25),
+        longbow(room, 'ownLb3', 30, 30),
+    ];
+    const counts = instrumentRoom(room);
+    MY_ROOMS.push(ROOM_NAME);
+    try {
+        for (let i = 0; i < bows.length; i++) {
+            check(pick(bows[i], false, false) === undefined,
+                `owned room longbow ${bows[i].id} has no target`);
+        }
+        check(counts.structReads === 0,
+            `owned room with no hostiles scanned impassibleStructures ${counts.structReads} times, expected 0`);
+    } finally {
+        MY_ROOMS.pop();
+    }
+}
+
+// --- Friendly owned room with an Invader: structures are still scanned ---
+{
+    resetTick(1009);
+    const room = makeRoom();
+    hostileCreep(room, 'inv1', 25, 25, [ATTACK, MOVE], {owner: 'Invader'});
+    const tower = makeStructure(room, {id: 'ownTower', x: 30, y: 30, structureType: STRUCTURE_TOWER, owner: ENEMY});
+    room.impassibleStructures.push(tower);
+    const bow = longbow(room, 'invLb', 20, 20);
+    const counts = instrumentRoom(room);
+    MY_ROOMS.push(ROOM_NAME);
+    try {
+        pick(bow, false, false);
+        check(counts.structReads === 1,
+            `owned room with an Invader scanned impassibleStructures ${counts.structReads} times, expected 1`);
+    } finally {
+        MY_ROOMS.pop();
+    }
+}
+
 console.log(`find-closest-enemy-cache-harness: ${passed} asserts passed`);
