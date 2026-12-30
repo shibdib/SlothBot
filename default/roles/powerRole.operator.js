@@ -43,7 +43,7 @@ const {
     threatDefense, operateTowerFires, operateSpawnFires, operatePowerFires,
     operatorHoldsRampart, opsWithdrawAmount,
     operateStorageFires, operateTerminalFires, operateFactoryFires,
-    operateLabFires,
+    operateLabFires, operateControllerFires, controllerUpgradeBlocked,
 } = require('powerPlan');
 
 const SOURCE_REFRESH = 40;
@@ -60,6 +60,7 @@ const ECO_PLAN = [
     {power: PWR_OPERATE_EXTENSION, max: 5},
     {power: PWR_OPERATE_TOWER, max: 1},
     {power: PWR_FORTIFY, max: 2},
+    {power: PWR_OPERATE_CONTROLLER, max: 1},
 ];
 
 const LAB_PLAN = [
@@ -88,6 +89,7 @@ const GENERALIST_PLAN = [
     {power: PWR_REGEN_MINERAL, max: 3},
     {power: PWR_OPERATE_LAB, max: 5},
     {power: PWR_FORTIFY, max: 2},
+    {power: PWR_OPERATE_CONTROLLER, max: 1},
 ];
 
 function ensureSpecialty(powerCreep) {
@@ -705,6 +707,63 @@ function tryMineral(powerCreep) {
     return abilitySwitch(powerCreep, PWR_REGEN_MINERAL, mineral);
 }
 
+/**
+ * Upgrader capacity that can consume an OPERATE_CONTROLLER boost: live
+ * upgrader WORK, or a spawn that the RCL8 planner will fill with one.
+ */
+function upgradeConsumerCapacity(room) {
+    const creeps = room.myCreeps || [];
+    let work = 0;
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        if (c && !c.spawning && c.memory && c.memory.role === 'upgrader') {
+            work += c.getActiveBodyparts ? c.getActiveBodyparts(WORK) : 1;
+        }
+    }
+    if (work > 0) return work;
+    return room.spawns && room.spawns.length ? 1 : 0;
+}
+
+function tryOperateController(powerCreep) {
+    try {
+        if (!canUse(powerCreep, PWR_OPERATE_CONTROLLER)) return false;
+        const room = powerCreep.room;
+        const controller = room && room.controller;
+        if (!controller || !controller.my) return false;
+        const storageEnergy = (room.storage && room.storage.store[RESOURCE_ENERGY]) || 0;
+        // Loaded here so the role does not need the governor until a cast
+        // is actually evaluated.
+        const energyGov = require('module.energyGovernor');
+        const opsCost = (POWER_INFO[PWR_OPERATE_CONTROLLER] && POWER_INFO[PWR_OPERATE_CONTROLLER].ops) || 0;
+        const carried = powerCreep.store[RESOURCE_OPS] || 0;
+        const opts = {
+            controllerLevel: controller.level,
+            // upgradeBlocked is ticks remaining, not an absolute game tick.
+            upgradeBlocked: controllerUpgradeBlocked(controller.upgradeBlocked),
+            threatLevel: liveThreat(room),
+            effectTicks: powerEffectTicks(controller, PWR_OPERATE_CONTROLLER),
+            carriedOps: carried,
+            opsCost: opsCost,
+            consumerCapacity: upgradeConsumerCapacity(room),
+            storageEnergy: storageEnergy,
+            surplusFloor: energyGov.controllerSurplusFloor(room),
+            governorSurplus: energyGov.controllerSurplusAllowed(room, storageEnergy),
+        };
+        if (!operateControllerFires(opts)) {
+            // Only ops are missing: top up from the room stock, then cast.
+            if (!(opsCost > 0) || carried >= opsCost) return false;
+            if (!operateControllerFires(Object.assign({}, opts, {carriedOps: opsCost}))) return false;
+            const capacity = (powerCreep.store.getCapacity(RESOURCE_OPS) || powerCreep.store.getCapacity()) || 0;
+            const need = opsWithdrawAmount(carried, capacity, opsCost);
+            return need > 0 ? withdrawDefenseOps(powerCreep, need) : false;
+        }
+        powerCreep.say('CTRL', true);
+        return abilitySwitch(powerCreep, PWR_OPERATE_CONTROLLER, controller);
+    } catch (e) {
+        return false;
+    }
+}
+
 function tryFactory(powerCreep) {
     if (!canUse(powerCreep, PWR_OPERATE_FACTORY)) return false;
     const level = powerCreep.powers[PWR_OPERATE_FACTORY].level;
@@ -866,6 +925,7 @@ function doEcoWork(powerCreep, generalist) {
     if (tryOperatePower(powerCreep)) return true;
     if (trySource(powerCreep, pickRoomSource(powerCreep.room))) return true;
     if (tryExtensions(powerCreep)) return true;
+    if (tryOperateController(powerCreep)) return true;
     if (generalist && tryMineral(powerCreep)) return true;
     if (generalist && tryFactory(powerCreep)) return true;
     if (generalist && tryLab(powerCreep)) return true;
@@ -1103,6 +1163,7 @@ function handleRenew(powerCreep) {
 
 module.exports.handleRenew = handleRenew;
 module.exports.upgradePowers = upgradePowers;
+module.exports.tryOperateController = tryOperateController;
 
 module.exports.role = function (powerCreep) {
     if (!powerCreep.ticksToLive) return;
