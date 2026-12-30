@@ -452,14 +452,6 @@ function shibMove(creep, heading, options = {}, pathOnly = false) {
     if (options.useCache == null) options.useCache = true;
     if (options.ignoreCreeps == null) options.ignoreCreeps = true;
 
-    // Plan record key uses the caller's target and range, taken before any rewrite below.
-    // Only moves that can use a plan build the key, so same-room and pathOnly
-    // callers skip the string building.
-    const planTarget = target;
-    const planKey = planEligible(creep, origin, planTarget, pathOnly, options)
-        ? planRecordKey(creep, planTarget, options)
-        : null;
-
     // Already there: skip body-weight, route hops, and a search. Exit tiles
     // still step inland below — arriving on 0/49 and sitting is the bug.
     if (!pathOnly && !options.flee && !options.portal
@@ -477,6 +469,42 @@ function shibMove(creep, heading, options = {}, pathOnly = false) {
         return false;
     }
 
+    // A tired creep cannot step. Return before the fast path and before
+    // plan/weight/route work so fatigued creeps idle cleanly without bumping
+    // pathPosTime on ERR_TIRED.
+    if (!pathOnly && !creep.spawning && !creep.className && creep.fatigue > 0
+        && typeof creep.hasActiveBodyparts === 'function' && creep.hasActiveBodyparts(MOVE)) {
+        if (creep.memory && !creep.memory.military) creep.idleFor(1);
+        return true;
+    }
+
+    // Fast path: unchanged same-room target with a live heap path. Replay
+    // executePath directly instead of recomputing plan/hop/portal/weight
+    // state every tick. Target/range changes, stale paths
+    // (pathPosTime >= 2), exit tiles, portal/detour state, and special
+    // routing fall through to the full path below. Squad, grouped and combat
+    // creeps keep the full path (formation and wall checks live there).
+    if (!pathOnly && !options.flee && !options.portal && !options.tunnel && !options.getPath
+        && !options.showMatrix && !options.avoidHostiles
+        && !options.hopExitDir && !creep.spawning
+        && !(creep.memory && (creep.memory.repathing || creep.memory.grouped || creep.memory.military
+            || (creep.memory.squadMembers && creep.memory.squadMembers.length)
+            || (typeof COMBAT_ROLES !== 'undefined' && COMBAT_ROLES.includes(creep.memory.role))))
+        && origin.roomName === target.roomName && !onExitTile(origin)) {
+        const fastPathState = getShibMove(creep);
+        if (fastPathState && fastPathState.path && fastPathState.path.length
+            && fastPathState.target
+            && fastPathState.target.x === target.x
+            && fastPathState.target.y === target.y
+            && fastPathState.target.roomName === target.roomName
+            && (fastPathState.pathOptions?.range ?? 1) === (options.range ?? 1)
+            && !(fastPathState.pathOptions && fastPathState.pathOptions.avoidHostiles)
+            && (fastPathState.pathPosTime || 0) < 2
+            && !fastPathState.portalShortcut && !fastPathState.sameRoomDetour) {
+            return executePath(creep, fastPathState, options, origin, heading, target, true);
+        }
+    }
+
     // C3: same-room owned-room fields. Flag off never loads pathField.js.
     // Military, squads, grouped, flee, tunnel, portal, and pathOnly keep today's path.
     if (!pathOnly && !options.flee && !options.tunnel && !options.portal
@@ -489,6 +517,14 @@ function shibMove(creep, heading, options = {}, pathOnly = false) {
             if (tryFieldEcon(creep, origin, target, options)) return true;
         }
     }
+
+    // Plan record key uses the caller's target and range, taken before any rewrite below.
+    // Only moves that can use a plan build the key, so same-room and pathOnly
+    // callers skip the string building.
+    const planTarget = target;
+    const planKey = planEligible(creep, origin, planTarget, pathOnly, options)
+        ? planRecordKey(creep, planTarget, options)
+        : null;
 
     // A live path walked on its next tick replays the stored plan instead of
     // recomputing hop, portal and weight state.
@@ -524,14 +560,6 @@ function shibMove(creep, heading, options = {}, pathOnly = false) {
     }
 
     if (creep.memory && creep.memory._shibMove !== undefined) delete creep.memory._shibMove;
-
-    // A tired creep cannot step. Searching before this return meant a fatigued
-    // hauler paid findRoute and then discarded the result, every tired tick.
-    if (!pathOnly && !creep.spawning && !creep.className && creep.fatigue > 0
-        && typeof creep.hasActiveBodyparts === 'function' && creep.hasActiveBodyparts(MOVE)) {
-        if (!creep.memory.military) creep.idleFor(1);
-        return true;
-    }
 
     // Long-distance: walk the findRoute room list one hop at a time so
     // PathFinder is never asked to search more rooms than it is allowed.
@@ -863,12 +891,13 @@ function planRecordKey(creep, target, options) {
 
 function planEligible(creep, origin, planTarget, pathOnly, options) {
     if (!creep || !origin || !planTarget || !options) return false;
+    if (origin.roomName === planTarget.roomName) return false;
     if (pathOnly || options.flee || options.portal || options.getPath || options.tunnel || options.squad) return false;
     if (creep.memory && creep.memory.repathing) return false;
     let squad = false;
     try { squad = !!isSquadCreep(creep); } catch (e) { squad = false; }
     if (squad) return false;
-    return origin.roomName !== planTarget.roomName;
+    return true;
 }
 
 function planReusable(creep, key, origin, planTarget, pathOnly, options) {
@@ -1054,7 +1083,9 @@ function occupantSkipBump(occupant) {
     return false;
 }
 
-function executePath(creep, pathInfo, options, origin, heading, target) {
+// replay: called from the shibMove fast path, which already excludes squad,
+// grouped and combat creeps, so the squad wall refusal is not needed there.
+function executePath(creep, pathInfo, options, origin, heading, target, replay) {
     if (!options.flee && heading && inRangeSameRoom(creep.pos, heading, options.range ?? 1)) {
         clearShibMove(creep);
         clearTrailerTowState(creep);
@@ -1163,7 +1194,7 @@ function executePath(creep, pathInfo, options, origin, heading, target) {
         // follow/swap/no-op is how a hub ring keeps moving.
     }
 
-    if (refuseSquadWall(creep, nextDirection)) return false;
+    if (!replay && refuseSquadWall(creep, nextDirection)) return false;
     // Stamp the tick so a second shibMove this tick returns early (see shibMove).
     creep._shibMovedTick = Game.time;
     const moveResult = creep.move(nextDirection);
