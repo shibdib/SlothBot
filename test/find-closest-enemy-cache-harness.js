@@ -354,4 +354,70 @@ function resetTick(time) {
     check(counts.hostileReads === 1, 'next tick scans once more, not per creep');
 }
 
+// --- Friendly owned room: no hostile structures scan when nothing is hostile ---
+{
+    resetTick(1008);
+    const room = makeRoom();
+    const bows = [
+        longbow(room, 'ownLb1', 20, 20),
+        longbow(room, 'ownLb2', 25, 25),
+        longbow(room, 'ownLb3', 30, 30),
+    ];
+    const counts = instrumentRoom(room);
+    MY_ROOMS.push(ROOM_NAME);
+    try {
+        for (let i = 0; i < bows.length; i++) {
+            check(pick(bows[i], false, false) === undefined,
+                `owned room longbow ${bows[i].id} has no target`);
+        }
+        check(counts.structReads === 0,
+            `owned room with no hostiles scanned impassibleStructures ${counts.structReads} times, expected 0`);
+    } finally {
+        MY_ROOMS.pop();
+    }
+}
+
+// --- Friendly owned room with an Invader: structures are still scanned ---
+{
+    resetTick(1009);
+    const room = makeRoom();
+    hostileCreep(room, 'inv1', 25, 25, [ATTACK, MOVE], {owner: 'Invader'});
+    const tower = makeStructure(room, {id: 'ownTower', x: 30, y: 30, structureType: STRUCTURE_TOWER, owner: ENEMY});
+    room.impassibleStructures.push(tower);
+    const bow = longbow(room, 'invLb', 20, 20);
+    const counts = instrumentRoom(room);
+    MY_ROOMS.push(ROOM_NAME);
+    try {
+        pick(bow, false, false);
+        check(counts.structReads === 1,
+            `owned room with an Invader scanned impassibleStructures ${counts.structReads} times, expected 1`);
+    } finally {
+        MY_ROOMS.pop();
+    }
+}
+
+// --- Same tick, differing structuresOnly / ignoreBorder: each call keeps its own
+// result while the room-level scan still runs once ---
+{
+    resetTick(1010);
+    const room = makeRoom();
+    const edge = hostileCreep(room, 'edgeMelee', 0, 25, [ATTACK, MOVE]);
+    const tower = makeStructure(room, {id: 'flagTower', x: 25, y: 20, structureType: STRUCTURE_TOWER, owner: ENEMY});
+    room.impassibleStructures.push(tower);
+    const bow = longbow(room, 'flagLb', 25, 25);
+    const counts = instrumentRoom(room);
+    check(pick(bow, false, false) === edge,
+        'ignoreBorder off keeps the armed hostile standing on the border');
+    check(pick(bow, false, true) === tower,
+        'ignoreBorder on skips the border hostile and takes the tower');
+    check(pick(bow, true, false) === tower,
+        'structuresOnly skips creeps and takes the tower');
+    check(pick(bow, false, false) === edge,
+        'back to default flags still returns the border hostile');
+    check(counts.hostileReads === 1,
+        `differing flags scanned hostiles ${counts.hostileReads} times, expected 1`);
+    check(counts.structReads === 1,
+        `differing flags scanned structures ${counts.structReads} times, expected 1`);
+}
+
 console.log(`find-closest-enemy-cache-harness: ${passed} asserts passed`);
