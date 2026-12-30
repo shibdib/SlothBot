@@ -404,30 +404,17 @@ function outwardDir(x, y) {
     return 0;
 }
 
-// Away from the nearest edge. 0 once the tile is 3 inland.
-// Goal is this room. Do not step onto an exit tile. Off an exit-adjacent
-// tile, inland comes before any other step.
+// Goal is this room. Enter-edge bodies use the one enter rule (y=49
+// inland; y=48 inland iff a mate is on y=49; depth >= 3 never yanked).
+// Do not step onto an exit tile. A formed dest square is not yanked
+// because a straggler is still on the ring.
 function stayInGoalRoom(intents, members) {
     const list = members || [];
-    let touch = false;
-    let inland = 0;
-    let shallow = 99;
     for (let i = 0; i < list.length; i++) {
         const m = list[i];
         if (!m) continue;
-        const depth = edgeDepth(m.x, m.y);
-        if (depth <= 1 && depth < shallow) {
-            shallow = depth;
-            inland = inlandDir(m.x, m.y);
-            touch = true;
-        }
-    }
-    if (touch && inland) {
-        for (let i = 0; i < list.length; i++) {
-            const m = list[i];
-            if (!m) continue;
-            intents[m.name] = {dir: inland, source: 'pack', action: 'inland', reason: 'stay'};
-        }
+        const enter = enterEdgeStep(m, list);
+        if (enter) intents[m.name] = enter;
     }
     for (let i = 0; i < list.length; i++) {
         const m = list[i];
@@ -2019,26 +2006,41 @@ function stampCrossReason(step, m, cross) {
     return step;
 }
 
-function markChain(chain, list, m, inward) {
-    if (!m || chain[m.name]) return;
-    chain[m.name] = 1;
-    if (edgeExitStep(m.x, m.y, inward)) return;
-    const nx = m.x + DX[inward];
-    const ny = m.y + DY[inward];
-    if (nx < 0 || ny < 0 || nx > 49 || ny > 49 || onEdge(nx, ny)) return;
-    const occ = memberOn(list, m.room, nx, ny);
-    if (occ) markChain(chain, list, occ, inward);
+// One enter rule for dest and home arrival. y=49 (depth 0) always inland;
+// y=48 (depth 1) inland iff a mate is still on y=49; depth >= 3 is never
+// yanked. Depth 2 is not an enter yank. inlandDir supplies the edge when
+// the caller has no cross.
+function enterEdgeStep(m, members, inward) {
+    if (!m) return null;
+    const dir = inward || inlandDir(m.x, m.y);
+    if (!dir) return null;
+    const depth = entryDepth(m, dir);
+    if (depth >= 3) return null;
+    if (depth === 0) {
+        return {dir: dir, source: 'pack', action: 'inland', reason: 'roll-in'};
+    }
+    if (depth !== 1) return null;
+    const list = members || [];
+    for (let i = 0; i < list.length; i++) {
+        const o = list[i];
+        if (!o || o === m) continue;
+        if (m.room && o.room && o.room !== m.room) continue;
+        if (entryDepth(o, dir) === 0) {
+            return {dir: dir, source: 'pack', action: 'inland', reason: 'roll-in'};
+        }
+    }
+    return null;
 }
 
-// Dest-room geometry for a roll: who is outside, rear depth, inland chain,
-// and whether the four across are still unformed. Each dest body reads this
-// once; nothing later overwrites it.
+// Dest-room geometry for a roll: who is outside, rear depth, and whether
+// the four across are still unformed. Enter-edge steps come from
+// enterEdgeStep, not a second pack over the formed dest square.
 function destGeometry(members, cross, goalRoom) {
     const list = members || [];
     const info = cross && cross.dir && cross.to ? cross : inferCross(list, goalRoom);
     const g = {
         info: info, inward: 0, outside: false, rear: 99, skip: false,
-        unformed: false, back: 0, dir: 0, chain: Object.create(null),
+        unformed: false, back: 0, dir: 0,
         noInfo: false, room: '',
     };
     if (info && info.to) {
@@ -2054,17 +2056,7 @@ function destGeometry(members, cross, goalRoom) {
                 if (depth < g.rear) g.rear = depth;
             }
         }
-        if (!g.outside && g.rear >= 3 && !(cross && cross.to)) g.skip = true;
-        if (!g.skip) {
-            for (let i = 0; i < list.length; i++) {
-                const m = list[i];
-                if (!m || (m.fatigue || 0) > 0 || m.room !== info.to) continue;
-                const depth = entryDepth(m, g.inward);
-                if (g.outside && depth > 0) continue;
-                if (depth !== 0 && (g.outside || depth !== g.rear)) continue;
-                markChain(g.chain, list, m, g.inward);
-            }
-        }
+        if (!g.outside && g.rear >= 3) g.skip = true;
         if (cross && cross.to && cross.dir && !g.outside) {
             const inside = [];
             for (let i = 0; i < list.length; i++) {
@@ -2102,16 +2094,11 @@ function destGeometry(members, cross, goalRoom) {
         const depth = entryDepth(m, inward);
         if (depth < g.rear) g.rear = depth;
     }
-    for (let i = 0; i < list.length; i++) {
-        const m = list[i];
-        if (!m || (m.fatigue || 0) > 0 || m.room !== room) continue;
-        if (entryDepth(m, inward) !== 0) continue;
-        markChain(g.chain, list, m, inward);
-    }
+    if (g.rear >= 3) g.skip = true;
     return g;
 }
 
-function destBodyIntent(m, g) {
+function destBodyIntent(m, g, members) {
     if (!m || !g) return null;
     if (g.info && g.info.to) {
         if (m.room !== g.info.to) return null;
@@ -2120,22 +2107,15 @@ function destBodyIntent(m, g) {
         }
         if (g.skip) return null;
         if ((m.fatigue || 0) > 0) return holdIntent('tired', m.fatigue);
-        const depth = entryDepth(m, g.inward);
-        if (g.chain[m.name] || depth === 0 || (!g.outside && depth === g.rear)) {
-            return {dir: g.inward, source: 'pack', action: 'inland', reason: 'roll-in'};
-        }
-        if (g.outside || depth > g.rear) {
-            return holdIntent(g.outside ? 'room' : 'reform', m.fatigue || 0);
-        }
+        const enter = enterEdgeStep(m, members, g.inward);
+        if (enter) return enter;
+        if (g.outside) return holdIntent('room', m.fatigue || 0);
         return null;
     }
     if (g.noInfo && g.inward && m.room === g.room) {
         if ((m.fatigue || 0) > 0) return null;
-        const depth = entryDepth(m, g.inward);
-        if (g.chain[m.name] || depth === 0) {
-            return {dir: g.inward, source: 'pack', action: 'inland', reason: 'roll-in'};
-        }
-        if (depth > g.rear) return holdIntent('reform', m.fatigue || 0);
+        if (g.skip) return null;
+        return enterEdgeStep(m, members, g.inward);
     }
     return null;
 }
@@ -2151,7 +2131,7 @@ function tiredSquareIntents(members, facts) {
     for (let i = 0; i < list.length; i++) {
         const m = list[i];
         if (!m) continue;
-        const dest = destBodyIntent(m, geom);
+        const dest = destBodyIntent(m, geom, list);
         if (dest) intents[m.name] = dest;
         else if (onEdge(m.x, m.y) && (m.fatigue || 0) === 0) {
             intents[m.name] = inlandIntent(m, 'roll-in');
@@ -2253,7 +2233,7 @@ function deriveRoll(members, facts) {
     for (let i = 0; i < list.length; i++) {
         const m = list[i];
         if (!m || !destRoom || m.room !== destRoom) continue;
-        destIntents[m.name] = destBodyIntent(m, geom) || copyIntent(f.proposed && f.proposed[m.name]);
+        destIntents[m.name] = destBodyIntent(m, geom, list) || copyIntent(f.proposed && f.proposed[m.name]);
     }
     const blocked = !!(nextCross && nextCross.blocked && !nextCross.forced);
     const intents = Object.create(null);
@@ -2261,7 +2241,7 @@ function deriveRoll(members, facts) {
         const m = list[i];
         if (!m) continue;
         if (tired) {
-            const dest = destBodyIntent(m, geom);
+            const dest = destBodyIntent(m, geom, list);
             if (dest) intents[m.name] = dest;
             else if (onEdge(m.x, m.y) && (m.fatigue || 0) === 0) {
                 intents[m.name] = inlandIntent(m, 'roll-in');
@@ -2317,7 +2297,7 @@ function deriveCatchup(members, facts) {
                 : holdIntent('catchup');
             continue;
         }
-        const dest = destBodyIntent(m, geom);
+        const dest = destBodyIntent(m, geom, list);
         intents[m.name] = dest || (onEdge(m.x, m.y) && (m.fatigue || 0) === 0
             ? inlandIntent(m, 'stay')
             : holdIntent('room', m.fatigue || 0));
@@ -2338,7 +2318,7 @@ function deriveForm(members, facts) {
     for (let i = 0; i < list.length; i++) {
         const m = list[i];
         if (!m) continue;
-        const fromDest = destBodyIntent(m, geom);
+        const fromDest = destBodyIntent(m, geom, list);
         let step = fromDest || copyIntent(f.proposed && f.proposed[m.name]);
         if (onEdge(m.x, m.y) && (m.fatigue || 0) === 0 && (!step || !step.dir)) {
             step = inlandIntent(m, 'roll-in');

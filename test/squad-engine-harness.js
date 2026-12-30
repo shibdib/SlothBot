@@ -116,13 +116,14 @@ function testChokeDowngrade() {
 }
 
 // Front pair on the first inland row, rear pair on the exit ring.
-// The hold used to stick and the rear rolled onto the front.
+// The hold used to stick and the rear rolled onto the front. Enter
+// inlands y=49 always and y=48 iff the rear is still on y=49.
 function testExitRollChain() {
     const north = [
-        {name: 'F0', x: 24, y: 47, room: 'W0N2', leader: true},
-        {name: 'F1', x: 25, y: 47, room: 'W0N2'},
-        {name: 'B0', x: 24, y: 48, room: 'W0N2'},
-        {name: 'B1', x: 25, y: 48, room: 'W0N2'},
+        {name: 'F0', x: 24, y: 48, room: 'W0N2', leader: true},
+        {name: 'F1', x: 25, y: 48, room: 'W0N2'},
+        {name: 'B0', x: 24, y: 49, room: 'W0N2'},
+        {name: 'B1', x: 25, y: 49, room: 'W0N2'},
     ];
     const northPlan = engine.plan({
         members: north, time: 4,
@@ -135,10 +136,10 @@ function testExitRollChain() {
     assert(northPlan.intents.B0.dir === 1 && northPlan.intents.B0.reason === 'roll-in',
         'the rear pair keeps the exit roll, ' + JSON.stringify(northPlan.intents.B0));
     const south = [
-        {name: 'F0', x: 24, y: 2, room: 'W0N1', leader: true},
-        {name: 'F1', x: 25, y: 2, room: 'W0N1'},
-        {name: 'B0', x: 24, y: 1, room: 'W0N1'},
-        {name: 'B1', x: 25, y: 1, room: 'W0N1'},
+        {name: 'F0', x: 24, y: 1, room: 'W0N1', leader: true},
+        {name: 'F1', x: 25, y: 1, room: 'W0N1'},
+        {name: 'B0', x: 24, y: 0, room: 'W0N1'},
+        {name: 'B1', x: 25, y: 0, room: 'W0N1'},
     ];
     const southPlan = engine.plan({
         members: south, time: 4,
@@ -470,8 +471,8 @@ function testExitCross() {
         facing: 0,
     });
     assert(planned.phase === 'exit-cross', 'regroup waits until the squad is in one room, got ' + planned.phase);
-    assert(planned.intents.A0.dir === 0 && planned.intents.A0.reason === 'room',
-        'a body already off the edge waits until the arrival needs that tile, got ' + JSON.stringify(planned.intents.A0));
+    assert(planned.intents.A0.dir === 5 && planned.intents.A0.reason === 'roll-in',
+        'y=1 rolls inland while a mate is still on y=0, got ' + JSON.stringify(planned.intents.A0));
     assert(planned.intents.A1.dir === 5 && planned.intents.A1.reason === 'roll-in',
         'the arrival edge steps inland, got ' + JSON.stringify(planned.intents.A1));
     assert(planned.intents.A2.dir === 5 && planned.intents.A3.dir === 5,
@@ -3949,8 +3950,8 @@ function testRollWithoutLatch() {
         costAt: engine.openCost(null),
         facing: 0,
     });
-    assert(next.intents.A2.dir === 0 && next.intents.A2.reason === 'reform',
-        'once everyone is across, y=2 waits for the square, got ' + JSON.stringify(next.intents.A2));
+    assert(!next.intents.A2 || (next.intents.A2.reason !== 'roll-in' && next.intents.A2.reason !== 'stay'),
+        'once everyone is across, y=2 is not an enter yank, got ' + JSON.stringify(next.intents.A2));
     assert(next.intents.A0.dir === 5 && next.intents.A0.reason === 'roll-in',
         'the exit tile steps inland, got ' + JSON.stringify(next.intents.A0));
 }
