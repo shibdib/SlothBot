@@ -1944,7 +1944,8 @@ function findHub(room, isHubCheck) {
 
         // A lone spawn on a bootstrap room is not a committed bunker: let the
         // fastfill stamp search run first (bunker and dynamic follow it).
-        const fastfillFirst = roomEligibleForFastfill(room) && !(room.memory && room.memory._ffNone);
+        const fastfillFirst = roomEligibleForFastfill(room) && !(room.memory && room.memory._ffNone)
+            && !(room.controller && room.controller.level < 3 && !room.storage);
         const inferred = inferHubFromLiveCollar(room);
         if (inferred && inferred.hub && hubTileClearOfObstacles(room, inferred.hub.x, inferred.hub.y)
             && !(fastfillFirst && inferred.from === 'spawn')) {
@@ -1969,7 +1970,9 @@ function findHub(room, isHubCheck) {
     }
 
     // Order for a room with no committed layout: fastfill stamp first (even with
-    // the spawn-in spawn built), then bunker, then dynamic.
+    // the spawn-in spawn built), then bunker, then dynamic. Fastfill is taken only
+    // when the room is eligible and a stamp fits; otherwise the bunker/dynamic
+    // fallback runs. Early-game fit is enforced by the fastfill fit checks.
     if (!isHubCheck && roomEligibleForFastfill(room) && !(room.memory && room.memory._ffNone)) {
         const spot = findFastfillAnchor(room);
         if (spot && spot.pending) return finishHubSearch(room, t0, false, false);
