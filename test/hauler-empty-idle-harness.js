@@ -108,6 +108,14 @@ function testLoadedNoDestinationStillWalksToHub() {
     assert.strictEqual(calls.moves.length, 1, 'loaded hauler with nowhere to deliver walks to the hub');
 }
 
+function testHarnessRoomIsNotTemple() {
+    const temple = require(path.join(__dirname, '..', 'default', 'modules', 'temple.js'));
+    const room = {name: 'W1N1', controller: {my: true}, memory: {}};
+    assert.strictEqual(temple.isTempleRoom(room), false,
+        'harness room has no temple flag, so the generic hauler path is exercised');
+}
+
+testHarnessRoomIsNotTemple();
 testEmptyNoEnergyIdlesInPlace();
 testEmptyWithEnergyWithdraws();
 testLoadedNoDestinationStillWalksToHub();

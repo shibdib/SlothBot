@@ -9,6 +9,8 @@
  * and the body builders ask one place instead of scattering checks.
  *
  * This module requires nothing so any role, body builder or harness can load it.
+ * templeFeedPads reads global.resolveControllerContainer and Game only when they
+ * are defined at call time, so a harness that never calls it needs no globals.
  * Harnesses that stub module requires should load this real module instead of a
  * partial mock; it reads only room.memory.temple and room.controller.my.
  * Roles require it by the bare Screeps module id 'temple', so a harness stub map

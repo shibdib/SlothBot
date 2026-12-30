@@ -455,6 +455,7 @@ class RoleUpgrader {
     shouldRetire() {
         if (this.creep.spawning) return false;
         // Temple bodies are the room's purpose: no surplus, rebuild or reboot culling.
+        // This runs before the TTL and young-body checks, so a temple is never culled.
         if (templePolicy.isTempleRoom(this.room)) return false;
         if ((this.creep.ticksToLive || 1500) < 200) return false;
         // A fresh body is never surplus-culled; the spawn energy is already spent.

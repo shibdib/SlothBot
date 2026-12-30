@@ -370,6 +370,23 @@ test('temple level cap holds upgrade spend', function () {
     assert('temple with headroom spends', role.spendHeldNow() === false);
 });
 
+test('temple downgrade timer releases the level cap hold', function () {
+    Game.time = 2900;
+    const ctrl = makeController(makePos(25, 25, 'W14N1'));
+    ctrl.level = 6; ctrl.progress = 90; ctrl.progressTotal = 100;
+    ctrl.ticksToDowngrade = 1000;
+    const room = makeRoom('W14N1', {controller: ctrl});
+    room.memory.temple = true;
+    const body = [];
+    for (let i = 0; i < 15; i++) body.push({type: 'work', hits: 100});
+    body.push({type: 'carry', hits: 100});
+    const creep = makeCreep('upgTemple3', {pos: makePos(24, 26, 'W14N1'), room: room, body: body, energy: 50});
+    const role = makeRole(creep, room, null, null);
+    assert('low downgrade timer releases the hold with headroom left', role.spendHeldNow() === false);
+    ctrl.ticksToDowngrade = 20000;
+    assert('healthy downgrade timer keeps the hold at the cap', role.spendHeldNow() === true);
+});
+
 test('isTempleRoom requires the temple flag and an owned controller', function () {
     const plain = makeRoom('W11N1', {controller: makeController(makePos(25, 25, 'W11N1'))});
     assert('room without temple flag is not a temple', stubs.temple.isTempleRoom(plain) === false);

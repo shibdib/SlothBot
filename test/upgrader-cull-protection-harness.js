@@ -97,4 +97,14 @@ assert.strictEqual(retireCheck(big), false, 'top WORK body is never culled');
 game.time = 1060;
 assert.strictEqual(retireCheck(parked), true,
     'parked 0-MOVE surplus upgrader with TTL > 500 must be retired after the grace');
+
+// The wired temple module is the real policy module, and this room is an ordinary colony.
+assert.strictEqual(stubs.temple.isTempleRoom(room), false, 'harness room is not a temple');
+
+// The same parked surplus body in a temple room is never retired, grace or not.
+room.memory.temple = true;
+game.time = 1200;
+assert.strictEqual(retireCheck(parked), false,
+    'temple upgrader is never surplus-culled after the grace');
+room.memory.temple = undefined;
 console.log('PASS upgrader-cull-protection-harness');

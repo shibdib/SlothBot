@@ -161,6 +161,7 @@ const forbidden = ['findUpgradePosition', 'cachedLinkUpgradeStandPenalty', 'near
 for (const name of forbidden) {
     check(!calls.includes(name), 'parked tick does not call ' + name);
 }
+check(stubs.temple.isTempleRoom(room) === false, 'parked fast-path room is an ordinary colony, not a temple');
 check(calls.includes('upgradeController'), 'parked tick still upgrades');
 check(calls.includes('withdraw'), 'parked tick still refills from the feed');
 check(creep.memory.other.stationary === true, 'parked tick keeps stationary set');
