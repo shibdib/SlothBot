@@ -366,6 +366,8 @@ Creep.prototype.findClosestEnemy = function (structuresOnly = false, ignoreBorde
     const roomCacheKey = String(Game.time);
     const hostileCacheKey = [
         roomCacheKey,
+        structuresOnly ? 1 : 0,
+        ignoreBorder ? 1 : 0,
         guardLocation ? `${guardLocation.x},${guardLocation.y},${guardLocation.roomName}` : '',
         guardRange,
     ].join(':');

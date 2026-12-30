@@ -396,4 +396,28 @@ function resetTick(time) {
     }
 }
 
+// --- Same tick, differing structuresOnly / ignoreBorder: each call keeps its own
+// result while the room-level scan still runs once ---
+{
+    resetTick(1010);
+    const room = makeRoom();
+    const edge = hostileCreep(room, 'edgeMelee', 0, 25, [ATTACK, MOVE]);
+    const tower = makeStructure(room, {id: 'flagTower', x: 25, y: 20, structureType: STRUCTURE_TOWER, owner: ENEMY});
+    room.impassibleStructures.push(tower);
+    const bow = longbow(room, 'flagLb', 25, 25);
+    const counts = instrumentRoom(room);
+    check(pick(bow, false, false) === edge,
+        'ignoreBorder off keeps the armed hostile standing on the border');
+    check(pick(bow, false, true) === tower,
+        'ignoreBorder on skips the border hostile and takes the tower');
+    check(pick(bow, true, false) === tower,
+        'structuresOnly skips creeps and takes the tower');
+    check(pick(bow, false, false) === edge,
+        'back to default flags still returns the border hostile');
+    check(counts.hostileReads === 1,
+        `differing flags scanned hostiles ${counts.hostileReads} times, expected 1`);
+    check(counts.structReads === 1,
+        `differing flags scanned structures ${counts.structReads} times, expected 1`);
+}
+
 console.log(`find-closest-enemy-cache-harness: ${passed} asserts passed`);
