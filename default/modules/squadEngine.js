@@ -573,8 +573,10 @@ function pickAnchor(members, costAt, minDepth, opts) {
         return slotsOpen(ax, ay, costAt) && slotFormOk(ax, ay, costAt, opts);
     }
     if (acceptable(cx, cy)) return {x: cx, y: cy};
-    let fallback = null;
-    for (let r = 1; r <= 8; r++) {
+    // Form-up searches farther so swamp/spawn never win as a fallback.
+    // Dest (no opts) stays at r=8: slotFormOk is a no-op there.
+    const maxR = opts ? 20 : 8;
+    for (let r = 1; r <= maxR; r++) {
         for (let dx = -r; dx <= r; dx++) {
             for (let dy = -r; dy <= r; dy++) {
                 if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
@@ -582,11 +584,10 @@ function pickAnchor(members, costAt, minDepth, opts) {
                 const ay = cy + dy;
                 if (ax < lo || ay < lo || ax > hi || ay > hi) continue;
                 if (acceptable(ax, ay)) return {x: ax, y: ay};
-                if (!fallback && slotsOpen(ax, ay, costAt)) fallback = {x: ax, y: ay};
             }
         }
     }
-    return fallback || {x: cx, y: cy};
+    return {x: cx, y: cy};
 }
 
 function landingFree(x, y, dir, self, occupied, allowEdge) {
@@ -751,11 +752,14 @@ function assemblyAnchor(members, goal, costAt, saved, opts) {
     let gy = pinned ? oy : (goal && goal.y != null ? goal.y : cy);
     // A saved spot that has already followed the leader off the pin is not kept.
     if (pinned && saved && saved.ax != null && chebyshev(saved.ax, saved.ay, ox, oy) > 2) saved = null;
-    if (saved && saved.ax != null && !slotOnEdge(saved.ax, saved.ay)) {
+    if (saved && saved.ax != null && !slotOnEdge(saved.ax, saved.ay)
+        && slotsOpen(saved.ax, saved.ay, costAt)
+        && slotFormOk(saved.ax, saved.ay, costAt, opts)) {
         // Once a body is on its slot, the anchor does not jump to a nearer quad,
         // even when colony traffic is standing on one of the other slots.
         // A square counts as formed only with all 4 seated. With 3 seated the
         // last body still has to reach its slot, or the anchor is re-picked.
+        // Seated-on-swamp / spawn-apron keeps are dropped.
         const seated = seatedCount(saved, list);
         if (seated > 0 && (seated < list.length - 1
             || reachReport(list, {x: saved.ax, y: saved.ay}, costAt).ok)) {
@@ -1354,29 +1358,32 @@ function squareInland(members, costAt, minDepth, saved, opts) {
                 push = inlandDir(m.x, m.y);
             }
         }
-        // Keep stepping until every tile is minDepth off an exit. Depth 1
-        // is not on the edge tile, and it is not deep enough to clear regroup.
-        if (push && squareCanStep(list, push, costAt, false)) {
+        // A home swamp/spawn 2×2 is not a keeper. Dest (no opts) stays put.
+        if (!opts || slotFormOk(ax, ay, costAt, opts)) {
+            // Keep stepping until every tile is minDepth off an exit. Depth 1
+            // is not on the edge tile, and it is not deep enough to clear regroup.
+            if (push && squareCanStep(list, push, costAt, false)) {
+                for (let i = 0; i < list.length; i++) {
+                    intents[list[i].name] = {dir: push, source: 'reform', action: 'inland'};
+                }
+                return {intents: intents, anchor: {x: ax, y: ay}, assign: assign};
+            }
             for (let i = 0; i < list.length; i++) {
-                intents[list[i].name] = {dir: push, source: 'reform', action: 'inland'};
+                intents[list[i].name] = {dir: 0, source: 'hold', action: 'formed'};
             }
             return {intents: intents, anchor: {x: ax, y: ay}, assign: assign};
         }
-        for (let i = 0; i < list.length; i++) {
-            intents[list[i].name] = {dir: 0, source: 'hold', action: 'formed'};
-        }
-        return {intents: intents, anchor: {x: ax, y: ay}, assign: assign};
     }
     let anchor = null;
-    if (saved && saved.ax != null && seatedCount(saved, list) > 0) {
-        anchor = {x: saved.ax, y: saved.ay};
-    } else if (saved && saved.ax != null && slotsOpen(saved.ax, saved.ay, costAt)
+    if (saved && saved.ax != null && slotsOpen(saved.ax, saved.ay, costAt)
         && slotFormOk(saved.ax, saved.ay, costAt, opts)) {
         anchor = {x: saved.ax, y: saved.ay};
     }
     const seated = !!(anchor && saved && anchor.x === saved.ax && anchor.y === saved.ay && seatedCount(saved, list) > 0);
     if (!anchor) anchor = pickAnchor(list, costAt, minDepth, opts);
-    if (!seated && !slotsOpen(anchor.x, anchor.y, costAt)) anchor = pickAnchor(list, costAt, Math.max(1, (minDepth || 3) - 1));
+    if (!seated && !slotsOpen(anchor.x, anchor.y, costAt)) {
+        anchor = pickAnchor(list, costAt, Math.max(1, (minDepth || 3) - 1), opts);
+    }
     const slots = slotList(anchor);
     const assign = assignSlots(list, slots, saved, anchor);
     return {
@@ -4425,7 +4432,7 @@ function stagingSlots(run, dir, along) {
 // File across a room onto a staging row inside the door, then step onto the
 // exit together. A body on its staging tile holds. It does not step onto the
 // edge alone, which the exit guard would pull back inland.
-function fileToExit(members, leader, hop, costAt, along, stall, savedAssign) {
+function fileToExit(members, leader, hop, costAt, along, stall, savedAssign, dry) {
     const intents = Object.create(null);
     const list = [];
     const room = leader && leader.room;
@@ -4438,12 +4445,18 @@ function fileToExit(members, leader, hop, costAt, along, stall, savedAssign) {
     const slots = stagingSlots(run, hop.dir, along);
     list.sort(function (a, b) { return exitDistance(a, hop.dir) - exitDistance(b, hop.dir); });
     const used = Object.create(null);
+    function tileOk(tile, needDry) {
+        if (!tile) return false;
+        if (costAt && costAt(tile.x, tile.y) >= BLOCKED) return false;
+        if (needDry && costAt && costAt(tile.x, tile.y) === SWAMP) return false;
+        return true;
+    }
     let assign = null;
     if (savedAssign) {
         let keep = true;
         for (let i = 0; i < list.length; i++) {
             const slot = savedAssign[list[i].name];
-            if (!slot) keep = false;
+            if (!tileOk(slot, !!dry)) keep = false;
         }
         if (keep) assign = savedAssign;
     }
@@ -4452,14 +4465,17 @@ function fileToExit(members, leader, hop, costAt, along, stall, savedAssign) {
         const m = list[i];
         let best = null;
         let bestD = 1e9;
-        for (let t = 0; t < slots.length; t++) {
-            const tile = slots[t];
-            const key = tile.x + ',' + tile.y;
-            if (used[key]) continue;
-            const d = chebyshev(m.x, m.y, tile.x, tile.y);
-            if (d < bestD) {
-                bestD = d;
-                best = tile;
+        for (let pass = 0; pass < 2 && !best; pass++) {
+            const needDry = pass === 0 && !!dry;
+            for (let t = 0; t < slots.length; t++) {
+                const tile = slots[t];
+                const key = tile.x + ',' + tile.y;
+                if (used[key] || !tileOk(tile, needDry)) continue;
+                const d = chebyshev(m.x, m.y, tile.x, tile.y);
+                if (d < bestD) {
+                    bestD = d;
+                    best = tile;
+                }
             }
         }
         if (!best) continue;
@@ -5034,7 +5050,7 @@ function plan(input) {
         }
         const crossing = gaveUp && hop && goalRoom !== here && !square;
         const filed = crossing
-            ? fileToExit(members, leader, hop, costAt, exitAlong, sq.stageStall || 0, sq.stageAssign)
+            ? fileToExit(members, leader, hop, costAt, exitAlong, sq.stageStall || 0, sq.stageAssign, homeForm)
             : fileIntents(members, leader, goal, costAt);
         if (crossing && filed.assign) stageAssign = filed.assign;
         if (crossing) {
@@ -6609,5 +6625,7 @@ module.exports = {
     intentDisagrees: intentDisagrees,
     openCost: openCost,
     defenseIntents: defenseIntents,
+    pickAnchor: pickAnchor,
+    slotFormOk: slotFormOk,
     run: run,
 };
