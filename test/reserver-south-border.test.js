@@ -59,7 +59,13 @@ const stubs = {
     pathPathCache: loose({}),
 };
 
-global.Game = {time: 100, creeps: {}};
+global.Game = {
+    time: 100,
+    creeps: {},
+    map: {
+        describeExits: (room) => (room === 'E41S27' ? {5: 'E41S28', 1: 'E41S26'} : {}),
+    },
+};
 global.OK = 0;
 global.ERR_TIRED = -11;
 global.ERR_BUSY = -4;
