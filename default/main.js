@@ -168,7 +168,7 @@ function requestBootSegments() {
 function bootTickTowers() {
     if (tickLimitHeadroom() < scaledReserve(30)) return;
     try {
-        if (global.purgeCorruptOwnedStructures) global.purgeCorruptOwnedStructures();
+        if (global.sweepCorruptOwnedStructures) global.sweepCorruptOwnedStructures();
         const towerCtrl = require('module.towerController');
         for (const name in Game.rooms) {
             if (tickLimitHeadroom() < scaledReserve(15)) break;
@@ -247,7 +247,8 @@ module.exports.loop = function () {
 
         profiler.wrap(function () {
             // Purge broken owner refs before any room.find() rebuilds driver FIND caches.
-            if (global.purgeCorruptOwnedStructures) global.purgeCorruptOwnedStructures();
+            // Scheduled sweep: full pass after reset, otherwise a bounded slice per tick.
+            if (global.sweepCorruptOwnedStructures) global.sweepCorruptOwnedStructures();
             // The engine sets room.storage/terminal to ANY storage/terminal, so a
             // claimed room's leftover enemy store looked like our bank. Park them on
             // _hostileStorage/_hostileTerminal; hostileLootTargets drains them.
