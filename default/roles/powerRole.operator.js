@@ -54,12 +54,12 @@ const POWER_REFRESH = 200;
 
 const ECO_PLAN = [
     {power: PWR_GENERATE_OPS, max: 5},
+    {power: PWR_REGEN_SOURCE, max: 5},
     {power: PWR_OPERATE_SPAWN, max: 5},
     {power: PWR_OPERATE_POWER, max: 5},
     {power: PWR_OPERATE_EXTENSION, max: 5},
     {power: PWR_OPERATE_TOWER, max: 1},
     {power: PWR_FORTIFY, max: 2},
-    {power: PWR_REGEN_SOURCE, max: 5},
 ];
 
 const LAB_PLAN = [
@@ -1102,6 +1102,7 @@ function handleRenew(powerCreep) {
 }
 
 module.exports.handleRenew = handleRenew;
+module.exports.upgradePowers = upgradePowers;
 
 module.exports.role = function (powerCreep) {
     if (!powerCreep.ticksToLive) return;
