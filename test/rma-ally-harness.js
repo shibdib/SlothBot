@@ -350,4 +350,13 @@ for (const surface of SURFACES) {
     }
 }
 
+// Tick-scoped ally cache: a repeat query in the same tick must agree with the first.
+{
+    const scene = buildScene({allyStruct: 3});
+    assert.strictEqual(scene.firing.alliedInMassRange(), true, 'first alliedInMassRange query should see ally tower');
+    assert.strictEqual(scene.firing.alliedInMassRange(), true, 'repeat alliedInMassRange query should agree');
+    passed++;
+    console.log('PASS alliedInMassRange: repeat query in same tick agrees');
+}
+
 console.log(`rma-ally-harness: ${passed} asserts passed`);
