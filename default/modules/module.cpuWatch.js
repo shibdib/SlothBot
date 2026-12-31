@@ -49,6 +49,9 @@ const PF_INCOMPLETE_CAP = 35;
 const PF_INCOMPLETE_CLAMP = 20;
 const STALL_RING_SIZE = 24;
 const STALL_LINES_PER_TICK = 3;
+// Opt-in heap probe (CPU_HEAP_PROBE): keep only the top few CPU outliers per tick.
+const HEAP_PROBE_TOP = 3;
+const HEAP_PROBE_MIN_CPU = 1;
 
 const ROLE_ABBR = {
     remoteHauler: 'rh', remoteHarvester: 'rm', stationaryHarvester: 'sh',
@@ -840,6 +843,74 @@ function reportTimeout() {
     clearPendingTimeout(watch);
 }
 
+// Opt-in diagnostic. Heap bytes come from Game.cpu.getHeapStatistics when the
+// engine exposes it. A heap drop across a role burst is a GC candidate, not proof.
+function heapProbeOn() {
+    return typeof CPU_HEAP_PROBE !== 'undefined' && !!CPU_HEAP_PROBE;
+}
+
+function heapUsed() {
+    const cpu = Game.cpu;
+    if (!cpu || typeof cpu.getHeapStatistics !== 'function') return null;
+    const stats = cpu.getHeapStatistics();
+    return stats && typeof stats.used_heap_size === 'number' ? stats.used_heap_size : null;
+}
+
+function heapDeltaKb(before, after) {
+    if (before == null || after == null) return null;
+    return Math.round((after - before) / 1024);
+}
+
+// Keeps only the HEAP_PROBE_TOP highest-CPU rows for the current tick.
+function keepHeapOutlier(row) {
+    const h = heap();
+    if (h.heapTick !== Game.time) {
+        h.heapTick = Game.time;
+        h.heapRows = [];
+    }
+    h.heapRows.push(row);
+    h.heapRows.sort((a, b) => b.cpu - a.cpu);
+    if (h.heapRows.length > HEAP_PROBE_TOP) h.heapRows.length = HEAP_PROBE_TOP;
+}
+
+/**
+ * Runs fn() and, when CPU_HEAP_PROBE is on, records its CPU and heap delta.
+ * Returns fn's result unchanged. Disabled cost is one typeof check.
+ */
+function roleHeapProbe(creep, role, fn) {
+    if (!heapProbeOn()) return fn();
+    const heap0 = heapUsed();
+    const cpu0 = Game.cpu.getUsed();
+    const result = fn();
+    const spent = Game.cpu.getUsed() - cpu0;
+    if (spent >= HEAP_PROBE_MIN_CPU) {
+        keepHeapOutlier({
+            id: (creep && (creep.id || creep.name)) || '?',
+            role: role || '?',
+            cpu: spent,
+            heapKb: heapDeltaKb(heap0, heapUsed()),
+        });
+    }
+    return result;
+}
+
+// One short segment for spike reports: tick-level heap delta plus the top outliers.
+function heapProbeBits() {
+    const h = global._cpuWatchHeap;
+    if (!h || h.tick !== Game.time) return '';
+    const bits = [];
+    const tickKb = heapDeltaKb(h.heapStart, h.heapEnd);
+    if (tickKb != null) bits.push(`heap${tickKb >= 0 ? '+' : ''}${tickKb}k`);
+    if (h.heapTick === Game.time && h.heapRows && h.heapRows.length) {
+        const rows = h.heapRows.map((r) => {
+            const kb = r.heapKb != null ? ` ${r.heapKb >= 0 ? '+' : ''}${r.heapKb}k` : '';
+            return `${abbrRole(r.role)}:${r.id}:${r.cpu.toFixed(0)}c${kb}`;
+        });
+        bits.push(rows.join(','));
+    }
+    return bits.length ? `hp ${bits.join(' ')}` : '';
+}
+
 function reportSpike(kind, used, limit, tickLimit, phases) {
     const sinceReset = global.ticksSinceLastGlobalReset ? global.ticksSinceLastGlobalReset() : 99;
     // Cold-cache ticks after a global reset are expected to spike.
@@ -854,6 +925,7 @@ function reportSpike(kind, used, limit, tickLimit, phases) {
         formatPhases(phases),
         plannerBits(),
         subSummary(),
+        heapProbeBits(),
         fine,
         topRooms(4),
         armProfiler(AUTO_PROFILE_TICKS) ? 'arm15' : '',
@@ -1276,6 +1348,8 @@ function startTick() {
     h.phases = [{name: 'start', cpu: Game.cpu.getUsed()}];
     h.ended = 0;
     h.lastPf = null;
+    h.heapStart = heapProbeOn() ? heapUsed() : null;
+    h.heapEnd = null;
     watch.startedTick = Game.time;
     installHooks();
     resetHookStats();
@@ -1308,6 +1382,7 @@ function endTick() {
     }
 
     const kind = classify(used, limit, tickLimit);
+    if (heapProbeOn()) h.heapEnd = heapUsed();
     // The sub-step summary is cheap and a timeout on the next tick reports it, so keep it every tick.
     const sub = subSummary();
     if (sub) watch.prevSub = sub;
@@ -1609,4 +1684,5 @@ module.exports = {
     armFineSample,
     noteSpawnStall,
     dumpSpawnStalls,
+    roleHeapProbe,
 };

@@ -88,4 +88,41 @@ delete Game.cpu.getHeapStatistics;
 assert.deepStrictEqual(T.heapStatsOut(), {}, 'missing source omits the keys');
 Game.cpu.getHeapStatistics = savedHeap;
 
+// Case 4: roleHeapProbe keeps only the top 3 CPU outliers per tick, records heap deltas,
+// tolerates a missing getHeapStatistics, and records nothing when CPU_HEAP_PROBE is off.
+const cpuWatch = realLoad(path.join(MODULES, 'module.cpuWatch.js'), null, false);
+let probeUsed = 0;
+let probeHeap = 1048576;
+Game.cpu.getUsed = () => probeUsed;
+Game.cpu.getHeapStatistics = () => ({used_heap_size: probeHeap});
+global.CPU_HEAP_PROBE = true;
+Game.time += 1;
+for (let i = 0; i < 10; i++) {
+    const r = cpuWatch.roleHeapProbe({id: 'c' + i}, 'upgrader', () => {
+        probeUsed += i + 1;
+        probeHeap += 2048;
+        return i;
+    });
+    assert.strictEqual(r, i, 'roleHeapProbe returns the wrapped result');
+}
+const probeRows = global._cpuWatchHeap.heapRows;
+assert.strictEqual(probeRows.length, 3, 'only the top 3 outliers are kept');
+assert.deepStrictEqual(probeRows.map((r) => r.cpu), [10, 9, 8], 'kept rows are the highest CPU');
+assert.strictEqual(probeRows[0].heapKb, 2, 'heap delta is recorded in KB');
+
+delete Game.cpu.getHeapStatistics;
+Game.time += 1;
+const r2 = cpuWatch.roleHeapProbe({name: 'Bob1'}, 'hauler', () => {
+    probeUsed += 5;
+    return 'ok';
+});
+assert.strictEqual(r2, 'ok', 'missing heap API still runs the wrapped call');
+assert.strictEqual(global._cpuWatchHeap.heapRows[0].heapKb, null, 'missing heap API records a null delta');
+
+global.CPU_HEAP_PROBE = false;
+Game.time += 1;
+let probeCalls = 0;
+assert.strictEqual(cpuWatch.roleHeapProbe({id: 'x'}, 'hauler', () => ++probeCalls), 1);
+assert.notStrictEqual(global._cpuWatchHeap.heapTick, Game.time, 'disabled probe records nothing');
+
 console.log('grafana role cpu regression: ok');
