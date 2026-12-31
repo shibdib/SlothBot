@@ -589,11 +589,22 @@ function fightNumbers(creeps) {
 
 function boostedOnBreach(room, hostiles) {
     const ramparts = room.ramparts || [];
+    // Towers, labs, factory, powerSpawn and nuker are cores too (see
+    // SAFEMODE_TIER1_STRUCTURES above and CRITICAL_STRUCTURE_TYPES in
+    // module.towerController). A boosted hostile next to one is a breach
+    // even when it is not near storage, terminal or a spawn.
     const cores = [];
     if (room.storage) cores.push(room.storage);
     if (room.terminal) cores.push(room.terminal);
+    if (room.factory) cores.push(room.factory);
+    if (room.powerSpawn) cores.push(room.powerSpawn);
+    if (room.nuker) cores.push(room.nuker);
     const spawns = room.spawns || [];
     for (let i = 0; i < spawns.length; i++) cores.push(spawns[i]);
+    const roomTowers = room.towers || [];
+    for (let i = 0; i < roomTowers.length; i++) cores.push(roomTowers[i]);
+    const labs = room.labs || [];
+    for (let i = 0; i < labs.length; i++) cores.push(labs[i]);
     for (let i = 0; i < hostiles.length; i++) {
         const hostile = hostiles[i];
         if (!hostile || !hostile.pos) continue;

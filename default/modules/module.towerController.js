@@ -515,6 +515,10 @@ function isInContact(hostile, room, profile) {
     if (!profile.offensive) return false;
     if (profile.claim && room.controller && hostile.pos.getRangeTo(room.controller) <= CONTACT_RANGE) return true;
     if (nearAnchors(hostile, room, CONTACT_RANGE)) return true;
+    // Extensions and other owned structures are not anchors or barriers, but
+    // a creep dismantling one at range 1 is in contact with the base. Without
+    // this, an out-healed hostile on an extension is ignored by shotMode.
+    if (structuresNearPos(ownedStructureMap(room), hostile.pos, CONTACT_RANGE).length > 0) return true;
     const barrierMap = structurePosMap(room.barriers || [], room, '_barrierPosMap');
     return structuresNearPos(barrierMap, hostile.pos, CONTACT_RANGE).length > 0;
 }
@@ -703,6 +707,7 @@ function isEdgeDancing(room, id) {
 function onStructure(hostile, room) {
     if (!hostile || !hostile.pos) return false;
     if (nearAnchors(hostile, room, CONTACT_RANGE)) return true;
+    if (structuresNearPos(ownedStructureMap(room), hostile.pos, CONTACT_RANGE).length > 0) return true;
     const barrierMap = structurePosMap(room.barriers || [], room, '_barrierPosMap');
     return structuresNearPos(barrierMap, hostile.pos, CONTACT_RANGE).length > 0;
 }
@@ -990,8 +995,12 @@ function shotMode(state) {
     // Edge dancers are dropped before this runs. A player standing in the
     // room is shot when the volley beats their heal, same as an invader.
     // An out-healed creep that is not on a structure and not in a fight is
-    // still a drain.
-    if (!state.kill && !(state.net > 0) && !state.contact && !state.cover) return null;
+    // still a drain. A structure threat is inside the base (within
+    // STRUCTURE_THREAT_RANGE of an owned structure or barrier), so towers
+    // engage it even when its heal pool outmatches the volley and no
+    // friendly is in cover range yet; waiting for contact lets it
+    // dismantle or reach the core unshot.
+    if (!state.kill && !(state.net > 0) && !state.contact && !state.cover && !state.structureThreat) return null;
     return state.kill ? 'kill' : 'defend';
 }
 
