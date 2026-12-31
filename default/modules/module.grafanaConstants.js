@@ -12,6 +12,8 @@ const OP_CODE = {
 const PHASE_CODE = {strip: 1, siege: 2, occupy: 3, claim: 4, hold: 5};
 const MAX_SEGMENT = 99000;
 const HEADROOM = 15;
+// Legacy full-collect cap. The scheduled paths use STEP_COLLECT_CPU_CAP (incremental)
+// and WRITE_ASSEMBLE_CPU_CAP (publication tick) below.
 const COLLECT_CPU_CAP = 8;
 // Incremental grafana collection budget per non-write tick (CPU, shared schedule
 // with the ledger and other sliced jobs; never on the publication tick). The write tick
@@ -19,6 +21,7 @@ const COLLECT_CPU_CAP = 8;
 // write cap below and never re-runs domain collectors.
 const STEP_COLLECT_CPU_CAP = 1.5;
 const WRITE_ASSEMBLE_CPU_CAP = 3;
+// Target ceiling for all incremental collection CPU within one 20-tick cycle.
 const COLLECT_CYCLE_CPU_BUDGET = 12;
 const MAX_REMOTES = 40;
 const MAX_TARGETS = 24;

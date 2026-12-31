@@ -1698,7 +1698,7 @@ function stepCollect() {
     if (global.ticksSinceLastGlobalReset && global.ticksSinceLastGlobalReset() < 10) return false;
     const slot = Game.time % interval();
     if (slot === 6 || slot === 7) return false;
-    const slice = sliceBudget.begin('grafana', require('module.grafanaConstants').STEP_COLLECT_CPU_CAP || 1.5);
+    const slice = sliceBudget.begin('grafana', require('module.grafanaConstants').STEP_COLLECT_CPU_CAP);
     slice.enter('roles');
     const d = getDraft();
     const owned = global.MY_ROOMS || [];
@@ -2248,7 +2248,7 @@ function writeNow() {
         publishMonitor(null);
         return false;
     }
-    const slice = sliceBudget.begin('grafana', require('module.grafanaConstants').WRITE_ASSEMBLE_CPU_CAP || 3);
+    const slice = sliceBudget.begin('grafana', require('module.grafanaConstants').WRITE_ASSEMBLE_CPU_CAP);
     const t0 = slice.start;
     const draft = global._grafanaDraft;
     const stats = draft.stats;

@@ -173,7 +173,7 @@ function countPowerAtRisk() {
     }
 }
 
-function collectCombat(assigned, claimCreeps) {
+function collectCombat(assigned) {
     const byType = Object.create(null);
     const targets = Object.create(null);
     const targetCount = {n: 0, seen: Object.create(null)};
@@ -186,7 +186,6 @@ function collectCombat(assigned, claimCreeps) {
         auxOps,
         byType,
         targets,
-        claimEta: claimEtaFor(claimInProgress(), claimCreeps),
         campaignPhase: camp && camp.phase ? (PHASE_CODE[camp.phase] || 0) : 0,
         campaignRooms: camp && camp.rooms && camp.rooms.length ? camp.rooms.length : 0,
         strongholdOps: byType.stronghold || 0,

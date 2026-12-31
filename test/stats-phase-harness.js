@@ -18,7 +18,17 @@ const STUBS = {
     'module.energyTracker': {snapshot() { return {last: null}; }},
     'hcReadiness': {getEmpireReadiness() { return {}; }},
     'hcState': {},
-    'cpuPhases': {},
+    'cpuPhases': {
+        // Complete mock of the API module.grafana uses: CPU not attributed to any module.
+        unlabeled(byModule, avgTickCpu) {
+            if (avgTickCpu == null) return 0;
+            let labeled = 0;
+            for (const k in byModule || {}) {
+                if (typeof byModule[k] === 'number') labeled += byModule[k];
+            }
+            return Math.max(0, avgTickCpu - labeled);
+        },
+    },
     'module.remoteLedger': {noteSamples() {}},
     'module.memoryPersist': memoryPersist,
 };
