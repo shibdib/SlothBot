@@ -55,6 +55,8 @@ const MATRIX_HEAP = {owned: Object.create(null), remote: Object.create(null)};
 const TERRAIN_MATRIX = Object.create(null);
 const EXIT_KEY_PATH_CACHE = Object.create(null);
 const FAILED_PATH_RETRY = 50;
+/** Same-room corridor search. 8000 ops per target was remoteBuilder 37–79. */
+const REMOTE_CORRIDOR_MAXOPS = 2500;
 /** Bump when desired-set geometry changes (lab collar, walkway, extension spurs, …) so packed plans rebuild. */
 const OWNED_ROAD_PLAN_REV = 18;
 const ROAD_CARDINALS = [[0, -1], [0, 1], [-1, 0], [1, 0]];
@@ -1193,7 +1195,7 @@ function searchRemoteRoadPath(from, to, matrix) {
     const result = pfSearch(begin, {pos: target, range: 1}, {
         heuristicWeight: 1,
         maxRooms: 1,
-        maxOps: 8000,
+        maxOps: REMOTE_CORRIDOR_MAXOPS,
         roomCallback: (rn) => (rn === roomName ? matrix : false),
     });
     if (global._plannerStats) {
@@ -2638,6 +2640,8 @@ function shouldRetryFailedPaths(plan) {
     // next tick instead of waiting out FAILED_PATH_RETRY.
     if (plan.cpuYielded) return Game.time > (plan.computedTick || 0);
     if (!(plan.pathFailures > 0)) return false;
+    // Incomplete search that still paved every reachable tile is done.
+    if (plan.tilesDone && !(plan.missing && plan.missing.length)) return false;
     const computed = plan.computedTick || 0;
     // A computedTick in the future is stale state; retry rather than wait on it.
     if (computed > Game.time) return true;
@@ -3553,10 +3557,24 @@ function remoteRoomNeedsRoadWork(room, colony, context = {}) {
         }
     }
     if (!needsWork) {
-        const plan = getRemoteRoadPlan(room, colony, context);
-        // Only tiles the builder can still place. An unplaceable leftover or a
-        // failed path is not a job, or the crew idles in that room forever.
-        needsWork = !!(plan.missing && plan.missing.length);
+        const planKey = verifyCacheKey(room.name, colony, context);
+        const cachedPlan = REMOTE_PLAN_CACHE[planKey];
+        const fingerprint = remoteRoadGeometryFingerprint(room, colony, context);
+        if (cachedPlan && cachedPlan.fingerprint === fingerprint) {
+            const plan = cachedPlan.plan;
+            if (plan._missingTick !== Game.time || plan._missingSig !== roomStructureFingerprint(room.name)) {
+                refreshRemotePlanMissing(room, plan);
+            }
+            needsWork = !!(plan.missing && plan.missing.length);
+        } else {
+            const intel = typeof INTEL !== 'undefined' && INTEL[room.name];
+            if (intel && intel.roadsBuilt) {
+                needsWork = false;
+            } else {
+                const plan = getRemoteRoadPlan(room, colony, context);
+                needsWork = !!(plan.missing && plan.missing.length);
+            }
+        }
     }
 
     NEEDS_WORK_CACHE[cacheKey] = {tick: Game.time, needsWork};
@@ -3851,6 +3869,8 @@ module.exports = {
     isRemoteRoadPlanComplete,
     remoteRoomRoadPathsComplete,
     remoteRoomNeedsRoadWork,
+    REMOTE_CORRIDOR_MAXOPS,
+    shouldRetryFailedPaths,
     roomNeedsRoadWorkByName,
     isColonyRoadRoom,
     getColonyRoadRooms,
