@@ -1247,18 +1247,9 @@ function hostileFireFlags(hostile) {
     return {attack, ranged, work};
 }
 
-Creep.prototype.civilianTileHot = function (pos) {
-    pos = pos || this.pos;
-    if (!pos || !this.room) return false;
-    if (civilianSkipFire(this)) return false;
-    const room = this.room;
-    const controller = room.controller;
-    const safeMode = !!(controller && controller.my && controller.safeMode);
-    let underRampart = false;
-    if (pos.checkForRampart) {
-        const rampart = pos.checkForRampart();
-        underRampart = !!(rampart && rampart.my && rampart.hits > 0);
-    }
+function roomHostileFireRows(room) {
+    if (!room) return [];
+    if (room._civFireTick === Game.time && room._civFireRows) return room._civFireRows;
     const hostiles = room.hostileCreeps || [];
     const rows = [];
     for (let i = 0; i < hostiles.length; i++) {
@@ -1267,12 +1258,35 @@ Creep.prototype.civilianTileHot = function (pos) {
         const flags = hostileFireFlags(h);
         rows.push({x: h.pos.x, y: h.pos.y, attack: flags.attack, ranged: flags.ranged, work: flags.work});
     }
+    room._civFireTick = Game.time;
+    room._civFireRows = rows;
+    return rows;
+}
+
+Creep.prototype.civilianTileHot = function (pos) {
+    pos = pos || this.pos;
+    if (!pos || !this.room) return false;
+    if (civilianSkipFire(this)) return false;
+    const room = this.room;
+    const controller = room.controller;
+    if (!controller || !controller.my) return false;
+    const hostiles = room.hostileCreeps;
+    if (!hostiles || !hostiles.length) return false;
+    const safeMode = !!controller.safeMode;
+    let underRampart = false;
+    if (pos.checkForRampart) {
+        const rampart = pos.checkForRampart();
+        underRampart = !!(rampart && rampart.my && rampart.hits > 0);
+    }
     return homeDefense.civilianPosHot({
-        x: pos.x, y: pos.y, safeMode, underRampart, hostiles: rows,
+        x: pos.x, y: pos.y, safeMode, underRampart, hostiles: roomHostileFireRows(room),
     });
 };
 
 Creep.prototype.civilianLeaveFire = function () {
+    const room = this.room;
+    if (!room || !room.controller || !room.controller.my) return false;
+    if (!room.hostileCreeps || !room.hostileCreeps.length) return false;
     if (!this.civilianTileHot()) return false;
     if (this.memory.energyDestination) {
         const dest = Game.getObjectById(this.memory.energyDestination);
@@ -1286,13 +1300,12 @@ Creep.prototype.civilianLeaveFire = function () {
             if (this.memory.task === 'build' || this.memory.task === 'repair') delete this.memory.task;
         }
     }
-    const hub = (this.room.controller && this.room.controller.my && this.room.controller)
-        || this.room.storage || (this.room.spawns && this.room.spawns[0]);
-    if (hub && hub.pos && !this.civilianTileHot(hub.pos) && this.shibMove) {
-        this.shibMove(hub, {range: 5, avoidHostiles: true});
-        return true;
+    const hub = room.storage || (room.spawns && room.spawns[0]) || room.controller;
+    if (hub && hub.pos && !this.civilianTileHot(hub.pos) && this.shibMove
+        && this.pos.getRangeTo(hub) > 5) {
+        if (this.shibMove(hub, {range: 1, avoidHostiles: true})) return true;
     }
-    const hostiles = this.room.hostileCreeps || [];
+    const hostiles = room.hostileCreeps || [];
     const goals = [];
     for (let i = 0; i < hostiles.length; i++) {
         const h = hostiles[i];

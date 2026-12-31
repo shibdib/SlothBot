@@ -33,6 +33,23 @@ function roomThreat(room) {
 
 let attackTick = -1;
 const attackCache = {};
+const PRESSURE_RECENT = 200;
+
+function rampartNeedsHits(room, rampart) {
+    if (!rampart) return false;
+    const rcl = room && room.controller && room.controller.level;
+    const max = (typeof RAMPART_HITS_MAX !== 'undefined' && RAMPART_HITS_MAX[rcl]) || 300000000;
+    let cap = 0;
+    try {
+        cap = barrierHitsFor(room, false, rampart.pos, rampart.hits) || 0;
+    } catch (e) {
+        cap = 0;
+    }
+    const safe = typeof SAFE_RAMPART_HITS === 'number' ? SAFE_RAMPART_HITS : 10000;
+    const need = Math.max(cap, safe);
+    if (!need) return true;
+    return rampart.hits < Math.min(need, max);
+}
 
 function hostileBarrierReach(hostile) {
     let melee = false;
@@ -74,18 +91,33 @@ function tileIsHostileHot(x, y, hostiles) {
  * (storage occupies a rampart). Prefer rampart cover and a tile the hostile
  * cannot currently shoot.
  */
+function standStillGood(creep, stand, hostiles) {
+    if (!stand) return false;
+    if (stand.checkForObstacleStructure && stand.checkForObstacleStructure()) return false;
+    const occ = stand.checkForCreep && stand.checkForCreep();
+    if (occ && occ.id !== creep.id) return false;
+    if (tileIsHostileHot(stand.x, stand.y, hostiles)) return false;
+    return true;
+}
+
 function pickRepairStand(creep, target) {
     if (!creep || !creep.pos || !creep.room || !target || !target.pos) return null;
     const room = creep.room;
+    const hostiles = room.hostileCreeps || [];
+    const cached = creep._repairStand;
+    if (cached && cached.id === target.id && cached.pos && standStillGood(creep, cached.pos, hostiles)) {
+        return cached.pos;
+    }
     const tx = target.pos.x;
     const ty = target.pos.y;
-    const hostiles = room.hostileCreeps || [];
     const terrain = room.getTerrain ? room.getTerrain()
         : (typeof Game !== 'undefined' && Game.map && Game.map.getRoomTerrain
             ? Game.map.getRoomTerrain(room.name) : null);
     const wall = typeof TERRAIN_MASK_WALL !== 'undefined' ? TERRAIN_MASK_WALL : 1;
     let best = null;
     let bestScore = -Infinity;
+    const cx = creep.pos.x;
+    const cy = creep.pos.y;
     for (let dx = -3; dx <= 3; dx++) {
         for (let dy = -3; dy <= 3; dy++) {
             if (Math.max(Math.abs(dx), Math.abs(dy)) > 3) continue;
@@ -102,13 +134,15 @@ function pickRepairStand(creep, target) {
             if (pos.checkForRampart && pos.checkForRampart()) score += 100;
             if (!tileIsHostileHot(x, y, hostiles)) score += 50;
             score -= Math.max(Math.abs(dx), Math.abs(dy));
-            if (creep.pos.x === x && creep.pos.y === y) score += 5;
+            score -= Math.max(Math.abs(cx - x), Math.abs(cy - y));
+            if (cx === x && cy === y) score += 5;
             if (score > bestScore) {
                 bestScore = score;
                 best = pos;
             }
         }
     }
+    if (best) creep._repairStand = {id: target.id, pos: best};
     return best;
 }
 
@@ -140,21 +174,26 @@ function attackedRamparts(room) {
             if (!rampart || !rampart.pos) continue;
             for (let e = 0; e < reach.length; e++) {
                 if (reach[e].pos.getRangeTo(rampart) <= reach[e].range) {
-                    list.push(rampart);
-                    seen[rampart.id] = 1;
+                    if (rampartNeedsHits(room, rampart)) {
+                        list.push(rampart);
+                        seen[rampart.id] = 1;
+                    }
                     break;
                 }
             }
         }
         const pressure = room.memory && room.memory._rp;
         if (pressure) {
+            const now = typeof Game !== 'undefined' ? Game.time : 0;
             for (let r = 0; r < ramparts.length; r++) {
                 const rampart = ramparts[r];
                 if (!rampart || seen[rampart.id]) continue;
-                if (pressure[rampart.id]) {
-                    list.push(rampart);
-                    seen[rampart.id] = 1;
-                }
+                const rec = pressure[rampart.id];
+                const last = rec && (rec[1] || 0);
+                if (!last || now - last > PRESSURE_RECENT) continue;
+                if (!rampartNeedsHits(room, rampart)) continue;
+                list.push(rampart);
+                seen[rampart.id] = 1;
             }
         }
     }
@@ -468,9 +507,14 @@ class RoleWaller {
             this.clearAttackOverride();
             return false;
         }
-        let weakest = list[0];
-        for (let i = 1; i < list.length; i++) {
-            if (list[i].hits < weakest.hits) weakest = list[i];
+        let weakest = null;
+        for (let i = 0; i < list.length; i++) {
+            if (!rampartNeedsHits(this.room, list[i])) continue;
+            if (!weakest || list[i].hits < weakest.hits) weakest = list[i];
+        }
+        if (!weakest) {
+            this.clearAttackOverride();
+            return false;
         }
         delete mem.constructionSite;
         delete mem.storageDestination;
@@ -480,7 +524,8 @@ class RoleWaller {
         mem.currentTarget = weakest.id;
         mem.attackOverride = 1;
         noteWallerTarget(this.room.name, weakest.id);
-        return this.continueWall(false);
+        this.continueWall(false);
+        return true;
     }
 
     jobManager() {
@@ -608,6 +653,7 @@ class RoleWaller {
                     delete this.creep.memory.targetWallHits;
                     delete this.creep.memory.task;
                     delete this.creep.memory.wallMaintenance;
+                    if (this.creep.memory.attackOverride) return true;
                     return false;
                 }
                 if (!this.creep.hasRangedYieldFor || !this.creep.hasRangedYieldFor(target, 3)) {

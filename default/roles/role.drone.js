@@ -104,9 +104,14 @@ class RoleDrone {
         
         // Handle returning to overlord
         if (this.creep.memory.destination && this.room.name !== this.creep.memory.destination && !this.creep.memory.remoteMining && !this.creep.memory.energyDestination) {
-            if (rebuildDronesBlocked(this.creep.memory.destination) || rebuildDestGone(this.creep.memory.destination)) {
+            if (rebuildDestGone(this.creep.memory.destination)
+                || (rebuildAux(this.creep.memory.destination) && !rebuildIsSafe(this.creep.memory.destination))) {
                 this.creep.memory.destination = undefined;
                 return this.creep.goToHub();
+            }
+            if (rebuildWaitForGuard(this.creep.memory.destination)) {
+                this.creep.goToHub();
+                return true;
             }
             const destination = new RoomPosition(25, 25, this.creep.memory.destination);
             this.creep.shibMove(destination, {range: 20});
@@ -911,12 +916,6 @@ function rebuildAux(roomName) {
 function claimTravelAux(roomName) {
     const aux = Memory.auxiliaryTargets && Memory.auxiliaryTargets[roomName];
     return ExpansionControl.claimSupportLive(aux) ? aux : null;
-}
-
-function rebuildDronesBlocked(roomName) {
-    if (!rebuildAux(roomName)) return false;
-    if (!rebuildIsSafe(roomName)) return true;
-    return rebuildWaitForGuard(roomName);
 }
 
 function rebuildDronesShouldFlee(roomName) {

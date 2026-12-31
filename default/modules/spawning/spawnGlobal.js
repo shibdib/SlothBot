@@ -15,7 +15,7 @@ const {
     tallyLiveHarassers,
 } = require('harassUtils');
 const {getCreepCount, getBodyAbilityPower} = require('spawnCounts');
-const {rebuildIsSafe} = require('hcAuxiliaryOps');
+const {rebuildIsSafe, rebuildWaitForGuard} = require('hcAuxiliaryOps');
 const {haulersDue} = require('powerPlan');
 const {queueCreepIfNeeded, pruneQueueCache, clearOpQueueRole} = require('spawnQueue');
 const {buildOperationsSignature, pruneEmptyOperations, getPriority, resolvePendingAssignments} = require('spawnOperations');
@@ -673,7 +673,8 @@ function globalCreepQueue() {
                     if (operation.cannotHold) delete operation.cannotHold;
                     clearOpQueueRole('longbowSquad', key, 'rebuild');
                     clearOpQueueRole('longbow', key, 'rebuild');
-                    queueRebuildDrones(key, rebuildPriority);
+                    if (rebuildWaitForGuard(key)) clearOpQueueRole('drone', key);
+                    else queueRebuildDrones(key, rebuildPriority);
                     if (operation.waitFor) delete operation.waitFor;
                     if (rebuildNeedsGuard(key) || rebuildLacksDefense(key)) {
                         // With or ahead of the drones: never a worse priority than theirs.

@@ -49,10 +49,14 @@ function testQueueAndWait() {
     assert.ok(/threat <= 3/.test(fn), 'a single player harasser (threat 3) is a solo, not a waitFor-2 jam');
     assert.ok(/waitFor: 1/.test(fn), 'rebuildGuardPlan still returns a solo longbow');
     const drone = fs.readFileSync(path.join(ROOT, 'default/roles/role.drone.js'), 'utf8');
-    assert.ok(/rebuildWaitForGuard\(roomName\)/.test(drone),
+    assert.ok(/rebuildWaitForGuard\(this\.creep\.memory\.destination\)/.test(drone),
         'rebuild drones wait for the escort before walking in');
+    assert.ok(/if \(rebuildWaitForGuard\(this\.creep\.memory\.destination\)\) \{\s*this\.creep\.goToHub\(\);\s*return true;/.test(drone),
+        'waiting drones keep destination and hold instead of walking home');
     assert.ok(/REBUILD_HOSTILE_RANGE = 8/.test(drone),
         'rebuild drones flee at range 8, outside ranged shot');
+    assert.ok(/if \(rebuildWaitForGuard\(key\)\) clearOpQueueRole\('drone', key\)/.test(sg),
+        'do not spawn more drones while the rebuild is waiting for an escort');
 }
 
 function testWaitView() {

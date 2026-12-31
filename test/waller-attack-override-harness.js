@@ -141,13 +141,22 @@ function testPressureMemory() {
     const Waller = loadWaller(game);
     const press = {id: 'r-p', hits: 2000, pos: pos(20, 20)};
     const room = makeRoom({
-        memory: {_rp: {'r-p': 1}},
+        memory: {_rp: {'r-p': [1500, 103, 0]}},
         ramparts: [press],
         hostileCreeps: [],
     });
     const list = Waller.attackedRamparts(room);
     check(list.length === 1 && list[0].id === 'r-p',
-        'a rampart already recording pressure hits is included');
+        'a rampart with recent pressure hits is included');
+
+    const stale = makeRoom({
+        name: 'W2N2',
+        memory: {_rp: {'r-p': [1500, 103 - 5000, 0]}},
+        ramparts: [press],
+        hostileCreeps: [],
+    });
+    check(Waller.attackedRamparts(stale).length === 0,
+        'stale pressure older than PRESSURE_RECENT is ignored');
 }
 
 function testStorageRampartStandIsOffTheTile() {
@@ -192,6 +201,12 @@ function testJobManagerCallsOverrideFirst() {
     const sticky = src.indexOf('if (this.creep.memory.currentTarget)', job);
     check(job >= 0 && override > job && sticky > override,
         'jobManager runs attackOverride before the sticky currentTarget');
+    check(/this\.continueWall\(false\);\s*return true;/.test(src),
+        'attackOverride returns true after repair so the tick does not fall through');
+    check(/score -= Math.max\(Math.abs\(cx - x\), Math.abs\(cy - y\)\)/.test(src),
+        'repair stand subtracts distance from the waller');
+    check(/creep\._repairStand/.test(src),
+        'repair stand is cached on the waller until blocked or under fire');
 }
 
 testRangedHitsRampart();

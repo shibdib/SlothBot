@@ -912,6 +912,12 @@ function testCivilianCallSites() {
     assert.ok(/civilianLeaveFire/.test(drone), 'drones step out of ranged fire in owned rooms');
     const combat = fs.readFileSync(path.join(__dirname, '../default/prototypes/prototype.creepCombat.js'), 'utf8');
     assert.ok(/Creep\.prototype\.civilianLeaveFire/.test(combat), 'leave-fire lives on the combat prototype');
+    const leave = combat.slice(combat.indexOf('Creep.prototype.civilianLeaveFire'),
+        combat.indexOf('function civilianLocalThreat'));
+    assert.ok(/controller\.my/.test(leave), 'leave-fire only runs in owned rooms');
+    assert.ok(/getRangeTo\(hub\) > 5/.test(leave), 'hub flee is not a no-op inside range 5');
+    assert.ok(/if \(this\.shibMove\(hub/.test(leave), 'hub flee checks shibMove and falls through to local flee');
+    assert.ok(/room\._civFireTick/.test(combat), 'hostile fire flags are cached per room per tick');
 }
 
 function testKiteHoldAndSoloQueue() {
