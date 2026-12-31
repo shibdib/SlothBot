@@ -147,6 +147,7 @@ function loadEnv() {
             ensureShibMove(c) { return shibStore[c.name] || (shibStore[c.name] = {}); },
             clearShibMove(c) { delete shibStore[c.name]; },
             roomNeedsMazeOps() { return false; },
+            mazeOpsCapForSearch(opts, base) { return base; },
             getMoveWeight(c, opts) { counts.weight++; opts._moveWeight = 1; },
             inRangeSameRoom(a, b, r) {
                 return !!a && !!b && a.roomName === b.roomName
