@@ -1687,6 +1687,12 @@ function stepCollectTail(d, slice) {
     return true;
 }
 
+/**
+ * Incremental collection. This is the only place expensive domain snapshots are
+ * computed. Each call is capped at STEP_COLLECT_CPU_CAP and never runs on the
+ * energy-ledger ticks (slots 6 and 7) or the publication tick, which only
+ * assembles the finished draft (see writeNow).
+ */
 function stepCollect() {
     if (!enabled()) return false;
     if (global.ticksSinceLastGlobalReset && global.ticksSinceLastGlobalReset() < 10) return false;

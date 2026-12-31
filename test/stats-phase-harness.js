@@ -55,6 +55,8 @@ function setGame(time) {
         creeps: {},
         rooms: {},
         market: null,
+        gcl: {level: 1, progress: 0, progressTotal: 1000},
+        gpl: {level: 1, progress: 0, progressTotal: 1000},
     };
     global.Memory = {};
 }

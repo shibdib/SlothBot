@@ -38,6 +38,9 @@ function claimInProgress() {
     return (Memory.claimTarget && Memory.claimTarget.room) || '';
 }
 
+// sharedClaimCreeps comes from the incremental creep pass in module.grafana, so the
+// stats path never walks Game.creeps again. The Game.creeps walk below is only the
+// fallback for callers that have no shared list.
 function claimEtaFor(roomName, sharedClaimCreeps) {
     if (!roomName) return 0;
     if (sharedClaimCreeps) {
