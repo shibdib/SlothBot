@@ -110,7 +110,9 @@ class RoleDrone {
                 return this.creep.goToHub();
             }
             if (rebuildWaitForGuard(this.creep.memory.destination)) {
-                this.creep.goToHub();
+                // Keep dest, but do not camp the hub: that packed the spawn
+                // apron and delayed the escort (t370 vs t208).
+                if (this.creep.parkOffBunkerTraffic) this.creep.parkOffBunkerTraffic(true);
                 return true;
             }
             const destination = new RoomPosition(25, 25, this.creep.memory.destination);

@@ -51,8 +51,8 @@ function testQueueAndWait() {
     const drone = fs.readFileSync(path.join(ROOT, 'default/roles/role.drone.js'), 'utf8');
     assert.ok(/rebuildWaitForGuard\(this\.creep\.memory\.destination\)/.test(drone),
         'rebuild drones wait for the escort before walking in');
-    assert.ok(/if \(rebuildWaitForGuard\(this\.creep\.memory\.destination\)\) \{\s*this\.creep\.goToHub\(\);\s*return true;/.test(drone),
-        'waiting drones keep destination and hold instead of walking home');
+    assert.ok(/if \(rebuildWaitForGuard\(this\.creep\.memory\.destination\)\) \{[\s\S]*parkOffBunkerTraffic[\s\S]*return true;/.test(drone),
+        'waiting drones keep destination and park off the spawn apron, not the hub');
     assert.ok(/REBUILD_HOSTILE_RANGE = 8/.test(drone),
         'rebuild drones flee at range 8, outside ranged shot');
     assert.ok(/if \(rebuildWaitForGuard\(key\)\) clearOpQueueRole\('drone', key\)/.test(sg),

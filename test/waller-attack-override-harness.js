@@ -28,6 +28,10 @@ function pos(x, y) {
             const p = t && t.pos ? t.pos : t;
             return Math.max(Math.abs(this.x - p.x), Math.abs(this.y - p.y));
         },
+        isEqualTo(t) {
+            const p = t && t.pos ? t.pos : t;
+            return p && this.x === p.x && this.y === p.y;
+        },
     };
 }
 
@@ -59,7 +63,7 @@ function loadWaller(game) {
         STRUCTURE_RAMPART: 'rampart',
         STRUCTURE_WALL: 'constructedWall',
         RAMPART_HITS_MAX: {},
-        SAFE_RAMPART_HITS: 0,
+        SAFE_RAMPART_HITS: 10000,
         ICONS: {},
         ATTACK: 'attack',
         RANGED_ATTACK: 'ranged_attack',
@@ -72,6 +76,14 @@ function loadWaller(game) {
             this.checkForObstacleStructure = () => false;
             this.checkForCreep = () => null;
             this.checkForRampart = () => extraRampart && extraRampart[x + ',' + y] || null;
+            this.isEqualTo = (t) => {
+                const p = t && t.pos ? t.pos : t;
+                return !!(p && this.x === p.x && this.y === p.y);
+            };
+            this.getRangeTo = (t) => {
+                const p = t && t.pos ? t.pos : t;
+                return Math.max(Math.abs(this.x - p.x), Math.abs(this.y - p.y));
+            };
         },
     };
     vm.runInNewContext(fs.readFileSync(WALLER, 'utf8'), sandbox, {filename: WALLER});
@@ -182,8 +194,26 @@ function testStorageRampartStandIsOffTheTile() {
     check(stand && !(stand.x === 26 && stand.y === 24), 'stand is not the occupied storage tile');
     check(stand && Math.max(Math.abs(stand.x - 26), Math.abs(stand.y - 24)) <= 3,
         'stand is within repair range 3 of the storage rampart');
-    check(stand && stand.x === 25 && stand.y === 24,
-        'stand prefers the neighboring rampart cover over the storage tile');
+    const standHot = stand && Math.max(Math.abs(stand.x - 28), Math.abs(stand.y - 22)) <= 3;
+    check(!standHot, 'stand is outside the kiter\'s range 3, not the neighboring hot cover');
+}
+
+function testStorageRampartAboveSafeStillOverride() {
+    const game = {time: 105};
+    const Waller = loadWaller(game);
+    const storage = {id: 'r-store', hits: 20000, hitsMax: 300000000, pos: pos(26, 24)};
+    const far = {id: 'r-far', hits: 100, pos: pos(40, 40)};
+    const room = makeRoom({
+        ramparts: [storage, far],
+        hostileCreeps: [{
+            pos: pos(28, 22),
+            getActiveBodyparts: (p) => p === 'ranged_attack' ? 10 : 0,
+        }],
+    });
+    const list = Waller.attackedRamparts(room);
+    check(list.some((r) => r.id === 'r-store'),
+        'a 20k storage rampart in kiter range 3 is under fire even above SAFE_RAMPART_HITS');
+    check(!list.some((r) => r.id === 'r-far'), 'a far low rampart is not listed');
 }
 
 function testContinueWallDoesNotPathOntoTarget() {
@@ -214,6 +244,7 @@ testMeleeIgnoresRange3();
 testSafeModeEmpty();
 testPressureMemory();
 testStorageRampartStandIsOffTheTile();
+testStorageRampartAboveSafeStillOverride();
 testContinueWallDoesNotPathOntoTarget();
 testJobManagerCallsOverrideFirst();
 

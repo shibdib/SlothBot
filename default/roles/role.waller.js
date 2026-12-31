@@ -104,6 +104,10 @@ function pickRepairStand(creep, target) {
     if (!creep || !creep.pos || !creep.room || !target || !target.pos) return null;
     const room = creep.room;
     const hostiles = room.hostileCreeps || [];
+    if (creep.pos.getRangeTo(target) <= 3 && !creep.pos.isEqualTo(target.pos)
+        && standStillGood(creep, creep.pos, hostiles)) {
+        return creep.pos;
+    }
     const cached = creep._repairStand;
     if (cached && cached.id === target.id && cached.pos && standStillGood(creep, cached.pos, hostiles)) {
         return cached.pos;
@@ -114,8 +118,8 @@ function pickRepairStand(creep, target) {
         : (typeof Game !== 'undefined' && Game.map && Game.map.getRoomTerrain
             ? Game.map.getRoomTerrain(room.name) : null);
     const wall = typeof TERRAIN_MASK_WALL !== 'undefined' ? TERRAIN_MASK_WALL : 1;
-    let best = null;
-    let bestScore = -Infinity;
+    const cold = [];
+    const hot = [];
     const cx = creep.pos.x;
     const cy = creep.pos.y;
     for (let dx = -3; dx <= 3; dx++) {
@@ -132,14 +136,22 @@ function pickRepairStand(creep, target) {
             if (occ && occ.id !== creep.id) continue;
             let score = 0;
             if (pos.checkForRampart && pos.checkForRampart()) score += 100;
-            if (!tileIsHostileHot(x, y, hostiles)) score += 50;
             score -= Math.max(Math.abs(dx), Math.abs(dy));
             score -= Math.max(Math.abs(cx - x), Math.abs(cy - y));
             if (cx === x && cy === y) score += 5;
-            if (score > bestScore) {
-                bestScore = score;
-                best = pos;
-            }
+            if (tileIsHostileHot(x, y, hostiles)) hot.push({pos, score});
+            else cold.push({pos, score});
+        }
+    }
+    // Cover on a tile the kiter can already shoot walks the waller into fire
+    // and repaths forever. Take a cold stand when one exists.
+    const pool = cold.length ? cold : hot;
+    let best = null;
+    let bestScore = -Infinity;
+    for (let i = 0; i < pool.length; i++) {
+        if (pool[i].score > bestScore) {
+            bestScore = pool[i].score;
+            best = pool[i].pos;
         }
     }
     if (best) creep._repairStand = {id: target.id, pos: best};
@@ -172,12 +184,13 @@ function attackedRamparts(room) {
         for (let r = 0; r < ramparts.length; r++) {
             const rampart = ramparts[r];
             if (!rampart || !rampart.pos) continue;
+            if (rampart.hitsMax && rampart.hits >= rampart.hitsMax) continue;
             for (let e = 0; e < reach.length; e++) {
                 if (reach[e].pos.getRangeTo(rampart) <= reach[e].range) {
-                    if (rampartNeedsHits(room, rampart)) {
-                        list.push(rampart);
-                        seen[rampart.id] = 1;
-                    }
+                    // Under fire even when hits sit above SAFE_RAMPART_HITS
+                    // (storage at 20k is still the tile being chipped).
+                    list.push(rampart);
+                    seen[rampart.id] = 1;
                     break;
                 }
             }
@@ -509,7 +522,6 @@ class RoleWaller {
         }
         let weakest = null;
         for (let i = 0; i < list.length; i++) {
-            if (!rampartNeedsHits(this.room, list[i])) continue;
             if (!weakest || list[i].hits < weakest.hits) weakest = list[i];
         }
         if (!weakest) {
