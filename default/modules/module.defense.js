@@ -4,10 +4,10 @@
 const profiler = require("tools.profiler");
 const towers = require('module.towerController');
 const {addToMad} = require('hcNukes');
-const {getFlowContext} = require('spawnFlow');
 const {notify, formatElapsed, compactNumber} = require('module.notifications');
 const {readThreat, threatHolds, threatClear, assistStillNeeded, ASSIST_UNSEEN_TICKS} = require('module.threatDecay');
 const homeDefense = require('module.homeDefense');
+const {getColonyRole} = require('module.colonyProfile');
 const ROOM_STATE_CACHE = {};
 
 // Re-send an "ongoing attack" reminder at most this often (~3 hours real time)
@@ -362,7 +362,7 @@ class DefenseManager {
 
         if (!room.controller.safeModeAvailable) return;
 
-        const threatening = getThreateningPlayerHostiles(room);
+        const threatening = mergeHostiles(getThreateningPlayerHostiles(room), getClaimHostiles(room));
         if (!threatening.length) return;
 
         const decision = evaluateSafeModeActivation(room, threatening);
@@ -383,6 +383,9 @@ class DefenseManager {
         }
 
         const crisis = decision.crisis;
+        delete room.memory.safeModeDeferred;
+        const result = activateSafeMode(room, crisis);
+        if (result !== OK) return;
         room.memory.safeModeInfo = {
             tick: Game.time,
             attackers: intel && intel.hostileOwners,
@@ -392,8 +395,6 @@ class DefenseManager {
             urgency: crisis.urgency,
             bid: decision.bid,
         };
-        delete room.memory.safeModeDeferred;
-        activateSafeMode(room, crisis);
     }
 }
 
@@ -500,22 +501,22 @@ function borderNeedsALook(room, hostiles) {
 function considerHomeDefense(room, hostiles) {
     if (!room || !room.controller || !room.controller.my) return;
     const list = hostiles || [];
-    considerClaimSafeMode(room, list);
     if (Game.time % 5 !== 0) return;
     if (!borderNeedsALook(room, list)) return;
     considerNeighborRambo(room, list);
     considerExitCamp(room, list);
 }
 
-function considerClaimSafeMode(room, hostiles) {
+function claimSafeModeIntent(room, hostiles) {
     const controller = room.controller;
-    if (!controller || controller.safeMode || !(controller.safeModeAvailable > 0)) return;
-    if (controller.safeModeCooldown > 0) return;
+    if (!controller) return {activate: false, reason: 'no_controller'};
     let best = null;
     let bestRange = Infinity;
     let parts = 0;
-    for (let i = 0; i < hostiles.length; i++) {
-        const hostile = hostiles[i];
+    let hits = 0;
+    const list = hostiles || [];
+    for (let i = 0; i < list.length; i++) {
+        const hostile = list[i];
         if (!hostile || !hostile.pos) continue;
         const profile = towers.combatProfile(hostile);
         if (!profile.claim) continue;
@@ -524,16 +525,21 @@ function considerClaimSafeMode(room, hostiles) {
             bestRange = range;
             best = hostile;
             parts = profile.claim;
+            hits = hostile.hits || 0;
         }
     }
-    if (!best) return;
+    if (!best) return {activate: false, reason: 'no_claim'};
     const open = openClaimTiles(room, controller.pos);
     const guard = homeDefense.controllerGuardState(
         rampartHitsAt(controller.pos),
         open,
         bestRange
     );
-    const decision = homeDefense.claimSafeModeDecision({
+    const volley = towers.towerVolleyPower(room.towers, [best]);
+    const ticksToRange = Math.max(0, bestRange - 1);
+    const ticksToKill = homeDefense.ticksToLoss(hits, volley);
+    const canKillFirst = ticksToKill < Infinity && ticksToKill <= ticksToRange && bestRange > 1;
+    return homeDefense.claimSafeModeDecision({
         safeMode: controller.safeMode,
         safeModeAvailable: controller.safeModeAvailable,
         safeModeCooldown: controller.safeModeCooldown,
@@ -542,9 +548,8 @@ function considerClaimSafeMode(room, hostiles) {
         exposed: guard.exposed,
         breached: guard.breached,
         walled: guard.walled,
+        canKillFirst,
     });
-    if (!decision.activate) return;
-    activateSafeMode(room, {reasons: ['claim_creep'], urgency: 200, vitality: 0});
 }
 
 function rampartHitsAt(pos) {
@@ -1010,6 +1015,27 @@ function getThreateningPlayerHostiles(room) {
     return out;
 }
 
+function getClaimHostiles(room) {
+    const hostiles = room.hostileCreeps || [];
+    const out = [];
+    for (let i = 0; i < hostiles.length; i++) {
+        const creep = hostiles[i];
+        if (!creep.owner || creep.owner.username === 'Invader') continue;
+        const profile = towers.combatProfile(creep);
+        if (profile.claim) out.push(creep);
+    }
+    return out;
+}
+
+function mergeHostiles(a, b) {
+    const out = (a || []).slice();
+    const extra = b || [];
+    for (let i = 0; i < extra.length; i++) {
+        if (out.indexOf(extra[i]) === -1) out.push(extra[i]);
+    }
+    return out;
+}
+
 function isRoomUnderPlayerThreat(room) {
     if (!room) return false;
     if (room.memory.dangerousAttack) return true;
@@ -1030,53 +1056,72 @@ function getEmpireSafeModeHolder() {
     return null;
 }
 
-function scoreRoomVitality(room) {
-    if (!room || !room.controller) return 0;
-
-    const rcl = room.controller.level;
-    const atWar = empireAtWar();
-    const {flowStressed, trendOk, flowHealthy} = getFlowContext(room);
-    const energyState = room.energyState;
-
-    let score = rcl * 20;
-
-    if (energyState >= 3 || flowHealthy) score *= 1.25;
-    else if (energyState >= 2 && trendOk) score *= 1.0;
-    else if (energyState === 1) score *= 0.75;
-    else score *= 0.5;
-
-    if (flowStressed) score *= 0.7;
-
-    if (atWar) {
-        if (rcl >= 8) score += 80;
-        else if (rcl >= 7) score += 40;
-        else if (rcl <= 4) score -= 40;
-
-        if (rcl === 8 && (energyState <= 1 || flowStressed)) score -= 50;
-        else if (rcl === 7 && energyState <= 1 && flowStressed) score -= 25;
-    }
-
-    if (room.terminal) score += 15;
-    if (room.storage) score += 10;
-    if (room.factory) score += 10;
-
-    return Math.max(0, Math.round(score));
+function storedEnergyOf(room) {
+    let n = 0;
+    if (room.storage && room.storage.store) n += room.storage.store[RESOURCE_ENERGY] || 0;
+    if (room.terminal && room.terminal.store) n += room.terminal.store[RESOURCE_ENERGY] || 0;
+    return n;
 }
 
-function assessStructureCrisis(room) {
+function scoreRoomVitality(room) {
+    if (!room || !room.controller) return 0;
+    return homeDefense.scoreSafeModeVitality({
+        level: room.controller.level,
+        storedEnergy: storedEnergyOf(room),
+        terminal: !!room.terminal,
+        storage: !!room.storage,
+        factory: !!room.factory,
+        colonyRole: getColonyRole(room),
+    });
+}
+
+function coveringRampartHits(pos) {
+    if (!pos || !pos.checkForRampart) return 0;
+    const rampart = pos.checkForRampart();
+    return (rampart && rampart.hits) || 0;
+}
+
+function hostileDpsAt(pos, hostiles) {
+    if (!pos || !hostiles || !hostiles.length) return 0;
+    let dps = 0;
+    const dismantle = typeof DISMANTLE_POWER === 'number' ? DISMANTLE_POWER : 50;
+    for (let i = 0; i < hostiles.length; i++) {
+        const hostile = hostiles[i];
+        if (!hostile || !hostile.pos) continue;
+        const range = hostile.pos.getRangeTo(pos);
+        const profile = towers.combatProfile(hostile);
+        if (profile.attack && range <= 1) dps += profile.attackPower || 0;
+        if (profile.ranged && range <= 3) dps += profile.rangedPower || 0;
+        if (profile.work && range <= 1) dps += profile.work * dismantle * (profile.boosted ? 4 : 1);
+    }
+    return dps;
+}
+
+function assessStructureCrisis(room, threatening) {
+    const hostiles = threatening || [];
     let worstRatio = 1;
     let worstType;
+    let beingHit = false;
+    let imminentTicks = Infinity;
     const consider = (structure) => {
-        if (!structure || !SAFEMODE_TIER1_STRUCTURES.includes(structure.structureType)) return;
+        if (!structure || !structure.pos) return;
+        const dps = hostileDpsAt(structure.pos, hostiles);
+        if (!(dps > 0)) return;
+        beingHit = true;
         const max = structure.hitsMax || 1;
         const ratio = structure.hits / max;
         if (ratio < worstRatio) {
             worstRatio = ratio;
             worstType = structure.structureType;
         }
+        const hits = (structure.hits || 0) + coveringRampartHits(structure.pos);
+        const ticks = homeDefense.ticksToLoss(hits, dps);
+        if (ticks < imminentTicks) imminentTicks = ticks;
     };
     const spawns = room.spawns || [];
     for (let i = 0; i < spawns.length; i++) consider(spawns[i]);
+    const towersList = room.towers || [];
+    for (let i = 0; i < towersList.length; i++) consider(towersList[i]);
     consider(room.storage);
     consider(room.terminal);
     consider(room.factory);
@@ -1087,7 +1132,7 @@ function assessStructureCrisis(room) {
     let extensionDamage = false;
     for (let i = 0; i < exts.length; i++) {
         const s = exts[i];
-        if (s && s.hits < s.hitsMax * 0.85) {
+        if (s && s.hits < s.hitsMax * 0.85 && hostileDpsAt(s.pos, hostiles) > 0) {
             extensionDamage = true;
             break;
         }
@@ -1097,9 +1142,11 @@ function assessStructureCrisis(room) {
         spawnDead,
         worstType,
         worstRatio,
+        beingHit,
+        imminentTicks,
         extensionOnly: extensionDamage && worstRatio >= 0.99 && !spawnDead,
-        existential: spawnDead || worstRatio < 0.5,
-        significant: spawnDead || worstRatio < 0.8,
+        existential: (spawnDead && beingHit) || (beingHit && worstRatio < 0.5),
+        significant: beingHit && (spawnDead || worstRatio < 0.8),
     };
 }
 
@@ -1117,12 +1164,11 @@ function roomCanDefendWithoutSafeMode(room, threatening, threatAssessment, struc
     let defenders = 0;
     for (let i = 0; i < mine.length; i++) {
         const creep = mine[i];
-        if (!creep.memory || creep.memory.role !== 'defender') continue;
+        if (!creep.memory || creep.spawning) continue;
         const profile = towers.combatProfile(creep);
         if (profile.attack || profile.ranged) defenders++;
     }
 
-    if (structureCrisis.significant) return false;
     if (!threatening.length || hostilePower <= 0) return true;
 
     if (effectiveDefense > hostilePower * 1.25) return true;
@@ -1135,84 +1181,75 @@ function roomCanDefendWithoutSafeMode(room, threatening, threatAssessment, struc
 
 function assessSafeModeCrisis(room, threatening) {
     const threatAssessment = assessNotificationThreat(room, threatening);
-    const structureCrisis = assessStructureCrisis(room);
+    const structureCrisis = assessStructureCrisis(room, threatening);
     const vitality = scoreRoomVitality(room);
     const canDefend = roomCanDefendWithoutSafeMode(room, threatening, threatAssessment, structureCrisis);
-    const reasons = [];
-
-    let urgency = 0;
-
-    if (structureCrisis.existential) {
-        urgency += 200;
-        reasons.push(structureCrisis.spawnDead ? 'spawn_dead' : 'critical_sub_50');
-    } else if (structureCrisis.significant) {
-        urgency += 120;
-        reasons.push('tier1_damage');
-    } else if (structureCrisis.extensionOnly) {
-        urgency += 15;
-        reasons.push('extension_damage');
-    }
-
-    if (threatAssessment.threatLevel >= 4) urgency += 60;
-    else if (threatAssessment.threatLevel >= 3) urgency += 30;
-
-    if (threatAssessment.minRange !== undefined && threatAssessment.minRange <= 5) {
-        urgency += 80;
-        reasons.push('core_breach');
-    } else if (threatAssessment.minRange !== undefined && threatAssessment.minRange <= NOTIFY_CRITICAL_RANGE) {
-        urgency += 40;
-        reasons.push('near_core');
-    }
-
-    if (threatAssessment.hostilePower >= NOTIFY_MAJOR_COMBAT_POWER) urgency += 50;
-    if (threatening.length >= 2) urgency += 25;
-
-    if (canDefend && !structureCrisis.significant) {
-        urgency = Math.round(urgency * 0.3);
-        reasons.push('self_defending');
-    }
-
-    if (structureCrisis.extensionOnly && urgency < SAFEMODE_CRISIS_MIN_URGENCY) {
-        return {
-            needed: false,
-            urgency,
-            reasons,
-            vitality,
-            canDefend,
-            threatAssessment,
-            structureCrisis,
-        };
-    }
-
-    const needed = urgency >= SAFEMODE_CRISIS_MIN_URGENCY &&
-        (structureCrisis.significant || threatAssessment.worthy || structureCrisis.spawnDead);
-
+    const claim = claimSafeModeIntent(room, threatening);
+    const policy = homeDefense.safeModeNeeded({
+        canDefend,
+        spawnDead: structureCrisis.spawnDead,
+        beingHit: structureCrisis.beingHit,
+        worstRatio: structureCrisis.worstRatio,
+        imminentTicks: structureCrisis.imminentTicks,
+        claimImminent: !!(claim && claim.activate),
+        canKillFirst: claim && claim.reason === 'defended',
+    });
     return {
-        needed,
-        urgency,
-        reasons,
+        needed: policy.needed,
+        urgency: policy.urgency,
+        reasons: [policy.reason],
         vitality,
         canDefend,
         threatAssessment,
         structureCrisis,
+        claim,
     };
 }
 
-function computeSafeModeBid(room, crisis) {
-    const vitality = crisis.vitality || scoreRoomVitality(room);
-    return crisis.urgency * (vitality / 100);
+function downgradeFloorFor(controller) {
+    if (!controller || typeof CONTROLLER_DOWNGRADE === 'undefined') return null;
+    const max = CONTROLLER_DOWNGRADE[controller.level];
+    if (max == null) return null;
+    return max / 2 - 5000;
+}
+
+function roomSafeModeBid(room, threatening) {
+    const controller = room.controller;
+    if (!controller || !controller.my) {
+        return {name: room.name, eligible: false, bid: 0, crisis: {needed: false, urgency: 0, reasons: []}};
+    }
+    const crisis = assessSafeModeCrisis(room, threatening || []);
+    const lastCharge = (controller.safeModeAvailable || 0) <= SAFEMODE_MIN_RESERVE;
+    const eligible = homeDefense.safeModeEligible({
+        safeMode: controller.safeMode,
+        safeModeAvailable: controller.safeModeAvailable,
+        safeModeCooldown: controller.safeModeCooldown || 0,
+        upgradeBlocked: controller.upgradeBlocked || 0,
+        ticksToDowngrade: controller.ticksToDowngrade,
+        downgradeFloor: downgradeFloorFor(controller),
+        lastCharge,
+        urgency: crisis.urgency,
+    });
+    const bid = homeDefense.computeSafeModeBid(crisis.urgency, crisis.vitality);
+    return {
+        name: room.name,
+        eligible: !!(eligible.ok && crisis.needed),
+        eligibleReason: eligible.reason,
+        bid,
+        crisis,
+    };
 }
 
 function evaluateSafeModeActivation(room, threatening) {
-    const crisis = assessSafeModeCrisis(room, threatening);
-    const bid = computeSafeModeBid(room, crisis);
+    const self = roomSafeModeBid(room, threatening);
+    const crisis = self.crisis;
+    const bid = self.bid;
 
-    if (!crisis.needed) {
-        return {activate: false, reason: 'not_needed', crisis, bid};
-    }
-
-    if (room.controller.safeModeAvailable <= SAFEMODE_MIN_RESERVE && !crisis.structureCrisis.existential) {
-        return {activate: false, reason: 'reserving_charge', crisis, bid};
+    if (!self.eligible) {
+        const reason = !crisis.needed
+            ? ((crisis.reasons && crisis.reasons[0]) || 'not_needed')
+            : self.eligibleReason;
+        return {activate: false, reason, crisis, bid};
     }
 
     const holder = getEmpireSafeModeHolder();
@@ -1227,40 +1264,32 @@ function evaluateSafeModeActivation(room, threatening) {
         };
     }
 
-    let winner = room.name;
-    let bestBid = bid;
-
-    for (const name of MY_ROOMS) {
+    const bids = [self];
+    const names = typeof MY_ROOMS !== 'undefined' && MY_ROOMS ? MY_ROOMS : [];
+    for (let i = 0; i < names.length; i++) {
+        const name = names[i];
         if (name === room.name) continue;
         const other = Game.rooms[name];
         if (!other || !other.controller || !other.controller.my) continue;
-        if (!isRoomUnderPlayerThreat(other)) continue;
-
-        const otherThreatening = getThreateningPlayerHostiles(other);
-        if (!otherThreatening.length) continue;
-
-        const otherCrisis = assessSafeModeCrisis(other, otherThreatening);
-        if (!otherCrisis.needed) continue;
-
-        const otherBid = computeSafeModeBid(other, otherCrisis);
-        if (otherBid > bestBid) {
-            bestBid = otherBid;
-            winner = name;
-        }
+        const otherThreat = getThreateningPlayerHostiles(other);
+        const otherClaim = getClaimHostiles(other);
+        if (!otherThreat.length && !otherClaim.length && !isRoomUnderPlayerThreat(other)) continue;
+        const combined = mergeHostiles(otherThreat, otherClaim);
+        if (!combined.length) continue;
+        bids.push(roomSafeModeBid(other, combined));
     }
-
-    if (winner !== room.name) {
+    const winner = homeDefense.pickSafeModeWinner(bids);
+    if (!winner || winner.name !== room.name) {
         return {
             activate: false,
             reason: 'lower_priority',
-            winner,
+            winner: winner && winner.name,
             crisis,
             bid,
             deferSupport: true,
         };
     }
-
-    return {activate: true, crisis, bid: bestBid};
+    return {activate: true, crisis, bid: winner.bid};
 }
 
 function getCriticalDefenseTargets(room) {
@@ -1455,9 +1484,14 @@ function clearHostileAlert(room) {
 function activateSafeMode(room, crisis = {}) {
     const result = room.controller.activateSafeMode();
     if (result !== OK) {
-        log.w(`${roomLink(room.name)} safe mode activation failed (${result}). Charges=${room.controller.safeModeAvailable}`, 'DEFENSE');
+        const last = (room.memory && room.memory._smFailTick) || 0;
+        if (Game.time - last >= 50) {
+            if (room.memory) room.memory._smFailTick = Game.time;
+            log.w(`${roomLink(room.name)} safe mode activation failed (${result}). Charges=${room.controller.safeModeAvailable}`, 'DEFENSE');
+        }
         return result;
     }
+    if (room.memory) delete room.memory._smFailTick;
 
     const ownerArray = _.uniq(room.hostileCreeps.map(c => c.owner && c.owner.username).filter(Boolean));
     const intel = INTEL[room.name] || {};
