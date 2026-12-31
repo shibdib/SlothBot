@@ -55,6 +55,10 @@ const MATRIX_HEAP = {owned: Object.create(null), remote: Object.create(null)};
 const TERRAIN_MATRIX = Object.create(null);
 const EXIT_KEY_PATH_CACHE = Object.create(null);
 const FAILED_PATH_RETRY = 50;
+/** Same-room corridor search. 8000 ops per target was remoteBuilder 37–79. */
+const REMOTE_CORRIDOR_MAXOPS = 2500;
+/** One later retry for a cheap incomplete corridor (heuristic 1 can miss). */
+const REMOTE_CORRIDOR_RETRY_MAXOPS = 8000;
 /** Bump when desired-set geometry changes (lab collar, walkway, extension spurs, …) so packed plans rebuild. */
 const OWNED_ROAD_PLAN_REV = 18;
 const ROAD_CARDINALS = [[0, -1], [0, 1], [-1, 0], [1, 0]];
@@ -1186,14 +1190,14 @@ function searchOnMatrix(from, to, matrix, options) {
 }
 
 /** Remote corridors: prefer a complete path (heuristic 1) and keep stubs if ops run out. */
-function searchRemoteRoadPath(from, to, matrix) {
+function searchRemoteRoadPath(from, to, matrix, maxOps) {
     const begin = from instanceof RoomPosition ? from : from.pos;
     const target = to instanceof RoomPosition ? to : to.pos;
     const roomName = begin.roomName;
     const result = pfSearch(begin, {pos: target, range: 1}, {
         heuristicWeight: 1,
         maxRooms: 1,
-        maxOps: 8000,
+        maxOps: maxOps || REMOTE_CORRIDOR_MAXOPS,
         roomCallback: (rn) => (rn === roomName ? matrix : false),
     });
     if (global._plannerStats) {
@@ -2644,6 +2648,14 @@ function shouldRetryFailedPaths(plan) {
     return Game.time - computed >= FAILED_PATH_RETRY;
 }
 
+/** Cheap incomplete remotes get one higher-budget search after FAILED_PATH_RETRY. */
+function shouldRetryIncompleteRemote(plan) {
+    if (!plan || !plan.pathIncomplete || plan.highOpsTried) return false;
+    const computed = plan.computedTick || 0;
+    if (computed > Game.time) return true;
+    return Game.time - computed >= FAILED_PATH_RETRY;
+}
+
 function seedPackedRoadTiles(room, network) {
     const layer = getPersistedRoadLayer(room);
     if (!layer || !layer.packed || !layer.packed.length) return;
@@ -3134,11 +3146,12 @@ function addRemotePathTiles(room, path, needed, network, matrix) {
  * are not seeded into the connectivity network — stray fragments used to make
  * sources look already connected and left gap-y rooms marked roadsBuilt.
  */
-function buildRemoteRoadTiles(room, colony, context = {}) {
+function buildRemoteRoadTiles(room, colony, context = {}, opts = {}) {
     const needed = new Set();
     let pathsAttempted = 0;
     let pathFailures = 0;
     let pathIncomplete = false;
+    const maxOps = opts.highOps ? REMOTE_CORRIDOR_RETRY_MAXOPS : REMOTE_CORRIDOR_MAXOPS;
 
     if (context.type === 'transit') {
         const remotes = getTransitRemotesThroughRoom(room.name, colony);
@@ -3150,7 +3163,7 @@ function buildRemoteRoadTiles(room, colony, context = {}) {
                 pathFailures++;
                 continue;
             }
-            const found = searchRemoteRoadPath(pair.enter, pair.exit, matrix);
+            const found = searchRemoteRoadPath(pair.enter, pair.exit, matrix, maxOps);
             if (!found.path) {
                 pathFailures++;
                 continue;
@@ -3187,7 +3200,7 @@ function buildRemoteRoadTiles(room, colony, context = {}) {
         if (networkAnchor.getRangeTo(target) <= 1) continue;
 
         pathsAttempted++;
-        const found = searchRemoteRoadPath(networkAnchor, target, matrix);
+        const found = searchRemoteRoadPath(networkAnchor, target, matrix, maxOps);
         if (!found.path) {
             pathFailures++;
             continue;
@@ -3281,19 +3294,20 @@ function refreshRemotePlanMissing(room, plan) {
     }
     plan.missing = missing;
     plan.tilesDone = tilesDone;
-    plan.complete = !!(remotePlanValid(plan) && tilesDone);
-    // A real gap drops roadsBuilt. A path miss with nothing left to pave does
-    // not, or one failed search takes half-move away from a finished corridor.
-    // Stamp the flag here too: a paved room with no builder in it otherwise
-    // never recorded roadsBuilt, so the next hauler stayed full MOVE.
+    // An incomplete PathFinder stub is not a finished corridor even if every
+    // tile it reached is paved. A later high-ops retry may still add tiles.
+    plan.complete = !!(remotePlanValid(plan) && tilesDone && !plan.pathIncomplete);
+    // Stamp roadsBuilt only for a finished corridor. An incomplete PathFinder
+    // stub can pave every tile it reached and still miss the rest of the
+    // room; leaving the flag set hides those gaps (and later destroyed tiles)
+    // from builders. A pathFailure with every reachable tile paved still
+    // keeps the flag so haulers do not drop to full MOVE.
     const intel = INTEL[room.name];
-    if (!tilesDone) {
-        if (intel && intel.roadsBuilt) {
-            setRoadsBuiltFlag(room, undefined);
-            clearColonyRoadWorkCache();
-        }
-    } else if (plan.complete && countRoadConstructionSites(room) === 0 && intel && !intel.roadsBuilt) {
-        setRoadsBuiltFlag(room, true);
+    if (plan.complete && countRoadConstructionSites(room) === 0) {
+        if (intel && !intel.roadsBuilt) setRoadsBuiltFlag(room, true);
+    } else if ((!tilesDone || plan.pathIncomplete) && intel && intel.roadsBuilt) {
+        setRoadsBuiltFlag(room, undefined);
+        clearColonyRoadWorkCache();
     }
     // Stamp the refresh so other callers this tick (several remoteBuilders
     // reading the same cached plan) reuse `missing` instead of re-walking every
@@ -3309,8 +3323,8 @@ function getRemoteRoadPlan(room, colony, context = {}) {
     const cached = REMOTE_PLAN_CACHE[cacheKey];
     const fingerprint = remoteRoadGeometryFingerprint(room, colony, context);
     if (cached && cached.fingerprint === fingerprint) {
-        const retryIncomplete = cached.plan.pathIncomplete && shouldRetryFailedPaths(cached.plan);
-        if (!retryIncomplete) {
+        const retryIncomplete = shouldRetryIncompleteRemote(cached.plan);
+        if (!shouldRetryFailedPaths(cached.plan) && !retryIncomplete) {
             const hit = cached.plan;
             // Already refreshed this tick against the same road/site signature.
             if (hit._missingTick === Game.time && hit._missingSig === roomStructureFingerprint(room.name)) {
@@ -3321,7 +3335,8 @@ function getRemoteRoadPlan(room, colony, context = {}) {
     }
 
     const targets = getRemoteRoadTargets(room, colony, context);
-    const built = buildRemoteRoadTiles(room, colony, context);
+    const highOps = !!(cached && cached.fingerprint === fingerprint && shouldRetryIncompleteRemote(cached.plan));
+    const built = buildRemoteRoadTiles(room, colony, context, {highOps});
     const plan = {
         targets,
         desired: built.needed,
@@ -3330,6 +3345,7 @@ function getRemoteRoadPlan(room, colony, context = {}) {
         pathsAttempted: built.pathsAttempted,
         pathFailures: built.pathFailures,
         pathIncomplete: !!built.pathIncomplete,
+        highOpsTried: highOps,
         computedTick: Game.time,
         transitCount: context.type === 'transit'
             ? getTransitRemotesThroughRoom(room.name, colony).length
@@ -3553,9 +3569,9 @@ function remoteRoomNeedsRoadWork(room, colony, context = {}) {
         }
     }
     if (!needsWork) {
+        // Cache hit is cheap (no PathFind). Cold cache / fingerprint miss
+        // searches; INTEL.roadsBuilt is not enough after a reset or geometry change.
         const plan = getRemoteRoadPlan(room, colony, context);
-        // Only tiles the builder can still place. An unplaceable leftover or a
-        // failed path is not a job, or the crew idles in that room forever.
         needsWork = !!(plan.missing && plan.missing.length);
     }
 
@@ -3851,6 +3867,10 @@ module.exports = {
     isRemoteRoadPlanComplete,
     remoteRoomRoadPathsComplete,
     remoteRoomNeedsRoadWork,
+    REMOTE_CORRIDOR_MAXOPS,
+    REMOTE_CORRIDOR_RETRY_MAXOPS,
+    shouldRetryFailedPaths,
+    shouldRetryIncompleteRemote,
     roomNeedsRoadWorkByName,
     isColonyRoadRoom,
     getColonyRoadRooms,
