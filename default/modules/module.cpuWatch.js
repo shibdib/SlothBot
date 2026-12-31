@@ -894,6 +894,34 @@ function roleHeapProbe(creep, role, fn) {
     return result;
 }
 
+// Routes Creep.prototype.performRoleActions through roleHeapProbe while
+// CPU_HEAP_PROBE is on, so every creep dispatch is measured. The original is
+// called with the same `this` and arguments and its result is returned
+// unchanged; when the flag is off the original is restored (zero overhead).
+function installRoleProbe() {
+    if (typeof Creep === 'undefined' || !Creep || !Creep.prototype) return false;
+    const proto = Creep.prototype;
+    const state = global._roleProbeWrap;
+    if (!heapProbeOn()) {
+        if (state) {
+            if (proto.performRoleActions === state.wrapped) proto.performRoleActions = state.orig;
+            global._roleProbeWrap = null;
+        }
+        return false;
+    }
+    if (state && proto.performRoleActions === state.wrapped) return true;
+    const orig = proto.performRoleActions;
+    if (typeof orig !== 'function') return false;
+    const wrapped = function () {
+        const self = this;
+        const args = arguments;
+        return roleHeapProbe(self, self && self.memory && self.memory.role, () => orig.apply(self, args));
+    };
+    global._roleProbeWrap = {orig: orig, wrapped: wrapped};
+    proto.performRoleActions = wrapped;
+    return true;
+}
+
 // One short segment for spike reports: tick-level heap delta plus the top outliers.
 function heapProbeBits() {
     const h = global._cpuWatchHeap;
@@ -1352,6 +1380,7 @@ function startTick() {
     h.heapEnd = null;
     watch.startedTick = Game.time;
     installHooks();
+    installRoleProbe();
     resetHookStats();
 }
 
@@ -1689,4 +1718,5 @@ module.exports = {
     noteSpawnStall,
     dumpSpawnStalls,
     roleHeapProbe,
+    installRoleProbe,
 };
