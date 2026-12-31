@@ -2017,11 +2017,39 @@ function isOnPerimeterPlanTile(room, x, y) {
     }
 }
 
-/** True when this planned hole can take a barrier site this tick. */
+/**
+ * True when this planned hole can take a barrier site this tick.
+ * An idle non-barrier site on the tile counts as placeable: ensurePerimeterSites
+ * clears it first, so the seal is never held hostage by a foreign site.
+ */
+// Churn guard shared with planRamparts.ensurePerimeterSites: a seal tile whose
+// foreign site was cleared this many times in the window is not offered again.
+const SEAL_SITE_CLEAR_MAX = 3;
+const SEAL_SITE_CLEAR_WINDOW = 1500;
+
+function sealSiteClearsExhausted(room, x, y) {
+    const clears = room.memory && room.memory._sealSiteClears;
+    const entry = clears && clears[x + ',' + y];
+    if (!entry) return false;
+    if (Game.time - entry.tick >= SEAL_SITE_CLEAR_WINDOW) return false;
+    return entry.n >= SEAL_SITE_CLEAR_MAX;
+}
+
+/** A foreign site we may clear: not a barrier and no build progress yet. */
+function isRemovableForeignSite(site) {
+    if (!site) return false;
+    if (site.structureType === STRUCTURE_RAMPART || site.structureType === STRUCTURE_WALL) return false;
+    return !site.progress;
+}
+
 function isPerimeterHolePlaceable(room, pos) {
     if (shouldBuildPerimeterTile(pos, room) !== true) return false;
-    if (pos.lookFor(LOOK_CONSTRUCTION_SITES).length) return false;
-    return true;
+    const sites = pos.lookFor(LOOK_CONSTRUCTION_SITES);
+    if (!sites.length) return true;
+    // A tile holds at most one construction site; it must be a clearable foreign
+    // one (never a barrier site, never one with build progress).
+    if (!isRemovableForeignSite(sites[0])) return false;
+    return !sealSiteClearsExhausted(room, pos.x, pos.y);
 }
 
 function perimeterBarrierSiteKeySet(room) {
