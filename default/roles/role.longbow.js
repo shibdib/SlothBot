@@ -42,8 +42,12 @@ class RoleLongbow {
     }
 
     housekeeping() {
-        // Boosting
-        if (this.creep.tryToBoost()) return true;
+        // Boosting sits leftover longbows on a lab plan while a kiter walks
+        // the owned room. Fight first; labs wait.
+        const hostilesHere = (this.room.hostileCreeps && this.room.hostileCreeps.length)
+            || (this.room.hostileStructures && this.room.hostileStructures.length);
+        const owned = this.room.controller && this.room.controller.my;
+        if (!(owned && hostilesHere) && this.creep.tryToBoost()) return true;
         if (this.stepOffExit()) return true;
         // Blinky mode
         this.creep.healInRange(this.room.hostileCreeps.length || this.room.hostileStructures.length);

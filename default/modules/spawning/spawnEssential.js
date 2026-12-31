@@ -258,6 +258,8 @@ function queueRoomDefenders(room) {
         return;
     }
     const hostiles = homeHostileRows(room);
+    // Counted as live coverage, but without dest/op they never enter guardRoom.
+    if (hostiles.length) homeDefense.taskIdleHomeDefenders(room);
     let towerPower = 0;
     if (hostiles.length && room.towers && room.towers.length) {
         try {

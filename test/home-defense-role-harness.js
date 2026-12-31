@@ -59,7 +59,12 @@ function mkCreep(op) {
     return {
         name: 'hd1',
         memory: {role: 'longbow', operation: op, destination: 'W0N1', colony: 'W0N1'},
-        room: {name: 'W0N1', hostileCreeps: [{id: 'kiter'}], hostileStructures: []},
+        room: {
+            name: 'W0N1',
+            controller: {my: true},
+            hostileCreeps: [{id: 'kiter'}],
+            hostileStructures: [],
+        },
         pos: {x: 20, y: 20, roomName: 'W0N1', getRangeTo() { return 10; }},
         tryToBoost() { return false; },
         healInRange() {},
@@ -76,6 +81,15 @@ function mkCreep(op) {
     new Role(creep);
     assert(creep._guarded === true, 'a spawned homeDefense longbow calls guardRoom');
     assert(!creep._fled, 'homeDefense does not recycle/flee instead of fighting');
+}
+
+{
+    const Role = loadRole('role.longbow.js');
+    const creep = mkCreep('homeDefense');
+    creep.tryToBoost = function () { this._boosted = true; return true; };
+    new Role(creep);
+    assert(!creep._boosted, 'tasked homeDefense longbows skip boost wait when hostiles are in the room');
+    assert(creep._guarded === true, 'tasked leftover longbows still call guardRoom');
 }
 
 {
@@ -115,6 +129,24 @@ function mkCreep(op) {
     role.handleSolo();
     assert(creep._guarded === true, 'homeDefense longbowSquad handleSolo guards instead of waiting');
     assert(!role._held, 'homeDefense does not sit in holdForWave');
+}
+
+{
+    const Role = loadRole('role.longbow.js');
+    const creep = mkCreep(undefined);
+    delete creep.memory.operation;
+    delete creep.memory.destination;
+    creep.tryToBoost = function () { this._boosted = true; return true; };
+    new Role(creep);
+    assert(!creep._boosted, 'leftover longbows skip boost wait when hostiles are in the owned room');
+    assert(creep._fought === true, 'leftover longbows fight the kiter instead of sitting on labs');
+}
+
+{
+    const Role = loadRole('role.longbowSquad.js');
+    const role = Object.create(Role.prototype);
+    role.creep = mkCreep('homeDefense');
+    assert(role.shouldAttemptBoost() === false, 'homeDefense longbowSquads do not sit in labs');
 }
 
 if (failed) {

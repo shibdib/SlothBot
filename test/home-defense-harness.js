@@ -925,6 +925,38 @@ function testKiteHoldAndSoloQueue() {
         'queueing counts live defenders across melee and ranged roles');
 }
 
+function testTaskIdleHomeDefenders() {
+    const idle = {my: true, memory: {role: 'longbow', colony: 'W0N1'}, room: {name: 'W0N1'}};
+    const squad = {my: true, memory: {role: 'longbowSquad', colony: 'W0N1'}, room: {name: 'W0N1'}};
+    const already = {my: true, memory: {role: 'longbow', destination: 'W0N1', operation: 'homeDefense'}, room: {name: 'W0N1'}};
+    const remote = {my: true, memory: {role: 'longbowSquad', destination: 'W0N2', operation: 'guard'}, room: {name: 'W0N1'}};
+    const siege = {my: true, memory: {role: 'longbow', destination: 'W0N3', operation: 'roomDenial'}, room: {name: 'W0N1'}};
+    const drone = {my: true, memory: {role: 'drone'}, room: {name: 'W0N1'}};
+    const away = {my: true, memory: {role: 'longbow'}, room: {name: 'W0N2'}};
+    const n = hd.taskIdleHomeDefenders({name: 'W0N1'}, {
+        idle, squad, already, remote, siege, drone, away,
+    });
+    assert.strictEqual(n, 2, 'only leftover idle longbows in the home room are tasked');
+    assert.strictEqual(idle.memory.operation, 'homeDefense');
+    assert.strictEqual(idle.memory.destination, 'W0N1');
+    assert.strictEqual(idle.memory.military, true);
+    assert.strictEqual(squad.memory.operation, 'homeDefense');
+    assert.strictEqual(squad.memory.destination, 'W0N1');
+    assert.strictEqual(already.memory.operation, 'homeDefense');
+    assert.strictEqual(remote.memory.destination, 'W0N2', 'a remote assignment is not stolen');
+    assert.strictEqual(siege.memory.operation, 'roomDenial', 'a siege assignment is not stolen');
+    assert.strictEqual(drone.memory.operation, undefined);
+    assert.strictEqual(away.memory.operation, undefined);
+
+    const spawnSrc = fs.readFileSync(path.join(__dirname, '../default/modules/spawning/spawnEssential.js'), 'utf8');
+    assert.ok(/taskIdleHomeDefenders/.test(spawnSrc),
+        'queueRoomDefenders tasks leftover idle longbows instead of only counting them');
+    const combatSrc = fs.readFileSync(path.join(__dirname, '../default/prototypes/prototype.creepCombat.js'), 'utf8');
+    assert.ok(/hasActiveBodyparts\(RANGED_ATTACK\)/.test(combatSrc)
+        && /structuresOnly = true/.test(combatSrc),
+        'WORK no longer forces structures-only on a longbow that can shoot');
+}
+
 function testLiveHomeDefenderCount() {
     const prev = global.Game && global.Game.creeps;
     global.Game = global.Game || {};
@@ -963,6 +995,7 @@ function main() {
     testLiveUnarmedE48S24();
     testStationContextMatchesNaive();
     testKiteHoldAndSoloQueue();
+    testTaskIdleHomeDefenders();
     testLiveHomeDefenderCount();
     console.log('home-defense-harness: ok');
 }

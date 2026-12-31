@@ -1133,6 +1133,8 @@ class RoleLongbowSquad {
 
     shouldAttemptBoost() {
         const creep = this.creep;
+        // Home leftovers and spawned homeDefense bodies fight now; labs wait.
+        if (creep.memory && creep.memory.operation === 'homeDefense') return false;
         const waitFor = creep.memory.misc && creep.memory.misc.waitFor;
         if (!(waitFor > 1)) return true;
         if (this.isSquadCommitted(creep) && !this.creepBoostOpen(creep)) return false;

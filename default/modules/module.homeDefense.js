@@ -1057,6 +1057,17 @@ function pickSafeModeWinner(bids) {
 
 const HOME_DEFENDER_ROLES = {defender: 1, longbow: 1, longbowSquad: 1};
 
+const HOME_RANGED_ROLES = {longbow: 1, longbowSquad: 1};
+const HOME_KEEP_OPS = {homeDefense: 1, guard: 1};
+
+function creepList(creeps) {
+    if (!creeps) return [];
+    if (Array.isArray(creeps)) return creeps;
+    const out = [];
+    for (const id in creeps) out.push(creeps[id]);
+    return out;
+}
+
 /**
  * Live home defenders in or assigned to this room, across melee and ranged
  * roles. Queue leftover idle longbows before spawning a new wave.
@@ -1086,6 +1097,41 @@ function countLiveHomeDefenders(room) {
     return n;
 }
 
+/**
+ * Leftover idle longbows in this room have no dest/op, so RoleLongbow never
+ * reaches guardRoom. Counting them as live coverage then skips the queue,
+ * and they sit while a kiter walks the room. Pin them to homeDefense here
+ * instead of spawning another wave.
+ */
+function taskIdleHomeDefenders(room, creeps) {
+    if (!room) return 0;
+    const name = room.name;
+    const pool = creeps || (typeof Game !== 'undefined' && Game.creeps);
+    const list = creepList(pool);
+    let n = 0;
+    for (let i = 0; i < list.length; i++) {
+        const c = list[i];
+        if (!c || c.my === false || !c.memory) continue;
+        if (!HOME_RANGED_ROLES[c.memory.role]) continue;
+        if (!(c.room && c.room.name === name)) continue;
+        const dest = c.memory.destination;
+        const op = c.memory.operation;
+        if (dest && dest !== name) continue;
+        if (op && !HOME_KEEP_OPS[op]) continue;
+        if (dest === name && op === 'homeDefense') continue;
+        c.memory.destination = name;
+        c.memory.operation = 'homeDefense';
+        c.memory.military = true;
+        if (c.memory.misc && c.memory.misc.waitFor) {
+            const next = Object.assign({}, c.memory.misc);
+            delete next.waitFor;
+            c.memory.misc = Object.keys(next).length ? next : undefined;
+        }
+        n++;
+    }
+    return n;
+}
+
 module.exports = {
     CLAIM_DANGER_RANGE,
     RAMPART_SAFE_HITS,
@@ -1110,6 +1156,7 @@ module.exports = {
     controllerGuardState,
     stationForCreep,
     countLiveHomeDefenders,
+    taskIdleHomeDefenders,
     ticksToLoss,
     safeModeEligible,
     safeModeNeeded,

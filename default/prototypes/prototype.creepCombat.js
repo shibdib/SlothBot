@@ -371,7 +371,12 @@ Creep.prototype.findClosestEnemy = function (structuresOnly = false, ignoreBorde
         if (flag) return flag;
     }
 
-    if (!structuresOnly && this.hasActiveBodyparts(WORK)) structuresOnly = true;
+    // WORK-only dismantlers stay on structures. A longbow with a few WORK
+    // parts still has to shoot creeps, or home leftover bows ignore a kiter.
+    if (!structuresOnly && this.hasActiveBodyparts(WORK)
+        && !this.hasActiveBodyparts(ATTACK) && !this.hasActiveBodyparts(RANGED_ATTACK)) {
+        structuresOnly = true;
+    }
 
     const isArmed = c => c.hasActiveBodyparts(ATTACK) || c.hasActiveBodyparts(RANGED_ATTACK) || (MY_ROOMS.includes(this.room.name) && c.hasActiveBodyparts(WORK));
     const inRange = c => !guardLocation || c.pos.getRangeTo(guardLocation) <= guardRange;
