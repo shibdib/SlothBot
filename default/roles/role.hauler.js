@@ -99,7 +99,7 @@ class RoleHauler {
 
     performRoleActions() {
         const t0 = Game.cpu.getUsed();
-        this.housekeeping()
+        if (this.housekeeping()) return;
         // A colony hauler stranded in a remote room cannot deliver or locate
         // energy there (both only look at creep.room). Walk it home instead.
         if (haulerAwayFromColony(this.creep.room.name, this.creep.memory)) {
@@ -146,6 +146,7 @@ class RoleHauler {
 
     housekeeping() {
         publicStatusSay(this.creep, ICONS.haul);
+        if (typeof this.creep.civilianLeaveFire === 'function' && this.creep.civilianLeaveFire()) return true;
         if (this.creep.store[RESOURCE_ENERGY]
             && this.creep.room.energyAvailable < this.creep.room.energyCapacityAvailable) {
             this.creep.opportunisticFill();

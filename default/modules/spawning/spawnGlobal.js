@@ -671,7 +671,8 @@ function globalCreepQueue() {
                     if (operation.waitFor) delete operation.waitFor;
                     if (rebuildNeedsGuard(key) || rebuildLacksDefense(key)) {
                         // With or ahead of the drones: never a worse priority than theirs.
-                        queueRebuildSquad(key, Math.min(priority + 1, rebuildPriority), rebuildGuardPlan(key));
+                        // Solo escort -0.5 so it takes the first spawn instead of a drone.
+                        queueRebuildSquad(key, Math.min(priority + 1, rebuildPriority) - 0.5, rebuildGuardPlan(key));
                     }
                 } else {
                     clearOpQueueRole('drone', key);

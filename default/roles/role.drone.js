@@ -10,7 +10,7 @@ const {
     roomBootstrapping, bootstrapDefersStructure,
 } = require('bodyHelpers');
 const {towerFillFloor, closestTowerUnder, lowestTowerUnder, TOWER_FILL_URGENT} = require('spawnFlow');
-const {rebuildIsSafe} = require('hcAuxiliaryOps');
+const {rebuildIsSafe, rebuildWaitForGuard} = require('hcAuxiliaryOps');
 // Stateless public-say gate (Memory.sayDebug only). Fall back to a no-op if a
 // stubbed harness cannot resolve publicSay, so loading a role never throws.
 let publicStatusSay;
@@ -67,6 +67,8 @@ class RoleDrone {
                 publicStatusSay(this.creep, 'Retreat!');
                 if (rebuildFlee(this.creep, threats)) return true;
             }
+        } else if (typeof this.creep.civilianLeaveFire === 'function' && this.creep.civilianLeaveFire()) {
+            return true;
         }
 
         const flags = droneRoomFlags(this.room);
@@ -844,7 +846,7 @@ function isRebuildBootstrap(creep, room) {
     return !!room.memory.buildersNeeded;
 }
 
-const REBUILD_HOSTILE_RANGE = 5;
+const REBUILD_HOSTILE_RANGE = 8;
 const REBUILD_FLEE_RANGE = 8;
 const REBUILD_FLEE_MAX_OPS = 400;
 
@@ -913,7 +915,8 @@ function claimTravelAux(roomName) {
 
 function rebuildDronesBlocked(roomName) {
     if (!rebuildAux(roomName)) return false;
-    return !rebuildIsSafe(roomName);
+    if (!rebuildIsSafe(roomName)) return true;
+    return rebuildWaitForGuard(roomName);
 }
 
 function rebuildDronesShouldFlee(roomName) {

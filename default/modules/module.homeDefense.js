@@ -1180,6 +1180,44 @@ function taskIdleHomeDefenders(room, creeps) {
     return n;
 }
 
+const CIVILIAN_RANGED_RANGE = 3;
+const CIVILIAN_MELEE_RANGE = 2;
+
+/**
+ * True when a civilian tile is in armed-hostile shot: ranged ≤3, melee ≤2,
+ * dismantle (WORK) ≤1. Safe mode and a live rampart on the tile are cover.
+ */
+function civilianPosHot(view) {
+    const v = view || {};
+    if (v.safeMode) return false;
+    if (v.underRampart) return false;
+    const hostiles = v.hostiles || [];
+    const pos = {x: v.x, y: v.y};
+    for (let i = 0; i < hostiles.length; i++) {
+        const h = hostiles[i];
+        const range = chebyshev(pos, h);
+        if (!(range < Infinity)) continue;
+        if (h.ranged && range <= CIVILIAN_RANGED_RANGE) return true;
+        if (h.attack && range <= CIVILIAN_MELEE_RANGE) return true;
+        if (h.work && range <= 1) return true;
+    }
+    return false;
+}
+
+/**
+ * Rebuild drones stay out until a guard is in the room. Visible rooms with
+ * no armed hostiles (stale intel) do not wait; a live escort does not wait.
+ */
+function rebuildWaitForGuardView(view) {
+    const v = view || {};
+    if (v.safeMode) return false;
+    if (v.escortPresent) return false;
+    if (v.armedHostiles === 0) return false;
+    if (v.visible && v.armedHostiles > 0) return true;
+    if (!v.visible && ((v.hostilePower || 0) > 0 || (v.threatLevel || 0) > 0)) return true;
+    return false;
+}
+
 module.exports = {
     CLAIM_DANGER_RANGE,
     RAMPART_SAFE_HITS,
@@ -1213,4 +1251,8 @@ module.exports = {
     computeSafeModeBid,
     pickSafeModeWinner,
     SAFE_MODE_IMMINENT_TICKS,
+    civilianPosHot,
+    rebuildWaitForGuardView,
+    CIVILIAN_RANGED_RANGE,
+    CIVILIAN_MELEE_RANGE,
 };

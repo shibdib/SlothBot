@@ -31,6 +31,77 @@ function roomThreat(room) {
     return readThreat(INTEL[room.name], Game.time);
 }
 
+let attackTick = -1;
+const attackCache = {};
+
+function hostileBarrierReach(hostile) {
+    let melee = false;
+    let ranged = false;
+    if (hostile.getActiveBodyparts) {
+        if (hostile.getActiveBodyparts(ATTACK) || hostile.getActiveBodyparts(WORK)) melee = true;
+        if (hostile.getActiveBodyparts(RANGED_ATTACK)) ranged = true;
+        return {melee, ranged};
+    }
+    const body = hostile.body || [];
+    for (let i = 0; i < body.length; i++) {
+        const p = body[i];
+        if (!p || !(p.hits > 0)) continue;
+        if (p.type === ATTACK || p.type === WORK) melee = true;
+        else if (p.type === RANGED_ATTACK) ranged = true;
+    }
+    return {melee, ranged};
+}
+
+/**
+ * Ramparts an armed hostile can hit this tick (range 1 melee/work, range 3
+ * ranged), plus any tile already recording pressure hits. Empty in safe mode.
+ */
+function attackedRamparts(room) {
+    if (!room) return [];
+    if (attackTick !== Game.time) {
+        attackTick = Game.time;
+        for (const key in attackCache) delete attackCache[key];
+    }
+    if (attackCache[room.name] !== undefined) return attackCache[room.name];
+    const list = [];
+    const seen = Object.create(null);
+    const ramparts = room.ramparts || [];
+    const hostiles = room.hostileCreeps || [];
+    const safe = room.controller && room.controller.my && room.controller.safeMode;
+    if (!safe && ramparts.length) {
+        const reach = [];
+        for (let h = 0; h < hostiles.length; h++) {
+            const parts = hostileBarrierReach(hostiles[h]);
+            if (parts.melee) reach.push({pos: hostiles[h].pos, range: 1});
+            if (parts.ranged) reach.push({pos: hostiles[h].pos, range: 3});
+        }
+        for (let r = 0; r < ramparts.length; r++) {
+            const rampart = ramparts[r];
+            if (!rampart || !rampart.pos) continue;
+            for (let e = 0; e < reach.length; e++) {
+                if (reach[e].pos.getRangeTo(rampart) <= reach[e].range) {
+                    list.push(rampart);
+                    seen[rampart.id] = 1;
+                    break;
+                }
+            }
+        }
+        const pressure = room.memory && room.memory._rp;
+        if (pressure) {
+            for (let r = 0; r < ramparts.length; r++) {
+                const rampart = ramparts[r];
+                if (!rampart || seen[rampart.id]) continue;
+                if (pressure[rampart.id]) {
+                    list.push(rampart);
+                    seen[rampart.id] = 1;
+                }
+            }
+        }
+    }
+    attackCache[room.name] = list;
+    return list;
+}
+
 let barrierListTick = -1;
 let barrierListCache = {};
 let wallerTargetTick = -1;
@@ -252,6 +323,11 @@ class RoleWaller {
                 this.creep.memory.working = true;
                 return this.jobManager();
             }
+            // Energy in hand and a rampart under fire: repair now, refill later.
+            if (this.creep.store.getUsedCapacity(RESOURCE_ENERGY) > 0 && attackedRamparts(this.room).length) {
+                this.creep.memory.working = true;
+                return this.jobManager();
+            }
             this.energyCollection();
         } else {
             this.jobManager();
@@ -265,6 +341,7 @@ class RoleWaller {
         if (!room || !room.memory || !room.memory.rebuild || !room.memory.rebuild.on) return false;
         if (typeof room.memory.nuke === 'number') return false;
         if (room.hostileCreeps && room.hostileCreeps.length) return false;
+        if (attackedRamparts(room).length) return false;
         this.creep.memory.recycling = true;
         this.creep.recycleCreep();
         return true;
@@ -306,7 +383,48 @@ class RoleWaller {
         return rcl8HungryBarrier(this.room);
     }
 
+    clearAttackOverride() {
+        const mem = this.creep.memory;
+        if (!mem.attackOverride) return;
+        delete mem.attackOverride;
+        delete mem.currentTarget;
+        delete mem.targetWallHits;
+        delete mem.wallMaintenance;
+        if (mem.task === 'waller') delete mem.task;
+    }
+
+    // Attack override: the weakest rampart an armed hostile can reach, before
+    // any sticky other-barrier target. Several wallers may share it.
+    attackOverride() {
+        const mem = this.creep.memory;
+        const list = attackedRamparts(this.room);
+        if (!list.length) {
+            this.clearAttackOverride();
+            return false;
+        }
+        if (!mem.working && !this.creep.store.getUsedCapacity(RESOURCE_ENERGY)) return false;
+        const nuke = nukeDefenseStatus(this.room);
+        if (nuke.short > 0 && nuke.eta > 0 && nuke.eta <= 30000) {
+            this.clearAttackOverride();
+            return false;
+        }
+        let weakest = list[0];
+        for (let i = 1; i < list.length; i++) {
+            if (list[i].hits < weakest.hits) weakest = list[i];
+        }
+        delete mem.constructionSite;
+        delete mem.storageDestination;
+        delete mem.targetWallHits;
+        mem.task = 'waller';
+        mem.wallMaintenance = undefined;
+        mem.currentTarget = weakest.id;
+        mem.attackOverride = 1;
+        noteWallerTarget(this.room.name, weakest.id);
+        return this.continueWall(false);
+    }
+
     jobManager() {
+        if (this.attackOverride()) return;
         this.dropOverlargeHungryTarget();
         if (this.creep.memory.currentTarget) {
             if (this.continueWall(!!this.creep.memory.wallMaintenance)) return;
@@ -394,7 +512,8 @@ class RoleWaller {
         const floor = bootstrapHits();
         const bootstrap = target.structureType === STRUCTURE_RAMPART && rampartsNeedBootstrap(this.room);
         // This tile is already floored; others are not — drop and retarget.
-        if (bootstrap && target.hits >= floor) {
+        // Attack override keeps the tile even when it is already floored.
+        if (bootstrap && target.hits >= floor && !this.creep.memory.attackOverride) {
             delete this.creep.memory.currentTarget;
             delete this.creep.memory.targetWallHits;
             delete this.creep.memory.task;
@@ -635,4 +754,5 @@ RoleWaller.barrierSitesOf = barrierSitesOf;
 RoleWaller.lowestRampartHits = lowestRampartHits;
 RoleWaller.rampartRepairState = getRampartRepairState;
 RoleWaller.getWallerTargetIds = getWallerTargetIds;
+RoleWaller.attackedRamparts = attackedRamparts;
 module.exports = RoleWaller;

@@ -17,6 +17,7 @@ const {
 } = require('spawnFlow');
 const {planPowerAttackers, powerCalendarTicks, powerSeatCapacity, farBankTooSmall, powerPlanBoostMult, POWER_FRESH_RANGE, POWER_FAR_MIN_AMOUNT} = require('powerPlan');
 const {planTeams, stockLimit, cooldownLine, sectorKey, commodityPause, commodityLossView} = require('module.depositEconomics');
+const {rebuildWaitForGuardView} = require('module.homeDefense');
 
 const POWER_MAX_RANGE = 12;
 const POWER_MIN_AMOUNT = 1000;
@@ -94,6 +95,55 @@ const REBUILD_ABANDON_MAX_RCL = 3;
 // Hostile power at or below this is a harasser one guard handles; it does not
 // make a rebuild unsafe and does not clear the drone queue.
 const REBUILD_TRIVIAL_HOSTILE = 600;
+
+function rebuildEscortPresent(roomName) {
+    const room = Game.rooms[roomName];
+    if (!room) return false;
+    const creeps = room.myCreeps || [];
+    for (let i = 0; i < creeps.length; i++) {
+        const mem = creeps[i] && creeps[i].memory;
+        if (!mem) continue;
+        if (mem.role === 'longbow' || mem.role === 'longbowSquad' || mem.role === 'defender') return true;
+    }
+    return false;
+}
+
+function rebuildArmedCount(room) {
+    const hostiles = room.hostileCreeps || [];
+    let n = 0;
+    for (let i = 0; i < hostiles.length; i++) {
+        const h = hostiles[i];
+        if (!h) continue;
+        if (h.hasActiveBodyparts) {
+            if (h.hasActiveBodyparts(ATTACK) || h.hasActiveBodyparts(RANGED_ATTACK)) n++;
+            continue;
+        }
+        const body = h.body || [];
+        for (let j = 0; j < body.length; j++) {
+            const p = body[j];
+            if (p && p.hits > 0 && (p.type === ATTACK || p.type === RANGED_ATTACK
+                || p.type === 'attack' || p.type === 'ranged_attack')) {
+                n++;
+                break;
+            }
+        }
+    }
+    return n;
+}
+
+function rebuildWaitForGuard(roomName) {
+    const intel = typeof INTEL !== 'undefined' ? INTEL[roomName] : null;
+    const room = Game.rooms[roomName];
+    const controller = room && room.controller;
+    return rebuildWaitForGuardView({
+        safeMode: !!(controller && controller.my && controller.safeMode),
+        escortPresent: rebuildEscortPresent(roomName),
+        visible: !!room,
+        armedHostiles: room ? rebuildArmedCount(room) : undefined,
+        hostilePower: (intel && intel.hostilePower) || 0,
+        threatLevel: (intel && intel.threatLevel) || 0,
+    });
+}
 
 function rebuildIsSafe(roomName) {
     const room = Game.rooms[roomName];
@@ -647,6 +697,7 @@ module.exports = {
     auxiliaryOperations,
     powerDebug,
     rebuildIsSafe,
+    rebuildWaitForGuard,
     rebuildShouldAbandon,
     REBUILD_TRIVIAL_HOSTILE,
 

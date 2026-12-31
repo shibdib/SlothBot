@@ -1,6 +1,7 @@
 const {stepInlandOffExit} = require('pathFormation');
 const {skInShot, skStepOut} = require('pathMatrix');
 const {remoteIsHeld, remoteOriginStillHot} = require('remoteMining');
+const homeDefense = require('module.homeDefense');
 
 const UNCONTROLLED_RECYCLE = 200;
 const PLAYER_CAMP_RECYCLE = 500;
@@ -1213,6 +1214,99 @@ function shouldRecycleOffRemote(creep, origin, controlled, originHot) {
     if (playerCamp && waited >= PLAYER_CAMP_RECYCLE) return true;
     return false;
 }
+
+function civilianSkipFire(creep) {
+    const mem = creep.memory || {};
+    if (mem.military) return true;
+    const role = mem.role;
+    return role === 'defender' || role === 'longbow' || role === 'longbowSquad'
+        || role === 'attacker' || role === 'siegeDuo' || role === 'testSquad'
+        || role === 'SKAttacker' || role === 'cleanser' || role === 'responder';
+}
+
+function hostileFireFlags(hostile) {
+    if (!hostile) return {attack: false, ranged: false, work: false};
+    if (hostile.hasActiveBodyparts) {
+        return {
+            attack: !!hostile.hasActiveBodyparts(ATTACK),
+            ranged: !!hostile.hasActiveBodyparts(RANGED_ATTACK),
+            work: !!hostile.hasActiveBodyparts(WORK),
+        };
+    }
+    let attack = false;
+    let ranged = false;
+    let work = false;
+    const body = hostile.body || [];
+    for (let i = 0; i < body.length; i++) {
+        const p = body[i];
+        if (!p || !(p.hits > 0)) continue;
+        if (p.type === ATTACK || p.type === 'attack') attack = true;
+        else if (p.type === RANGED_ATTACK || p.type === 'ranged_attack') ranged = true;
+        else if (p.type === WORK || p.type === 'work') work = true;
+    }
+    return {attack, ranged, work};
+}
+
+Creep.prototype.civilianTileHot = function (pos) {
+    pos = pos || this.pos;
+    if (!pos || !this.room) return false;
+    if (civilianSkipFire(this)) return false;
+    const room = this.room;
+    const controller = room.controller;
+    const safeMode = !!(controller && controller.my && controller.safeMode);
+    let underRampart = false;
+    if (pos.checkForRampart) {
+        const rampart = pos.checkForRampart();
+        underRampart = !!(rampart && rampart.my && rampart.hits > 0);
+    }
+    const hostiles = room.hostileCreeps || [];
+    const rows = [];
+    for (let i = 0; i < hostiles.length; i++) {
+        const h = hostiles[i];
+        if (!h || !h.pos) continue;
+        const flags = hostileFireFlags(h);
+        rows.push({x: h.pos.x, y: h.pos.y, attack: flags.attack, ranged: flags.ranged, work: flags.work});
+    }
+    return homeDefense.civilianPosHot({
+        x: pos.x, y: pos.y, safeMode, underRampart, hostiles: rows,
+    });
+};
+
+Creep.prototype.civilianLeaveFire = function () {
+    if (!this.civilianTileHot()) return false;
+    if (this.memory.energyDestination) {
+        const dest = Game.getObjectById(this.memory.energyDestination);
+        if (dest && dest.pos && this.civilianTileHot(dest.pos)) delete this.memory.energyDestination;
+    }
+    if (this.memory.constructionSite) {
+        const site = Game.getObjectById(this.memory.constructionSite);
+        if (site && site.pos && this.civilianTileHot(site.pos)
+            && site.structureType !== STRUCTURE_SPAWN && site.structureType !== STRUCTURE_TOWER) {
+            delete this.memory.constructionSite;
+            if (this.memory.task === 'build' || this.memory.task === 'repair') delete this.memory.task;
+        }
+    }
+    const hub = (this.room.controller && this.room.controller.my && this.room.controller)
+        || this.room.storage || (this.room.spawns && this.room.spawns[0]);
+    if (hub && hub.pos && !this.civilianTileHot(hub.pos) && this.shibMove) {
+        this.shibMove(hub, {range: 5, avoidHostiles: true});
+        return true;
+    }
+    const hostiles = this.room.hostileCreeps || [];
+    const goals = [];
+    for (let i = 0; i < hostiles.length; i++) {
+        const h = hostiles[i];
+        if (!h || !h.pos) continue;
+        const flags = hostileFireFlags(h);
+        if (flags.ranged) goals.push({pos: h.pos, range: homeDefense.CIVILIAN_RANGED_RANGE + 1});
+        else if (flags.attack) goals.push({pos: h.pos, range: homeDefense.CIVILIAN_MELEE_RANGE + 1});
+        else if (flags.work) goals.push({pos: h.pos, range: 2});
+    }
+    if (!goals.length || typeof PathFinder === 'undefined') return false;
+    const result = PathFinder.search(this.pos, goals, {flee: true, maxRooms: 1, maxOps: 400});
+    if (!result.path || !result.path.length) return false;
+    return this.move(this.pos.getDirectionTo(result.path[0])) === OK;
+};
 
 function civilianLocalThreat(creep) {
     const room = creep.room;

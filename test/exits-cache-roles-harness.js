@@ -113,7 +113,7 @@ function loadDrone() {
         'module.expansion': {},
         bodyHelpers: {},
         spawnFlow: {},
-        hcAuxiliaryOps: {},
+        hcAuxiliaryOps: {rebuildIsSafe: () => true, rebuildWaitForGuard: () => false},
     }, ['findRemoteSource']);
 }
 

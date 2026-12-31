@@ -1,0 +1,162 @@
+'use strict';
+/**
+ * Wallers retarget the rampart an armed hostile can hit (range 1 melee/work,
+ * range 3 ranged) instead of sticking to another barrier. Empty in safe mode.
+ *
+ * Run: node -r ./test/screeps-resolve.js -r ./test/screeps-globals.js test/waller-attack-override-harness.js
+ */
+
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+const WALLER = path.join(__dirname, '..', 'default', 'roles', 'role.waller.js');
+
+let failed = 0;
+function check(cond, msg) {
+    if (cond) console.log('PASS ' + msg);
+    else {
+        failed++;
+        console.error('FAIL ' + msg);
+    }
+}
+
+function pos(x, y) {
+    return {
+        x, y,
+        getRangeTo(t) {
+            const p = t && t.pos ? t.pos : t;
+            return Math.max(Math.abs(this.x - p.x), Math.abs(this.y - p.y));
+        },
+    };
+}
+
+function loadWaller(game) {
+    const sandbox = {
+        console,
+        module: {exports: {}},
+        require: (name) => {
+            if (name === 'tools.profiler') return {registerFN: (fn) => fn, registerClass() {}};
+            if (name === 'spawnFlow') return {
+                spawnEnergyState: () => 0,
+                RCL8_BARRIER_FLOOR: 0,
+                barrierHitsTarget: () => 0,
+                barrierHitsFor: () => 0,
+                nukeHitsAt: () => 0,
+                nukeDefenseStatus: () => ({short: 0, eta: 0}),
+                widestNukeGap: () => null,
+                hasRampartPressure: () => false,
+                lowestAdjusted: () => null,
+                pickLowestRampart: () => null,
+                HUNGRY_POOR_WALL_CHUNK: 0,
+            };
+            if (name === 'module.threatDecay') return {readThreat: () => 0};
+            throw new Error('require not stubbed: ' + name);
+        },
+        Game: game,
+        INTEL: {},
+        STRUCTURE_RAMPART: 'rampart',
+        STRUCTURE_WALL: 'constructedWall',
+        RAMPART_HITS_MAX: {},
+        SAFE_RAMPART_HITS: 0,
+        ICONS: {},
+        ATTACK: 'attack',
+        RANGED_ATTACK: 'ranged_attack',
+        WORK: 'work',
+    };
+    vm.runInNewContext(fs.readFileSync(WALLER, 'utf8'), sandbox, {filename: WALLER});
+    return sandbox.module.exports;
+}
+
+function makeRoom(extra) {
+    return Object.assign({
+        name: 'W1N1',
+        memory: {},
+        controller: {my: true, safeMode: 0},
+        ramparts: [],
+        hostileCreeps: [],
+    }, extra || {});
+}
+
+function testRangedHitsRampart() {
+    const game = {time: 100};
+    const Waller = loadWaller(game);
+    const hit = {id: 'r-hit', hits: 5000, pos: pos(10, 10)};
+    const far = {id: 'r-far', hits: 100, pos: pos(40, 40)};
+    const room = makeRoom({
+        ramparts: [hit, far],
+        hostileCreeps: [{
+            pos: pos(12, 10),
+            getActiveBodyparts: (p) => p === 'ranged_attack' ? 4 : 0,
+        }],
+    });
+    const list = Waller.attackedRamparts(room);
+    check(list.length === 1 && list[0].id === 'r-hit',
+        'ranged hostile at range 2 lists the near rampart, not the far low one');
+}
+
+function testMeleeIgnoresRange3() {
+    const game = {time: 101};
+    const Waller = loadWaller(game);
+    const near = {id: 'r-adj', hits: 8000, pos: pos(10, 10)};
+    const three = {id: 'r-3', hits: 100, pos: pos(13, 10)};
+    const room = makeRoom({
+        ramparts: [near, three],
+        hostileCreeps: [{
+            pos: pos(10, 10),
+            getActiveBodyparts: (p) => p === 'attack' ? 5 : 0,
+        }],
+    });
+    const list = Waller.attackedRamparts(room);
+    check(list.length === 1 && list[0].id === 'r-adj',
+        'melee at the rampart tile lists only range-1, not a range-3 wall');
+}
+
+function testSafeModeEmpty() {
+    const game = {time: 102};
+    const Waller = loadWaller(game);
+    const room = makeRoom({
+        controller: {my: true, safeMode: 200},
+        ramparts: [{id: 'r', hits: 1000, pos: pos(10, 10)}],
+        hostileCreeps: [{
+            pos: pos(10, 10),
+            getActiveBodyparts: (p) => p === 'attack' ? 5 : 0,
+        }],
+    });
+    check(Waller.attackedRamparts(room).length === 0, 'safe mode yields no attacked ramparts');
+}
+
+function testPressureMemory() {
+    const game = {time: 103};
+    const Waller = loadWaller(game);
+    const press = {id: 'r-p', hits: 2000, pos: pos(20, 20)};
+    const room = makeRoom({
+        memory: {_rp: {'r-p': 1}},
+        ramparts: [press],
+        hostileCreeps: [],
+    });
+    const list = Waller.attackedRamparts(room);
+    check(list.length === 1 && list[0].id === 'r-p',
+        'a rampart already recording pressure hits is included');
+}
+
+function testJobManagerCallsOverrideFirst() {
+    const src = fs.readFileSync(WALLER, 'utf8');
+    const job = src.indexOf('jobManager() {');
+    const override = src.indexOf('if (this.attackOverride()) return;', job);
+    const sticky = src.indexOf('if (this.creep.memory.currentTarget)', job);
+    check(job >= 0 && override > job && sticky > override,
+        'jobManager runs attackOverride before the sticky currentTarget');
+}
+
+testRangedHitsRampart();
+testMeleeIgnoresRange3();
+testSafeModeEmpty();
+testPressureMemory();
+testJobManagerCallsOverrideFirst();
+
+if (failed) {
+    console.error(failed + ' check(s) failed');
+    process.exit(1);
+}
+console.log('waller-attack-override-harness: all checks passed');

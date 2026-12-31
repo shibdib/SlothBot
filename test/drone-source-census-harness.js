@@ -29,7 +29,7 @@ const stubs = {
         lowestTowerUnder: () => null,
         TOWER_FILL_URGENT: 500,
     },
-    hcAuxiliaryOps: {rebuildIsSafe: () => true},
+    hcAuxiliaryOps: {rebuildIsSafe: () => true, rebuildWaitForGuard: () => false},
 };
 Module.prototype.require = function (id) {
     if (Object.prototype.hasOwnProperty.call(stubs, id)) return stubs[id];
