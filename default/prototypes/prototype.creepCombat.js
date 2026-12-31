@@ -1018,7 +1018,7 @@ Creep.prototype.fightRanged = function (target) {
 
     if (!reckless && MY_ROOMS.includes(this.room.name)) {
         const rampartCover = selectStickyFightingRampart(this, target);
-        if (rampartCover) {
+        if (rampartCover && rampartCover.pos && rampartCover.pos.getRangeTo(target) <= 3) {
             if (!this.pos.isEqualTo(rampartCover.pos)) moveAlongRamparts(this, rampartCover.pos);
             this.rangedAttack(target);
             return true;

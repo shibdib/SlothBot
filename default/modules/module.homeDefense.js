@@ -1069,30 +1069,76 @@ function creepList(creeps) {
 }
 
 /**
- * Live home defenders in or assigned to this room, across melee and ranged
- * roles. Queue leftover idle longbows before spawning a new wave.
+ * True when a creep is standing on an obstacle and every neighbor is also
+ * blocked. Packed-bunker leftover longbows sit on extensions with no step
+ * off, so they cannot walk an unsealed room to a kiter.
  */
-function countLiveHomeDefenders(room) {
+function defenderIsPinned(c) {
+    const pos = c && c.pos;
+    if (!pos || pos.x == null || pos.y == null) return false;
+    if (!(pos.checkForObstacleStructure && pos.checkForObstacleStructure())) return false;
+    const roomName = pos.roomName || (c.room && c.room.name);
+    for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) {
+            if (!dx && !dy) continue;
+            const x = pos.x + dx;
+            const y = pos.y + dy;
+            if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+            if (!tileBlocked(c, roomName, x, y)) return false;
+        }
+    }
+    return true;
+}
+
+function tileBlocked(c, roomName, x, y) {
+    const pos = c && c.pos;
+    if (pos && typeof pos.neighborBlocked === 'function') return pos.neighborBlocked(x, y);
+    if (typeof RoomPosition === 'function' && roomName) {
+        const step = new RoomPosition(x, y, roomName);
+        if (step.checkForObstacleStructure && step.checkForObstacleStructure()) return true;
+    }
+    if (typeof Game !== 'undefined' && Game.map && Game.map.getRoomTerrain && roomName) {
+        const terrain = Game.map.getRoomTerrain(roomName);
+        const wall = typeof TERRAIN_MASK_WALL !== 'undefined' ? TERRAIN_MASK_WALL : 1;
+        if (terrain && (terrain.get(x, y) & wall)) return true;
+    }
+    return false;
+}
+
+function countsAsLiveHomeDefender(c, name, rangedOnly) {
+    if (!c || c.my === false || !c.memory) return false;
+    const role = c.memory.role;
+    if (rangedOnly) {
+        if (!HOME_RANGED_ROLES[role]) return false;
+    } else if (!HOME_DEFENDER_ROLES[role]) return false;
+    const dest = c.memory.destination;
+    const op = c.memory.operation;
+    const here = c.room && c.room.name === name;
+    if (!(here || dest === name || (op === 'homeDefense' && dest === name))) return false;
+    if (defenderIsPinned(c)) return false;
+    return true;
+}
+
+/**
+ * Live home defenders in or assigned to this room.
+ * opts.ranged: only longbow / longbowSquad. A melee body holding kite in an
+ * unsealed room is not ranged coverage — counting it skipped the solo queue.
+ */
+function countLiveHomeDefenders(room, opts) {
     if (!room) return 0;
     const name = room.name;
+    const rangedOnly = !!(opts && opts.ranged);
     let n = 0;
     const creeps = typeof Game !== 'undefined' && Game.creeps;
     if (creeps) {
         for (const id in creeps) {
-            const c = creeps[id];
-            if (!c || c.my === false || !c.memory) continue;
-            if (!HOME_DEFENDER_ROLES[c.memory.role]) continue;
-            const dest = c.memory.destination;
-            const op = c.memory.operation;
-            const here = c.room && c.room.name === name;
-            if (here || dest === name || (op === 'homeDefense' && dest === name)) n++;
+            if (countsAsLiveHomeDefender(creeps[id], name, rangedOnly)) n++;
         }
         return n;
     }
     const mine = room.myCreeps || [];
     for (let i = 0; i < mine.length; i++) {
-        const c = mine[i];
-        if (c && c.memory && HOME_DEFENDER_ROLES[c.memory.role]) n++;
+        if (countsAsLiveHomeDefender(mine[i], name, rangedOnly)) n++;
     }
     return n;
 }
@@ -1156,6 +1202,7 @@ module.exports = {
     controllerGuardState,
     stationForCreep,
     countLiveHomeDefenders,
+    defenderIsPinned,
     taskIdleHomeDefenders,
     ticksToLoss,
     safeModeEligible,

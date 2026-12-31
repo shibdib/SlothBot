@@ -37,7 +37,7 @@ class RoleLongbow {
             || (this.room.hostileStructures && this.room.hostileStructures.length)) {
             // Idle leftover longbows still fight. Without dest/op they used
             // to sit at spawn while a kiter walked the room.
-            this.creep.handleMilitaryCreep(false, true, false);
+            this.creep.handleMilitaryCreep(false, false, false);
         }
     }
 
@@ -51,8 +51,8 @@ class RoleLongbow {
         if (this.stepOffExit()) return true;
         // Blinky mode
         this.creep.healInRange(this.room.hostileCreeps.length || this.room.hostileStructures.length);
-        // Check and set partner if conditions warrant
-        if (this.creep.formSquad()) return true;
+        // Pairing waits while a kiter walks the unsealed room.
+        if (!(owned && hostilesHere) && this.creep.formSquad()) return true;
     }
 
     // Press and harass longbows were sitting on the siege door (W0N3 26,1
@@ -129,7 +129,7 @@ class RoleLongbow {
 
     destinationManagement() {
         // Combat handling
-        if (this.creep.handleMilitaryCreep(false, true, false)) return;
+        if (this.creep.handleMilitaryCreep(false, false, false)) return;
 
         // Healing
         if (this.creep.hits < this.creep.hitsMax) {
@@ -156,7 +156,7 @@ class RoleLongbow {
 
         if (this.room.name !== this.creep.memory.destination) {
             return this.creep.shibMove(new RoomPosition(25, 25, this.creep.memory.destination), {range: 22});
-        } else {
+        } else if (!(this.room.hostileCreeps && this.room.hostileCreeps.length)) {
             if (this.creep.findDefensivePosition()) this.creep.idleFor(5);
         }
     }

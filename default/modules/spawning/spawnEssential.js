@@ -304,7 +304,8 @@ function queueRoomDefenders(room) {
     }
     if (plan.queue === 'solo' || plan.queue === 'squad' || plan.queue === 'quad') {
         const waitFor = plan.waitFor || (plan.queue === 'quad' ? 4 : (plan.queue === 'solo' ? 1 : 2));
-        const remaining = waitFor - live;
+        const liveRanged = homeDefense.countLiveHomeDefenders(room, {ranged: true});
+        const remaining = waitFor - liveRanged;
         if (remaining <= 0) {
             clearRoomRoleQueue(room.name, 'defender');
             clearOpQueueRole('longbowSquad', room.name, 'homeDefense');

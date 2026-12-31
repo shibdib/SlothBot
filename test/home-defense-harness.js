@@ -905,6 +905,8 @@ function testKiteHoldAndSoloQueue() {
     const longbowSrc = fs.readFileSync(path.join(__dirname, '../default/roles/role.longbow.js'), 'utf8');
     assert.ok(/Idle leftover longbows still fight/.test(longbowSrc),
         'idle longbows without dest/op still call handleMilitaryCreep');
+    assert.ok(/handleMilitaryCreep\(false, false, false\)/.test(longbowSrc),
+        'leftover combat skips fightFromRampart so an unsealed kiter is approached');
     assert.ok(/case 'homeDefense'/.test(longbowSrc),
         'spawned homeDefense longbows go through guardRoom');
 
@@ -971,10 +973,80 @@ function testLiveHomeDefenderCount() {
         assert.strictEqual(hd.countLiveHomeDefenders({name: 'W0N1'}), 3,
             'idle longbow + melee + assigned homeDefense count; remotes and drones do not');
         assert.strictEqual(hd.countLiveHomeDefenders({name: 'W0N2'}), 1);
+        assert.strictEqual(hd.countLiveHomeDefenders({name: 'W0N1'}, {ranged: true}), 2,
+            'ranged live count skips melee');
     } finally {
         if (prev) global.Game.creeps = prev;
         else delete global.Game.creeps;
     }
+}
+
+function packedPos(x, y, blocked) {
+    return {
+        x, y, roomName: 'W0N1',
+        checkForObstacleStructure() { return blocked.has(x + ',' + y); },
+        neighborBlocked(nx, ny) { return blocked.has(nx + ',' + ny); },
+    };
+}
+
+function testPinnedLongbowIsNotRangedCoverage() {
+    const cells = [];
+    for (let x = 21; x <= 23; x++) for (let y = 21; y <= 23; y++) cells.push(x + ',' + y);
+    const blob = new Set(cells);
+    const pinned = {
+        my: true,
+        memory: {role: 'longbow', destination: 'W0N1', operation: 'homeDefense'},
+        room: {name: 'W0N1'},
+        pos: packedPos(22, 22, blob),
+    };
+    assert.strictEqual(hd.defenderIsPinned(pinned), true,
+        'a longbow on a packed extension with no walkable neighbor is pinned');
+
+    const corridor = {
+        my: true,
+        memory: {role: 'longbow', destination: 'W0N1', operation: 'homeDefense'},
+        room: {name: 'W0N1'},
+        pos: packedPos(25, 20, new Set()),
+    };
+    corridor.pos.checkForObstacleStructure = () => false;
+    assert.strictEqual(hd.defenderIsPinned(corridor), false,
+        'a longbow in the north corridor is not pinned');
+
+    const melee = {
+        my: true,
+        memory: {role: 'defender'},
+        room: {name: 'W0N1'},
+        pos: packedPos(25, 20, new Set()),
+    };
+    melee.pos.checkForObstacleStructure = () => false;
+
+    const prev = global.Game && global.Game.creeps;
+    global.Game = global.Game || {};
+    global.Game.creeps = {pinned, melee};
+    try {
+        assert.strictEqual(hd.countLiveHomeDefenders({name: 'W0N1'}), 1,
+            'pinned leftover is not live coverage; melee kite-hold still is');
+        assert.strictEqual(hd.countLiveHomeDefenders({name: 'W0N1'}, {ranged: true}), 0,
+            'ranged live count skips melee and pinned leftover bows');
+        const waitFor = 1;
+        assert.ok(waitFor - hd.countLiveHomeDefenders({name: 'W0N1'}, {ranged: true}) > 0,
+            'a solo unsealed kite still queues when the idle bows are pinned in the bunker');
+    } finally {
+        if (prev) global.Game.creeps = prev;
+        else delete global.Game.creeps;
+    }
+    global.Game.creeps = {corridor};
+    try {
+        assert.strictEqual(hd.countLiveHomeDefenders({name: 'W0N1'}, {ranged: true}), 1,
+            'a longbow that can walk still counts as ranged coverage');
+    } finally {
+        if (prev) global.Game.creeps = prev;
+        else delete global.Game.creeps;
+    }
+
+    const spawnSrc = fs.readFileSync(path.join(__dirname, '../default/modules/spawning/spawnEssential.js'), 'utf8');
+    assert.ok(/countLiveHomeDefenders\(room, \{ranged: true\}\)/.test(spawnSrc),
+        'ranged homeDefense remaining uses live longbows, not melee');
 }
 
 function main() {
@@ -997,6 +1069,7 @@ function main() {
     testKiteHoldAndSoloQueue();
     testTaskIdleHomeDefenders();
     testLiveHomeDefenderCount();
+    testPinnedLongbowIsNotRangedCoverage();
     console.log('home-defense-harness: ok');
 }
 

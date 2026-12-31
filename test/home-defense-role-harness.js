@@ -70,7 +70,11 @@ function mkCreep(op) {
         healInRange() {},
         formSquad() { return false; },
         guardRoom() { this._guarded = true; },
-        handleMilitaryCreep() { this._fought = true; return true; },
+        handleMilitaryCreep(barrier, rampart) {
+            this._fought = true;
+            this._rampartArg = rampart;
+            return true;
+        },
         fleeHome() { this._fled = true; },
     };
 }
@@ -140,6 +144,18 @@ function mkCreep(op) {
     new Role(creep);
     assert(!creep._boosted, 'leftover longbows skip boost wait when hostiles are in the owned room');
     assert(creep._fought === true, 'leftover longbows fight the kiter instead of sitting on labs');
+    assert(creep._rampartArg === false, 'leftover longbows skip fightFromRampart in an unsealed room');
+}
+
+{
+    const Role = loadRole('role.longbow.js');
+    const creep = mkCreep(undefined);
+    delete creep.memory.operation;
+    delete creep.memory.destination;
+    creep.formSquad = function () { this._formed = true; return true; };
+    new Role(creep);
+    assert(!creep._formed, 'leftover longbows do not formSquad while a kiter is in the owned room');
+    assert(creep._fought === true, 'skipping formSquad still fights the kiter');
 }
 
 {
