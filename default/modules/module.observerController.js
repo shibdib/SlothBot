@@ -19,6 +19,7 @@
 
 const profiler = require("tools.profiler");
 const supportLib = require('supportList');
+const powerSpec = require('powerSpec');
 
 // Local equivalents keep this module loadable where require resolves to a stub
 // (the observer harness sandbox). Production always takes the shared helpers.
@@ -186,11 +187,14 @@ class ObserverControl {
             return;
         }
 
-        const reachable = this.getReachableStrategic(roomName, currentTime, state);
+        // PWR_OPERATE_OBSERVER lifts the range limit only while the effect is live.
+        const unlimitedRange = powerSpec.observerUnlimitedRange(observer);
+        const reachable = this.getReachableStrategic(roomName, currentTime, state, unlimitedRange);
 
         state.lastRun[roomName] = currentTime;
 
-        let targetRoom = reachable.length ? reachable[0] : this.findOldestIntelTarget(roomName, currentTime, state);
+        let targetRoom = reachable.length ? reachable[0]
+            : this.findOldestIntelTarget(roomName, currentTime, state, unlimitedRange);
 
         if (targetRoom && !hasCreepVision(targetRoom, currentTime)) {
             // Spread: a non-priority observation is issued one tick before the
@@ -352,7 +356,7 @@ class ObserverControl {
         state.manualIssued[roomName] = target;
     }
 
-    getReachableStrategic(roomName, currentTime, state) {
+    getReachableStrategic(roomName, currentTime, state, unlimitedRange) {
         const base = parseRoomName(roomName);
         if (!base) return [];
 
@@ -369,7 +373,7 @@ class ObserverControl {
             const priority = priorities[target] || 0;
             if (priority < TUNING.HIGH_PRIORITY && !isIntelStale(INTEL[target], currentTime)) continue;
             const dist = chebyshev(base, pos);
-            if (dist > OBSERVER_RANGE) continue;
+            if (!unlimitedRange && dist > OBSERVER_RANGE) continue;
             if (roomStatus(target) === 'closed') continue;
             reachable.push({target, dist, priority});
         }
@@ -543,7 +547,7 @@ class ObserverControl {
         strategicCache = {tick: currentTime, targets, priorityByRoom};
     }
 
-    findOldestIntelTarget(roomName, currentTime, state) {
+    findOldestIntelTarget(roomName, currentTime, state, unlimitedRange) {
         // Background / exploratory: pick the oldest intel (by lastObservation) within observer range
         // that hasn't been seen recently enough for map maintenance purposes.
         // This is the path that should eventually catch 36-day-old rooms when no high-priority
@@ -565,18 +569,22 @@ class ObserverControl {
         const cachedPick = state.oldestPick[roomName];
         if (cachedPick && cachedPick.tick + TUNING.EMPTY_SWEEP_BACKOFF_TICKS > currentTime) {
             const t = cachedPick.target;
-            if (t && INTEL[t] && !hasCreepVision(t, currentTime) && !inFlight.has(t)
+            const tPos = t && parseRoomName(t);
+            // A pick made under unlimited range must not outlive the effect.
+            if (tPos && INTEL[t] && (unlimitedRange || chebyshev(base, tPos) <= OBSERVER_RANGE)
+                && !hasCreepVision(t, currentTime) && !inFlight.has(t)
                 && !isRecentlyObserved(t, currentTime, state)) {
                 return t;
             }
         }
-        const directions = this.getDirections();
         const candidates = [];
 
-        // We walk the full set of rooms in range. Rotation is no longer needed because we
-        // collect *all* qualifying rooms then pick the globally oldest by lastObservation.
-        for (const [dx, dy] of directions) {
-            const target = formatRoomName(base.x + dx, base.y + dy);
+        // In range: walk the observer's directions. With unlimited range every known
+        // INTEL room is eligible, so the globally oldest one may be far away.
+        const targets = unlimitedRange
+            ? Object.keys(INTEL)
+            : this.getDirections().map(([dx, dy]) => formatRoomName(base.x + dx, base.y + dy));
+        for (const target of targets) {
 
             // Skip Game.map.getRoomStatus. A cold 10-range neighborhood is ~70 CPU.
             // Unknown rooms are explorer work; observers refresh existing INTEL.

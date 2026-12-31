@@ -212,6 +212,21 @@ function needMoreLabOperators() {
     return labOperatorCount() < Math.ceil(producing / 2);
 }
 
+/**
+ * True while the observer carries an active PWR_OPERATE_OBSERVER effect,
+ * which lifts the observer's range limit. Reads the live effect so the
+ * limit returns as soon as the effect expires.
+ */
+function observerUnlimitedRange(observer) {
+    if (!observer || !observer.effects || !observer.effects.length) return false;
+    for (let i = 0; i < observer.effects.length; i++) {
+        const effect = observer.effects[i];
+        if (!effect) continue;
+        if (effect.effect === PWR_OPERATE_OBSERVER || effect.power === PWR_OPERATE_OBSERVER) return true;
+    }
+    return false;
+}
+
 function getRegenSourceOperatorForRoom(roomName) {
     if (!roomName) return null;
     let best = null;
@@ -249,5 +264,6 @@ module.exports = {
     getPowerProcessRoomNames,
     hasPowerOperator,
     stationedOperatorsSpawnReady,
+    observerUnlimitedRange,
     SPAWN_READY_LEVEL,
 };
