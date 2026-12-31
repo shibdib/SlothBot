@@ -110,11 +110,14 @@ function warehouseBag(room, budgetFn) {
 
 function addStore(bag, store) {
     if (!store) return;
-    const keys = typeof RESOURCES_ALL !== 'undefined' ? RESOURCES_ALL : Object.keys(store);
-    for (let i = 0; i < keys.length; i++) {
-        const amt = store[keys[i]];
+    // Live keys only. RESOURCES_ALL is ~109 entries, most of them zero in any
+    // given store; walking it on every storage/terminal/factory/lab bag build
+    // was ledger.inv.walk 37.9 and fc.dc 49.8. A Screeps Store enumerates
+    // non-zero resources; skip non-numeric values (getCapacity and friends).
+    for (const key in store) {
+        const amt = store[key];
         if (typeof amt !== 'number' || !amt) continue;
-        bag[keys[i]] = (bag[keys[i]] || 0) + amt;
+        bag[key] = (bag[key] || 0) + amt;
     }
 }
 

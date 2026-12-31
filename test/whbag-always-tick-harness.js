@@ -40,16 +40,19 @@ let storageReads = 0;
 let terminalReads = 0;
 let factoryReads = 0;
 let labReads = 0;
+let extraReads = 0;
 
-// Count reads of one resource value per pass over a store. Warehouse bags read
-// the standard RESOURCES_ALL list instead of enumerating the store's own keys.
-function countingStore(base, counter) {
+// Count reads of one resource value per pass over a store, plus every access
+// of a resource that is not actually in the store (the old RESOURCES_ALL walk).
+function countingStore(base, counter, extraCounter) {
     for (const res of Object.keys(base)) {
         assert(RESOURCES_ALL.includes(res), 'mock store resource is a standard resource: ' + res);
     }
     return new Proxy(base, {
         get: function (target, prop, recv) {
             if (prop === RESOURCE_ENERGY) counter();
+            if (typeof prop === 'string' && extraCounter && !(prop in target)
+                && RESOURCES_ALL.includes(prop)) extraCounter();
             return Reflect.get(target, prop, recv);
         },
     });
@@ -60,19 +63,19 @@ function makeRoom() {
         [RESOURCE_ENERGY]: 1000,
         [RESOURCE_CATALYZED_GHODIUM_ACID]: 5,
         [RESOURCE_HYDROGEN]: 0,
-    }, function () { storageReads++; });
+    }, function () { storageReads++; }, function () { extraReads++; });
     const terminalStore = countingStore({
         [RESOURCE_ENERGY]: 200,
         [RESOURCE_CATALYZED_GHODIUM_ACID]: 7,
-    }, function () { terminalReads++; });
+    }, function () { terminalReads++; }, function () { extraReads++; });
     const factoryStore = countingStore({
         [RESOURCE_ENERGY]: 50,
         [RESOURCE_BATTERY]: 12,
-    }, function () { factoryReads++; });
+    }, function () { factoryReads++; }, function () { extraReads++; });
     const labStore = countingStore({
         [RESOURCE_ENERGY]: 3,
         [RESOURCE_OXYGEN]: 9,
-    }, function () { labReads++; });
+    }, function () { labReads++; }, function () { extraReads++; });
     return {
         name: 'W1',
         storage: {store: storageStore},
@@ -85,12 +88,14 @@ function makeRoom() {
 }
 
 assert(Array.isArray(RESOURCES_ALL) && RESOURCES_ALL.includes(RESOURCE_ENERGY), 'full Screeps constants are preloaded');
+assert(RESOURCES_ALL.length > 50, 'RESOURCES_ALL is the full official list, got ' + RESOURCES_ALL.length);
 
 const room = makeRoom();
 storageReads = 0;
 terminalReads = 0;
 factoryReads = 0;
 labReads = 0;
+extraReads = 0;
 assert(termKeep.warehouseAmount(room, RESOURCE_ENERGY) === 1200, 'cold bag uses storage and terminal energy');
 assert(termKeep.warehouseAmount(room, RESOURCE_ENERGY) === 1200, 'second call same tick');
 assert(termKeep.warehouseAmount(room, RESOURCE_CATALYZED_GHODIUM_ACID) === 12, 'same bag serves another resource');
@@ -99,6 +104,7 @@ assert(storageReads === 1, 'storage store read once while unfilled (got ' + stor
 assert(terminalReads === 1, 'terminal store read once while unfilled (got ' + terminalReads + ')');
 assert(factoryReads === 0, 'factory is not walked before structures fill');
 assert(labReads === 0, 'labs are not walked before structures fill');
+assert(extraReads === 0, 'sparse stores are not walked via RESOURCES_ALL (extraReads=' + extraReads + ')');
 
 // The same tick's cache is extended when factories and labs become available.
 room._structuresByType = {_allFilled: true};
@@ -111,6 +117,7 @@ assert(factoryReads === 1, 'factory store read once after fill (got ' + factoryR
 assert(labReads === 1, 'lab store read once after fill (got ' + labReads + ')');
 assert(storageReads === 1, 'storage is not re-read on the upgrade (got ' + storageReads + ')');
 assert(terminalReads === 1, 'terminal is not re-read on the upgrade (got ' + terminalReads + ')');
+assert(extraReads === 0, 'filled factory/lab stores still skip RESOURCES_ALL (extraReads=' + extraReads + ')');
 
 // Change the underlying stores through their targets; the same tick must keep
 // returning the cached values, and the next tick must read the new ones.
