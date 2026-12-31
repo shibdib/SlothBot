@@ -262,6 +262,8 @@ function siegeLaunchAllowed(intel) {
     return allowSiegeStretch(warUsers, dMin) && isClosestStretchDest(intel, dMin, warUsers);
 }
 
+ // Origin-room floor only; stronghold launch eligibility (flag, 1-3 tower
+// cap, RCL 6/8 floors) lives in strongholdLaunchReason below.
 function scoreOriginMinLevel(type, intel) {
     if (type === 'stronghold') return 7;
     if (type === 'roomDenial') {
@@ -401,15 +403,17 @@ function strongholdAttacksEnabled() {
  * Returns null when eligible, otherwise a short reason for the log.
  * Gates, in order: the enable flag, the tower cap (1-STRONGHOLD_MAX_TOWERS),
  * then the RCL floor (RCL 6+ for one tower, RCL 8 for two or three).
+ * The floor reads the empire-wide MAX_LEVEL; undefined is treated as 0.
  */
 function strongholdLaunchReason(intel) {
     if (!strongholdAttacksEnabled()) return 'attacks disabled until dojo-tested';
     const n = (intel && intel.towers) || 0;
     if (n < 1) return 'no towers';
     if (n > STRONGHOLD_MAX_TOWERS) return 'more than ' + STRONGHOLD_MAX_TOWERS + ' towers';
+    const maxLevel = typeof MAX_LEVEL !== 'undefined' ? MAX_LEVEL : 0;
     if (n >= 2) {
-        if (MAX_LEVEL < 8) return 'needs RCL 8 for ' + n + ' towers';
-    } else if (MAX_LEVEL < 6) {
+        if (maxLevel < 8) return 'needs RCL 8 for ' + n + ' towers';
+    } else if (maxLevel < 6) {
         return 'needs RCL 6 for one tower';
     }
     return null;

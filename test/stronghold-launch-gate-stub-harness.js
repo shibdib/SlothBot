@@ -1,6 +1,8 @@
 'use strict';
 // Real hcUtils and real hcTargets, loaded in vm sandboxes. No hand-written
 // launch policy: the flag, tower cap and RCL floors come from hcUtils itself.
+// Policy under test: STRONGHOLD_ATTACKS_ENABLED flag, 1-3 towers only
+// (4+ towers held), RCL 6 for one tower and RCL 8 for two or three.
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
@@ -19,6 +21,7 @@ function newWorld() {
             W2N2: {name: 'W2N2', owner: 'Enemy', level: 5, towers: 5},
             W3N3: {name: 'W3N3', owner: 'Enemy', level: 5, towers: 1},
             W4N4: {name: 'W4N4', owner: 'Enemy', level: 5, towers: 2},
+            W5N5: {name: 'W5N5', owner: 'Enemy', level: 5, towers: 3},
         },
         debug: [],
     };
@@ -120,6 +123,10 @@ function main() {
     t8.setTarget('W3N3', 'stronghold', 1, true);
     assert.ok(world.Memory.targetRooms && world.Memory.targetRooms.W3N3, '1-tower stronghold launches at RCL 8');
     assert.strictEqual(world.Memory.targetRooms.W3N3.type, 'stronghold');
+    t8.setTarget('W5N5', 'stronghold', 1, true);
+    assert.ok(world.Memory.targetRooms && world.Memory.targetRooms.W5N5, '3-tower stronghold launches at RCL 8');
+    assert.strictEqual(world.Memory.targetRooms.W5N5.type, 'stronghold');
+    assert.strictEqual(t8.strongholdBlockedCount(), 0, 'launched strongholds do not touch the blocked counter');
 
     // Regression: 4- and 5-tower strongholds must not launch even when enabled.
     t8.setTarget('W1N1', 'stronghold', 1, true);

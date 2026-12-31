@@ -94,6 +94,9 @@ function applyRoomDenialState(entry, roomName, intel, opts) {
 
 function setTarget(room, operation, level = 1, military = true, flags) {
     if (operation === 'stronghold') {
+        // Single launch gate in hcUtils: STRONGHOLD_ATTACKS_ENABLED flag
+        // (strongholdAttacksEnabled imported above), 1-3 tower cap, and
+        // RCL floors (RCL 6 for one tower, RCL 8 for two or three).
         const reason = strongholdLaunchReason(INTEL[room]);
         if (reason) { noteStrongholdBlocked(room, reason); return; }
     }
