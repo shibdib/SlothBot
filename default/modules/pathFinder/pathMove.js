@@ -379,7 +379,7 @@ function dropUnreachableWorkDest(creep) {
 }
 // END economySearchFail
 
-const {getMatrix, skAdviseStep, skStepOut, roomIsSkName} = require('pathMatrix');
+const {getMatrix, skAdviseStep, skStepOut, roomIsSkName, liveMatrixKey} = require('pathMatrix');
 
 const {
     creepWinsTraffic,
@@ -1224,20 +1224,25 @@ function handleBarrier(creep, nextPos, options) {
     return false;
 }
 
-// Maze raise is for hostile/obstacle tunnels. dumpTo/haulerDelivery already
-// cap in-room searches (maxOps 800). Raising those to MAZE_MAXOPS (12000) made
+// Maze raise is for hostile/obstacle tunnels. dumpTo/haulerDelivery pass
+// honorMaxOps with maxOps 800. Raising those to MAZE_MAXOPS (12000) made
 // every dumper in a maze-flagged owned room pay a 12k-op search. Incomplete
-// still maze-retries next tick via _mazeOpsRetry. Military/squad unchanged.
+// still maze-retries next tick via _mazeOpsRetry. Other economy movers keep
+// the maze raise so a cheap miss does not detour out of the room.
 function shouldRaiseMazeOps(creep, origin, target, options) {
     if (creep.memory && creep.memory._mazeOpsRetry) return true;
     if (!(roomNeedsMazeOps(origin.roomName) || roomNeedsMazeOps(target.roomName))) return false;
     if (options && (options.flee || options.squad || options.hopGoals)) return true;
-    if (origin.roomName === target.roomName && isEconomyPathMover(creep)) return false;
+    if (options && options.honorMaxOps && origin.roomName === target.roomName) return false;
     return true;
 }
 
-function destSearchMemoKey(target, options) {
-    return target.roomName + ':' + target.x + ':' + target.y + ':' + (options.range || 1);
+function destSearchMemoKey(creep, origin, target, options) {
+    const range = options.range == null ? 1 : options.range;
+    const matrixKey = typeof liveMatrixKey === 'function'
+        ? liveMatrixKey(origin.roomName, creep, options)
+        : '';
+    return target.roomName + ':' + target.x + ':' + target.y + ':' + range + ':' + matrixKey;
 }
 
 function destSearchMemo() {
@@ -1251,7 +1256,9 @@ function destSearchMemo() {
 function reuseDestSearch(creep, origin, target, options) {
     if (!isEconomyPathMover(creep) || origin.roomName !== target.roomName) return null;
     if (options && (options.flee || options.squad || options.hopGoals)) return null;
-    const hit = destSearchMemo()[destSearchMemoKey(target, options)];
+    if (options && (options._forcedRepath || options.useCache === false)) return null;
+    if (needsTow(creep)) return null;
+    const hit = destSearchMemo()[destSearchMemoKey(creep, origin, target, options)];
     if (!hit || !hit.path || !hit.path.length) return null;
     if (hit.origin.x === origin.x && hit.origin.y === origin.y && hit.origin.roomName === origin.roomName) {
         return {path: hit.path, incomplete: false, ops: 0};
@@ -1259,7 +1266,9 @@ function reuseDestSearch(creep, origin, target, options) {
     for (let i = 0; i < hit.path.length; i++) {
         const p = hit.path[i];
         if (p.x === origin.x && p.y === origin.y && (p.roomName || origin.roomName) === origin.roomName) {
-            return {path: hit.path.slice(i + 1), incomplete: false, ops: 0};
+            const suffix = hit.path.slice(i + 1);
+            if (!suffix.length) return null;
+            return {path: suffix, incomplete: false, ops: 0};
         }
     }
     return null;
@@ -1268,9 +1277,11 @@ function reuseDestSearch(creep, origin, target, options) {
 function rememberDestSearch(creep, origin, target, options, result) {
     if (!isEconomyPathMover(creep) || origin.roomName !== target.roomName) return;
     if (options && (options.flee || options.squad || options.hopGoals)) return;
+    if (options && (options._forcedRepath || options.useCache === false)) return;
+    if (needsTow(creep)) return;
     if (!result || result.incomplete || !result.path || !result.path.length) return;
     const bag = destSearchMemo();
-    const key = destSearchMemoKey(target, options);
+    const key = destSearchMemoKey(creep, origin, target, options);
     if (bag[key]) return;
     bag[key] = {
         origin: {x: origin.x, y: origin.y, roomName: origin.roomName},

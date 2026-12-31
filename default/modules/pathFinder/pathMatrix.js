@@ -1354,4 +1354,5 @@ module.exports = {
     paintedMatrix,
     prunePainted,
     invalidateLiveMatrix,
+    liveMatrixKey,
 };

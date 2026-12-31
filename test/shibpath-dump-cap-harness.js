@@ -118,7 +118,7 @@ function load() {
                 && Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y)) <= (range == null ? 1 : range)
             ),
         }),
-        pathTow: stubModule({needsTow: () => false, requestTow: () => false}),
+        pathTow: stubModule({needsTow: (creep) => !!(creep && creep.memory && creep.memory._tow), requestTow: () => false}),
         pathRoute: stubModule({
             findRoute: () => null,
             exitHopTarget: () => null,
@@ -147,6 +147,15 @@ function load() {
         roomAllowCallback: (rooms, cb) => cb,
         searchHeuristic: () => 1.2,
         getMatrix: () => new CostMatrix(),
+        liveMatrixKey: (roomName, creep, options) => {
+            const ignore = options && options.ignoreCreeps ? 1 : 0;
+            const avoidH = options && options.avoidHostiles ? 1 : 0;
+            const off = options && options.offRoad ? 1 : 0;
+            const tunnel = options && options.tunnel ? 1 : 0;
+            const roads = options && options.ignoreRoads ? 1 : 0;
+            const armed = creep && creep.memory && creep.memory.military ? 1 : 0;
+            return [roomName, ignore, avoidH, off, tunnel, roads, armed].join('_');
+        },
         isSquadCreep: (creep) => !!(creep && creep.memory && creep.memory.squadMembers),
     });
     const mod = {exports: {}};
@@ -204,20 +213,22 @@ const target = new RoomPosition(20, 20, 'W1N1');
 const hauler = makeCreep('h1', 10, 10, 'W1N1', RoomPosition, {role: 'remoteHauler'});
 const longbow = makeCreep('lb', 10, 10, 'W1N1', RoomPosition, {role: 'longbow', military: true});
 
-assert(api.shouldRaiseMazeOps(hauler, origin, target, {maxOps: 800, maxRooms: 1}) === false,
-    'in-room economy dump cap is not maze-raised');
+assert(api.shouldRaiseMazeOps(hauler, origin, target, {maxOps: 800, maxRooms: 1, honorMaxOps: true}) === false,
+    'in-room dump honorMaxOps is not maze-raised');
+assert(api.shouldRaiseMazeOps(hauler, origin, target, {maxOps: 800, maxRooms: 1}) === true,
+    'other in-room economy still maze-raises so a cheap miss does not detour');
 assert(api.shouldRaiseMazeOps(longbow, origin, target, {maxOps: 800}) === true,
     'military still maze-raises in an obstacle room');
 hauler.memory._mazeOpsRetry = Game.time;
-assert(api.shouldRaiseMazeOps(hauler, origin, target, {maxOps: 800, maxRooms: 1}) === true,
+assert(api.shouldRaiseMazeOps(hauler, origin, target, {maxOps: 800, maxRooms: 1, honorMaxOps: true}) === true,
     'incomplete maze retry still raises');
 delete hauler.memory._mazeOpsRetry;
 const hopTarget = new RoomPosition(49, 20, 'W1N1');
 assert(api.shouldRaiseMazeOps(hauler, origin, hopTarget, {hopGoals: [{}], maxOps: 800}) === true,
     'hop searches keep the maze raise');
 const far = new RoomPosition(25, 25, 'W2N2');
-assert(api.shouldRaiseMazeOps(hauler, origin, far, {maxOps: 1500}) === true,
-    'cross-room economy still maze-raises when the room is flagged');
+assert(api.shouldRaiseMazeOps(hauler, origin, far, {maxOps: 1500, honorMaxOps: true}) === true,
+    'cross-room dump still maze-raises when the room is flagged');
 
 const dest = new RoomPosition(25, 25, 'W1N1');
 const destPath = [
@@ -237,10 +248,28 @@ const squad = makeCreep('sq', 12, 10, 'W1N1', RoomPosition, {role: 'longbow', sq
 assert(api.reuseDestSearch(squad, squad.pos, dest, {range: 1}) == null,
     'squads do not take the economy dest memo');
 
+const lastTile = makeCreep('hLast', 13, 10, 'W1N1', RoomPosition, {role: 'remoteHauler'});
+assert(api.reuseDestSearch(lastTile, lastTile.pos, dest, {range: 1}) == null,
+    'empty dest-path suffix searches instead of returning complete');
+assert(api.reuseDestSearch(onPath, onPath.pos, dest, {range: 1, _forcedRepath: true}) == null,
+    'forced repath does not reuse dest memo');
+assert(api.reuseDestSearch(onPath, onPath.pos, dest, {range: 1, useCache: false}) == null,
+    'useCache false does not reuse dest memo');
+assert(api.reuseDestSearch(onPath, onPath.pos, dest, {range: 0}) == null,
+    'range 0 does not share the range 1 dest memo');
+assert(api.reuseDestSearch(onPath, onPath.pos, dest, {range: 1, ignoreCreeps: true}) == null,
+    'ignoreCreeps paths do not share a dest memo with painted paths');
+assert(api.reuseDestSearch(onPath, onPath.pos, dest, {range: 1, avoidHostiles: true}) == null,
+    'avoidHostiles paths do not share a dest memo with ordinary dump paths');
+onPath.memory._tow = true;
+assert(api.reuseDestSearch(onPath, onPath.pos, dest, {range: 1}) == null,
+    'tow pairs skip dest memo');
+delete onPath.memory._tow;
+
 const haulerSrc = fs.readFileSync(path.resolve(__dirname, '..', 'default', 'roles', 'role.remoteHauler.js'), 'utf8');
-assert(haulerSrc.indexOf('maxOps: 800') !== -1, 'dumpTo still caps in-room transfer searches at 800');
+assert(haulerSrc.indexOf('maxOps: 800, honorMaxOps: true') !== -1, 'dumpTo still caps in-room transfer searches at 800');
 const protoSrc = fs.readFileSync(path.resolve(__dirname, '..', 'default', 'prototypes', 'prototype.creep.js'), 'utf8');
-assert(protoSrc.indexOf('this.shibMove(storageItem, {range: 1, maxRooms: 1, maxOps: 800})') !== -1,
+assert(protoSrc.indexOf('this.shibMove(storageItem, {range: 1, maxRooms: 1, maxOps: 800, honorMaxOps: true})') !== -1,
     'haulerDelivery caps in-room dump the same way as dumpTo');
 
 if (failed) {
