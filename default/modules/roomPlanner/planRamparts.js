@@ -1201,8 +1201,24 @@ function ensurePerimeterSites(room, options = {}) {
         return 0;
     }
 
+    // Perimeter integrity outranks a stalled foreign site on a seal tile (e.g. a link
+    // site that never progressed). Clear idle non-barrier sites now; the rampart goes
+    // in on a later tick because the tile stays occupied until end of tick.
+    for (let i = 0; i < buildPositions.length; i++) {
+        const blockers = buildPositions[i].lookFor(LOOK_CONSTRUCTION_SITES);
+        for (let j = 0; j < blockers.length; j++) {
+            const s = blockers[j];
+            if (s.structureType === STRUCTURE_RAMPART || s.structureType === STRUCTURE_WALL) continue;
+            if (s.progress) continue;
+            try {
+                if (s.remove() === OK) invalidateRoomConstructionSiteCache(room);
+            } catch (e) { /* ignore */
+            }
+        }
+    }
+
     // Do not cannibalize other plan layers when no hole can take a site this tick
-    // (unbuildable, denylisted, or another construction site already on the tile).
+    // (unbuildable, denylisted, or a non-removable construction site already on the tile).
     const placeable = [];
     for (let i = 0; i < buildPositions.length; i++) {
         if (isPerimeterHolePlaceable(room, buildPositions[i])) placeable.push(buildPositions[i]);

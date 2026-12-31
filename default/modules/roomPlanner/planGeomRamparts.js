@@ -2017,10 +2017,19 @@ function isOnPerimeterPlanTile(room, x, y) {
     }
 }
 
-/** True when this planned hole can take a barrier site this tick. */
+/**
+ * True when this planned hole can take a barrier site this tick.
+ * An idle non-barrier site on the tile counts as placeable: ensurePerimeterSites
+ * clears it first, so the seal is never held hostage by a foreign site.
+ */
 function isPerimeterHolePlaceable(room, pos) {
     if (shouldBuildPerimeterTile(pos, room) !== true) return false;
-    if (pos.lookFor(LOOK_CONSTRUCTION_SITES).length) return false;
+    const sites = pos.lookFor(LOOK_CONSTRUCTION_SITES);
+    for (let i = 0; i < sites.length; i++) {
+        const s = sites[i];
+        if (s.structureType === STRUCTURE_RAMPART || s.structureType === STRUCTURE_WALL) return false;
+        if (s.progress) return false;
+    }
     return true;
 }
 
