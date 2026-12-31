@@ -891,6 +891,11 @@ function findBestTarget(room, towers, hostiles, roomDrain, friendlies) {
         // A healer saves a creep whenever applied damage < hits + heal.
         const killThisTick = !blacklisted && applied >= hostile.hits + totalHeal;
         const structureThreat = isStructureThreat(hostile, room, profile);
+        // Only an offensive creep near a core anchor (spawn, tower, lab,
+        // storage, extension, ...) overrides the out-healed rule. Barriers
+        // and remote owned structures do not: a healer-tank parked outside
+        // the perimeter would otherwise drain tower energy forever.
+        const coreThreat = profile.offensive && nearAnchors(hostile, room, STRUCTURE_THREAT_RANGE);
         const contact = isInContact(hostile, room, profile);
         const cover = fight.cover;
         const invader = isInvader(hostile);
@@ -908,7 +913,7 @@ function findBestTarget(room, towers, hostiles, roomDrain, friendlies) {
             kill: killThisTick,
             blacklisted,
             contact,
-            structureThreat,
+            structureThreat: coreThreat,
             cover,
             invader,
             net
@@ -995,11 +1000,11 @@ function shotMode(state) {
     // Edge dancers are dropped before this runs. A player standing in the
     // room is shot when the volley beats their heal, same as an invader.
     // An out-healed creep that is not on a structure and not in a fight is
-    // still a drain. A structure threat is inside the base (within
-    // STRUCTURE_THREAT_RANGE of an owned structure or barrier), so towers
-    // engage it even when its heal pool outmatches the volley and no
-    // friendly is in cover range yet; waiting for contact lets it
-    // dismantle or reach the core unshot.
+    // still a drain. A structure threat here is an offensive creep inside
+    // the base (within STRUCTURE_THREAT_RANGE of a core anchor, not merely
+    // a barrier or remote structure), so towers engage it even when its
+    // heal pool outmatches the volley and no friendly is in cover range
+    // yet; waiting for contact lets it dismantle or reach the core unshot.
     if (!state.kill && !(state.net > 0) && !state.contact && !state.cover && !state.structureThreat) return null;
     return state.kill ? 'kill' : 'defend';
 }
