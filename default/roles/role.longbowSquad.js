@@ -4804,6 +4804,7 @@ class RoleLongbowSquad {
             expectedMass += r <= 1 ? 10 : r === 2 ? 4 : 1;
         }
         // Splash hits allied players' creeps too. Never mass when one is in range.
+        // alliedInMassRange reads a per-tick room cache, so this check stays cheap.
         if (creep.alliedInMassRange()) expectedMass = 0;
 
         // Packed squads stay on the leader's pick. Mass only when that pick is

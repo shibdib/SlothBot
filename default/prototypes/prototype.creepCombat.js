@@ -203,22 +203,39 @@ function ownSafeModeActive(room) {
     return !!(controller && controller.safeMode && (controller.my || room.user === MY_USERNAME));
 }
 
-/** True when a FRIENDLIES creep or structure is within rangedMassAttack splash range (3). */
-Creep.prototype.alliedInMassRange = function () {
-    const list = this.room.creeps || [];
+// Tick-scoped list of FRIENDLIES creeps and structures in a room. The room scan
+// runs once per tick and is shared by every military creep. A room with no
+// allied owners yields empty lists, so the per-creep check returns right away.
+function alliedMassCache(room) {
+    if (room._alliedMassTick === Game.time) return room._alliedMass;
+    const creeps = [];
+    const structs = [];
+    const list = room.creeps || [];
     for (let i = 0; i < list.length; i++) {
         const c = list[i];
         if (!c || c.my || !c.owner) continue;
-        if (!FRIENDLIES.includes(c.owner.username)) continue;
-        if (this.pos.getRangeTo(c) <= 3) return true;
+        if (FRIENDLIES.includes(c.owner.username)) creeps.push(c);
     }
-    const structs = this.room.structures || [];
-    for (let i = 0; i < structs.length; i++) {
-        const s = structs[i];
+    const all = room.structures || [];
+    for (let i = 0; i < all.length; i++) {
+        const s = all[i];
         if (!s || structMy(s)) continue;
         const owner = structOwner(s);
-        if (!owner || !FRIENDLIES.includes(owner)) continue;
-        if (this.pos.getRangeTo(s) <= 3) return true;
+        if (owner && FRIENDLIES.includes(owner)) structs.push(s);
+    }
+    room._alliedMass = {creeps, structs};
+    room._alliedMassTick = Game.time;
+    return room._alliedMass;
+}
+
+/** True when a FRIENDLIES creep or structure is within rangedMassAttack splash range (3). */
+Creep.prototype.alliedInMassRange = function () {
+    const cache = alliedMassCache(this.room);
+    for (let i = 0; i < cache.creeps.length; i++) {
+        if (this.pos.getRangeTo(cache.creeps[i]) <= 3) return true;
+    }
+    for (let i = 0; i < cache.structs.length; i++) {
+        if (this.pos.getRangeTo(cache.structs[i]) <= 3) return true;
     }
     return false;
 };
