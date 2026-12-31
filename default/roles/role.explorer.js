@@ -326,6 +326,13 @@ class RoleExplorer {
             return;
         }
 
+        // Nothing to explore from here. Outside an owned home, head back to
+        // home so the normal flow resumes there instead of idling in a dead end.
+        if (!isOwnedHome(this.room.name) && MY_ROOMS && MY_ROOMS.length
+            && this.assignDestination(MY_ROOMS[0], currentTime)) {
+            return;
+        }
+
         this.creep.idleFor(3 + (creepHash(this.creep) % 8));
     }
 
