@@ -165,7 +165,7 @@ function beginTick(tick) {
     }
 }
 
-// 4 cycles: 6 rooms at 2 rooms per pair need 3 pairs per cycle.
+// 4 cycles: one snap/close pair per 20 ticks (2 rooms). 6 rooms rotate.
 for (let tick = 0; tick < 80; tick++) {
     beginTick(tick);
     ledger.run();
@@ -209,13 +209,15 @@ for (const s of sampleTicks) {
     assert.strictEqual(slot.before, phase - 1, 'sample pair is not consecutive per room');
 }
 
-// Intended cadence with more than 2 rooms: every room exactly once per cycle
-// (pre-fix review build sampled only 2 rooms per 20 ticks).
+// One pair per cycle: 2 rooms sampled, and every room is reached within
+// 3 cycles (6 rooms / 2 per pair). Extra leftover pairs were a CPU regression.
 for (let c = 0; c < 4; c++) {
-    for (const name of allNames) {
-        const n = sampleTicks.filter((s) => s.name === name && Math.floor(s.tick / 20) === c).length;
-        assert.strictEqual(n, 1, 'room ' + name + ' sampled ' + n + ' times in cycle ' + c + ' (want 1)');
-    }
+    const n = sampleTicks.filter((s) => Math.floor(s.tick / 20) === c).length;
+    assert.strictEqual(n, cap, 'cycle ' + c + ' sampled ' + n + ' rooms (want ' + cap + ')');
+}
+for (const name of allNames) {
+    const n = sampleTicks.filter((s) => s.name === name).length;
+    assert(n >= 1, 'room ' + name + ' never sampled in 80 ticks');
 }
 
 // Accounting equivalence for equivalent pairs.
@@ -253,16 +255,15 @@ assert(overridden.grafanaPhase !== 6 && overridden.grafanaPhase !== 7, 'global g
 delete global.GRAFANA_PHASE;
 
 // Close stopped by the slice budget after one room: the unclosed room is
-// re-queued (cursor rewound) and sampled on the next slot, never dropped.
+// re-queued (cursor rewound) and sampled on the next cycle's pair.
 ledger.reset();
-const extraSlot = ledger.schedule().slots[1];
-const followSlot = ledger.schedule().slots[2];
-assert(extraSlot && followSlot, 'schedule has extra ledger slots for re-queue');
+const onlySlot = ledger.schedule().slots[0];
+assert(onlySlot, 'schedule has the snap/close pair');
 const origin = 100;
-const closeTick = origin + extraSlot.after;
-const followCloseTick = origin + followSlot.after;
+const closeTick = origin + onlySlot.after;
+const followCloseTick = origin + 20 + onlySlot.after;
 let deferred = null;
-for (let tick = origin; tick < origin + 40; tick++) {
+for (let tick = origin; tick < origin + 80; tick++) {
     beginTick(tick);
     let groupNames = null;
     if (tick === closeTick) {
@@ -305,7 +306,7 @@ for (const ov of [{}, {grafanaPhase: 6}, {grafanaPhase: 7}, {snapPhase: 12}, {sn
 ledger.reset();
 global.GRAFANA_PHASE = 7;
 let ovViolations = 0;
-for (let tick = 200; tick < 240; tick++) {
+for (let tick = 200; tick < 280; tick++) {
     beginTick(tick);
     ledger.run();
     if (ts.isGrafana(tick) && tickRooms.size > 0) ovViolations++;

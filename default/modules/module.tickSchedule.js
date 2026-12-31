@@ -6,14 +6,14 @@
  * pick its own phase and collide with another one.
  *
  * Layout per PERIOD (20) ticks, defaults:
- *   ledger snap 6 -> close 7 (slot 0, the legacy pair)
- *   at most one extra consecutive ledger pair on leftover ticks
+ *   ledger snap 6 -> close 7 (the only pair; extra leftover pairs would
+ *   repeat the full creep/body-part walk)
  *   terminal ledger starts on 8; an in-progress rebuild may resume on a
  *   tick that is not a ledger, grafana or planner phase
  *   planner owns four phases (10, 2, 14, 18); plannerPeriod 5/10/20 uses
  *   four, two or one of them
  *   leftover free phases are remote-refresh ticks; each colony hashes onto
- *   one so refreshes do not funnel onto a single tick
+ *   one compatible with its spawn throttle so refreshes stay on cadence
  *   grafana 13 (reserved)
  *
  * Every canonical job owns a distinct tick. Grafana is shifted away from
@@ -24,8 +24,7 @@
  */
 
 const PERIOD = 20;
-const MAX_LEDGER_SLOTS = 3;
-const EXTRA_LEDGER_SEEDS = [11, 16, 3, 0];
+const MAX_LEDGER_SLOTS = 1;
 const DEFAULTS = {
     snap: 6,
     terminal: 8,
@@ -92,17 +91,6 @@ function resolve(overrides) {
     const grafanaPhase = shiftAway(pick(o.grafanaPhase,
         g.GRAFANA_PHASE != null ? g.GRAFANA_PHASE : g.ENERGY_GRAFANA_PHASE, DEFAULTS.grafana));
     const slots = [{before: snapPhase, after: closePhase}];
-    // Extra pairs sit on leftover consecutive ticks, seeded away from
-    // gameplay ticks 0/1/4/8/9/15 that other jobs and tests treat as open.
-    for (let i = 0; i < EXTRA_LEDGER_SEEDS.length && slots.length < MAX_LEDGER_SLOTS; i++) {
-        const p = EXTRA_LEDGER_SEEDS[i];
-        const q = p + 1;
-        if (q >= PERIOD) continue;
-        if (occupied.has(p) || occupied.has(q)) continue;
-        slots.push({before: p, after: q});
-        occupied.add(p);
-        occupied.add(q);
-    }
     const remotePref = o.remotePhase != null || g.ENERGY_REMOTE_PHASE != null
         ? pick(o.remotePhase, g.ENERGY_REMOTE_PHASE, 9)
         : 9;
@@ -171,13 +159,28 @@ function roomHash(roomName) {
     return h;
 }
 
-/** Colony-owned remote-refresh tick among the leftover free phases. */
-function isRemoteFor(roomName, t, overrides) {
+/**
+ * Colony-owned remote-refresh tick among leftover free phases.
+ * When `interval` is the spawn throttle (REMOTE_INTERVAL=5), the pool is
+ * leftover phases congruent to that colony's throttle offset so a pending
+ * refresh always meets a queue tick inside one PERIOD.
+ */
+function isRemoteFor(roomName, t, overrides, interval) {
     const s = resolve(overrides);
     const phases = s.remotePhases;
     if (!phases.length) return phaseOf(t) === s.remotePhase;
-    const idx = ((roomHash(roomName) % phases.length) + phases.length) % phases.length;
-    return phaseOf(t) === phases[idx];
+    let pool = phases;
+    const iv = interval > 0 ? interval : 0;
+    if (iv) {
+        const offset = (roomHash(roomName) >>> 0) % iv;
+        const compat = [];
+        for (let i = 0; i < phases.length; i++) {
+            if ((phases[i] % iv) === offset) compat.push(phases[i]);
+        }
+        if (compat.length) pool = compat;
+    }
+    const idx = ((roomHash(roomName) % pool.length) + pool.length) % pool.length;
+    return phaseOf(t) === pool[idx];
 }
 
 /**

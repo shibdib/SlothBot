@@ -587,7 +587,7 @@ function remoteRefreshTickOk(roomName) {
     if (!periodicJobs.tickOpen()) return false;
     const ts = require('module.tickSchedule');
     if (remoteRefreshInFlight(roomName)) return ts.isJob(Game.time, 'remote');
-    return ts.isRemoteFor(roomName, Game.time);
+    return ts.isRemoteFor(roomName, Game.time, undefined, spawnState.REMOTE_INTERVAL);
 }
 
 function refreshRemoteRoomTargets(room) {
@@ -1624,10 +1624,14 @@ function remoteCreepQueue(room) {
 
     const since = global.ticksSinceLastGlobalReset ? global.ticksSinceLastGlobalReset() : 99;
     const forceRefresh = !!(homeIntel && homeIntel.refreshRemotes);
-    const refreshDue = !spawnState.lastRemoteRefresh[room.name]
-        || spawnState.lastRemoteRefresh[room.name] + CREEP_LIFE_TIME < Game.time;
+    const lastRefresh = spawnState.lastRemoteRefresh[room.name];
+    const refreshDue = !lastRefresh
+        || lastRefresh + CREEP_LIFE_TIME < Game.time;
     let didRefresh = false;
-    if (refreshDue && remoteMining.refreshStaggerDue(room.name, forceRefresh)) {
+    // Stagger marks due; leftover remote phases (hashed per colony, and
+    // compatible with the 5-tick spawn throttle) start the work. Requiring
+    // both on the same tick dropped ~90% of colonies.
+    if (refreshDue && remoteMining.refreshStaggerPassed(room.name, lastRefresh || -1, Game.time, forceRefresh)) {
         markRemoteRefreshDue(room.name);
     }
     if (since > 1 && remoteRefreshShouldRun(room.name, forceRefresh)) {

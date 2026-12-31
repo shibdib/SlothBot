@@ -148,7 +148,7 @@ function lastDelta() {
     check(new Set(ticks).size === ticks.length, 'jobs share a tick: ' + ticks.join(','));
     check(s.remotePhases.length > 1, 'remote refreshes spread across leftover phases, got ' + s.remotePhases.length);
     check(s.plannerPhases.length === 4, 'planner owns four phases for period 5');
-    check(s.slots.length <= ts.MAX_LEDGER_SLOTS, 'ledger does not fill every leftover pair');
+    check(s.slots.length === 1 && ts.MAX_LEDGER_SLOTS === 1, 'ledger keeps a single snap/close pair, got ' + s.slots.length);
     let planner5 = 0, planner10 = 0, planner20 = 0;
     for (let t = 0; t < 20; t++) {
         if (ts.isPlanner(t, 5)) planner5++;
@@ -162,8 +162,24 @@ function lastDelta() {
     const worldSrc = fs.readFileSync(path.join(ROOT, 'default/main.world.js'), 'utf8');
     check(termSrc.indexOf('ts.canResume(Game.time)') !== -1, 'in-progress terminal ledger resumes on free ticks');
     check(termSrc.indexOf("isJob(Game.time, 'terminal')") !== -1, 'terminal ledger starts on tickSchedule');
-    check(remoteSrc.indexOf('isRemoteFor(roomName, Game.time)') !== -1, 'remote refresh spreads by colony');
+    check(remoteSrc.indexOf('isRemoteFor(roomName, Game.time') !== -1, 'remote refresh spreads by colony');
     check(worldSrc.indexOf('isPlanner(Game.time, period)') !== -1, 'planner honors plannerPeriod');
+}
+
+// Full creep/body-part walk only on the snap/close pair (2 of every 20 ticks).
+{
+    world();
+    cheapCreeps();
+    const before = ledger._creepWalks();
+    let ran = 0;
+    for (let t = 200; t < 220; t++) {
+        Game.time = t;
+        used = 0;
+        if (ledger.run()) ran++;
+    }
+    const walks = ledger._creepWalks() - before;
+    check(walks === 2, 'ledger full creep walk 2 times per 20 ticks, got ' + walks);
+    check(ran === 2, 'ledger collection ran 2 ticks per 20, got ' + ran);
 }
 
 // room.tombstones getter must not run when includeFind is false.

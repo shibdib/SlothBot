@@ -84,6 +84,7 @@ Module._load = function (request, parent, isMain) {
 
 const ts = require('module.tickSchedule');
 const jobs = require('module.periodicJobs');
+const spawnState = require('spawnState');
 const spawnRemote = require(path.join(ROOT, 'default/modules/spawning/spawnRemote.js'));
 const remoteMining = require(path.join(ROOT, 'default/modules/spawning/remoteMining.js'));
 
@@ -105,11 +106,12 @@ check(s.remotePhases.indexOf(s.snapPhase) === -1, 'remote phases do not include 
 check(s.remotePhases.indexOf(s.grafanaPhase) === -1, 'remote phases do not include grafana');
 check(s.plannerPhases.every((p) => s.remotePhases.indexOf(p) === -1), 'remote phases do not include planner');
 
+const INTERVAL = spawnState.REMOTE_INTERVAL;
 const names = ['W1N1', 'W2N2', 'W3N3', 'W4N4', 'W5N5', 'W8N8', 'E1N1', 'E2S2'];
 const hits = Object.create(null);
 for (let i = 0; i < names.length; i++) {
     for (let t = 0; t < 20; t++) {
-        if (ts.isRemoteFor(names[i], t)) {
+        if (ts.isRemoteFor(names[i], t, undefined, INTERVAL)) {
             hits[names[i]] = t;
             break;
         }
@@ -126,7 +128,7 @@ check(distinct.size >= 2, 'colonies spread across remote ticks, got ' + [...dist
     const stagger = ((roomName.charCodeAt(1) || 0) + (roomName.charCodeAt(4) || 0)) % 150;
     let staggerTick = null;
     for (let t = 300; t < 600; t++) {
-        if (t % 150 === stagger && !ts.isRemoteFor(roomName, t) && jobs.tickOpen(t)) {
+        if (t % 150 === stagger && !ts.isRemoteFor(roomName, t, undefined, INTERVAL) && jobs.tickOpen(t)) {
             staggerTick = t;
             break;
         }
@@ -148,8 +150,44 @@ check(distinct.size >= 2, 'colonies spread across remote ticks, got ' + [...dist
         }
     }
     check(startTick != null, 'pending refresh starts on a later remote tick');
-    check(ts.isRemoteFor(roomName, startTick), 'start tick is this colony\'s remote phase, t=' + startTick);
+    check(ts.isRemoteFor(roomName, startTick, undefined, INTERVAL),
+        'start tick is this colony\'s remote phase, t=' + startTick);
     check(startTick - staggerTick < 20, 'start is within one 20-tick cycle of stagger, wait=' + (startTick - staggerTick));
+}
+
+{
+    spawnRemote.resetRefreshHeap();
+    jobs._resetForTest();
+    ts._resetForTest();
+    const STAGGER = 150;
+    const within = STAGGER + ts.PERIOD;
+    const colonies = [];
+    for (let x = 1; x <= 8; x++) {
+        const dirs = ['N1', 'N2', 'S1', 'S2', 'N8'];
+        for (let d = 0; d < dirs.length; d++) colonies.push('W' + x + dirs[d]);
+    }
+    const tickMap = {};
+    const started = Object.create(null);
+    for (let t = 0; t < within; t++) {
+        Game.time = t;
+        for (let i = 0; i < colonies.length; i++) {
+            const name = colonies[i];
+            if (started[name] != null) continue;
+            if (!spawnState.throttleDue(tickMap, name, INTERVAL)) continue;
+            tickMap[name] = t;
+            if (remoteMining.refreshStaggerPassed(name, -1, t, false)) {
+                spawnRemote.markRemoteRefreshDue(name);
+            }
+            if (spawnRemote.remoteRefreshShouldRun(name, false) && spawnRemote.remoteRefreshTickOk(name)) {
+                started[name] = t;
+            }
+        }
+    }
+    const missed = colonies.filter((n) => started[n] == null);
+    check(missed.length === 0,
+        'every colony refreshes within ' + within + ' ticks under stagger, missed ' + missed.join(','));
+    const phases = new Set(Object.keys(started).map((n) => started[n] % 20));
+    check(phases.size >= 2, 'refresh starts spread across leftover phases, got ' + [...phases].join(','));
 }
 
 {

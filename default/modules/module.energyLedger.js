@@ -234,6 +234,10 @@ function reset() {
     heap.errors = 0;
     heap.lastError = null;
     heap.lastCpu = 0;
+    creepIndexTick = -1;
+    creepIndexCreeps = null;
+    creepIndexMemo = null;
+    creepWalks = 0;
 }
 
 function towerCost() {
@@ -310,11 +314,13 @@ function collect(room) {
 let creepIndexTick = -1;
 let creepIndexCreeps = null;
 let creepIndexMemo = null;
+let creepWalks = 0;
 
 function creepIndex() {
     // Read the Game.creeps getter exactly once per call.
     const creeps = Game.creeps;
     if (creepIndexTick === Game.time && creepIndexCreeps === creeps && creepIndexMemo) return creepIndexMemo;
+    creepWalks++;
     const stock = Object.create(null);
     const snap = Object.create(null);
     const list = [];
@@ -1231,5 +1237,8 @@ module.exports = {
     _seedRoom: seedRoom,
     _heap: function () {
         return heap;
+    },
+    _creepWalks: function () {
+        return creepWalks;
     },
 };
