@@ -1007,8 +1007,9 @@ function buildUpgrader(gen) {
         work = plan.work;
         carry = plan.carry;
         move = plan.move;
-        // A controller pad means 0 MOVE and a tow, whether or not a tow truck
-        // is free this tick. Never add MOVE so the body can walk in.
+        // Design invariant: a controller pad means 0 MOVE and a tow, whether or
+        // not a tow truck is free this tick. Never add MOVE so the body can
+        // walk in; it waits to be towed onto its stand.
         if (hasLink || hasContainer) move = 0;
         return {work, carry, move, halfMove};
     }

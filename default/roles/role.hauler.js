@@ -329,6 +329,8 @@ class RoleHauler {
     // link). Returns false to fall through to the generic path for tower/spawn
     // emergencies, loaded non-energy cargo, or a room with no pad at all.
     // A pad that exists but is full idles instead of scanning for remote energy.
+    // Temple haulers are never burst-recycled (see performRoleActions): this
+    // loop is the room's only tender for the controller pad.
     runTempleLoop() {
         const creep = this.creep;
         const room = creep.room;

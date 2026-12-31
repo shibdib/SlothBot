@@ -493,9 +493,11 @@ class RoleUpgrader {
         // below never releases it, or the controller would cross the very
         // boundary it is holding at.
         if (templePolicy.isTempleRoom(this.room)) {
-            return templePolicy.templeHoldsUpgrade(this.room,
-                this.creep.getActiveBodyparts(WORK), this.creep.store[RESOURCE_ENERGY] || 0,
-                this.creep.id);
+            const carried = this.creep.store[RESOURCE_ENERGY] || 0;
+            const heldAtCap = templePolicy.templeHoldsUpgrade(this.room,
+                this.creep.getActiveBodyparts(WORK), carried, this.creep.id);
+            if (heldAtCap) this.shedForDowngradeRefresh(carried);
+            return heldAtCap;
         }
         const held = !!funnelSpendHeld(this.room) || this.rebuildSpendHeld();
         if (!held) {
@@ -513,6 +515,26 @@ class RoleUpgrader {
         }
         other.holdTicks = (other.holdTicks || 0) + 1;
         return true;
+    }
+
+    /**
+     * Temple at its level cap with the downgrade timer low: the upgrade stays
+     * held while the load would cross the boundary. Return the surplus to the
+     * adjacent pad so the next spend is below the headroom and refreshes the
+     * timer without leveling the controller.
+     */
+    shedForDowngradeRefresh(carried) {
+        const shed = templePolicy.templeRefreshShed(this.room, carried, this.creep.id);
+        if (!(shed > 0)) return;
+        const pads = [this.container, this.link];
+        for (let i = 0; i < pads.length; i++) {
+            const pad = pads[i];
+            if (!pad || !pad.store || !this.creep.pos.isNearTo(pad)) continue;
+            const free = pad.store.getFreeCapacity(RESOURCE_ENERGY) || 0;
+            if (free <= 0) continue;
+            this.creep.transfer(pad, RESOURCE_ENERGY, Math.min(shed, free));
+            return;
+        }
     }
 
     /** Keeper under a short rebuild duty-cycles so average spend is near 1 e/t. */

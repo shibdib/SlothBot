@@ -95,24 +95,43 @@ function templeHoldsUpgrade(room, work, energy, who) {
     if (typeof ctrl.progress !== 'number' || typeof ctrl.progressTotal !== 'number') return false;
     // Spend already allowed this tick to the other upgraders counts against
     // the headroom, so several bodies cannot cross the held level together.
+    const headroom = templeHeadroom(room, who);
+    const spend = Math.min(work || 0, energy || 0);
+    const by = templeSpendLedger(room).by;
+    const key = String(who);
+    by[key] = 0;
+    // The hold is absolute: a spend at or above the headroom is always held,
+    // even under a low downgrade timer (see templeRefreshShed).
+    if (spend < headroom) {
+        by[key] = spend;
+        return false;
+    }
+    return true;
+}
+
+/** Progress points left before the held level, less spend other upgraders reserved this tick. */
+function templeHeadroom(room, who) {
+    const ctrl = room.controller;
     const ledger = templeSpendLedger(room);
     const key = String(who);
     let reserved = 0;
     for (const id in ledger.by) {
         if (id !== key) reserved += ledger.by[id];
     }
-    const headroom = ctrl.progressTotal - ctrl.progress - reserved;
-    const spend = Math.min(work || 0, energy || 0);
-    ledger.by[key] = 0;
-    if (spend < headroom) {
-        ledger.by[key] = spend;
-        return false;
-    }
-    if (templeDowngradeDue(room) && headroom > 1) {
-        ledger.by[key] = spend;
-        return false;
-    }
-    return true;
+    return ctrl.progressTotal - ctrl.progress - reserved;
+}
+
+/**
+ * Carried energy a held upgrader must shed so its next spend stays below the
+ * level boundary while the downgrade timer needs a refresh. Any upgrade resets
+ * the timer, so a spend of at most headroom - 1 refreshes it without leveling.
+ * Zero when no refresh is due or there is no room for even a 1-point spend.
+ */
+function templeRefreshShed(room, energy, who) {
+    if (!templeDowngradeDue(room)) return 0;
+    const headroom = templeHeadroom(room, who);
+    if (!(headroom > 1)) return 0;
+    return Math.max(0, (energy || 0) - (headroom - 1));
 }
 
 function bodyCost(shape) {
@@ -219,6 +238,7 @@ module.exports = {
     templeRclTarget,
     templeDowngradeDue,
     templeHoldsUpgrade,
+    templeRefreshShed,
     templeUpgraderPlan,
     templeHaulerPlan,
     templeUpgraderNeed,

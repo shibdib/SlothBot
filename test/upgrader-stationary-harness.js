@@ -372,21 +372,38 @@ test('temple level cap holds upgrade spend', function () {
     assert('temple with headroom spends', role.spendHeldNow() === false);
 });
 
-test('temple downgrade timer releases the level cap hold', function () {
+test('temple downgrade refresh never lets a spend cross the held level', function () {
     Game.time = 2900;
     const ctrl = makeController(makePos(25, 25, 'W14N1'));
     ctrl.level = 6; ctrl.progress = 90; ctrl.progressTotal = 100;
     ctrl.ticksToDowngrade = 1000;
     const room = makeRoom('W14N1', {controller: ctrl});
     room.memory.temple = true;
+    const container = makeContainer(makePos(24, 25, 'W14N1'), 0, 'contTemple3');
     const body = [];
     for (let i = 0; i < 15; i++) body.push({type: 'work', hits: 100});
     body.push({type: 'carry', hits: 100});
     const creep = makeCreep('upgTemple3', {pos: makePos(24, 26, 'W14N1'), room: room, body: body, energy: 50});
-    const role = makeRole(creep, room, null, null);
-    assert('low downgrade timer releases the hold with headroom left', role.spendHeldNow() === false);
+    const transfers = [];
+    creep.transfer = function (target, res, amt) { transfers.push({target: target, res: res, amt: amt}); return 0; };
+    const role = makeRole(creep, room, null, container);
+    // 15 WORK with 50 carried would spend 15 against 10 headroom: stays held.
+    assert('low downgrade timer still holds a spend at or above the headroom', role.spendHeldNow() === true);
+    assert('held upgrader returns the surplus to the pad', transfers.length === 1
+        && transfers[0].target === container && transfers[0].amt === 41, JSON.stringify(transfers));
+    // After shedding, the carried load keeps the spend below the headroom.
+    creep.store.energy = 50 - 41;
+    Game.time = 2901;
+    const allowed = role.spendHeldNow() === false;
+    const spend = Math.min(15, creep.store.energy);
+    assert('reduced load is allowed to refresh the downgrade timer', allowed);
+    assert('allowed refresh spends less than the headroom', spend < ctrl.progressTotal - ctrl.progress, 'spend=' + spend);
+    // Healthy timer: held at the cap and nothing is shed.
+    creep.store.energy = 50;
     ctrl.ticksToDowngrade = 20000;
+    Game.time = 2902;
     assert('healthy downgrade timer keeps the hold at the cap', role.spendHeldNow() === true);
+    assert('healthy downgrade timer sheds nothing', transfers.length === 1, 'transfers=' + transfers.length);
 });
 
 test('isTempleRoom requires the temple flag and an owned controller', function () {
