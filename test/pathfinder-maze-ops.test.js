@@ -63,9 +63,9 @@ assert.ok(recordedSearchMaxOps(pathUtils.HOP_MAXOPS, cap) <= 3000);
 cap = pathUtils.mazeOpsCapForSearch(needsMaze, true, true, MAZE_MAXOPS);
 assert.ok(recordedSearchMaxOps(2500, cap) <= 3000);
 
-// Combat hop: scope still wins over the obstacles flag.
+// Combat hop keeps the full maze budget it is given (no economy hop cap).
 cap = pathUtils.mazeOpsCapForSearch(needsMaze, false, true, MAZE_MAXOPS);
-assert.strictEqual(cap, 0);
+assert.strictEqual(cap, MAZE_MAXOPS);
 
 // Main multi-room economy search in an obstacles room: capped at 3000.
 cap = pathUtils.mazeOpsCapForSearch(needsMaze, true, false, MAZE_MAXOPS);
@@ -83,9 +83,9 @@ assert.strictEqual(pathUtils.mazeOpsCapForSearch(false, false, false, MAZE_MAXOP
 // A combat mover is limited only by the full maze budget it is given.
 assert.strictEqual(pathUtils.mazeOpsCapForSearch(true, false, false, 5000), 5000);
 
-// A hop search is never raised, for economy or combat movers.
+// An economy hop is never raised; a combat hop keeps the full budget.
 assert.strictEqual(pathUtils.mazeOpsCapForSearch(true, true, true, 99999), 0);
-assert.strictEqual(pathUtils.mazeOpsCapForSearch(true, false, true, 99999), 0);
+assert.strictEqual(pathUtils.mazeOpsCapForSearch(true, false, true, 99999), 99999);
 
 // The economy cap never follows the full maze budget.
 assert.strictEqual(pathUtils.mazeOpsCapForSearch(true, true, false, 99999), 3000);

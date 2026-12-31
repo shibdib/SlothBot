@@ -974,9 +974,10 @@ function pathIsSameRoomDetour(creep) {
     return !!(move && move.sameRoomDetour);
 }
 
-// Search budgets for obstacle-room moves. A one-room exit hop never needs maze
-// ops, so it stays at HOP_MAXOPS even when INTEL flags obstacles. Economy
-// movers get ECON_MAZE_MAXOPS and only escalate on a retry.
+// Search budgets for obstacle-room moves. An economy mover's exit hop starts at
+// HOP_MAXOPS. A hop can still cross a maze, so one _mazeOpsRetry raises it to
+// MAZE_MAXOPS. Economy main searches in an obstacle room start at
+// ECON_MAZE_MAXOPS with the same single retry. Combat movers keep their budget.
 const HOP_MAXOPS = 2000;
 const ECON_MAZE_MAXOPS = 3000;
 
@@ -989,17 +990,17 @@ function roomNeedsMazeOps(roomName) {
 }
 
 /**
- * Scope-aware maze-ops cap for shibPath. A hop search (single-room exit
- * hop, or the 2-room fallback hop from applyLongDistanceHop) never
- * traverses a maze, so an obstacles flag on the origin room must not
- * raise it above the hop cap applyLongDistanceHop already set. Economy
- * movers on a real multi-room search are capped at ECON_MAZE_MAXOPS;
- * the one-tick _mazeOpsRetry escalation in shibPath remains the only
- * way they reach full maze ops. Returns 0 when no maze raise applies.
+ * Scope-aware maze-ops cap for shibPath. Applies only when the origin or
+ * target room has obstacles. An economy mover's main search gets
+ * ECON_MAZE_MAXOPS. An economy hop search gets 0, because its HOP_MAXOPS
+ * budget is already set by applyLongDistanceHop. Combat movers get
+ * fullMazeOps for hop and main searches. A miss on the first search sets one
+ * _mazeOpsRetry, which shibPath uses to raise the search to MAZE_MAXOPS.
+ * Returns 0 when no maze raise applies.
  */
 function mazeOpsCapForSearch(needsMaze, isEconomy, hopSearch, fullMazeOps) {
-    if (!needsMaze || hopSearch) return 0;
-    if (isEconomy) return ECON_MAZE_MAXOPS;
+    if (!needsMaze) return 0;
+    if (isEconomy) return hopSearch ? 0 : ECON_MAZE_MAXOPS;
     return fullMazeOps || 0;
 }
 

@@ -122,7 +122,7 @@ if (typeof global.pfSearch !== 'function') {
 const {shibMove} = require(path.join(PATH_DIR, 'pathMove.js'));
 
 let creepSeq = 0;
-function makeHauler() {
+function makeHauler(memory = {role: 'hauler'}, roomName = 'W1N1') {
     creepSeq++;
     const creep = {
         name: 'hauler' + creepSeq,
@@ -130,9 +130,9 @@ function makeHauler() {
         className: undefined,
         spawning: false,
         fatigue: 0,
-        memory: {role: 'hauler'},
-        room: {name: 'W1N1', controller: undefined, myCreeps: []},
-        pos: new FakeRoomPosition(25, 25, 'W1N1'),
+        memory,
+        room: {name: roomName, controller: undefined, myCreeps: []},
+        pos: new FakeRoomPosition(25, 25, roomName),
         store: {getUsedCapacity: () => 0},
         body: [{type: MOVE, hits: 100}],
         hasActiveBodyparts: () => true,
@@ -145,11 +145,11 @@ function makeHauler() {
 
 // Run one shibMove tick for a fresh economy hauler in the obstacles room W1N1
 // and return every maxOps handed to PathFinder.search.
-function searchMaxOpsFor(dest) {
+function searchMaxOpsFor(dest, memory, roomName) {
     Game.time += 10;
     searchedMaxOps.length = 0;
     hopCalls = 0;
-    shibMove(makeHauler(), dest, {range: 1});
+    shibMove(makeHauler(memory, roomName), dest, {range: 1});
     return searchedMaxOps.slice();
 }
 
@@ -182,7 +182,31 @@ function checkMainSearch() {
     return ops;
 }
 
+function checkCombatMainSearch() {
+    // A military creep in the obstacles room keeps the full maze budget.
+    const ops = searchMaxOpsFor(new FakeRoomPosition(40, 40, 'W1N1'), {role: 'attacker', military: true}, 'W1N1');
+    assert.ok(ops.length > 0, 'expected at least one PathFinder search for the combat search');
+    for (const maxOps of ops) {
+        assert.strictEqual(maxOps, STUBS.pathState.MAZE_MAXOPS,
+            `combat search used maxOps ${maxOps}, expected full ${STUBS.pathState.MAZE_MAXOPS}`);
+    }
+    return ops;
+}
+
+function checkNonObstacleEconomySearch() {
+    // Same economy mover in a room with no obstacles: the obstacle cap does not apply.
+    const ops = searchMaxOpsFor(new FakeRoomPosition(40, 40, 'W4N1'), undefined, 'W4N1');
+    assert.ok(ops.length > 0, 'expected at least one PathFinder search in the plain room');
+    for (const maxOps of ops) {
+        assert.strictEqual(maxOps, STUBS.pathState.DEFAULT_MAXOPS,
+            `plain-room economy search used maxOps ${maxOps}, expected ${STUBS.pathState.DEFAULT_MAXOPS}`);
+    }
+    return ops;
+}
+
 const hopOps = checkHopSearch();
 const mainOps = checkMainSearch();
+const combatOps = checkCombatMainSearch();
+const plainOps = checkNonObstacleEconomySearch();
 
-console.log('pathMoveMazeOpsCap: ok', {hop: hopOps, main: mainOps});
+console.log('pathMoveMazeOpsCap: ok', {hop: hopOps, main: mainOps, combat: combatOps, plain: plainOps});

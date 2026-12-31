@@ -125,8 +125,14 @@ global.Game = {
 // partialPath = true makes each incomplete result carry a partial route.
 let searches = 0;
 let partialPath = false;
-global.pfSearch = function () {
+let completeAboveOps = 0;
+let lastMaxOps = 0;
+global.pfSearch = function (origin, goals, opts) {
     searches++;
+    lastMaxOps = opts.maxOps;
+    if (completeAboveOps && opts.maxOps > completeAboveOps) {
+        return {incomplete: false, path: [{x: 26, y: 25, roomName: HOME}], ops: 5, cost: 5};
+    }
     return {incomplete: true, path: partialPath ? [{x: 11, y: 10, roomName: HOME}] : [], ops: 0, cost: 0};
 };
 
@@ -199,7 +205,7 @@ const stubs = {
         cachePath(creep, from, to, info) {
             if (info.incomplete) partialCache[partialKey(from, to)] = info.path;
         },
-        serializePath: () => (partialPath ? '333' : []),
+        serializePath: () => (partialPath ? '333' : (completeAboveOps ? '3' : [])),
     },
     pathMatrix: {
         getMatrix: () => null, skAdviseStep: () => null, skStepOut() {},
@@ -591,9 +597,9 @@ const idleFor = loadIdleFor();
         constructionSite: 'site1',
         task: 'build',
     });
-    // A cross-room exit hop is capped at HOP_MAXOPS and is never a maze search.
-    // A same-room economy search in the obstacle room is the real maze miss.
-    for (let i = 0; i < 60; i++) step(h, new RoomPosition(40, 40, HOME), {range: 1});
+    // Cross-room economy hop in an obstacle room: each escalated miss counts,
+    // and the third drops the work id.
+    for (let i = 0; i < 60; i++) step(h, hopTarget(), {range: 22});
     assert(!h.memory.energyDestination, 'three maze misses drop energyDestination');
     assert(!h.memory.constructionSite, 'three maze misses drop constructionSite');
     assert(h.memory.destination === 'E37S16', 'three maze misses keep the room destination');
@@ -601,6 +607,43 @@ const idleFor = loadIdleFor();
     delete global.INTEL[HOME];
     global._pfFail = Object.create(null);
     global._pfSkipWork = Object.create(null);
+}
+
+// Economy cross-room hop in an obstacle room: the first search runs at the hop
+// budget and misses, then one escalated retry at MAZE_MAXOPS completes.
+{
+    global.INTEL[HOME] = {obstacles: 1};
+    global._pfFail = Object.create(null);
+    global._pfSkipWork = Object.create(null);
+    completeAboveOps = 5000;
+    searches = 0;
+    lastMaxOps = 0;
+    const e = makeCreep('hau-escalate', 25, 25, {role: 'hauler', colony: HOME, destination: 'E37S16'});
+    step(e, hopTarget(), {range: 22});
+    assert(e.moves.length === 0, 'first economy hop miss does not move the creep');
+    step(e, hopTarget(), {range: 22});
+    assert(searches === 2, 'economy hop escalates exactly once, got ' + searches);
+    assert(lastMaxOps === 12000, 'escalated economy hop searches at MAZE_MAXOPS, got ' + lastMaxOps);
+    assert(e.moves.length === 1 && e.moves[0] === RIGHT, 'escalated economy hop recovers and steps');
+    assert(e.idleCalls.length === 0, 'economy hop escalation does not idle the creep');
+    completeAboveOps = 0;
+    delete global.INTEL[HOME];
+    global._pfFail = Object.create(null);
+    global._pfSkipWork = Object.create(null);
+}
+
+// A military creep in an obstacle room keeps the full maze budget on its hop search.
+{
+    global.INTEL[HOME] = {obstacles: 1};
+    global._pfFail = Object.create(null);
+    searches = 0;
+    lastMaxOps = 0;
+    const m = makeCreep('att-full', 25, 25, {role: 'attacker', military: true});
+    step(m, hopTarget(), {range: 22});
+    assert(lastMaxOps === 12000, 'military hop search keeps MAZE_MAXOPS, got ' + lastMaxOps);
+    assert(m.idleCalls.length === 0, 'military hop search does not idle the creep');
+    delete global.INTEL[HOME];
+    global._pfFail = Object.create(null);
 }
 
 if (failed) {

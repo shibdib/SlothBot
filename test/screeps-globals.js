@@ -14,7 +14,9 @@
  * Module stubs: this file only supplies constants and RoomPosition. A harness
  * that stubs a bot module (for example pathUtils) must layer its overrides
  * over the real module ({...realModule, <overrides>}) so exports added later
- * are never missing from the stub.
+ * are never missing from the stub. pathMove.js destructures HOP_MAXOPS,
+ * ECON_MAZE_MAXOPS and mazeOpsCapForSearch from pathUtils at load time, so a
+ * stub without them fails at load.
  *
  * Rules:
  * - A constant is installed only when the target does not already have it
