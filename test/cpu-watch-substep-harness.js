@@ -19,6 +19,7 @@ const FILES = {
     hauler: path.join(ROOT, 'default', 'roles', 'role.remoteHauler.js'),
     harvester: path.join(ROOT, 'default', 'roles', 'role.remoteHarvester.js'),
     upgrader: path.join(ROOT, 'default', 'roles', 'role.upgrader.js'),
+    grafana: path.join(ROOT, 'default', 'modules', 'module.grafana.js'),
 };
 
 let passed = 0;
@@ -492,6 +493,189 @@ function testCompletedRecord(W) {
     GAME.cpu.used = 5;
 }
 
+function loadGrafanaForTest(W) {
+    const file = FILES.grafana;
+    const src = fs.readFileSync(file, 'utf8');
+    const num = function (v) { const n = Number(v); return isFinite(n) ? n : 0; };
+    const round1 = function (v) { return Math.round((Number(v) || 0) * 10) / 10; };
+    const stubs = {
+        'tools.profiler': {registerFN: function () {}},
+        'module.energyTracker': {snapshot: function () { return {last: null}; }},
+        'hcReadiness': {getEmpireReadiness: function () { return {}; }},
+        'hcState': {OPERATION_LIMIT: 2, SIEGE_LIMIT: 1, ALLOW_NEW_OPS: true},
+        'cpuPhases': {phaseDeltas: function () { return {deltas: {}}; }, unlabeled: function () { return 0; }, topKeysBySize: function () { return []; }},
+        'module.memoryPersist': {statsPhase: function () { return 0; }},
+        'remoteCpu': {},
+        'remoteBudget': {},
+        'module.cpuWatch': W,
+        'termState': {usedTerminals: {}, ledger: {plannedTransfers: []}},
+        'module.grafanaConstants': {
+            ROLE_CODE: {}, MAX_SEGMENT: 100000, HEADROOM: 50, COLLECT_CPU_CAP: 50,
+            MAX_REMOTES: 100, TRANSFER_LOG_MAX: 200, TRANSFER_LOG_BYTES: 100000,
+            BOOK_CAP: 20, HEAP_MB: 1048576, SPAWN_IDLE_TICKS: 100, PIXEL_HOUR: 3600,
+            DOWNGRADE_WARN: 1000, SAFE_MODE_DURATION: 20000, EV_ATTACK: 1, EV_DESTROYED: 2,
+            PHASE_SKIP: {}, PHASE_RENAME: {}, MODULE_NAMES: [], COLONY_CPU: [],
+            GRAFANA_DISABLE_TICKS: 1000, POST_RESET_DEFAULT: 100,
+            INFO_FIELDS: [], DIAG_FIELDS: [], EMPIRE_ENERGY_FIELDS: [],
+        },
+        'module.grafanaUtil': {
+            num: num, round1: round1,
+            round4: function (v) { return Math.round((Number(v) || 0) * 10000) / 10000; },
+            keyName: function (s) { return String(s); },
+            memG: function () {
+                if (!sandbox.Memory._grafana) sandbox.Memory._grafana = {};
+                return sandbox.Memory._grafana;
+            },
+            segmentId: function () { return 30; },
+            countKeys: function (o) { return o ? Object.keys(o).length : 0; },
+            segMiss: function () {},
+        },
+        'module.grafanaTrade': {
+            transferSegmentId: function () { return 31; },
+            getTransferLog: function () { return []; },
+            appendTransfer: function () {},
+            writeTransferLog: function () {},
+            emitTradeSide: function () { return {}; },
+            processTrades: function () {},
+        },
+        'module.grafanaMarket': {
+            collectMyOrders: function () { return {buy: {}, sell: {}}; },
+            collectCachedPrices: function () { return {}; },
+            collectDealsToday: function () { return {}; },
+            collectAllies: function () { return {}; },
+            collectRequestsOut: function () { return {}; },
+            collectRequestsIn: function () { return {}; },
+        },
+        'module.grafanaCombat': {
+            hostileCombatParts: function () { return 0; },
+            claimInProgress: function () { return null; },
+            claimEtaFor: function () { return 0; },
+            claimCandidateCount: function () { return 0; },
+            invaderCoreCount: function () { return 0; },
+            foldDenial: function () { return {n: 0, rooms: {}}; },
+            collectCombat: function () {
+                return {ops: 0, auxOps: 0, targets: {}, byType: {}, campaignPhase: 0, campaignRooms: {}};
+            },
+        },
+        'module.grafanaLabs': {
+            collectLabs: function () { return null; },
+            collectFactory: function () { return null; },
+            collectNuker: function () { return null; },
+            collectPowerSpawn: function () { return null; },
+            collectBoostGaps: function () { return {missing: 0, short: 0}; },
+            collectBoostsReady: function () { return {}; },
+            topCounts: function () { return {}; },
+        },
+        'module.grafanaDiet': {
+            diet: function (s) { return s; },
+            shrink: function (s, j) { return j; },
+        },
+        'module.sliceBudget': {
+            begin: function () {
+                return {enter: function () {}, over: function () { return false; }, end: function () {}, start: 0};
+            },
+        },
+    };
+    const localRequire = function (name) {
+        if (stubs[name]) return stubs[name];
+        throw new Error('unexpected require ' + name);
+    };
+    const wrapper = vm.runInContext('(function (require, module, exports) {' + src + '\n})', sandbox, {filename: file});
+    const mod = {exports: {}};
+    wrapper(localRequire, mod, mod.exports);
+    return mod.exports;
+}
+
+// 20-tick completed window: rq.rf 76 summed across two rooms on one tick,
+// tm.ldgr 53, planner 42, ledger 27, grafana.write 20, quiet ticks otherwise.
+function testCompletedWindow(W) {
+    const G = loadGrafanaForTest(W);
+    assert(G._test && typeof G._test.completedOut === 'function', '(f) grafana completedOut exported for test');
+    assert(G._test && typeof G._test.ingestCompleted === 'function', '(f) grafana ingestCompleted exported for test');
+    assert(typeof W.noteHotPhase === 'function', '(f) cpuWatch noteHotPhase helper exists');
+    if (!G._test || typeof G._test.completedOut !== 'function' || typeof W.noteHotPhase !== 'function') return;
+
+    delete sandbox._cpuWatchHeap;
+    sandbox._grafanaCompletedT = 0;
+    if (sandbox.Memory.cpuWatch) sandbox.Memory.cpuWatch.spikes = [];
+    G.resetWin();
+    const win = G._test.getWin();
+
+    let tRq = 0, tPlanner = 0, tLedger = 0;
+    for (let i = 1; i <= 20; i++) {
+        nextTick();
+        W.startTick();
+        if (i === 1) {
+            tRq = GAME.time;
+            sandbox.Memory.cpuWatch.lastNotify = GAME.time;
+            W.noteHot('rq.rf', 'E1N1', 40);
+            W.noteHot('rq.rf', 'E2N2', 36);
+            W.noteHot('rq.rf.sub', 'E1N1', 30);
+            GAME.cpu.used = 76;
+        } else if (i === 2) {
+            W.noteHot('tm.ldgr', 'E1N1', 53);
+            GAME.cpu.used = 53;
+        } else if (i === 3) {
+            tPlanner = GAME.time;
+            W.noteHotPhase('planner', null, function () { GAME.cpu.used += 42; });
+            W.mark('planner');
+        } else if (i === 4) {
+            tLedger = GAME.time;
+            W.noteHotPhase('ledger', null, function () { GAME.cpu.used += 27; });
+            W.mark('ledger');
+        } else if (i === 5) {
+            W.noteWriteCpu(20);
+            GAME.cpu.used = 20;
+        } else {
+            GAME.cpu.used = 5;
+        }
+        W.endTick();
+        G._test.ingestCompleted(win);
+    }
+
+    const out = G._test.completedOut(win);
+    assert(out && out.ticks === 20, '(f) completed ticks counted, got ' + (out && out.ticks));
+    assert(out && out.max === 76 && out.maxT === tRq, '(f) completed max and tick, got ' + JSON.stringify(out && {max: out.max, maxT: out.maxT}));
+    assert(out && out.avg === 14.7, '(f) completed avg, got ' + (out && out.avg));
+    assert(out && out.p95 === 53, '(f) completed p95 nearest-rank, got ' + (out && out.p95));
+    assert(out && out.mods.planner && out.mods.planner.max === 42 && out.mods.planner.t === tPlanner,
+        '(f) planner module max/tick, got ' + JSON.stringify(out && out.mods.planner));
+    assert(out && out.mods.ledger && out.mods.ledger.max === 27 && out.mods.ledger.t === tLedger,
+        '(f) ledger module max/tick, got ' + JSON.stringify(out && out.mods.ledger));
+    assert(out && out.jobs['rq.rf'] && out.jobs['rq.rf'].n === 2 && out.jobs['rq.rf'].max === 76 && out.jobs['rq.rf'].runMax === 40,
+        '(f) rq.rf summed across rooms, per-run max kept, got ' + JSON.stringify(out && out.jobs['rq.rf']));
+    assert(out && out.jobs['rq.rf.sub'] === undefined, '(f) nested tag not double-counted');
+    assert(out && out.jobs['tm.ldgr'] && out.jobs['tm.ldgr'].n === 1 && out.jobs['tm.ldgr'].max === 53 && out.jobs['tm.ldgr'].runMax === 53,
+        '(f) tm.ldgr job, got ' + JSON.stringify(out && out.jobs['tm.ldgr']));
+    assert(out && out.jobs.planner && out.jobs.planner.n === 1 && out.jobs.planner.max === 42,
+        '(f) planner job via noteHotPhase, got ' + JSON.stringify(out && out.jobs.planner));
+    assert(out && out.jobs.ledger && out.jobs.ledger.n === 1 && out.jobs.ledger.max === 27,
+        '(f) ledger job via noteHotPhase, got ' + JSON.stringify(out && out.jobs.ledger));
+    assert(out && out.jobs['grafana.write'] && out.jobs['grafana.write'].n === 1 && out.jobs['grafana.write'].max === 20,
+        '(f) grafana.write job, got ' + JSON.stringify(out && out.jobs['grafana.write']));
+
+    const ring = W.spikeRing();
+    assert(ring.length === 5, '(f) spike ring keeps moderate spikes despite cooldown, got ' + ring.length + ' ' + JSON.stringify(ring));
+    assert(ring.length === 5 && ring[0].t === tRq && ring[0].top === 'rq.rf',
+        '(f) spike ring first entry, got ' + JSON.stringify(ring[0]));
+
+    G.resetWin();
+    assert(W.spikeRing().length === 5, '(f) spike history survives grafana publication/reset');
+    delete sandbox._cpuWatchHeap;
+    assert(W.spikeRing().length === 5, '(f) spike history survives a heap reset');
+
+    nextTick();
+    W.startTick();
+    W.noteWriteCpu(20);
+    GAME.cpu.used = 20;
+    W.endTick();
+    const win2 = G._test.getWin();
+    G._test.ingestCompleted(win2);
+    const out2 = G._test.completedOut(win2);
+    assert(out2 && out2.ticks === 1 && out2.jobs['grafana.write'] && out2.jobs['grafana.write'].max === 20,
+        '(f) grafana.write lands in following window, got ' + JSON.stringify(out2 && out2.jobs));
+}
+
 function main() {
     const W = loadModule(FILES.watch);
     const origNoteHot = sandbox.noteHot;
@@ -513,6 +697,7 @@ function main() {
     testRoutingAndThresholds(W, H, Harv, U);
     testOverheadSanity(W);
     testCompletedRecord(W);
+    testCompletedWindow(W);
 
     console.log('cpu-watch-substep-harness: ' + passed + ' passed, ' + failed + ' failed');
     process.exitCode = failed ? 1 : 0;

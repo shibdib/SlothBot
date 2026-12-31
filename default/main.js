@@ -530,10 +530,16 @@ module.exports.loop = function () {
                         if (typeof grafana.stepCollect === 'function') grafana.stepCollect();
                         global._grafanaSampleCpu = {tick: Game.time, cpu: Game.cpu.getUsed() - gs0};
                         if (grafana.shouldRun()) {
-                            cpuWatch.mark('graf');
                             const gw0 = Game.cpu.getUsed();
-                            grafana.run();
-                            cpuWatch.noteWriteCpu(Game.cpu.getUsed() - gw0);
+                            try {
+                                grafana.run();
+                            } finally {
+                                const writeSpent = Game.cpu.getUsed() - gw0;
+                                cpuWatch.mark('graf', null, Game.cpu.getUsed() - gs0);
+                                // Carried into this tick's completed record and ingested
+                                // by grafana.sample() on the following tick/window.
+                                cpuWatch.noteWriteCpu(writeSpent);
+                            }
                         }
                     }
                 } catch (e) {

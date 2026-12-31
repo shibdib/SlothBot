@@ -166,9 +166,10 @@ function addTickTag(key, spent) {
         h.tags = Object.create(null);
     }
     let row = h.tags[key];
-    if (!row) row = h.tags[key] = {s: 0, n: 0};
+    if (!row) row = h.tags[key] = {s: 0, n: 0, m: 0};
     row.s += spent;
     row.n++;
+    if (spent > row.m) row.m = spent;
 }
 
 // Grafana run() cost on the write tick. It is billed to this tick's completed record,
@@ -193,6 +194,22 @@ function noteHot(tag, room, spent) {
     }
     if (spent >= HOT_SPIKE_MIN) {
         hotNotes.push({t: key, r: room || '?', c: Math.round(spent)});
+    }
+}
+
+/**
+ * Times fn() and records its CPU as a noteHot tag for this tick's completed
+ * record. The result is returned unchanged; a throw still records the spent
+ * CPU in the finally block and then propagates to the caller's existing
+ * isolation boundary.
+ */
+function noteHotPhase(tag, room, fn) {
+    const t0 = Game.cpu.getUsed();
+    try {
+        return fn();
+    } finally {
+        const spent = Game.cpu.getUsed() - t0;
+        if (spent > 0) noteHot(tag, room, spent);
     }
 }
 
@@ -1442,12 +1459,24 @@ function completedRecord(used, phases) {
     addModPhases(mods, phases);
     const tags = Object.create(null);
     if (h.tagTick === Game.time && h.tags) {
-        for (const k in h.tags) tags[k] = {s: h.tags[k].s, n: h.tags[k].n};
+        const keys = Object.keys(h.tags);
+        for (let i = 0; i < keys.length; i++) {
+            const k = keys[i];
+            let nested = false;
+            for (let j = 0; j < keys.length; j++) {
+                if (j !== i && k.length > keys[j].length && k.indexOf(keys[j] + '.') === 0) {
+                    nested = true;
+                    break;
+                }
+            }
+            if (!nested) tags[k] = {s: h.tags[k].s, n: h.tags[k].n, m: h.tags[k].m || h.tags[k].s};
+        }
     }
     if (h.carryWrite > 0) {
-        const row = tags['grafana.write'] || (tags['grafana.write'] = {s: 0, n: 0});
+        const row = tags['grafana.write'] || (tags['grafana.write'] = {s: 0, n: 0, m: 0});
         row.s += h.carryWrite;
         row.n++;
+        if (h.carryWrite > row.m) row.m = h.carryWrite;
         h.carryWrite = 0;
     }
     return {t: Game.time, cpu: used, mods: mods, tags: tags};
@@ -1604,6 +1633,7 @@ if (typeof global !== 'undefined') {
     global.noteIntelCpu = noteIntelCpu;
     global.noteMarketCpu = noteMarketCpu;
     global.noteHot = noteHot;
+    global.noteHotPhase = noteHotPhase;
     global.noteSliceOver = noteSliceOver;
     global.noteSubStep = noteSubStep;
     global.fineSampler = fineSampler;
@@ -1825,6 +1855,7 @@ module.exports = {
     noteIntelCpu,
     noteMarketCpu,
     noteHot,
+    noteHotPhase,
     noteSliceOver,
     noteSubStep,
     subSummary,

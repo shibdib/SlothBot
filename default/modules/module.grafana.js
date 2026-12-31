@@ -479,7 +479,13 @@ const COMPLETED_LABEL_CAP = 12;
 // Completed-tick records from module.cpuWatch, keyed by their stamped tick. The cursor lives
 // on global, so it survives the window reset and every tick is counted once.
 function ingestCompleted(win) {
-    const recs = cpuWatchMod.completedSince(global._grafanaCompletedT || 0);
+    let recs;
+    try {
+        recs = cpuWatchMod.completedSince(global._grafanaCompletedT || 0);
+    } catch (e) {
+        return;
+    }
+    if (!recs || !recs.length) return;
     for (let i = 0; i < recs.length; i++) {
         const r = recs[i];
         global._grafanaCompletedT = r.t;
@@ -495,11 +501,13 @@ function ingestCompleted(win) {
             if (!cur || r.mods[m] > cur.max) win.modMax[m] = {max: r.mods[m], t: r.t};
         }
         for (const k in r.tags) {
-            const row = win.tagStat[k] || (win.tagStat[k] = {n: 0, total: 0, max: 0, active: 0});
+            const row = win.tagStat[k] || (win.tagStat[k] = {n: 0, total: 0, max: 0, active: 0, runMax: 0});
             row.n += r.tags[k].n;
             row.total += r.tags[k].s;
             row.active++;
             if (r.tags[k].s > row.max) row.max = r.tags[k].s;
+            const runMax = typeof r.tags[k].m === 'number' ? r.tags[k].m : r.tags[k].s;
+            if (runMax > (row.runMax || 0)) row.runMax = runMax;
         }
     }
 }
@@ -515,7 +523,7 @@ function completedOut(win) {
     const out = {
         ticks: win.completedN,
         avg: round1(sum / n),
-        p95: round1(sorted[Math.min(n - 1, Math.floor(n * 0.95))]),
+        p95: round1(sorted[Math.max(0, Math.ceil(n * 0.95) - 1)]),
         max: round1(win.cpuMax),
         maxT: win.cpuMaxT,
         mods: {},
@@ -529,7 +537,7 @@ function completedOut(win) {
     const jobs = Object.keys(win.tagStat).sort((a, b) => win.tagStat[b].total - win.tagStat[a].total);
     for (let i = 0; i < jobs.length && i < COMPLETED_LABEL_CAP; i++) {
         const row = win.tagStat[jobs[i]];
-        out.jobs[jobs[i]] = {n: row.n, max: round1(row.max), avg: round1(row.total / row.active)};
+        out.jobs[jobs[i]] = {n: row.n, max: round1(row.max), runMax: round1(row.runMax || row.max), avg: round1(row.total / row.active)};
     }
     return out;
 }
@@ -1746,6 +1754,7 @@ function collect(slice) {
     }
     const pathing = pathingOut(win);
     if (pathing) cpuOut.pathing = pathing;
+    ingestCompleted(win);
     const completed = completedOut(win);
     if (completed) cpuOut.completed = completed;
     try {
@@ -2176,6 +2185,9 @@ Object.assign(module.exports, {
     collectNuker,
     collectPowerSpawn,
     _test: {
+        completedOut,
+        ingestCompleted,
+        getWin,
         collectOwned,
         pruneEnergyFields,
         hasEnergyGap,
