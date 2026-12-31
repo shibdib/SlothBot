@@ -48,17 +48,7 @@ const supportEach = supportLib.supportEach
 // still gate on the live effect instead of assuming unlimited range.
 function resolveUnlimitedRange(observer, explicit) {
     if (explicit !== undefined) return !!explicit;
-    if (!observer) return false;
-    if (powerSpec && typeof powerSpec.observerUnlimitedRange === 'function') {
-        return !!powerSpec.observerUnlimitedRange(observer);
-    }
-    if (typeof PWR_OPERATE_OBSERVER === 'undefined' || !observer.effects) return false;
-    for (let i = 0; i < observer.effects.length; i++) {
-        const effect = observer.effects[i];
-        if (!effect || (effect.ticksRemaining !== undefined && effect.ticksRemaining <= 0)) continue;
-        if (effect.effect === PWR_OPERATE_OBSERVER || effect.power === PWR_OPERATE_OBSERVER) return true;
-    }
-    return false;
+    return powerSpec.observerUnlimitedRange(observer);
 }
 
 const TUNING = {

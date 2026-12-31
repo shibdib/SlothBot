@@ -809,6 +809,7 @@ function tryOperatePower(powerCreep) {
 /**
  * Cast PWR_OPERATE_OBSERVER on the room's observer while it lacks the effect.
  * Never walks to the observer: an out-of-range cast just waits for a later tick.
+ * Skipped while the room is in threat defense so ops are kept for defense.
  * Gated on the live observer effect, so the range limit lapses with the effect.
  */
 function castObserverEffect(powerCreep) {

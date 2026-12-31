@@ -210,6 +210,13 @@ test('operator recasts once the observer effect has expired', () => {
     assert.strictEqual(creep.calls.usePower.length, 1);
 });
 
+test('operator waits without moving when the observer is out of range', () => {
+    const creep = makeOperator(makeRoom(makeObserver()));
+    creep.usePower = () => ERR_NOT_IN_RANGE;
+    assert.strictEqual(operator.castObserverEffect(creep), false);
+    assert.strictEqual(creep.calls.say.length, 0);
+});
+
 test('operator does nothing in a room without an observer', () => {
     const creep = makeOperator(makeRoom(null));
     assert.strictEqual(operator.castObserverEffect(creep), false);

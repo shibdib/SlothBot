@@ -115,6 +115,9 @@ test('resolveUnlimitedRange is true only for a live OPERATE_OBSERVER effect', ()
     assert.strictEqual(resolve({effects: []}), false);
     assert.strictEqual(resolve({effects: expired()}), false);
     assert.strictEqual(resolve({effects: [{effect: 99, ticksRemaining: 50}]}), false);
+    assert.strictEqual(resolve({effects: [{effect: PWR_OPERATE_OBSERVER, ticksRemaining: -1}]}), false);
+    assert.strictEqual(resolve({effects: [{power: PWR_OPERATE_OBSERVER, ticksRemaining: 50}]}), true);
+    assert.strictEqual(resolve(undefined), false);
 });
 
 test('strategic pick: live effect observes an out-of-range stale-intel target', () => {
