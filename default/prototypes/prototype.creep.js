@@ -2009,6 +2009,7 @@ Creep.prototype.haulerDelivery = function () {
                     return true;
                 } else if (result === ERR_FULL) {
                     delete this.memory.storageDestination;
+                    clearShibMove(this);
                     noteStaleFill(this, storageItem);
                 }
             }

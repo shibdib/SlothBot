@@ -491,6 +491,7 @@ function scenarioErrFullClears() {
   assert.equal(creep.memory.storageDestination, 'ext2',
     'ERR_FULL clears the stale destination and replans');
   assert.equal(state.planningCalls, 1, 'planning reran after ERR_FULL');
+  assert.ok(state.clearCalls >= 1, 'path cleared when the transfer reports ERR_FULL');
 }
 
 function scenarioTowerPreempts() {
