@@ -33,7 +33,8 @@ const STATS_PHASE_DEFAULT = 13;
  */
 function statsPhase(interval) {
     const n = interval > 0 ? interval : 20;
-    const raw = typeof GRAFANA_PHASE === 'number' ? GRAFANA_PHASE : STATS_PHASE_DEFAULT;
+    const ts = require('module.tickSchedule');
+    const raw = ts.resolve().grafanaPhase;
     return ((raw | 0) % n + n) % n;
 }
 

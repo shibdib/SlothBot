@@ -52,6 +52,35 @@ const ROLE_ABBR = {
     attacker: 'atk', claimer: 'cl', powerHauler: 'ph', preHauler: 'pt',
 };
 
+/**
+ * Shared tick schedule for sliced periodic jobs. The single resolver lives in
+ * module.tickSchedule (pure), so the ledger, grafana and the other jobs all
+ * read one algorithm: grafana is shifted away from the ledger snap/close
+ * phases and from the terminal/remote/planner phases, under overrides too,
+ * and collection slots never include a reserved phase.
+ */
+function resolveTickSchedule(overrides) {
+    return require('module.tickSchedule').resolve(overrides);
+}
+
+function tickSchedule() {
+    return resolveTickSchedule();
+}
+
+function isGrafanaPhase(phase, sched) {
+    const s = sched || tickSchedule();
+    return phase === s.grafanaPhase;
+}
+
+function isCollectionPhase(phase, sched) {
+    const s = sched || tickSchedule();
+    if (phase === s.grafanaPhase || s.reservedPhases.indexOf(phase) !== -1) return false;
+    for (let i = 0; i < s.slots.length; i++) {
+        if (s.slots[i].before === phase || s.slots[i].after === phase) return true;
+    }
+    return false;
+}
+
 function regenTicks() {
     return (typeof ENERGY_REGEN_TIME === 'number' && ENERGY_REGEN_TIME > 0) ? ENERGY_REGEN_TIME : 300;
 }
@@ -428,8 +457,10 @@ function repairTargetSets(room, targetId) {
     return sets;
 }
 
-// Per-tick memo of room.getEventLog(). The log is fixed for a tick, so the tracker and the
-// grafana fold share one read. Cached on the room object, like containerById and flowIds.
+// Per-tick memo of room.getEventLog(). The log is fixed for a tick, so the tracker, the
+// grafana fold and the energy ledger share one read. Cached on the room object, like
+// containerById and flowIds. module.energyLedger reads and writes the same
+// _eventLogTick/_eventLog fields without requiring this module.
 function roomEventLog(room) {
     if (room._eventLogTick === Game.time && room._eventLog) return room._eventLog;
     const events = room.getEventLog();
@@ -1783,8 +1814,9 @@ profiler.registerObject({
 }, 'EnergyTracker');
 
 module.exports = {
-    tickRoom, roomEventLog, snapshot, colonySnapshot, colonyTrend, runAll, roomSlot, finishTick,
+    tickRoom, roomEventLog, flowIds, snapshot, colonySnapshot, colonyTrend, runAll, roomSlot, finishTick,
     noteSpawn, status, testNotify, remoteLeakReason,
     sourceAudit, upgraderWorkIn, liveRemoteHarvesterRooms, liveStaffedSourceIds,
     liveRemoteHaulerCounts,
+    resolveTickSchedule, tickSchedule, isGrafanaPhase, isCollectionPhase,
 };
