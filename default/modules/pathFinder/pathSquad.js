@@ -952,6 +952,9 @@ function isOccupiedByEnemy(leader, pos) {
 }
 
 
+// Packed longbowSquad does not call this. squadEngine issues its one
+// move. Other grouped roles (testSquad, stronghold, borderPatrol) keep
+// this packed path.
 Creep.prototype.shibSquadMovement = function (target, options = {}) {
     target = normalizePos(target);
     if (!target) return false;

@@ -1,8 +1,7 @@
-// Dojo SB-24: a follower in its leader's room is moved by the squad engine
-// only; catchUpRoute must not add a solo walk the same tick (multi-move and
-// the bounce back over the arrival exit).
-// SB-220: loads the real role and calls catchUpRoute on fixture creeps instead of
-// matching the source text.
+// Slice 6: catchUpRoute is a no-op for grouped bodies. Engine enter
+// catch-up owns the straggler. A solo shibMove here was a second writer
+// (multi-move and the bounce back over the arrival exit).
+// Loads the real role and calls catchUpRoute on fixture creeps.
 'use strict';
 const assert = require('assert');
 const fs = require('fs');
@@ -80,10 +79,10 @@ r = run('uncommitted', {gap: 3, creepRoom: 'W0N4', leaderRoom: 'W0N1', committed
 assert.strictEqual(r.ret, false, 'uncommitted follower is not caught up');
 assert.strictEqual(r.moves.length, 0, 'uncommitted follower gets no solo shibMove');
 
-// A straggler two or more rooms behind, on a side edge: it walks alone to its route exit.
+// A straggler two or more rooms behind: engine catch-up, not a solo walk.
 r = run('straggler', {gap: 3, creepRoom: 'W0N4', leaderRoom: 'W0N1', edgeDepth: 0});
-assert.strictEqual(r.ret, true, 'a far straggler on the side edge is routed by catchUpRoute');
-assert.strictEqual(r.moves.length, 1, 'a far straggler gets exactly one solo shibMove');
-assert.strictEqual(r.moves[0].o && r.moves[0].o.forceSolo, true, 'the straggler walk is forced solo');
+assert.strictEqual(r.ret, false, 'a far straggler is left to the engine');
+assert.strictEqual(r.moves.length, 0, 'a far straggler gets no solo shibMove');
+assert.strictEqual(r.tileAsked, 0, 'a far straggler does not ask for a route exit');
 
 console.log('catchup-route-harness: PASS');

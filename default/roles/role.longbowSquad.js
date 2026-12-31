@@ -11,7 +11,7 @@
  * - Squad list is cached and cleaned once per tick.
  * - Formation checks are skipped during safe transit.
  * - Orientation only updates when actually needed.
- * - Better reuse of shibSquadMovement / shibMove.
+ * - Grouped longbow movement is squadEngine only.
  * - Cleaner state management and safety checks.
  *
  * Behavior is identical (or better) — just much lighter on CPU.
@@ -1246,7 +1246,8 @@ class RoleLongbowSquad {
         if (this.remnantHome(creep)) return;
         this.handleRefillTrip(creep, squad);
         if (this.squadRenewal(creep)) return;
-        // borderPatrol() is that op's own move. Do not also run the engine.
+        // borderPatrol keeps its own walk. Packed longbow does not also
+        // run shibSquadMovement; the engine is skipped on this return.
         if (this.releaseBorderPatrol(creep, fullSquad)) return;
 
         if (!creep.memory.initialFormUp && this.isSquadCommitted(creep)) creep.memory.initialFormUp = true;
@@ -1274,7 +1275,7 @@ class RoleLongbowSquad {
         }
         if (this.holdInsideTarget(this.creep)) return;
         if (this.steerOffSideEdge(this.creep)) return;
-        if (this.catchUpRoute(this.creep, leader)) return;
+        this.catchUpRoute(this.creep, leader);
 
         // Ensure we're in leader's squad list — only validates once per (leader, follower)
         // pair, so the per-tick includes/push goes away after the first success. Re-runs
@@ -1325,7 +1326,10 @@ class RoleLongbowSquad {
                 this.handleLeader();
                 return;
             }
-            if (creep.memory.grouped) return;
+            if (this.remnantHome(creep)) return;
+            // Controller owns remnants. A second fleeHome here was a
+            // multi-move against the engine on a live wave mate.
+            return;
         }
 
         // Waiting for a squad is not idle: chip a border wall in range, or any
@@ -1342,11 +1346,6 @@ class RoleLongbowSquad {
             // Grouped or committed this tick — gather runs from handleLeader
             // next tick. Walking now is a solo hop out of the bunker.
             if (this.isSquadCommitted(creep) || creep.memory.grouped || creep.memory.leader) return;
-        }
-        // Committed remnant, no squad: do not hop dest alone.
-        if (waitFor > 1 && committed && creep.memory.destination !== creep.room.name) {
-            creep.fleeHome(true);
-            return;
         }
         if (!creep.handleMilitaryCreep()) creep.fleeHome();
     }
@@ -3302,28 +3301,10 @@ class RoleLongbowSquad {
         return false;
     }
 
-    // More than one room behind the leader: walk the shared exit alone.
+    // Engine enter catch-up owns every grouped body, including a straggler
+    // two rooms behind. A solo shibMove here was a second writer (multi-move).
     catchUpRoute(creep, leader) {
-        if (!this.isSquadCommitted(creep) || !leader || !leader.pos || !creep.pos || !Game.map) return false;
-        const gap = Game.map.getRoomLinearDistance(creep.pos.roomName, leader.pos.roomName);
-        // Dojo SB-24: a follower on the arrival edge of the leader's own room
-        // took this solo walk as well as the engine's pack move the same tick
-        // (440 multi-move asserts in one batch) and bounced back over the exit.
-        // In the leader's room the engine moves the body; only stragglers in
-        // another room walk alone.
-        if (gap === 0 && creep.pos.roomName === leader.pos.roomName) return false;
-        // Mid-crossing (one room apart) the engine drives the split quad too.
-        // The solo walk sent bodies that had just landed in W0N3 on to its far
-        // exit while the pack pulled them back: 263 multi-moves and a crossing
-        // that reopened every ~10 ticks at the narrow W0N2 north exit.
-        if (gap === 1) return false;
-        const destRoom = creep.memory && creep.memory.destination;
-        const onSide = this.edgeDepth(creep.pos) <= 1 && !(destRoom && this.oneOffForward(creep.pos, destRoom));
-        if (gap <= 1 && !onSide) return false;
-        const tile = this.routeExitTile(creep);
-        if (!tile) return false;
-        creep.shibMove(tile, {range: 0, forceSolo: true});
-        return true;
+        return false;
     }
 
     // A committed or forming body on the west wall is not on the way north.

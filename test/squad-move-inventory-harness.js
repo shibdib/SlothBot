@@ -72,10 +72,8 @@ const WAITFOR_QUEUE_BIRTHS = [
 
 const ROLE_MOVE_CALLS = [
     'creep.move(dir);',
-    'creep.fleeHome(true);',
     'if (!creep.handleMilitaryCreep()) creep.fleeHome();',
     'body.move(step.dir);',
-    'creep.shibMove(tile, {range: 0, forceSolo: true});',
     'return !!creep.shibSquadStep(dir);',
     'if (c.move(inward) === OK) moved = true;',
     'if (staging) this.creep.shibMove(staging, {range: 0, forceSolo: true});',
