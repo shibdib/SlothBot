@@ -372,14 +372,19 @@ module.exports.loop = function () {
                         global.MY_ROOM_SET = new Set(names);
                         global.MAX_LEVEL = Math.max(...ownedRooms.map((r) => r.controller.level));
                         // Visibility of remotes/scouts used to walk every INTEL key.
-                        // Only purge lost owned rooms when the owned set actually changed.
-                        if (ownedChanged) sweepIntelForLostOwnedRooms(global.MY_ROOM_SET);
+                        // Sweep after retrieveIntel actually loads; INTEL is empty on the
+                        // first ticks after a global reset.
+                        if (ownedChanged) global._intelOwnedSweepPending = true;
                     }
                 }
             }
 
             // Initialize Intel Cache
             if (!segments.retrieveIntel()) return;
+            if (global._intelOwnedSweepPending && segments.intelLoaded && segments.intelLoaded()) {
+                if (global.MY_ROOM_SET) sweepIntelForLostOwnedRooms(global.MY_ROOM_SET);
+                global._intelOwnedSweepPending = false;
+            }
 
             // Initialize Pathing Cache
             if (!segments.retrievePathing()) return;

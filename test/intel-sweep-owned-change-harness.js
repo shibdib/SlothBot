@@ -28,6 +28,7 @@ function loadMain() {
         worldRuns: 0,
         purges: [],
         intelWalks: 0,
+        intelReady: false,
         requires: Object.create(null),
     };
     const owned = {
@@ -53,6 +54,7 @@ function loadMain() {
         'module.segmentManager': {
             init() {},
             retrieveIntel() { return true; },
+            intelLoaded() { return state.intelReady; },
             retrievePathing() { return true; },
             storeIntel() {},
             storePathing() {},
@@ -152,27 +154,37 @@ for (let i = 0; i < 400; i++) {
     ctx.intelTarget['W' + i + 'S1'] = {owner: 'other', sources: 1};
 }
 ctx.intelTarget.W1N1 = {owner: 'tester', sources: 2};
+ctx.intelTarget.W9N9 = {owner: 'tester', sources: 2};
 
 ctx.state.intelWalks = 0;
 ctx.state.purges.length = 0;
 ctx.game.rooms.E0N1 = {name: 'E0N1', controller: {my: false, level: 0}};
 tick(ctx, 105);
-assert(ctx.state.intelWalks === 0, 'visibility-only change does not walk INTEL, walks=' + ctx.state.intelWalks);
-assert(ctx.state.purges.length === 0, 'visibility-only change does not purge INTEL, purges=' + ctx.state.purges.length);
+assert(ctx.state.intelWalks === 0, 'visibility-only change does not walk INTEL while unloaded, walks=' + ctx.state.intelWalks);
+assert(ctx.state.purges.length === 0, 'visibility-only change does not purge INTEL while unloaded');
 
 ctx.state.intelWalks = 0;
 ctx.state.purges.length = 0;
 tick(ctx, 106);
-assert(ctx.state.intelWalks === 0, 'stable visibility does not walk INTEL');
-assert(ctx.state.purges.length === 0, 'stable visibility does not purge INTEL');
+assert(ctx.state.intelWalks === 0, 'stable visibility does not walk INTEL while unloaded');
+assert(ctx.state.purges.length === 0, 'stable visibility does not purge INTEL while unloaded');
+
+ctx.state.intelReady = true;
+ctx.state.intelWalks = 0;
+ctx.state.purges.length = 0;
+tick(ctx, 107);
+assert(ctx.state.intelWalks >= 1, 'pending owned sweep runs after retrieveIntel loads, walks=' + ctx.state.intelWalks);
+assert(ctx.state.purges.indexOf('W9N9') !== -1, 'loaded INTEL purges rooms we no longer own');
+assert(ctx.state.purges.indexOf('W1N1') === -1, 'current owned rooms are not purged after load');
 
 ctx.game.rooms.W2N2 = {name: 'W2N2', controller: {my: true, level: 7}, towers: [{}]};
 ctx.state.intelWalks = 0;
 ctx.state.purges.length = 0;
-tick(ctx, 107);
+tick(ctx, 108);
 assert(ctx.state.intelWalks >= 1, 'a new owned room walks INTEL once');
 assert(ctx.state.purges.length > 0, 'a new owned room purges intel for rooms we no longer own');
 assert(ctx.state.purges.indexOf('W1N1') === -1, 'current owned rooms are not purged');
+assert(ctx.state.purges.indexOf('W2N2') === -1, 'the new owned room is not purged');
 
 if (failed) {
     console.error('intel-sweep-owned-change-harness: ' + failed + ' failed');
