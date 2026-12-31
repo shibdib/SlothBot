@@ -792,6 +792,8 @@ function reachReport(members, anchor, costAt) {
     return {ok: ok, assign: assign, parts: parts};
 }
 
+// Only reached from run() once the wave has committed. A forming leader
+// returns from handleLeader before run(), so muster never gets here.
 // Nearest walkable 2×2 to the centroid that every member can path to.
 // Ties, and a blocked nearest quad, go to the one closer to the exit.
 // A saved anchor stays put until the squad occupies it.
