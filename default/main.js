@@ -545,10 +545,10 @@ module.exports.loop = function () {
                 } catch (e) {
                     // Skip the block until the window passes. The first throw in a window is the only log.
                     global._grafanaFailTick = Game.time;
-                            // Drop the cached module and start the shared retry window, so the next
-                            // access goes through loadGrafana() and does not re-throw every tick.
-                            grafana = null;
-                            global._grafanaDisabledUntil = Game.time + GRAFANA_RETRY_TICKS;
+                    // Drop the cached module and start the shared retry window, so the next
+                    // access goes through loadGrafana() and does not re-throw every tick.
+                    grafana = null;
+                    global._grafanaDisabledUntil = Game.time + GRAFANA_RETRY_TICKS;
                     log.e(`grafana: ${e && e.message || e}`);
                     if (e && e.stack) log.d(e.stack);
                 }

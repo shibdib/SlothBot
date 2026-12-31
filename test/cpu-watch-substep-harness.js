@@ -730,6 +730,53 @@ function testSpikeRingKeepsWorst(W) {
     GAME.cpu.used = 5;
 }
 
+// A ring full of high-total ticks that each carry a marginal job must not lock out a later
+// moderate job spike on a lower-total tick. The spike needs its ring entry and its [SX] line.
+// Entries older than the ring age expire before ranking.
+function testSpikeRingFavoursNewJobSpike(W) {
+    resetHeap();
+    sandbox.Memory.cpuWatch.spikes = [];
+    reports.length = 0;
+
+    for (let i = 0; i < 32; i++) {
+        nextTick();
+        W.startTick();
+        W.noteHot('pf', 'E1N1', 16);
+        GAME.cpu.used = 200;
+        W.endTick();
+    }
+    assert(W.spikeRing().length === 30, '(i) ring is full of high-total ticks, got ' + W.spikeRing().length);
+
+    nextTick();
+    W.startTick();
+    W.noteHot('tm.ldgr', 'E1N1', 53);
+    GAME.cpu.used = 70;
+    W.endTick();
+    const t = GAME.time;
+    let ring = W.spikeRing();
+    assert(ring.length === 30, '(i) ring stays bounded, got ' + ring.length);
+    assert(ring.some(e => e.t === t && e.top === 'tm.ldgr' && e.v === 53),
+        '(i) moderate job spike retained on a full ring, got ' + JSON.stringify(ring[ring.length - 1]));
+    assert(ring[ring.length - 1].t === t, '(i) newest spike is last in the ring');
+    assert(reports.some(r => r.tag === 'SX' && r.msg.indexOf('t' + t + ' ') >= 0 && r.msg.indexOf('tm.ldgr:53') >= 0),
+        '(i) the spike has its [SX] line');
+
+    // Age expiry: an entry far older than the ring age is dropped when a new spike lands.
+    ring[0].t = GAME.time - 20000;
+    const staleT = ring[0].t;
+    nextTick();
+    W.startTick();
+    W.noteHot('pf', 'E1N1', 20);
+    GAME.cpu.used = 60;
+    W.endTick();
+    const t2 = GAME.time;
+    ring = W.spikeRing();
+    assert(!ring.some(e => e.t === staleT), '(i) expired entry is dropped');
+    assert(ring.some(e => e.t === t2), '(i) new spike kept after expiry');
+    assert(ring.length === 30, '(i) ring length after expiry, got ' + ring.length);
+    GAME.cpu.used = 5;
+}
+
 // More than 12 frequent cheap tags plus one rare periodic spike: the spike must survive the
 // job cap, and the published collect() output must carry cpu.completed with the existing
 // cpu fields unchanged and the segment inside its size limit.
@@ -810,6 +857,7 @@ function main() {
     testCompletedRecord(W);
     testCompletedWindow(W);
     testSpikeRingKeepsWorst(W);
+    testSpikeRingFavoursNewJobSpike(W);
     testJobCapAndPublish(W);
 
     console.log('cpu-watch-substep-harness: ' + passed + ' passed, ' + failed + ' failed');

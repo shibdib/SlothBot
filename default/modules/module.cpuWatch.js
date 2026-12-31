@@ -43,6 +43,9 @@ const HOT_ACCUM_MIN = 0.15;
 // ticks in Memory, outside the notify cooldown and the hourly accumulator.
 const COMPLETED_RING = 24;
 const SPIKE_RING = 30;
+// A ring entry older than this many ticks expires before any ranking, so old high-total
+// ticks can never lock out a new job spike.
+const SPIKE_RING_AGE = 5000;
 const SPIKE_TOTAL_CPU = 40;
 const SPIKE_PART_CPU = 15;
 // Ticks at or above this share of the CPU limit keep a formatted snapshot for
@@ -1517,16 +1520,20 @@ function spikeRing() {
 
 // Kept in Memory so it survives a global reset. Independent of classify(), canNotify()
 // and the hourly accumulator, so a moderate spike is not lost to the notify cooldown.
-// When full, drop the lowest-severity entry (the oldest among equals), so a real spike
-// is not evicted by a run of marginal ones.
-function trimSpikeRing(ring) {
+// Entries older than SPIKE_RING_AGE expire first. When still full, drop the entry with the
+// lowest job/module CPU (v), the oldest among equals. Total tick CPU is not part of the
+// ranking, so a run of high-total ticks with a marginal job cannot evict or block a new
+// moderate job spike. The newest entry is never the one dropped.
+function trimSpikeRing(ring, now) {
+    for (let i = ring.length - 2; i >= 0; i--) {
+        if (now - ring[i].t > SPIKE_RING_AGE) ring.splice(i, 1);
+    }
     while (ring.length > SPIKE_RING) {
         let drop = 0;
         let low = Infinity;
-        for (let i = 0; i < ring.length; i++) {
-            const score = Math.max(ring[i].c, ring[i].v);
-            if (score < low) {
-                low = score;
+        for (let i = 0; i < ring.length - 1; i++) {
+            if (ring[i].v < low) {
+                low = ring[i].v;
                 drop = i;
             }
         }
@@ -1544,8 +1551,8 @@ function noteSpikeRing(rec, limit) {
     if (ring.length && ring[ring.length - 1].t === rec.t) return;
     const entry = {t: rec.t, c: Math.round(rec.cpu), top: worst.name, v: Math.round(worst.cpu)};
     ring.push(entry);
-    trimSpikeRing(ring);
-    if (ring.indexOf(entry) === -1) return;
+    trimSpikeRing(ring, rec.t);
+    // Every qualifying tick gets its report line, whatever the ring kept.
     reportLine(`[SX] t${rec.t} ${cpuCompact(rec.cpu)}/${limit} ${worst.name}:${Math.round(worst.cpu)}`);
 }
 

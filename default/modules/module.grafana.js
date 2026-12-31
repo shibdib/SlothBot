@@ -478,6 +478,8 @@ const COMPLETED_LABEL_CAP = 12;
 
 // Completed-tick records from module.cpuWatch, keyed by their stamped tick. The cursor lives
 // on global, so it survives the window reset and every tick is counted once.
+// The worst-spike ring lives in module.cpuWatch (Memory), not in the window, so resetWin()
+// and the segment diet never touch it.
 function ingestCompleted(win) {
     let recs;
     try {

@@ -83,6 +83,8 @@ class World {
         // and never throws; reads the same pre-roll expense bags as the tracker.
         // Both ledgers are timed as jobs ('ledger', 'rledger') so their periodic
         // spikes reach the completed-tick record and the spike ring.
+        // The job tags feed the completed-tick record and the spike ring in cpuWatch,
+        // which keeps a moderate periodic spike regardless of the notify cooldown.
         cpuWatch.noteHotPhase('ledger', null, () => energyLedger.run());
         cpuWatch.mark('ledger');
         try {
