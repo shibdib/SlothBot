@@ -1068,11 +1068,86 @@ Creep.prototype.fightRanged = function (target) {
         else this.rangedAttack(target);
         if (!reckless && range < targetRange) stepAwayFromTarget(this, target);
     } else {
-        this.shibMove(target, {range: targetRange});
+        const moved = this.shibMove(target, {range: targetRange});
+        // Packed bunker furniture returns false and never issues creep.move()
+        // (unsealed-kiter leftover bows: 128 false shibMoves, 0 moves).
+        if (!moved) stepOrCutToward(this, target);
         this.attackInRange();
     }
     return true;
 };
+
+function isOwnExtension(s) {
+    if (!s) return false;
+    const type = s.structureType || s.type;
+    if (type !== STRUCTURE_EXTENSION && type !== 'extension') return false;
+    return s.my !== false;
+}
+
+function ownExtensionAt(room, x, y) {
+    if (!room) return null;
+    const lists = [room.extensions, room.structures];
+    for (let l = 0; l < lists.length; l++) {
+        const list = lists[l];
+        if (!list || !list.length) continue;
+        for (let i = 0; i < list.length; i++) {
+            const s = list[i];
+            if (!s || !s.pos || s.pos.x !== x || s.pos.y !== y) continue;
+            if (isOwnExtension(s)) return s;
+        }
+    }
+    return null;
+}
+
+/**
+ * One adjacent walkable step that closes on target, or dismantle the own
+ * extension occupying that step. PathFinder through a packed 60-extension
+ * blob is incomplete; leftover and pad-spawned bows never issued move().
+ */
+function stepOrCutToward(creep, target) {
+    if (!creep || !creep.pos || !target || !target.pos) return false;
+    const here = creep.pos.getRangeTo(target);
+    if (!(here > 3)) return false;
+    const roomName = creep.pos.roomName || (creep.room && creep.room.name);
+    let bestWalk = null;
+    let bestWalkRange = here;
+    let bestCut = null;
+    let bestCutRange = here;
+    for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) {
+            if (!dx && !dy) continue;
+            const x = creep.pos.x + dx;
+            const y = creep.pos.y + dy;
+            if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+            const pos = new RoomPosition(x, y, roomName);
+            const range = pos.getRangeTo(target);
+            if (range >= here) continue;
+            if (pos.checkForObstacleStructure && pos.checkForObstacleStructure()) {
+                const ext = ownExtensionAt(creep.room, x, y);
+                if (ext && range < bestCutRange) {
+                    bestCutRange = range;
+                    bestCut = ext;
+                }
+                continue;
+            }
+            const occ = pos.checkForCreep && pos.checkForCreep();
+            if (occ && occ.id !== creep.id) continue;
+            if (range < bestWalkRange) {
+                bestWalkRange = range;
+                bestWalk = pos;
+            }
+        }
+    }
+    if (bestWalk) {
+        if (creep.move) creep.move(creep.pos.getDirectionTo(bestWalk));
+        return true;
+    }
+    if (bestCut && creep.hasActiveBodyparts(WORK)) {
+        creep.dismantle(bestCut);
+        return true;
+    }
+    return false;
+}
 
 Creep.prototype.moveToHostileConstructionSites = function (onlyInBuild = true) {
     if (!this.room.constructionSites.length || this.room.controller?.safeMode || friendlyRoomBlocksCombat(this.room)) return false;

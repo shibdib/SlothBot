@@ -548,13 +548,17 @@ function prepareQueueItems(merged, room, breached) {
             // Haul mode already queued a remote hauler for a miner on a pad.
             // Dropping it here left that pad full while the spawn sat idle.
             const remoteHaul = creep.role === 'remoteHauler';
-            if (creep.operation || (!isRecoverySpawnRole(creep.role) && !remoteHaul)) {
+            // In-room homeDefense is the raid on this pad. Recovery skipped
+            // every operation, so pickQueueItem never saw the 0.5 longbow
+            // while reboot harvesters spawned (unsealed-kiter t14–t58).
+            const homeBow = inRoomHomeDefense(creep, room);
+            if (!homeBow && (creep.operation || (!isRecoverySpawnRole(creep.role) && !remoteHaul))) {
                 if (creep.operation === 'roomDenial' || creep.operation === 'stronghold') {
                     stampSpawnWhy(creep.destination, 'recovery skip ' + creep.role);
                 }
                 continue;
             }
-            if (!remoteHaul && creep.destination && creep.destination !== room.name) continue;
+            if (!homeBow && !remoteHaul && creep.destination && creep.destination !== room.name) continue;
         }
         // Lab tech and reserver bodies are larger than a short bank. They
         // wait until a hauler can fill the room.

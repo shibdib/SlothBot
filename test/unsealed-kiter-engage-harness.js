@@ -161,8 +161,10 @@ function makeCreep(room, opts) {
     creep._moved = null;
     creep.shibMove = (target, options) => {
         creep._moved = {target, options};
-        return true;
+        return creep._shibOk !== false;
     };
+    creep.move = (dir) => { creep._dir = dir; return OK; };
+    creep.dismantle = (s) => { creep._cut = s; return OK; };
     creep.rangedAttack = () => { creep._shot = true; return OK; };
     creep.rangedMassAttack = () => { creep._mass = true; return OK; };
     creep.heal = () => OK;
@@ -253,6 +255,40 @@ function makeCreep(room, opts) {
     const buildSrc = fs.readFileSync(path.join(ROOT, 'default', 'modules', 'spawning', 'spawnBuild.js'), 'utf8');
     assert.ok(/homeDefense/.test(buildSrc) && /borderPatrol/.test(buildSrc),
         'in-room homeDefense skips the 5-tick spawn throttle like borderPatrol');
+    const queueSrc = fs.readFileSync(path.join(ROOT, 'default/modules/spawning/spawnQueue.js'), 'utf8');
+    assert.ok(/const homeBow = inRoomHomeDefense\(creep, room\)/.test(queueSrc),
+        'spawn recovery does not drop in-room homeDefense');
+    const bodySrc = fs.readFileSync(path.join(ROOT, 'default/modules/bodies/bodyMilitary.js'), 'utf8');
+    assert.ok(/operation === 'homeDefense'/.test(bodySrc) && /work: 5/.test(bodySrc),
+        'in-room homeDefense is a compact WORK+ranged body that can cut packed extensions');
+}
+
+{
+    const room = makeRoom();
+    const blob = new Set();
+    for (let x = 21; x <= 23; x++) for (let y = 21; y <= 23; y++) blob.add(x + ',' + y);
+    RoomPosition.prototype.checkForObstacleStructure = function () {
+        return blob.has(this.x + ',' + this.y);
+    };
+    const northExt = {id: 'e-north', structureType: STRUCTURE_EXTENSION, my: true, pos: new RoomPosition(22, 21, ROOM_NAME)};
+    room.extensions = [northExt];
+    room.structures = [northExt];
+    const bow = makeCreep(room, {
+        id: 'hdPinned', x: 22, y: 22,
+        body: body(WORK, WORK, RANGED_ATTACK, MOVE),
+        memory: {role: 'longbow', colony: ROOM_NAME},
+    });
+    bow._shibOk = false;
+    room.myCreeps.push(bow);
+    const kiter = makeCreep(room, {
+        id: 'kitePin', x: 25, y: 8, my: false, owner: ENEMY,
+        body: body(RANGED_ATTACK, MOVE),
+    });
+    room.hostileCreeps.push(kiter);
+    assert.strictEqual(bow.fightRanged(kiter), true, 'fightRanged still acts when PathFinder is incomplete');
+    assert.ok(bow._cut && bow._cut.id === 'e-north',
+        'WORK cuts the north own extension when every neighbor is packed');
+    assert.ok(!bow._dir, 'pinned bow does not issue a blocked move');
 }
 
 console.log('unsealed-kiter-engage-harness: ok');

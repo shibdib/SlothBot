@@ -171,6 +171,15 @@ function buildLongbowFamily(gen) {
         return {rangedAttack: 1};
     }
 
+    // In-room unsealed kite: a 50-part body is 150 ticks. Packed extensions
+    // seal leftover bows and the spawn apron, so this body has to hatch
+    // fast and WORK-cut a hole north. 5W5RA5M1H = 16 parts, 48 ticks.
+    const homeDest = gen.creepInfo && gen.creepInfo.destination;
+    if (gen.creepInfo && gen.creepInfo.operation === 'homeDefense'
+        && gen.room && homeDest === gen.room.name) {
+        return {work: 5, rangedAttack: 5, move: 5, heal: 1};
+    }
+
     // Unarmed player creep (CARRY/MOVE hauler). One cheap unboosted ranged
     // body; a threat-sized longbow is wasted on a creep with no weapons.
     if (gen.creepInfo && gen.creepInfo.misc && gen.creepInfo.misc.unarmed) {
