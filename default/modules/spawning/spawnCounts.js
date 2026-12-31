@@ -536,7 +536,8 @@ function processCreepForCache(creep, keyCache, gen, order) {
 
     const spawning = creep.spawning;
     const ttl = spawning ? Infinity : (creep.ticksToLive || Infinity);
-    const bodyLen = creep.body.length;
+    if (spawning || cached.bodyLen == null) cached.bodyLen = creep.body.length;
+    const bodyLen = cached.bodyLen;
     const dest = mem.destination;
     const atDest = !!(dest && !spawning && roomName === dest);
     const keys = cached.keys;
@@ -762,6 +763,17 @@ function invalidateCreepCountCache() {
     SQUAD_STAT_CACHE.tick = 0;
 }
 
+// Idle reuse and forming waitFor bumps change a few creeps' keys. The
+// incremental path already rekeys those contributions; a full 480-creep
+// census rebuild is not required. Clearing tick/snapshotValid makes the
+// next getCreepCount this tick walk incrementally instead of returning
+// the stale same-tick snapshot.
+function markCreepCountStale() {
+    CREEP_COUNT_CACHE.tick = 0;
+    CREEP_COUNT_CACHE.snapshotValid = false;
+    SQUAD_STAT_CACHE.tick = 0;
+}
+
 module.exports = {
     getCreepCount,
     getRemoteHarvesterForSource,
@@ -774,6 +786,7 @@ module.exports = {
     getBodyAbilityPower,
     haulerCarryCapacity,
     invalidateCreepCountCache,
+    markCreepCountStale,
     notePendingSpawn,
     eachGameCreep,
     // Harness only: the raw count cache.

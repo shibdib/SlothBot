@@ -5,7 +5,7 @@
  */
 
 const generator = require('module.bodyGenerator');
-const {getCreepCount, creepExpiringSoon, invalidateCreepCountCache} = require('spawnCounts');
+const {getCreepCount, creepExpiringSoon, markCreepCountStale} = require('spawnCounts');
 const {collectGlobalOperations, releaseAssignmentIfStuck, generatedBodyMissingBoosts} = require('spawnOperations');
 const {usableEnergyState} = require('spawnFlow');
 const {roomInSpawnRecovery, roomSpawnStarved, roomStorageCanFillSpawns, isRecoverySpawnRole} = require('bodyHelpers');
@@ -82,7 +82,7 @@ function bumpFormingWaitFor(role, destination, operation, waitFor, loadout) {
         c.memory.misc.waitFor = waitFor;
         bumped = true;
     });
-    if (bumped) invalidateCreepCountCache();
+    if (bumped) markCreepCountStale();
     return bumped;
 }
 
