@@ -17,6 +17,7 @@ const {
     tryPullSwapThrough, isPullSwapBlocker, isImmobileBlocker, isParkedWorkTile,
     getShibMove, setShibMove, ensureShibMove, clearShibMove: clearShibMoveState,
     roomNeedsMazeOps, getMoveWeight, inRangeSameRoom,
+    HOP_MAXOPS, ECON_MAZE_MAXOPS, mazeOpsCapForSearch,
 } = require('pathUtils');
 
 const {requestTow, needsTow} = require('pathTow');
@@ -187,7 +188,6 @@ function applyLongDistanceHop(creep, origin, target, options, replan) {
             options.hopExitDir = lastHop.exitDir;
             options.hopSearch = true;
             // A single-room exit hop does not need maze ops, even in an obstacle room.
-            const {HOP_MAXOPS} = require('pathUtils');
             if (options.maxOps == null || options.maxOps > HOP_MAXOPS) options.maxOps = HOP_MAXOPS;
             return lastHop.pos;
         }
@@ -215,7 +215,6 @@ function applyLongDistanceHop(creep, origin, target, options, replan) {
     options.hopExitDir = hop.exitDir;
     options.hopSearch = true;
     // A single-room exit hop does not need maze ops, even in an obstacle room.
-    const {HOP_MAXOPS} = require('pathUtils');
     if (options.maxOps == null || options.maxOps > HOP_MAXOPS) options.maxOps = HOP_MAXOPS;
     return hop.pos;
 }
@@ -1300,7 +1299,6 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
 
     // Single scale by distance. Previous code did (distance+4)*distance which pushed
     // multi-room CLAIM searches into 40k–60k maxOps and multi-CPU repaths.
-    const {ECON_MAZE_MAXOPS, mazeOpsCapForSearch} = require('pathUtils');
     const hopSearch = !!(options.hopSearch || options.hopGoals);
     const economyMoverForOps = !hopSearch && !options.tunnel && !options.flee && isEconomyPathMover(creep);
     if (roomDistance && !hopSearch) {

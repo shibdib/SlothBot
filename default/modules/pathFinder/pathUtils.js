@@ -1062,6 +1062,9 @@ module.exports = {
     parsePosKey,
     endpointInRange,
     roomNeedsMazeOps,
+    // Maze-ops budget helpers. pathMove.js imports these at load time, next
+    // to the other pathUtils imports, so a harness stub missing one is visible
+    // immediately.
     mazeOpsCapForSearch,
     HOP_MAXOPS,
     ECON_MAZE_MAXOPS,

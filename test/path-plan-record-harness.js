@@ -265,6 +265,8 @@ Module._load = origLoad;
 assert(typeof stubs.pathUtils.mazeOpsCapForSearch === 'function'
     && stubs.pathUtils.mazeOpsCapForSearch === realPathUtils.mazeOpsCapForSearch,
     'pathUtils stub exposes real mazeOpsCapForSearch');
+assertEqual(stubs.pathUtils.HOP_MAXOPS, 2000, 'pathUtils stub exposes real HOP_MAXOPS');
+assertEqual(stubs.pathUtils.ECON_MAZE_MAXOPS, 3000, 'pathUtils stub exposes real ECON_MAZE_MAXOPS');
 assertEqual(realPathUtils.mazeOpsCapForSearch(true, true, false, 12000), 3000,
     'economy main search in an obstacles room is capped at 3000');
 assertEqual(realPathUtils.mazeOpsCapForSearch(true, true, true, 12000), 0,
