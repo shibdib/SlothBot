@@ -380,8 +380,15 @@ const builders = {
         const attackPair = BODYPART_COST[ATTACK] + moveCost;
         const rangedPair = BODYPART_COST[RANGED_ATTACK] + moveCost;
         const creeps = gen.room.myCreeps || [];
-        const meleeMan = creeps.filter((c) => c.memory && c.memory.role === 'defender' && c.hasActiveBodyparts(ATTACK));
-        const wantRanged = meleeMan.length && meleeMan.length >= (gen.room.hostileCreeps || []).length / 4;
+        let wantRanged;
+        if (misc && misc.ranged) wantRanged = true;
+        else if (misc && misc.melee) wantRanged = false;
+        else {
+            // Spawn no longer relies on "first body is melee". Keep the old
+            // mix only when the queue did not name a stance.
+            const meleeMan = creeps.filter((c) => c.memory && c.memory.role === 'defender' && c.hasActiveBodyparts(ATTACK));
+            wantRanged = meleeMan.length && meleeMan.length >= (gen.room.hostileCreeps || []).length / 4;
+        }
         const combatPair = wantRanged ? rangedPair : attackPair;
 
         // 300-energy RCL1 cannot buy HEAL+MOVE (300) plus a combat pair.

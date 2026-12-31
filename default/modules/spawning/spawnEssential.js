@@ -18,7 +18,7 @@ const {
     hungryWallerPriority
 } = require('spawnFlow');
 const {getCreepCount} = require('spawnCounts');
-const {queueCreepIfNeeded, clearRoomRoleQueue} = require('spawnQueue');
+const {queueCreepIfNeeded, clearRoomRoleQueue, clearOpQueueRole} = require('spawnQueue');
 const {planShuttleForSource, planUpgraderNeed, planEarlyDroneNeed, DUMP_BACKLOG_SPAWN, applyLowIncomeWallerCap} = require('bodyEconomic');
 const {
     roomHasCriticalBuildSites,
@@ -191,16 +191,51 @@ function defenderCountFor(room) {
     return 0;
 }
 
+function roomPerimeterSealed(room) {
+    if (!room) return false;
+    if (room._defenseSealedTick === Game.time && room._defenseSealed !== undefined) {
+        return room._defenseSealed;
+    }
+    const spots = typeof ROOM_RAMPART_SPOTS !== 'undefined' && ROOM_RAMPART_SPOTS[room.name];
+    let sealed = false;
+    if (spots && spots.length) {
+        sealed = !require('planGeomRamparts').perimeterHasMissingBuilt(room);
+    }
+    room._defenseSealedTick = Game.time;
+    room._defenseSealed = sealed;
+    return sealed;
+}
+
+function clearHomeDefenseQueues(roomName) {
+    clearRoomRoleQueue(roomName, 'defender');
+    clearOpQueueRole('longbowSquad', roomName, 'homeDefense');
+    clearOpQueueRole('longbow', roomName, 'homeDefense');
+}
+
+function queueHomeRangedSquad(room, waitFor, inRoom) {
+    clearRoomRoleQueue(room.name, 'defender');
+    clearOpQueueRole('longbow', room.name, 'homeDefense');
+    queueCreepIfNeeded({
+        room, role: 'longbowSquad',
+        priority: inRoom ? PRIORITIES.hauler : PRIORITIES.borderPatrol,
+        numberNeeded: waitFor,
+        destination: room.name,
+        operation: 'homeDefense',
+        misc: {waitFor, boosts: [RANGED_ATTACK, HEAL, MOVE]},
+    });
+}
+
 function queueRoomDefenders(room) {
     if (!room || !room.controller || !room.controller.my) return;
     if (comfortableOwnSafeMode(room)) {
         const needed = defenderCountFor(room);
-        clearRoomRoleQueue(room.name, 'defender');
+        clearHomeDefenseQueues(room.name);
         if (!needed) return;
         queueCreepIfNeeded({
             room, role: 'defender',
             priority: PRIORITIES.defender,
             numberNeeded: needed,
+            misc: {melee: true},
         });
         return;
     }
@@ -213,28 +248,41 @@ function queueRoomDefenders(room) {
             towerPower = 0;
         }
     }
+    const sealed = roomPerimeterSealed(room);
     const plan = homeDefense.homeSpawnPlan({
         hostiles,
         towerPower,
+        sealed,
         // Safe-mode tail only. The 200-tick threat line is for towers and
         // wallers. A dead invader must not keep a defender queued.
         hold: (room.memory.defenseCooldown || 0) > Game.time,
     });
     const neighbor = !(plan.count > 0) && neighborDefenseThreat(room);
     if (!(plan.count > 0) && !neighbor) {
-        clearRoomRoleQueue(room.name, 'defender');
+        clearHomeDefenseQueues(room.name);
         return;
     }
     // RCL1 is a 3-drone praise rush. Intel/cooldown ghosts queued a 430-energy
     // healer the 300 spawn cannot form. Fight only when armed hostiles are here.
     if (room.controller.level < 2 && countArmedHostiles(room) === 0) {
-        clearRoomRoleQueue(room.name, 'defender');
+        clearHomeDefenseQueues(room.name);
         return;
     }
     // Neighbor staging is not a siege. Two boosted bodies parked harvest,
     // haul, and the first drone. Border patrol already covers assigned remotes.
     if (!(plan.count > 0) && neighbor && (usableEnergyState(room) < 1 || !roomHasStableWorkingSet(room))) {
+        clearHomeDefenseQueues(room.name);
+        return;
+    }
+    // Unsealed rooms do not pre-spawn melee for a next-door remote. That is
+    // a ranged patrol job. Melee without a seal gets kited in the open.
+    if (!(plan.count > 0) && neighbor && !sealed) {
         clearRoomRoleQueue(room.name, 'defender');
+        return;
+    }
+    if (plan.queue === 'squad' || plan.queue === 'quad') {
+        const waitFor = plan.waitFor || (plan.queue === 'quad' ? 4 : 2);
+        queueHomeRangedSquad(room, waitFor, true);
         return;
     }
     const inRoom = plan.reason === 'player' || plan.reason === 'invader';
@@ -242,13 +290,15 @@ function queueRoomDefenders(room) {
     // Cooldown/intel after the fight is one unboosted body, not a boosted wave.
     // The body itself is unboosted too. Waiting in a lab misses the contact.
     // The neighbor rambo is the boosted one.
+    clearOpQueueRole('longbowSquad', room.name, 'homeDefense');
+    clearOpQueueRole('longbow', room.name, 'homeDefense');
     clearRoomRoleQueue(room.name, 'defender');
     queueCreepIfNeeded({
         room, role: 'defender',
         priority: inRoom ? PRIORITIES.hauler
             : (plan.reason === 'hold' ? PRIORITIES.defender : PRIORITIES.borderPatrol),
         numberNeeded: plan.count > 0 ? plan.count : 1,
-        misc: {}
+        misc: {melee: true},
     });
 }
 

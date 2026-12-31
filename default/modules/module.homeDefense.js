@@ -5,7 +5,9 @@
  * rambo, when an exit camper is worth a picket, and when a CLAIM creep
  * should open safe mode. Spawn counts live here too: a lone invader the
  * towers can kill is not a defender, and a remote response is sized to the
- * body and the time left to reach it. The math does not touch Game. Live
+ * body and the time left to reach it. Unsealed rooms and remotes queue a
+ * ranged duo or quad; melee defenders are for a sealed rampart perimeter
+ * (and melee-only NPC invaders). The math does not touch Game. Live
  * wrappers below read the room only when a creep or the defense manager asks.
  */
 
@@ -312,10 +314,17 @@ function selectRampartStation(defender, ramparts, hostiles, options) {
     const cores = opts.cores || [];
     const scored = scoreAll(hostiles, walls, cores);
     if (!scored.length) return {rampartId: null, stepOut: false, reason: 'quiet'};
-    if (!walls.length) return {rampartId: null, stepOut: true, reason: 'no-rampart'};
     if (lowRiskCleanup(scored)) return {rampartId: null, stepOut: true, reason: 'low-risk'};
 
     const melee = (who.attack > 0) && !(who.ranged > 0);
+    if (!walls.length) {
+        // Melee chasing a kiter across an unsealed room is how E2N28 died.
+        // Hold; the spawn plan answers with a ranged squad instead.
+        if (melee && scored.some((h) => h.ranged > 0)) {
+            return {rampartId: null, stepOut: false, reason: 'kite'};
+        }
+        return {rampartId: null, stepOut: true, reason: 'no-rampart'};
+    }
     const pick = melee ? meleeStation(who, walls, scored) : rangedStation(who, walls, scored);
     if (!pick) return {rampartId: null, stepOut: false, reason: 'no-stand'};
     return {
@@ -565,7 +574,7 @@ function controllerGuardState(hits, openAdjacent, claimRange) {
 function summarizeHostiles(list) {
     const summary = {
         n: 0, maxHeal: 0, dps: 0, dismantle: 0,
-        boosted: false, player: false, claim: 0, edge: false,
+        boosted: false, player: false, claim: 0, edge: false, ranged: false,
     };
     const hostiles = list || [];
     for (let i = 0; i < hostiles.length; i++) {
@@ -579,6 +588,7 @@ function summarizeHostiles(list) {
         summary.dismantle += threat.dismantle;
         if (threat.boosted && (threat.attack || threat.ranged || threat.work || threat.heal)) summary.boosted = true;
         if (threat.claim) summary.claim += threat.claim;
+        if (threat.ranged) summary.ranged = true;
         const owner = row.owner;
         if (owner && owner !== 'Invader') summary.player = true;
         const x = row.x != null ? row.x : (threat.x);
@@ -588,25 +598,61 @@ function summarizeHostiles(list) {
     return summary;
 }
 
+function emptyPlan(reason, extra) {
+    const out = {count: 0, boost: false, reason, queue: 'none', waitFor: 0};
+    if (extra) {
+        for (const k in extra) out[k] = extra[k];
+    }
+    return out;
+}
+
+function defenderPlan(count, reason, extra) {
+    const out = {count, boost: false, reason, queue: 'defender', waitFor: count};
+    if (extra) {
+        for (const k in extra) out[k] = extra[k];
+    }
+    return out;
+}
+
 /**
- * How many home defenders to queue.
+ * Melee on the wall is only useful with a sealed perimeter, or against
+ * melee-only NPC invaders that will walk onto the defender. Players, ranged
+ * kiters, and any remote fight need a duo or quad in the open.
+ */
+function homeMeleeOk(summary, view) {
+    if (view.remote) return false;
+    if (view.sealed) return true;
+    return !summary.player && !summary.ranged && !summary.claim;
+}
+
+function homeSquadWaitFor(summary) {
+    if (summary.n >= 4 || summary.boosted || (summary.player && summary.n >= 2) || summary.dps > 400) {
+        return 4;
+    }
+    return 2;
+}
+
+/**
+ * How many home defenders to queue, and whether they are melee on a
+ * sealed wall or a ranged duo/quad in the open.
  * Towers focus-fire, so one volley is compared to the strongest heal, not
  * the sum. A lone unboosted invader that volley can hurt is not a spawn.
  * Players, boosted bodies, dismantlers, and claim creeps still are.
  * `hold` is the short safe-mode tail: one unboosted body, then stop.
  * Local bodies are not boosted. The neighbor rambo is the boosted response,
  * and a lab stop would land the defender after the fight has moved.
+ * `sealed` is a built rampart perimeter. Without it, melee is kited.
  */
 function homeSpawnPlan(view) {
     const v = view || {};
     if (v.safeModeLong) {
         const n = (v.hostiles && v.hostiles.length) || 0;
-        return {count: n ? 1 : 0, boost: false, reason: 'safemode'};
+        return n ? defenderPlan(1, 'safemode') : emptyPlan('safemode');
     }
     const summary = summarizeHostiles(v.hostiles);
     if (!summary.n) {
-        if (v.hold) return {count: 1, boost: false, reason: 'hold'};
-        return {count: 0, boost: false, reason: 'quiet'};
+        if (v.hold) return defenderPlan(1, 'hold');
+        return emptyPlan('quiet');
     }
     const tower = v.towerPower || 0;
     const small = summary.n < 3 && summary.dps < 200;
@@ -614,18 +660,25 @@ function homeSpawnPlan(view) {
     // there is not "towers will handle it" even when the raw volley is high.
     const towers = small && !summary.edge && !summary.player && !summary.boosted
         && summary.dismantle <= 0 && !summary.claim && tower > summary.maxHeal;
-    if (towers) return {count: 0, boost: false, reason: 'towers', player: false};
+    if (towers) return emptyPlan('towers', {player: false});
+    const reason = summary.player ? 'player' : 'invader';
+    if (!homeMeleeOk(summary, v)) {
+        const waitFor = homeSquadWaitFor(summary);
+        return {
+            count: waitFor,
+            boost: false,
+            reason,
+            player: summary.player,
+            queue: waitFor >= 4 ? 'quad' : 'squad',
+            waitFor,
+        };
+    }
     let count = 1;
     if (summary.n >= 2 || summary.boosted || (summary.player && !(tower > summary.maxHeal))) {
         count = summary.n < 2 ? 2 : summary.n;
     }
     if (count > DEFENDER_MAX) count = DEFENDER_MAX;
-    return {
-        count,
-        boost: false,
-        reason: summary.player ? 'player' : 'invader',
-        player: summary.player,
-    };
+    return defenderPlan(count, reason, {player: summary.player});
 }
 
 // Part-type names as Screeps reports them or as harness maps spell them.

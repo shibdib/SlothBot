@@ -1,8 +1,10 @@
 /*
  * Home defense decisions. No Screeps VM.
- * Run: node test/home-defense-harness.js
+ * Run: node -r ./test/screeps-globals.js test/home-defense-harness.js
  */
 'use strict';
+
+try { require('./screeps-globals'); } catch (e) { /* runner already preloaded */ }
 
 const assert = require('assert');
 const fs = require('fs');
@@ -87,6 +89,10 @@ function testNoRampartAndLowRisk() {
     const armed = hd.selectRampartStation(defender, [], [{id: 'a', x: 30, y: 20, attack: 6}], {});
     assert.strictEqual(armed.stepOut, true);
     assert.strictEqual(armed.reason, 'no-rampart');
+
+    const kite = hd.selectRampartStation(defender, [], [{id: 'k', x: 37, y: 7, ranged: 4}], {});
+    assert.strictEqual(kite.stepOut, false, 'melee does not chase a kiter across an unsealed room');
+    assert.strictEqual(kite.reason, 'kite');
 
     const walls = [{id: 'wall', x: 20, y: 18}];
     const cleanup = hd.selectRampartStation(defender, walls, [{id: 'civ', x: 40, y: 40, attack: 0, heal: 1}], {});
@@ -425,37 +431,100 @@ function testHomeSpawnPlan() {
     const towers = hd.homeSpawnPlan({hostiles: [invader], towerPower: 600});
     assert.strictEqual(towers.count, 0);
     assert.strictEqual(towers.reason, 'towers', 'one invader a tower volley out-damages is not a defender');
+    assert.strictEqual(towers.queue, 'none');
 
     const edge = hd.homeSpawnPlan({
         hostiles: [{owner: 'Invader', x: 0, y: 20, attack: 1, ranged: 2, heal: 1}],
         towerPower: 600,
     });
-    assert.strictEqual(edge.count, 1, 'an invader on the exit is not left to a tower that will not shoot a dancer');
+    assert.ok(edge.count >= 1, 'an invader on the exit is not left to a tower that will not shoot a dancer');
+    assert.strictEqual(edge.queue, 'squad', 'a ranged invader in an unsealed room is a duo, not melee');
 
     const dry = hd.homeSpawnPlan({hostiles: [invader], towerPower: 0});
-    assert.strictEqual(dry.count, 1);
+    assert.ok(dry.count >= 1);
     assert.strictEqual(dry.reason, 'invader');
     assert.strictEqual(dry.boost, false, 'the local body is not sent to a lab');
+    assert.strictEqual(dry.queue, 'squad', 'ranged invaders without a seal are a duo');
 
     const healed = hd.homeSpawnPlan({
         hostiles: [{owner: 'Invader', attack: 6, heal: 5, healBoost: 4, boosted: true}],
         towerPower: 150,
     });
-    assert.strictEqual(healed.count, 2, 'a boosted invader the edge shot cannot heal through gets a pair');
+    assert.ok(healed.count >= 2, 'a boosted invader the edge shot cannot heal through gets a pair');
+    assert.strictEqual(healed.queue, 'defender', 'melee-only invaders stay melee even when boosted');
 
     const player = hd.homeSpawnPlan({
         hostiles: [{owner: 'Bob', attack: 10, ranged: 6, heal: 4}],
         towerPower: 1800,
     });
     assert.strictEqual(player.reason, 'player');
-    assert.ok(player.count >= 1, 'a player in the room still gets a defender when towers are ahead');
+    assert.ok(player.count >= 1, 'a player in the room still gets a response when towers are ahead');
+    assert.strictEqual(player.queue, 'squad', 'an unsealed player raid is a ranged squad, not melee');
 
     const quiet = hd.homeSpawnPlan({hostiles: [], towerPower: 600});
     assert.strictEqual(quiet.count, 0);
+    assert.strictEqual(quiet.queue, 'none');
 
     const hold = hd.homeSpawnPlan({hostiles: [], hold: true});
     assert.strictEqual(hold.count, 1);
     assert.strictEqual(hold.reason, 'hold');
+    assert.strictEqual(hold.queue, 'defender');
+}
+
+function testDefenseComposition() {
+    const kiter = {owner: 'slacker', x: 37, y: 7, attack: 0, ranged: 4, heal: 0};
+
+    const unsealed = hd.homeSpawnPlan({
+        hostiles: [kiter],
+        towerPower: 150,
+        sealed: false,
+    });
+    assert.strictEqual(unsealed.queue, 'squad', 'unsealed home vs a ranged kiter is a ranged squad');
+    assert.notStrictEqual(unsealed.queue, 'defender', 'must not spawn melee in an unsealed room');
+    assert.strictEqual(unsealed.waitFor, 2);
+
+    const sealedMelee = hd.homeSpawnPlan({
+        hostiles: [{owner: 'Bob', attack: 10, ranged: 0, heal: 1}],
+        towerPower: 0,
+        sealed: true,
+    });
+    assert.strictEqual(sealedMelee.queue, 'defender', 'sealed perimeter keeps melee defenders');
+    assert.ok(sealedMelee.count >= 1);
+
+    const sealedRanged = hd.homeSpawnPlan({
+        hostiles: [{owner: 'Bob', attack: 0, ranged: 8, heal: 4}],
+        towerPower: 0,
+        sealed: true,
+    });
+    assert.strictEqual(sealedRanged.queue, 'defender', 'sealed rooms still station melee on the wall vs ranged');
+
+    const meleeInv = hd.homeSpawnPlan({
+        hostiles: [{owner: 'Invader', attack: 6, ranged: 0, heal: 0}],
+        towerPower: 0,
+        sealed: false,
+    });
+    assert.strictEqual(meleeInv.queue, 'defender', 'melee-only invaders may still be melee without a seal');
+
+    const remote = hd.homeSpawnPlan({
+        hostiles: [kiter],
+        towerPower: 0,
+        sealed: false,
+        remote: true,
+    });
+    assert.ok(remote.queue === 'squad' || remote.queue === 'quad', 'a remote fight is ranged');
+    assert.notStrictEqual(remote.queue, 'defender');
+
+    const e2n28 = hd.homeSpawnPlan({
+        hostiles: [
+            {owner: 'slacker', x: 37, y: 7, ranged: 4, attack: 0, heal: 0},
+            {owner: 'Hydralisk', x: 40, y: 10, ranged: 4, attack: 0, heal: 0},
+        ],
+        towerPower: 600,
+        sealed: false,
+    });
+    assert.ok(e2n28.queue === 'squad' || e2n28.queue === 'quad', 'E2N28-style kiters get a ranged squad');
+    assert.notStrictEqual(e2n28.queue, 'defender');
+    assert.strictEqual(e2n28.queue, 'quad', 'two player kiters are a quad, not a lone melee');
 }
 
 function testRemoteResponse() {
@@ -793,6 +862,7 @@ function main() {
     testClaimSafeMode();
     testSafeModePolicy();
     testHomeSpawnPlan();
+    testDefenseComposition();
     testRemoteResponse();
     testOutsideInvaderIsNotAPicket();
     testUnarmedHunters();
