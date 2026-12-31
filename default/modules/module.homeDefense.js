@@ -546,15 +546,19 @@ function claimSafeModeDecision(view) {
     if (!(v.claimRange <= CLAIM_DANGER_RANGE)) return {activate: false, reason: 'far'};
     if (v.walled && !v.breached) return {activate: false, reason: 'walled'};
     if (!v.exposed && !v.breached) return {activate: false, reason: 'sealed'};
+    if (v.canKillFirst) return {activate: false, reason: 'defended'};
     return {activate: true, reason: 'claim'};
 }
 
 function controllerGuardState(hits, openAdjacent, claimRange) {
     const safe = hits >= RAMPART_SAFE_HITS;
     const broken = !(hits >= RAMPART_BREACH_HITS);
+    // CLAIM and attackController need range 1 on the controller tile. A
+    // private rampart there stops both, even if a neighbouring tile is open.
+    if (safe) return {exposed: false, breached: false, walled: true};
     if (broken) return {exposed: true, breached: true, walled: false};
     if (claimRange <= 1) return {exposed: true, breached: true, walled: false};
-    if (safe && !openAdjacent) return {exposed: false, breached: false, walled: true};
+    if (!openAdjacent) return {exposed: false, breached: false, walled: true};
     return {exposed: true, breached: true, walled: false};
 }
 
@@ -897,6 +901,90 @@ function stationForCreep(creep) {
     return null;
 }
 
+const SAFE_MODE_IMMINENT_TICKS = 20;
+
+function ticksToLoss(hits, dps) {
+    if (!(hits > 0)) return 0;
+    if (!(dps > 0)) return Infinity;
+    return Math.ceil(hits / dps);
+}
+
+function safeModeEligible(view) {
+    const v = view || {};
+    if (v.safeMode) return {ok: false, reason: 'active'};
+    if (!(v.safeModeAvailable > 0)) return {ok: false, reason: 'no_charges'};
+    if (v.safeModeCooldown > 0) return {ok: false, reason: 'cooldown'};
+    if (v.upgradeBlocked > 0) return {ok: false, reason: 'upgrade_blocked'};
+    if (v.downgradeFloor != null && v.ticksToDowngrade < v.downgradeFloor) {
+        return {ok: false, reason: 'downgrade'};
+    }
+    if (v.lastCharge && !(v.urgency >= 200)) return {ok: false, reason: 'reserving_charge'};
+    return {ok: true};
+}
+
+/**
+ * One shard slot: only a real crisis spends it. Towers that outmatch the
+ * wave, leftover hits, and a missing spawn with no one at the core do not.
+ */
+function safeModeNeeded(view) {
+    const v = view || {};
+    if (v.claimImminent && !v.canKillFirst) {
+        return {needed: true, reason: 'claim_creep', urgency: 200};
+    }
+    const ticks = v.imminentTicks;
+    const imminent = ticks != null && ticks < Infinity && ticks <= SAFE_MODE_IMMINENT_TICKS;
+    const collapsing = (v.spawnDead && v.beingHit && !v.canDefend)
+        || (v.worstRatio != null && v.worstRatio < 0.5 && v.beingHit && !v.canDefend);
+    if (v.canDefend && !imminent && !collapsing) {
+        return {needed: false, reason: 'self_defending', urgency: 0};
+    }
+    if (v.spawnDead && !v.beingHit && !imminent) {
+        return {needed: false, reason: 'no_spawn_idle', urgency: 0};
+    }
+    if (imminent) return {needed: true, reason: 'imminent_loss', urgency: 200};
+    if (collapsing) return {needed: true, reason: v.spawnDead ? 'spawn_dead' : 'critical_sub_50', urgency: 200};
+    if (v.beingHit && v.worstRatio < 0.8 && !v.canDefend) {
+        return {needed: true, reason: 'tier1_damage', urgency: 120};
+    }
+    return {needed: false, reason: 'not_needed', urgency: 0};
+}
+
+function scoreSafeModeVitality(view) {
+    const v = view || {};
+    const rcl = v.level || 0;
+    let score = rcl * 20;
+    const energy = v.storedEnergy || 0;
+    if (energy >= 200000) score += 40;
+    else if (energy >= 50000) score += 20;
+    else if (energy >= 10000) score += 10;
+    if (v.terminal) score += 15;
+    if (v.storage) score += 10;
+    if (v.factory) score += 10;
+    const role = v.colonyRole;
+    if (role === 'core' || role === 'launch') score += 40;
+    else if (role === 'frontier') score += 15;
+    return Math.max(0, Math.round(score));
+}
+
+function computeSafeModeBid(urgency, vitality) {
+    return (urgency || 0) * ((vitality || 0) / 100);
+}
+
+function pickSafeModeWinner(bids) {
+    const list = bids || [];
+    let best = null;
+    for (let i = 0; i < list.length; i++) {
+        const row = list[i];
+        if (!row || !row.eligible) continue;
+        if (!best) {
+            best = row;
+            continue;
+        }
+        if (row.bid > best.bid || (row.bid === best.bid && row.name < best.name)) best = row;
+    }
+    return best;
+}
+
 module.exports = {
     CLAIM_DANGER_RANGE,
     RAMPART_SAFE_HITS,
@@ -920,4 +1008,11 @@ module.exports = {
     claimSafeModeDecision,
     controllerGuardState,
     stationForCreep,
+    ticksToLoss,
+    safeModeEligible,
+    safeModeNeeded,
+    scoreSafeModeVitality,
+    computeSafeModeBid,
+    pickSafeModeWinner,
+    SAFE_MODE_IMMINENT_TICKS,
 };
