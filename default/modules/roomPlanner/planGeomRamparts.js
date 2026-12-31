@@ -2045,13 +2045,11 @@ function isRemovableForeignSite(site) {
 function isPerimeterHolePlaceable(room, pos) {
     if (shouldBuildPerimeterTile(pos, room) !== true) return false;
     const sites = pos.lookFor(LOOK_CONSTRUCTION_SITES);
-    for (let i = 0; i < sites.length; i++) {
-        const s = sites[i];
-        if (s.structureType === STRUCTURE_RAMPART || s.structureType === STRUCTURE_WALL) return false;
-        if (!isRemovableForeignSite(s)) return false;
-        if (sealSiteClearsExhausted(room, pos.x, pos.y)) return false;
-    }
-    return true;
+    if (!sites.length) return true;
+    // A tile holds at most one construction site; it must be a clearable foreign
+    // one (never a barrier site, never one with build progress).
+    if (!isRemovableForeignSite(sites[0])) return false;
+    return !sealSiteClearsExhausted(room, pos.x, pos.y);
 }
 
 function perimeterBarrierSiteKeySet(room) {

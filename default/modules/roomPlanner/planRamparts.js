@@ -1234,6 +1234,7 @@ function ensurePerimeterSites(room, options = {}) {
     for (let i = 0; i < buildPositions.length; i++) {
         const holePos = buildPositions[i];
         if (shouldBuildPerimeterTile(holePos, room) !== true) continue;
+        // A tile holds at most one construction site, so clear at most one per pass.
         const blockers = holePos.lookFor(LOOK_CONSTRUCTION_SITES);
         for (let j = 0; j < blockers.length; j++) {
             const s = blockers[j];
@@ -1244,6 +1245,7 @@ function ensurePerimeterSites(room, options = {}) {
                 noteSealSiteClear(room, holePos.x, holePos.y);
                 invalidateRoomConstructionSiteCache(room);
             }
+            break;
         }
     }
 
