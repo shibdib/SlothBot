@@ -633,7 +633,11 @@ function upgradeDumpBacklog(room) {
 }
 
 
-/** Ticks left on an OPERATE_CONTROLLER effect on the room controller. */
+/**
+ * Ticks left on an OPERATE_CONTROLLER effect on the room controller. Feeds
+ * controllerOpActive so the extra upgrader is requested only while the
+ * effect is live.
+ */
 function controllerOpTicks(room) {
     const effects = (room && room.controller && room.controller.effects) || [];
     for (let i = 0; i < effects.length; i++) {

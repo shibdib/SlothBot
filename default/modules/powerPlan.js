@@ -430,6 +430,8 @@ function controllerUpgradeBlocked(ticksRemaining) {
  * every cast decision: no upgrade block, no threat-level defense, ops in hand,
  * no effect already running, some upgrader capacity to consume the boost, and
  * storage above the governor's surplus floor with discretionary spend allowed.
+ * upgradeBlocked is a boolean; callers derive it from the controller's
+ * ticks-remaining value with controllerUpgradeBlocked, never from Game.time.
  */
 function operateControllerFires(opts) {
     const o = opts || {};

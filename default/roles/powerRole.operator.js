@@ -725,43 +725,39 @@ function upgradeConsumerCapacity(room) {
 }
 
 function tryOperateController(powerCreep) {
-    try {
-        if (!canUse(powerCreep, PWR_OPERATE_CONTROLLER)) return false;
-        const room = powerCreep.room;
-        const controller = room && room.controller;
-        if (!controller || !controller.my) return false;
-        const storageEnergy = (room.storage && room.storage.store[RESOURCE_ENERGY]) || 0;
-        // Loaded here so the role does not need the governor until a cast
-        // is actually evaluated.
-        const energyGov = require('module.energyGovernor');
-        const opsCost = (POWER_INFO[PWR_OPERATE_CONTROLLER] && POWER_INFO[PWR_OPERATE_CONTROLLER].ops) || 0;
-        const carried = powerCreep.store[RESOURCE_OPS] || 0;
-        const opts = {
-            controllerLevel: controller.level,
-            // upgradeBlocked is ticks remaining, not an absolute game tick.
-            upgradeBlocked: controllerUpgradeBlocked(controller.upgradeBlocked),
-            threatLevel: liveThreat(room),
-            effectTicks: powerEffectTicks(controller, PWR_OPERATE_CONTROLLER),
-            carriedOps: carried,
-            opsCost: opsCost,
-            consumerCapacity: upgradeConsumerCapacity(room),
-            storageEnergy: storageEnergy,
-            surplusFloor: energyGov.controllerSurplusFloor(room),
-            governorSurplus: energyGov.controllerSurplusAllowed(room, storageEnergy),
-        };
-        if (!operateControllerFires(opts)) {
-            // Only ops are missing: top up from the room stock, then cast.
-            if (!(opsCost > 0) || carried >= opsCost) return false;
-            if (!operateControllerFires(Object.assign({}, opts, {carriedOps: opsCost}))) return false;
-            const capacity = (powerCreep.store.getCapacity(RESOURCE_OPS) || powerCreep.store.getCapacity()) || 0;
-            const need = opsWithdrawAmount(carried, capacity, opsCost);
-            return need > 0 ? withdrawDefenseOps(powerCreep, need) : false;
-        }
-        powerCreep.say('CTRL', true);
-        return abilitySwitch(powerCreep, PWR_OPERATE_CONTROLLER, controller);
-    } catch (e) {
-        return false;
+    if (!canUse(powerCreep, PWR_OPERATE_CONTROLLER)) return false;
+    const room = powerCreep.room;
+    const controller = room && room.controller;
+    if (!controller || !controller.my) return false;
+    const storageEnergy = (room.storage && room.storage.store[RESOURCE_ENERGY]) || 0;
+    // Loaded here so the role does not need the governor until a cast
+    // is actually evaluated.
+    const energyGov = require('module.energyGovernor');
+    const opsCost = (POWER_INFO[PWR_OPERATE_CONTROLLER] && POWER_INFO[PWR_OPERATE_CONTROLLER].ops) || 0;
+    const carried = powerCreep.store[RESOURCE_OPS] || 0;
+    const opts = {
+        controllerLevel: controller.level,
+        // upgradeBlocked is ticks remaining, not an absolute game tick.
+        upgradeBlocked: controllerUpgradeBlocked(controller.upgradeBlocked),
+        threatLevel: liveThreat(room),
+        effectTicks: powerEffectTicks(controller, PWR_OPERATE_CONTROLLER),
+        carriedOps: carried,
+        opsCost: opsCost,
+        consumerCapacity: upgradeConsumerCapacity(room),
+        storageEnergy: storageEnergy,
+        surplusFloor: energyGov.controllerSurplusFloor(room),
+        governorSurplus: energyGov.controllerSurplusAllowed(room, storageEnergy),
+    };
+    if (!operateControllerFires(opts)) {
+        // Only ops are missing: top up from the room stock, then cast.
+        if (!(opsCost > 0) || carried >= opsCost) return false;
+        if (!operateControllerFires(Object.assign({}, opts, {carriedOps: opsCost}))) return false;
+        const capacity = (powerCreep.store.getCapacity(RESOURCE_OPS) || powerCreep.store.getCapacity()) || 0;
+        const need = opsWithdrawAmount(carried, capacity, opsCost);
+        return need > 0 ? withdrawDefenseOps(powerCreep, need) : false;
     }
+    powerCreep.say('CTRL', true);
+    return abilitySwitch(powerCreep, PWR_OPERATE_CONTROLLER, controller);
 }
 
 function tryFactory(powerCreep) {

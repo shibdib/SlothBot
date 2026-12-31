@@ -721,12 +721,8 @@ function funnelSpendShouldHold(isSink, finishedUnpack, pool) {
  */
 function controllerSurplusFloor(room) {
     if (!room) return 0;
-    try {
-        const profile = require('module.colonyProfile');
-        return (profile.rawEnergyTarget(room) || 0) * PACK_ENTER_MULT;
-    } catch (e) {
-        return 0;
-    }
+    const profile = require('module.colonyProfile');
+    return (profile.rawEnergyTarget(room) || 0) * PACK_ENTER_MULT;
 }
 
 /**
