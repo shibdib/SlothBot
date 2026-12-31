@@ -22,6 +22,11 @@
  * (for example mazeOpsCapForSearch) with a fake of a different signature;
  * keep the real implementation unless the test is about that function.
  *
+ * Escalation state: shibMove clears memory._mazeOpsRetry for a creep that has
+ * no path state for its destination, so a test of an escalated search must run
+ * the first (missing) tick and the retry tick on the same creep. Seeding the
+ * flag on a fresh creep does not reproduce the escalation.
+ *
  * Rules:
  * - A constant is installed only when the target does not already have it
  *   (target[k] === undefined), with a normal writable assignment, so a harness

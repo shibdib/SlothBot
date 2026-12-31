@@ -102,4 +102,15 @@ const layered = Object.assign({}, pathUtils, {getMoveWeight: () => {}});
 assert.strictEqual(layered.mazeOpsCapForSearch, pathUtils.mazeOpsCapForSearch,
     'spread-layered pathUtils must keep mazeOpsCapForSearch');
 
+// The economy cap never exceeds ECON_MAZE_MAXOPS for any full budget, and an
+// economy hop is never raised by the helper. A combat mover (hop or main)
+// always keeps the full budget it is handed.
+for (const full of [3000, 12000, 99999]) {
+    assert.ok(pathUtils.mazeOpsCapForSearch(true, true, false, full) <= pathUtils.ECON_MAZE_MAXOPS,
+        'economy main cap must stay <= ECON_MAZE_MAXOPS for budget ' + full);
+    assert.strictEqual(pathUtils.mazeOpsCapForSearch(true, true, true, full), 0);
+    assert.strictEqual(pathUtils.mazeOpsCapForSearch(true, false, true, full), full);
+    assert.strictEqual(pathUtils.mazeOpsCapForSearch(true, false, false, full), full);
+}
+
 console.log('pathfinder-maze-ops: ok');

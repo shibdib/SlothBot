@@ -649,6 +649,31 @@ const idleFor = loadIdleFor();
     global._pfFail = Object.create(null);
 }
 
+// An economy hop that misses even after its one escalation counts as the maze
+// miss and backs off: exactly two searches (hop budget, then MAZE_MAXOPS), and
+// no further PathFinder.search while the hold lasts.
+{
+    global.INTEL[HOME] = {obstacles: 1};
+    global._pfFail = Object.create(null);
+    global._pfSkipWork = Object.create(null);
+    completeAboveOps = 0;
+    searches = 0;
+    lastMaxOps = 0;
+    const b = makeCreep('hau-escalate-miss', 25, 25, {role: 'hauler', colony: HOME, destination: 'E37S16'});
+    step(b, hopTarget(), {range: 22});
+    assert(searches === 1 && lastMaxOps > 0 && lastMaxOps <= 3000,
+        'first economy hop miss searches once at the hop budget, got ' + lastMaxOps);
+    step(b, hopTarget(), {range: 22});
+    assert(searches === 2 && lastMaxOps === 12000,
+        'economy hop escalates once to MAZE_MAXOPS, got ' + lastMaxOps);
+    for (let i = 0; i < 3; i++) step(b, hopTarget(), {range: 22});
+    assert(searches === 2, 'escalated economy hop miss backs off instead of searching again, got ' + searches);
+    assert(b.idleCalls.length === 0, 'escalated economy hop miss does not idle the creep');
+    delete global.INTEL[HOME];
+    global._pfFail = Object.create(null);
+    global._pfSkipWork = Object.create(null);
+}
+
 if (failed) {
     console.error(failed + ' failed');
     process.exit(1);

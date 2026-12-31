@@ -722,6 +722,9 @@ function shibMove(creep, heading, options = {}, pathOnly = false) {
         pathState.target.x !== target.x ||
         pathState.target.y !== target.y ||
         prevRange !== (options.range ?? 1);
+    // _mazeOpsRetry belongs to one destination: a creep with no path state for
+    // this target starts fresh, so the escalation only follows a first miss on
+    // the same search (hop or main).
     if (!pathState || targetChanged) {
         if (creep.memory) {
             delete creep.memory._mazeOpsRetry;
