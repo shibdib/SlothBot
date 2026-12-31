@@ -273,14 +273,3 @@ module.exports = {
     SPAWN_READY_LEVEL,
     OPERATE_OBSERVER_MAX_LEVEL,
 };
-
-// Named-test entrypoint: the pre-commit runner lists this source file as a
-// test, so running it directly with Node executes the regression harness.
-// Shared harness: test/operateObserverRange.test.js, mapped by
-// test/powerRole.operator.js and test/module.observerController.js.
-// It sits after module.exports so anything the harness requires sees complete
-// exports. In Screeps require.main is never this module, so this is inert there.
-if (typeof require !== 'undefined' && typeof module !== 'undefined' && require.main === module) {
-    require(require('path').join(__dirname, '..', '..', 'test', 'operateObserverRange.test.js'));
-    process.exit(process.exitCode || 0);
-}
