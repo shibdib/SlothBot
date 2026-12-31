@@ -1246,8 +1246,8 @@ class RoleLongbowSquad {
         if (this.remnantHome(creep)) return;
         this.handleRefillTrip(creep, squad);
         if (this.squadRenewal(creep)) return;
-        // borderPatrol keeps its own walk. Packed longbow does not also
-        // run shibSquadMovement; the engine is skipped on this return.
+        // borderPatrol keeps its own walk once every grouped body is in
+        // dest. Until then the engine owns the stragglers.
         if (this.releaseBorderPatrol(creep, fullSquad)) return;
 
         if (!creep.memory.initialFormUp && this.isSquadCommitted(creep)) creep.memory.initialFormUp = true;
@@ -1275,7 +1275,6 @@ class RoleLongbowSquad {
         }
         if (this.holdInsideTarget(this.creep)) return;
         if (this.steerOffSideEdge(this.creep)) return;
-        this.catchUpRoute(this.creep, leader);
 
         // Ensure we're in leader's squad list — only validates once per (leader, follower)
         // pair, so the per-tick includes/push goes away after the first success. Re-runs
@@ -1329,6 +1328,9 @@ class RoleLongbowSquad {
             if (this.remnantHome(creep)) return;
             // Controller owns remnants. A second fleeHome here was a
             // multi-move against the engine on a live wave mate.
+            if (creep.memory.misc && creep.memory.misc.remnantHome) return;
+            if (creep.memory.grouped) return;
+            this.offerReuse(creep);
             return;
         }
 
@@ -2211,6 +2213,7 @@ class RoleLongbowSquad {
 
         const mates = this.commitLive(creep);
         const keep = mates.slice(0, cap);
+        const extras = mates.slice(keep.length);
         if (keep.length >= 2) this.forceWaveGroup(keep);
         else {
             creep.memory.leader = true;
@@ -2220,6 +2223,15 @@ class RoleLongbowSquad {
         }
         this.squad = null;
         this._leaderSquad = null;
+
+        for (let i = 0; i < extras.length; i++) {
+            const extra = extras[i];
+            if (!extra) continue;
+            if (!idleMilitary.park(extra)) {
+                if (extra.ungroupFromSquad) extra.ungroupFromSquad();
+                if (extra.recycleCreep) extra.recycleCreep();
+            }
+        }
 
         const dest = creep.memory.destination;
         const inDest = !!(dest && creep.room && creep.room.name === dest);
@@ -3225,22 +3237,6 @@ class RoleLongbowSquad {
         return 0;
     }
 
-    forwardNeighbor(roomName, dest) {
-        if (!roomName || !dest || roomName === dest || !Game.map || !Game.map.describeExits) return null;
-        const exits = Game.map.describeExits(roomName) || {};
-        let best = null;
-        let bestD = Game.map.getRoomLinearDistance(roomName, dest);
-        for (const key in exits) {
-            const name = exits[key];
-            const d = Game.map.getRoomLinearDistance(name, dest);
-            if (d < bestD) {
-                bestD = d;
-                best = name;
-            }
-        }
-        return best;
-    }
-
     quadLeader(creep) {
         if (!creep || !creep.memory) return creep;
         if (creep.memory.leader) return creep;
@@ -3249,61 +3245,11 @@ class RoleLongbowSquad {
         return (leader && leader.memory) ? leader : creep;
     }
 
-    // One findRoute for the squad, stored on the leader. Followers read it.
-    sharedHop(creep) {
-        const leader = this.quadLeader(creep);
-        const book = leader && leader.memory;
-        const dest = book && book.destination;
-        if (!dest || !creep.pos) return null;
-        if (!book.misc) book.misc = {};
-        let bag = book.misc.quadHops;
-        if (!bag || bag.dest !== dest || !bag.steps) {
-            const origin = (book.misc.formColony) || book.colony || leader.pos.roomName;
-            let route = null;
-            try {
-                if (Game.map && Game.map.findRoute) route = Game.map.findRoute(origin, dest);
-            } catch (e) { route = null; }
-            bag = {dest: dest, steps: require('siegeSquad').indexQuadRoute(origin, route)};
-            book.misc.quadHops = bag;
-        }
-        return bag.steps[creep.pos.roomName] || null;
-    }
-
-    routeExitTile(creep) {
-        const dest = creep.memory && creep.memory.destination;
-        if (!dest || !creep.pos || creep.pos.roomName === dest) return null;
-        const hop = this.sharedHop(creep);
-        if (hop) return new RoomPosition(hop.x, hop.y, creep.pos.roomName);
-        const next = this.forwardNeighbor(creep.pos.roomName, dest);
-        if (!next) return null;
-        const dir = exitDirectionTo(creep.pos.roomName, next);
-        const tile = dir && require('siegeSquad').quadExitTile(dir);
-        if (!tile) return null;
-        return new RoomPosition(tile.x, tile.y, creep.pos.roomName);
-    }
-
-    oneOffForward(pos, dest) {
-        if (!pos || !dest || this.edgeDepth(pos) > 1) return false;
-        const next = this.forwardNeighbor(pos.roomName, dest);
-        const dir = next && exitDirectionTo(pos.roomName, next);
-        if (dir === TOP) return pos.y <= 1;
-        if (dir === BOTTOM) return pos.y >= 48;
-        if (dir === LEFT) return pos.x <= 1;
-        if (dir === RIGHT) return pos.x >= 48;
-        return false;
-    }
-
     holdInsideTarget(creep) {
         // The engine inlands anyone on the arrival edge (issueOne pack on
         // x/y 0 or 49). A follower moveOpen here was a second engine intent
         // on every room hop (dojo SB-24 r17 seed 1: 3 multi-moves, one per
         // crossing). Followers do not move; the leader's run issues the step.
-        return false;
-    }
-
-    // Engine enter catch-up owns every grouped body, including a straggler
-    // two rooms behind. A solo shibMove here was a second writer (multi-move).
-    catchUpRoute(creep, leader) {
         return false;
     }
 
@@ -5550,6 +5496,13 @@ class RoleLongbowSquad {
             return true;
         }
         if (creep.room.name !== dest) return false;
+        const here = creep.room.name;
+        for (let i = 0; i < (fullSquad || []).length; i++) {
+            const member = fullSquad[i];
+            if (!member) continue;
+            const room = (member.room && member.room.name) || (member.pos && member.pos.roomName);
+            if (room && room !== here) return false;
+        }
         const hostiles = creep.room.hostileCreeps && creep.room.hostileCreeps.length;
         const structures = creep.room.hostileStructures && creep.room.hostileStructures.length;
         if (hostiles || structures) {

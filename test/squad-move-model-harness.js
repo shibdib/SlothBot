@@ -69,6 +69,8 @@ function apply(c) {
     if (room === 'W0N1' && y <= 0) { c.pos.roomName = 'W0N2'; c.pos.x = x; c.pos.y = 49; return; }
     if (room === 'W0N2' && y >= 49) { c.pos.roomName = 'W0N1'; c.pos.x = x; c.pos.y = 0; return; }
     if (room === 'W0N2' && y <= 0) { c.pos.roomName = 'W0N3'; c.pos.x = x; c.pos.y = 49; return; }
+    if (room === 'W0N3' && y >= 49) { c.pos.roomName = 'W0N2'; c.pos.x = x; c.pos.y = 0; return; }
+    if (room === 'W0N3' && y <= 0) { c.pos.roomName = 'W0N4'; c.pos.x = x; c.pos.y = 49; return; }
     if (x < 0 || y < 0 || x > 49 || y > 49) return;
     c.pos.x = x;
     c.pos.y = y;
@@ -256,7 +258,52 @@ function testOwnHaulersPassable() {
     delete global.Game;
 }
 
+// Compass hop north from (25,16) walks into the wall at (25,15) and
+// issueOne drops the blocked step, stalling the straggler. Engine catch-up
+// must path around that tile. Room transfers are explicit: W0N2→W0N3→W0N4.
+function testWallTileStragglerCatchup() {
+    boot();
+    Game.map.getRoomTerrain = function (name) {
+        return {
+            get: function (x, y) {
+                if (name === 'W0N2' && x === 25 && y === 15) return 1;
+                return 0;
+            },
+        };
+    };
+    const creeps = [
+        make({name: 'lsqW0', x: 24, y: 20, room: 'W0N4', leader: true, dest: 'W0N4', colony: 'W0N1'}),
+        make({name: 'lsqW1', x: 25, y: 20, room: 'W0N4', dest: 'W0N4', colony: 'W0N1'}),
+        make({name: 'lsqW2', x: 24, y: 21, room: 'W0N4', dest: 'W0N4', colony: 'W0N1'}),
+        make({name: 'lsqW3', x: 25, y: 16, room: 'W0N2', dest: 'W0N4', colony: 'W0N1'}),
+    ];
+    const role = {
+        creep: creeps[0],
+        squadForWave: function () { return creeps; },
+        isSquadCommitted: function () { return true; },
+    };
+    const stray = creeps[3];
+    runTick(role, creeps);
+    assert(stray._dir !== 1, 'first catch-up step does not walk into the wall, dir=' + stray._dir);
+    assert(stray._dir, 'the blocked straggler still gets a pathing step, dir=' + stray._dir
+        + ' reason=' + stray._reason);
+    assert(!(stray.pos.x === 25 && stray.pos.y === 16),
+        'the straggler leaves the tile in front of the wall, now '
+        + stray.pos.roomName + ':' + stray.pos.x + ',' + stray.pos.y);
+    let left = -1;
+    for (let t = 2; t <= 40; t++) {
+        runTick(role, creeps);
+        assert(!(stray.pos.roomName === 'W0N2' && stray.pos.x === 25 && stray.pos.y === 15),
+            't' + t + ' the straggler does not stand on the wall tile');
+        if (stray.pos.roomName !== 'W0N2' && left < 0) left = t;
+        if (left > 0) break;
+    }
+    assert(left > 0, 'the straggler leaves W0N2 around the wall by t40, got '
+        + stray.pos.roomName + ':' + stray.pos.x + ',' + stray.pos.y + ' dir=' + stray._dir);
+}
+
 testStragglerNeverLatched();
+testWallTileStragglerCatchup();
 testAlignedCrossAllMove();
 testSwampThreeWait();
 testOwnHaulersPassable();

@@ -43,12 +43,10 @@ assert.ok(steer.indexOf('return false') >= 0, 'steerOffSideEdge gives the tick t
 assert.ok(steer.indexOf('this.moveOpen') < 0 && steer.indexOf('.shibMove') < 0,
     'steerOffSideEdge does not issue a follower walk beside the engine');
 
-const catchUpAt = role.indexOf('catchUpRoute(creep, leader)');
-assert.ok(catchUpAt >= 0, 'catchUpRoute exists');
-const catchUp = role.slice(catchUpAt, catchUpAt + 400);
-assert.ok(catchUp.indexOf('return false') >= 0, 'catchUpRoute gives the tick to the engine');
-assert.ok(catchUp.indexOf('.shibMove') < 0,
-    'catchUpRoute does not issue a follower walk beside the engine');
+assert.ok(role.indexOf('catchUpRoute') < 0,
+    'catchUpRoute is deleted so it cannot issue a follower walk beside the engine');
+assert.ok(engineSrc.indexOf('stragglerCatchupIntent') >= 0,
+    'engine catch-up owns a far or blocked straggler');
 
 const boostGate = role.slice(role.indexOf('const boosting = this.creep.tryToBoost();'),
     role.indexOf('if (this.housekeeping())'));

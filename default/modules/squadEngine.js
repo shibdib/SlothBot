@@ -58,6 +58,7 @@ const heap = {
     plans: Object.create(null),
     paths: Object.create(null),
     tiles: Object.create(null),
+    straggle: Object.create(null),
 };
 
 function resetHeap() {
@@ -65,6 +66,7 @@ function resetHeap() {
     heap.holdRun = Object.create(null);
     heap.paths = Object.create(null);
     heap.tiles = Object.create(null);
+    heap.straggle = Object.create(null);
     heap.siegeLowTower = undefined;
 }
 
@@ -2359,11 +2361,89 @@ function deriveRoll(members, facts) {
     return {intents: intents, cross: nextCross};
 }
 
+// Cost grid for a straggler's own room. Leader-room costAt is the other
+// room and would miss a wall in the way.
+function catchupCost(m, f) {
+    const facts = f || {};
+    if (facts.costAt && facts.leader && m && m.room === facts.leader.room) return facts.costAt;
+    if (m && m.room) return costFor(m.room, facts.ids);
+    return facts.costAt;
+}
+
+function hopStepOpen(m, hop, costAt) {
+    if (!m || !hop) return false;
+    if (edgeExitStep(m.x, m.y, hop.dir)) return true;
+    const nx = m.x + DX[hop.dir];
+    const ny = m.y + DY[hop.dir];
+    if (nx < 0 || ny < 0 || nx > 49 || ny > 49) return false;
+    if (costAt && costAt(nx, ny) >= BLOCKED) return false;
+    return true;
+}
+
+function dirOnPath(m, path) {
+    if (!m || !path || !path.length) return -1;
+    for (let i = 0; i < path.length; i++) {
+        if (path[i].x !== m.x || path[i].y !== m.y) continue;
+        const next = path[i + 1];
+        if (!next) return 0;
+        return dirFromDelta(next.x - m.x, next.y - m.y) || 0;
+    }
+    return -1;
+}
+
+function catchupIntent(dir) {
+    return {dir: dir, source: 'file', action: 'cross', reason: 'catchup'};
+}
+
+// One-body path through this member's room to the dest-ward exit. A compass
+// hop used to walk a straggler into a wall and stall the squad; searchPath
+// with FILE_MASK goes around. Cached on heap.straggle so a held path is not
+// searched every tick.
+function stragglerCatchupIntent(m, want, facts) {
+    const hop = exitToward(m.room, want);
+    if (!hop) return holdIntent('catchup');
+    if (edgeExitStep(m.x, m.y, hop.dir)) return catchupIntent(hop.dir);
+    const costAt = catchupCost(m, facts);
+    if (hopStepOpen(m, hop, costAt)) return catchupIntent(hop.dir);
+    if (!heap.straggle) heap.straggle = Object.create(null);
+    const key = m.name;
+    let bag = heap.straggle[key];
+    const prefer = (hop.dir === 1 || hop.dir === 5) ? m.x : m.y;
+    const saved = bag && bag.want === want && bag.room === m.room ? bag.along : null;
+    const portal = findPortal(costAt, hop.dir, prefer, null, saved);
+    const along = portal && portal.along != null
+        ? portal.along
+        : ((hop.dir === 1 || hop.dir === 5) ? hop.x : hop.y);
+    const tile = rankTile(hop.dir, along);
+    const slot = tile ? {x: tile.ex, y: tile.ey} : {x: hop.x, y: hop.y};
+    if (m.x === slot.x && m.y === slot.y) {
+        return hopStepOpen(m, hop, costAt) ? catchupIntent(hop.dir) : holdIntent('catchup');
+    }
+    let dir = -1;
+    if (bag && bag.want === want && bag.room === m.room && bag.along === along) {
+        dir = dirOnPath(m, bag.path);
+    }
+    if (dir < 0) {
+        const found = searchPath(
+            {x: m.x, y: m.y}, slot,
+            inRoomCost(costAt, true, slot), FILE_MASK, 0, 800
+        );
+        const path = found && found.path ? found.path : [];
+        bag = {want: want, room: m.room, along: along, path: path};
+        heap.straggle[key] = bag;
+        dir = found && !found.incomplete && found.dir ? found.dir : dirOnPath(m, path);
+        if (dir < 0) dir = 0;
+    }
+    if (dir) return catchupIntent(dir);
+    if (hopStepOpen(m, hop, costAt)) return catchupIntent(hop.dir);
+    return holdIntent('catchup');
+}
+
 // Catch-up: at least one body is not in the target room. Each body not
-// there hops toward it. Bodies already there wait, or step inland if
-// they are on an exit. Target room is goalRoom when retreating, else
-// the majority room. A straggler is never rewritten off an exit it
-// still needs. No facing-edge test.
+// there paths toward the dest-ward exit in its own room. Bodies already
+// there wait, or step inland if they are on an exit. Target room is
+// goalRoom when retreating, else the majority room. A straggler is
+// never rewritten off an exit it still needs. No facing-edge test.
 function deriveCatchup(members, facts) {
     const f = facts || {};
     const list = members || [];
@@ -2385,10 +2465,7 @@ function deriveCatchup(members, facts) {
                 intents[m.name] = holdIntent('tired', m.fatigue);
                 continue;
             }
-            const hop = exitToward(m.room, want);
-            intents[m.name] = hop
-                ? {dir: hop.dir, source: 'pack', action: 'cross', reason: 'catchup'}
-                : holdIntent('catchup');
+            intents[m.name] = stragglerCatchupIntent(m, want, f);
             continue;
         }
         const dest = destBodyIntent(m, geom, list);
@@ -5387,6 +5464,13 @@ function plan(input) {
             if (phase.phase === 'travel') phase.why = 'route';
         }
     }
+    const ids = o.ids || Object.create(null);
+    if (!o.ids) {
+        for (let i = 0; i < members.length; i++) {
+            const id = members[i] && (members[i].id || members[i].name);
+            if (id) ids[id] = 1;
+        }
+    }
     const moveFacts = {
         cross: cross && !cross.done ? cross : null,
         goalRoom: goalRoom,
@@ -5398,6 +5482,7 @@ function plan(input) {
         costAt: costAt,
         costAtFrom: o.costAtFrom,
         costAtFar: o.costAtFar,
+        ids: ids,
         leader: leader,
         sq: sq,
         sameRoom: sameRoom,

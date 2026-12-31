@@ -146,7 +146,7 @@ function testSoloRangedQueues() {
     assert(again === false && global.Memory._spawnWhy.W0N4.indexOf('queue skip') === 0,
         'a live solo is not queued twice, got ' + again + ' ' + global.Memory._spawnWhy.W0N4);
     const role = fs.readFileSync(path.join(root, 'default/roles/role.longbowSquad.js'), 'utf8');
-    assert(role.indexOf('routeExitTile') !== -1, 'committed travel uses the route exit');
+    assert(role.indexOf('catchUpRoute') === -1, 'committed travel does not solo-path a straggler');
     assert(role.indexOf('home-camp') === -1, 'the home-camp file is gone');
 }
 
