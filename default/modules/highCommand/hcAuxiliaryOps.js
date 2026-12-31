@@ -17,6 +17,7 @@ const {
 } = require('spawnFlow');
 const {planPowerAttackers, powerCalendarTicks, powerSeatCapacity, farBankTooSmall, powerPlanBoostMult, POWER_FRESH_RANGE, POWER_FAR_MIN_AMOUNT} = require('powerPlan');
 const {planTeams, stockLimit, cooldownLine, sectorKey, commodityPause, commodityLossView} = require('module.depositEconomics');
+const {allowNewDepositTypes} = require('module.season');
 
 const POWER_MAX_RANGE = 12;
 const POWER_MIN_AMOUNT = 1000;
@@ -458,6 +459,7 @@ function planCommodityTeams(cache, idx, freezeAdds) {
         roomCount,
         stocks,
         freezeAdds: !!freezeAdds,
+        allowNewTypes: allowNewDepositTypes(),
     });
     for (let i = 0; i < decision.drop.length; i++) {
         const room = decision.drop[i];
