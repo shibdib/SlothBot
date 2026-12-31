@@ -66,6 +66,31 @@ const {
 /** Ticks to skip automatic off-plan destroy after a no-destroy replan. */
 const OFF_PLAN_CLEANUP_HOLD = 200;
 
+// Churn guard for clearing foreign sites off seal tiles. Keep in sync with
+// SEAL_SITE_CLEAR_MAX / SEAL_SITE_CLEAR_WINDOW in planGeomRamparts.js.
+const SEAL_SITE_CLEAR_MAX = 3;
+const SEAL_SITE_CLEAR_WINDOW = 1500;
+
+/** True while this seal tile may still have a foreign site cleared. */
+function sealSiteClearAllowed(room, x, y) {
+    const clears = room.memory && room.memory._sealSiteClears;
+    const entry = clears && clears[x + ',' + y];
+    if (!entry) return true;
+    if (Game.time - entry.tick >= SEAL_SITE_CLEAR_WINDOW) return true;
+    return entry.n < SEAL_SITE_CLEAR_MAX;
+}
+
+function noteSealSiteClear(room, x, y) {
+    if (!room.memory) return;
+    if (!room.memory._sealSiteClears) room.memory._sealSiteClears = {};
+    const key = x + ',' + y;
+    let entry = room.memory._sealSiteClears[key];
+    if (!entry || Game.time - entry.tick >= SEAL_SITE_CLEAR_WINDOW) entry = {n: 0, tick: Game.time};
+    entry.n++;
+    entry.tick = Game.time;
+    room.memory._sealSiteClears[key] = entry;
+}
+
 /** Wall/rampart sites for a room — room cache can miss entries; Game.constructionSites is source of truth. */
 function listRoomBarrierSites(room) {
     const out = [];
@@ -1204,15 +1229,20 @@ function ensurePerimeterSites(room, options = {}) {
     // Perimeter integrity outranks a stalled foreign site on a seal tile (e.g. a link
     // site that never progressed). Clear idle non-barrier sites now; the rampart goes
     // in on a later tick because the tile stays occupied until end of tick.
+    // Only real, buildable seal holes qualify (a rampart can follow), and each tile
+    // has a bounded clear budget so a planner re-queuing the same site cannot loop.
     for (let i = 0; i < buildPositions.length; i++) {
-        const blockers = buildPositions[i].lookFor(LOOK_CONSTRUCTION_SITES);
+        const holePos = buildPositions[i];
+        if (shouldBuildPerimeterTile(holePos, room) !== true) continue;
+        const blockers = holePos.lookFor(LOOK_CONSTRUCTION_SITES);
         for (let j = 0; j < blockers.length; j++) {
             const s = blockers[j];
             if (s.structureType === STRUCTURE_RAMPART || s.structureType === STRUCTURE_WALL) continue;
             if (s.progress) continue;
-            try {
-                if (s.remove() === OK) invalidateRoomConstructionSiteCache(room);
-            } catch (e) { /* ignore */
+            if (!sealSiteClearAllowed(room, holePos.x, holePos.y)) break;
+            if (s.remove() === OK) {
+                noteSealSiteClear(room, holePos.x, holePos.y);
+                invalidateRoomConstructionSiteCache(room);
             }
         }
     }
