@@ -8,7 +8,7 @@ const {hasRoomOrder, hasEmpireOrder, recordCreatedOrder, ordersFor} = require('t
 const {recordMarketEnergyCost, canAffordSend, mineralFeeAllowed} = require('termBudget');
 const {recordTransferEnergyCost, markTerminalsUsed, collectAllyTransferRequests} = require('termTransfers');
 const {getRoomKeepAmount, boostSet, warehouseAmount} = require('termKeep');
-const {fireSaleFloorRatio, pressureDepth} = require('termMarketMath');
+const {fireSaleFloorRatio, pressureDepth, pickBestBuyDeal} = require('termMarketMath');
 const termNodes = require('termNodes');
 
 const TerminalControl = require('termClass');
@@ -201,36 +201,26 @@ Object.assign(TerminalControl.prototype, {
 
             const candidates = ordersFor(resource, ORDER_BUY, true);
             if (!candidates.length) continue;
-            let bestPrice = 0;
-            for (let i = 0; i < candidates.length; i++) {
-                const p = candidates[i].price;
-                if (p > bestPrice) bestPrice = p;
-            }
-            const priceFloor = Math.max(bestPrice * 0.85, this.sellPriceFloor(resource));
-            let bestOrder = null;
-            let bestNet = MIN_SALE_PROFIT;
-            for (let i = 0; i < candidates.length; i++) {
-                const o = candidates[i];
-                if (o.price < priceFloor) continue;
-                if (o.remainingAmount < FIRE_SALE_MIN) continue;
-                if (o.roomName === from) continue;
-                if (isHostile(o.roomName)) continue;
-                if (!termNodes.canDealFrom(from, o)) continue;
-                const factor = transferFactor(o.roomName);
-                const maxAff = factor <= 0 ? energy : Math.floor(energy / factor);
-                const amount = Math.min(sellAmount, o.remainingAmount, maxAff);
-                if (amount < FIRE_SALE_MIN) continue;
-                if (energyPrice === null) energyPrice = this.getEnergyValue(globalOrders);
-                const net = amount * o.price - Math.ceil(amount * factor) * energyPrice;
-                if (net > bestNet) {
-                    bestOrder = o;
-                    bestNet = net;
-                }
-            }
-            if (!bestOrder) continue;
+            const picked = pickBestBuyDeal(candidates, {
+                from: from,
+                sellAmount: sellAmount,
+                energy: energy,
+                priceFloor: this.sellPriceFloor(resource),
+                fireSaleMin: FIRE_SALE_MIN,
+                minProfit: MIN_SALE_PROFIT,
+                sortedDesc: true,
+                transferFactor: transferFactor,
+                isHostile: isHostile,
+                canDeal: (o) => termNodes.canDealFrom(from, o),
+                getEnergyPrice: () => {
+                    if (energyPrice === null) energyPrice = this.getEnergyValue(globalOrders);
+                    return energyPrice;
+                },
+            });
+            if (!picked.order) continue;
 
-            if (!best || bestNet > best.net) {
-                best = {resource: resource, sellAmount: sellAmount, order: bestOrder, net: bestNet};
+            if (!best || picked.net > best.net) {
+                best = {resource: resource, sellAmount: sellAmount, order: picked.order, net: picked.net};
             }
         }
         return best;
