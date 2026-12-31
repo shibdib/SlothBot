@@ -6,7 +6,14 @@ const assert = require('assert');
 const path = require('path');
 const Module = require('module');
 
+// Full standard Screeps constants (no hand-written partial list).
+require(path.join(__dirname, 'screeps-globals.js'));
+
 const counts = {findRoute: 0, weight: 0, pfSearch: 0};
+
+// Real pathUtils (no top-level requires), so new exports are never missing
+// from the mock. Only the counting/behavior overrides below replace it.
+const realPathUtils = require(path.join(__dirname, '..', 'default', 'modules', 'pathFinder', 'pathUtils.js'));
 
 function stub(overrides) {
     return new Proxy(overrides, {
@@ -26,7 +33,13 @@ const stubs = {
         notePath: () => {},
         pathFlagOn: () => false,
     }),
-    pathUtils: stub({
+    pathUtils: {
+        ...realPathUtils,
+        clearTrailerTowState: () => {},
+        tryPullSwapThrough: () => false,
+        isPullSwapBlocker: () => false,
+        isImmobileBlocker: () => false,
+        isParkedWorkTile: () => false,
         normalizePos: (p) => {
             const q = p && p.pos ? p.pos : p;
             return q ? {x: q.x, y: q.y, roomName: q.roomName} : null;
@@ -46,7 +59,7 @@ const stubs = {
         },
         inRangeSameRoom: (a, b, r) => a.roomName === b.roomName &&
             Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y)) <= (r == null ? 1 : r),
-    }),
+    },
     pathRoute: stub({
         findRoute: () => {
             counts.findRoute++;

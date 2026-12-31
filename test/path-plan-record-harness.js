@@ -26,25 +26,8 @@ function assertEqual(actual, expected, msg) {
     console.log('PASS ' + msg);
 }
 
-// Screeps constants
-global.OK = 0;
-global.ERR_TIRED = -11;
-global.ERR_BUSY = -4;
-global.MOVE = 'move';
-global.CLAIM = 'claim';
-global.WORK = 'work';
-global.ATTACK = 'attack';
-global.RANGED_ATTACK = 'ranged_attack';
-global.CARRY = 'carry';
-global.TOP = 1;
-global.TOP_RIGHT = 2;
-global.RIGHT = 3;
-global.BOTTOM_RIGHT = 4;
-global.BOTTOM = 5;
-global.BOTTOM_LEFT = 6;
-global.LEFT = 7;
-global.TOP_LEFT = 8;
-global.TERRAIN_MASK_WALL = 1;
+// Full standard Screeps constants (no hand-written partial list).
+require('./screeps-globals.js');
 
 global.Memory = {};
 global.INTEL = {};
@@ -276,6 +259,11 @@ Module._load = function (request, parent, isMain) {
 const pathMove = require(path.join(__dirname, '..', 'default', 'modules', 'pathFinder', 'pathMove.js'));
 
 Module._load = origLoad;
+
+// The stub layers overrides over the real pathUtils, so every export
+// (including mazeOpsCapForSearch) reaches pathMove.js.
+assert(typeof stubs.pathUtils.mazeOpsCapForSearch === 'function',
+    'pathUtils stub exposes real mazeOpsCapForSearch');
 
 function makeCreep(name, roomName, x, y) {
     const c = Object.create(Creep.prototype);

@@ -11,35 +11,8 @@
  */
 const assert = require('assert');
 
-// Preload the full standard Screeps constants list used by pathUtils.
-global.OK = 0;
-global.ERR_NOT_OWNER = -1;
-global.ERR_NO_PATH = -2;
-global.ERR_BUSY = -4;
-global.ERR_NOT_FOUND = -5;
-global.ERR_NOT_ENOUGH_RESOURCES = -6;
-global.ERR_TIRED = -11;
-global.MOVE = 'move';
-global.WORK = 'work';
-global.CARRY = 'carry';
-global.ATTACK = 'attack';
-global.RANGED_ATTACK = 'ranged_attack';
-global.HEAL = 'heal';
-global.CLAIM = 'claim';
-global.TOUGH = 'tough';
-global.RESOURCE_ENERGY = 'energy';
-global.LOOK_STRUCTURES = 'structure';
-global.LOOK_TERRAIN = 'terrain';
-global.LOOK_CREEPS = 'creep';
-global.TERRAIN_MASK_WALL = 1;
-global.TERRAIN_MASK_SWAMP = 2;
-global.CONTAINER_CAPACITY = 2000;
-global.STRUCTURE_KEEPER_LAIR = 'keeperLair';
-global.OBSTACLE_OBJECT_TYPES = [
-    'spawn', 'extension', 'road', 'constructedWall', 'rampart', 'link', 'storage',
-    'tower', 'observer', 'powerSpawn', 'extractor', 'lab', 'terminal', 'container',
-    'nuker', 'factory', 'invaderCore', 'portal', 'controller', 'keeperLair', 'powerBank',
-];
+// Preload the full standard Screeps constants list (no hand-written partial list).
+require('./screeps-globals.js');
 global.INTEL = {
     E1S1: {obstacles: true},
     E2S1: {},
@@ -106,5 +79,8 @@ assert.strictEqual(cap, MAZE_MAXOPS);
 // No maze need: no raise for either mover type.
 assert.strictEqual(pathUtils.mazeOpsCapForSearch(false, true, false, MAZE_MAXOPS), 0);
 assert.strictEqual(pathUtils.mazeOpsCapForSearch(false, false, false, MAZE_MAXOPS), 0);
+
+// The economy cap never follows the full maze budget.
+assert.strictEqual(pathUtils.mazeOpsCapForSearch(true, true, false, 99999), 3000);
 
 console.log('pathfinder-maze-ops: ok');

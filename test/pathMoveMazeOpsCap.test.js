@@ -7,6 +7,7 @@ const path = require('path');
 
 const PATH_DIR = path.join(__dirname, '..', 'default', 'modules', 'pathFinder');
 const searchedMaxOps = [];
+let hopCalls = 0;
 
 // Full standard Screeps constants (no-op when already preloaded with -r).
 require('./screeps-globals.js');
@@ -22,7 +23,8 @@ function withDefaults(overrides) {
 }
 
 const STUBS = {
-    'tools.profiler': anyStub,
+    // shibPath is wrapped with registerFN, so it must return the function it is given.
+    'tools.profiler': {registerFN: (fn) => fn},
     pathState: {
         DEFAULT_MAXOPS: 2000,
         MAZE_MAXOPS: 12000,
@@ -31,9 +33,9 @@ const STUBS = {
         pathFlagOn() { return false; },
     },
     pathRoute: withDefaults({
-        findRoute: () => ['W1N1', 'W2N1', 'W3N1'],
+        findRoute: (from, to) => (from === to ? [from] : ['W1N1', 'W2N1', 'W3N1']),
         exitHopTarget: (originRoom) => ({
-            pos: new RoomPosition(49, 25, originRoom),
+            pos: (hopCalls++, new RoomPosition(49, 25, originRoom)),
             goals: {pos: new RoomPosition(49, 25, originRoom), range: 0},
             exitDir: 3,
         }),
@@ -52,6 +54,15 @@ const STUBS = {
     },
     pathTow: {requestTow: () => false, needsTow: () => false},
     pathTraffic: anyStub,
+    pathPathCache: withDefaults({
+        getPath: () => null,
+        cachePath() {},
+        serializePath: () => '',
+    }),
+    pathMatrix: withDefaults({
+        getMatrix: () => null,
+        roomIsSkName: () => false,
+    }),
     pathField: anyStub,
     remoteMining: anyStub,
     dojoDebug: anyStub,
@@ -91,7 +102,10 @@ global.Game = {
     creeps: {},
     powerCreeps: {},
     rooms: {},
-    map: {getRoomLinearDistance: () => 2, describeExits: () => ({})},
+    map: {
+        getRoomLinearDistance: (a, b) => (a === b ? 0 : 2),
+        describeExits: () => ({}),
+    },
     getObjectById: () => null,
 };
 global.PathFinder = {
@@ -100,29 +114,59 @@ global.PathFinder = {
         return {path: [], incomplete: true, ops: 0, cost: 0};
     },
 };
+// shibPath searches through the pfSearch global; route it to the recording stub.
+if (typeof global.pfSearch !== 'function') {
+    global.pfSearch = (...args) => global.PathFinder.search(...args);
+}
 
 const {shibMove} = require(path.join(PATH_DIR, 'pathMove.js'));
 
-const creep = {
-    name: 'hauler1',
-    my: true,
-    className: undefined,
-    spawning: false,
-    fatigue: 0,
-    memory: {role: 'hauler'},
-    room: {name: 'W1N1', controller: undefined, myCreeps: []},
-    pos: new FakeRoomPosition(25, 25, 'W1N1'),
-    store: {getUsedCapacity: () => 0},
-    body: [{type: MOVE, hits: 100}],
-    hasActiveBodyparts: () => true,
-    getActiveBodyparts: () => 1,
-    move: () => 0,
-};
-
-shibMove(creep, new FakeRoomPosition(25, 25, 'W3N1'), {range: 1});
-
-assert.ok(searchedMaxOps.length > 0, 'expected at least one PathFinder search');
-for (const maxOps of searchedMaxOps) {
-    assert.ok(maxOps <= 3000, `economy hauler search used maxOps ${maxOps}, expected <= 3000`);
+let creepSeq = 0;
+function makeHauler() {
+    creepSeq++;
+    const creep = {
+        name: 'hauler' + creepSeq,
+        my: true,
+        className: undefined,
+        spawning: false,
+        fatigue: 0,
+        memory: {role: 'hauler'},
+        room: {name: 'W1N1', controller: undefined, myCreeps: []},
+        pos: new FakeRoomPosition(25, 25, 'W1N1'),
+        store: {getUsedCapacity: () => 0},
+        body: [{type: MOVE, hits: 100}],
+        hasActiveBodyparts: () => true,
+        getActiveBodyparts: () => 1,
+        move: () => 0,
+    };
+    Game.creeps[creep.name] = creep;
+    return creep;
 }
-console.log('pathMoveMazeOpsCap: ok', searchedMaxOps);
+
+// Run one shibMove tick for a fresh economy hauler in the obstacles room W1N1
+// and return every maxOps handed to PathFinder.search.
+function searchMaxOpsFor(dest) {
+    Game.time += 10;
+    searchedMaxOps.length = 0;
+    hopCalls = 0;
+    shibMove(makeHauler(), dest, {range: 1});
+    return searchedMaxOps.slice();
+}
+
+// Hop search: the destination is two rooms away, so the creep searches to the exit tile.
+const hopOps = searchMaxOpsFor(new FakeRoomPosition(25, 25, 'W3N1'));
+assert.ok(hopCalls > 0, 'cross-room move must use the exit hop');
+assert.ok(hopOps.length > 0, 'expected at least one PathFinder search for the hop');
+for (const maxOps of hopOps) {
+    assert.ok(maxOps <= 3000, `economy hauler hop search used maxOps ${maxOps}, expected <= 3000`);
+}
+
+// Main search: a same-room destination in the obstacles room, no exit hop.
+const mainOps = searchMaxOpsFor(new FakeRoomPosition(40, 40, 'W1N1'));
+assert.strictEqual(hopCalls, 0, 'same-room move must not use the exit hop');
+assert.ok(mainOps.length > 0, 'expected at least one PathFinder search for the main search');
+for (const maxOps of mainOps) {
+    assert.ok(maxOps <= 3000, `economy hauler main search used maxOps ${maxOps}, expected <= 3000`);
+}
+
+console.log('pathMoveMazeOpsCap: ok', {hop: hopOps, main: mainOps});
