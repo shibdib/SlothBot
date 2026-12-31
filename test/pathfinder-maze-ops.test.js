@@ -80,6 +80,13 @@ assert.strictEqual(cap, MAZE_MAXOPS);
 assert.strictEqual(pathUtils.mazeOpsCapForSearch(false, true, false, MAZE_MAXOPS), 0);
 assert.strictEqual(pathUtils.mazeOpsCapForSearch(false, false, false, MAZE_MAXOPS), 0);
 
+// A combat mover is limited only by the full maze budget it is given.
+assert.strictEqual(pathUtils.mazeOpsCapForSearch(true, false, false, 5000), 5000);
+
+// A hop search is never raised, for economy or combat movers.
+assert.strictEqual(pathUtils.mazeOpsCapForSearch(true, true, true, 99999), 0);
+assert.strictEqual(pathUtils.mazeOpsCapForSearch(true, false, true, 99999), 0);
+
 // The economy cap never follows the full maze budget.
 assert.strictEqual(pathUtils.mazeOpsCapForSearch(true, true, false, 99999), 3000);
 

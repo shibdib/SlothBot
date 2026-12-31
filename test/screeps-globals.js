@@ -11,6 +11,11 @@
  * Source of truth: test/screeps-constants.js, a verbatim copy of
  * @screeps/common/lib/constants (v2.17.1, ISC license).
  *
+ * Module stubs: this file only supplies constants and RoomPosition. A harness
+ * that stubs a bot module (for example pathUtils) must layer its overrides
+ * over the real module ({...realModule, <overrides>}) so exports added later
+ * are never missing from the stub.
+ *
  * Rules:
  * - A constant is installed only when the target does not already have it
  *   (target[k] === undefined), with a normal writable assignment, so a harness

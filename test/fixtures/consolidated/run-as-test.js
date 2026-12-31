@@ -15,6 +15,9 @@ const testDir = path.resolve(__dirname, '..', '..');
 // module's exports in for those three names only when the stub lacks them, so
 // pathMove.js always sees the production helpers. Every other stub entry
 // (call counters, overrides) is left exactly as the harness wrote it.
+// This only covers harnesses that load pathMove.js through Module require.
+// Harnesses that evaluate pathMove.js in a vm with their own require must
+// build their stub as {...realPathUtils, <overrides>} instead.
 const MAZE_OPS_EXPORTS = ['HOP_MAXOPS', 'ECON_MAZE_MAXOPS', 'mazeOpsCapForSearch'];
 const realPathUtils = require(path.join(testDir, '..', 'default', 'modules', 'pathFinder', 'pathUtils.js'));
 const origRequire = Module.prototype.require;
@@ -22,7 +25,7 @@ Module.prototype.require = function (request) {
     const loaded = origRequire.apply(this, arguments);
     if (request === 'pathUtils' && loaded && loaded !== realPathUtils) {
         for (const key of MAZE_OPS_EXPORTS) {
-            if (!(key in loaded)) loaded[key] = realPathUtils[key];
+            if (loaded[key] === undefined) loaded[key] = realPathUtils[key];
         }
     }
     return loaded;

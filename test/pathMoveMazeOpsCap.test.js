@@ -164,7 +164,8 @@ function checkHopSearch() {
     assert.ok(hopCalls > 0, 'cross-room move must use the exit hop');
     assert.ok(ops.length > 0, 'expected at least one PathFinder search for the hop');
     for (const maxOps of ops) {
-        assert.ok(maxOps <= 3000, `economy hauler hop search used maxOps ${maxOps}, expected <= 3000`);
+        assert.ok(maxOps <= realPathUtils.ECON_MAZE_MAXOPS,
+            `economy hauler hop search used maxOps ${maxOps}, expected <= ${realPathUtils.ECON_MAZE_MAXOPS}`);
     }
     return ops;
 }
@@ -175,7 +176,8 @@ function checkMainSearch() {
     assert.strictEqual(hopCalls, 0, 'same-room move must not use the exit hop');
     assert.ok(ops.length > 0, 'expected at least one PathFinder search for the main search');
     for (const maxOps of ops) {
-        assert.ok(maxOps <= 3000, `economy hauler main search used maxOps ${maxOps}, expected <= 3000`);
+        assert.ok(maxOps <= realPathUtils.ECON_MAZE_MAXOPS,
+            `economy hauler main search used maxOps ${maxOps}, expected <= ${realPathUtils.ECON_MAZE_MAXOPS}`);
     }
     return ops;
 }

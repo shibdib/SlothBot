@@ -144,6 +144,9 @@ assert.strictEqual(stubs.pathUtils.mazeOpsCapForSearch, realPathUtils.mazeOpsCap
     'pathUtils stub uses the real mazeOpsCapForSearch');
 assert.strictEqual(stubs.pathUtils.HOP_MAXOPS, 2000, 'pathUtils stub exposes real HOP_MAXOPS');
 assert.strictEqual(stubs.pathUtils.ECON_MAZE_MAXOPS, 3000, 'pathUtils stub exposes real ECON_MAZE_MAXOPS');
+for (const key of Object.keys(realPathUtils)) {
+    assert.ok(key in stubs.pathUtils, 'pathUtils stub is missing real export ' + key);
+}
 
 function makeCreep() {
     const creep = new global.Creep();
