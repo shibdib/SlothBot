@@ -311,6 +311,7 @@ function loadIdleFor() {
         Game: Game,
         Creep: function Creep() {},
         HEAL: 'heal',
+        MOVE: 'move',
         RIGHT: RIGHT,
         LEFT: LEFT,
         TOP: TOP,
@@ -509,6 +510,16 @@ const idleFor = loadIdleFor();
     c.store = {getUsedCapacity() { return 0; }};
     idleFor.call(c, 5);
     assert(c.moves.length === 0, 'empty preHauler keeps the exit toward its colony');
+}
+
+{
+    // A 0-MOVE upgrader is towed into place: idle holds it where it is and
+    // marks idleSet so economyIdleSkip can skip the getter. It never steps off.
+    const c = idleCreep(0, 20, {role: 'upgrader'});
+    idleFor.call(c, 5);
+    assert(c.moves.length === 0, '0-MOVE upgrader is not stepped off the exit by idleFor');
+    assert(c._heap && c._heap.idleSet === true, '0-MOVE upgrader idleFor marks idleSet immediately');
+    assert(c.idle === Game.time + 5, '0-MOVE upgrader still gets the idle timer');
 }
 
 // --- Economy partial result: cached, reused, creep still steps ---

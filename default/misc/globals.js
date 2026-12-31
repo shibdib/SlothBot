@@ -1588,49 +1588,91 @@ let globals = function () {
         }
     };
 
+    // Heap-only one-shot. A find failure means a corrupt object may sit outside
+    // the current sweep slice, so the next sweep is a full pass. The sweep clears
+    // it whether or not it purged anything, so a lingering Memory._corruptFindRooms
+    // entry cannot force a full walk every tick.
+    let sweepFullRequested = false;
+
     global.reportCorruptFind = function (roomName, findType, err) {
         global.reportCorruptObject({id: `${roomName}:${findType}`, pos: {roomName}}, 'find', err);
         if (!Memory._corruptFindRooms) Memory._corruptFindRooms = {};
         Memory._corruptFindRooms[roomName] = Game.time;
+        sweepFullRequested = true;
     };
 
-    global.purgeCorruptOwnedStructures = function () {
-        let purged = 0;
-        const tryPurgeOwned = function (obj, kind, removeFn) {
-            let corrupt = false;
-            let err;
+    // Corrupt owned objects make room.find() and owner/my reads throw. A full
+    // walk of every structure and site is the expensive part, so the routine
+    // sweep checks a rotating slice each tick and does a full pass after a
+    // global reset and every SWEEP_FULL_PERIOD ticks. Corruption found is
+    // purged on the tick it is seen.
+    const SWEEP_FULL_PERIOD = 100;
+    const SWEEP_SLICE = 150;
+    let corruptSweepCursor = 0;
+
+    function purgeIfCorrupt(obj, kind, removeFn) {
+        let corrupt = false;
+        let err;
+        try {
+            const owner = obj.owner;
+            if (!owner || !owner.username) corrupt = true;
+        } catch (e) {
+            corrupt = true;
+            err = e;
+        }
+        if (!corrupt) {
             try {
-                const owner = obj.owner;
-                if (!owner || !owner.username) corrupt = true;
+                if (obj instanceof OwnedStructure) void obj.my;
             } catch (e) {
                 corrupt = true;
                 err = e;
             }
-            if (!corrupt) {
-                try {
-                    if (obj instanceof OwnedStructure) void obj.my;
-                } catch (e) {
-                    corrupt = true;
-                    err = e;
-                }
-            }
-            if (!corrupt) return;
-            global.reportCorruptObject(obj, kind, err);
-            try {
-                removeFn();
-                purged++;
-            } catch (ignored) {
-            }
-        };
-        for (const id in Game.structures) {
-            const s = Game.structures[id];
-            if (!(s instanceof OwnedStructure)) continue;
-            tryPurgeOwned(s, 'structure', () => s.destroy());
         }
-        for (const id in Game.constructionSites) {
-            const s = Game.constructionSites[id];
-            tryPurgeOwned(s, 'constructionSite', () => s.remove());
+        if (!corrupt) return 0;
+        global.reportCorruptObject(obj, kind, err);
+        try {
+            removeFn();
+            return 1;
+        } catch (ignored) {
+            return 0;
         }
+    }
+
+    // Structures first, then construction sites, as one index space.
+    // full: check everything. Otherwise check SWEEP_SLICE entries from the cursor.
+    function sweepCorruptOwned(full) {
+        if (sweepFullRequested) {
+            full = true;
+            sweepFullRequested = false;
+        }
+        const structures = Game.structures;
+        const sites = Game.constructionSites;
+        const sids = Object.keys(structures);
+        const cids = Object.keys(sites);
+        const total = sids.length + cids.length;
+        let count = total;
+        let start = 0;
+        if (!full) {
+            count = Math.min(total, SWEEP_SLICE);
+            start = corruptSweepCursor % Math.max(1, total);
+        }
+        let purged = 0;
+        for (let i = 0; i < count; i++) {
+            const idx = (start + i) % total;
+            if (idx < sids.length) {
+                const s = structures[sids[idx]];
+                if (!(s instanceof OwnedStructure)) continue;
+                purged += purgeIfCorrupt(s, 'structure', () => s.destroy());
+            } else {
+                const site = sites[cids[idx - sids.length]];
+                purged += purgeIfCorrupt(site, 'constructionSite', () => site.remove());
+            }
+        }
+        if (!full) corruptSweepCursor = total ? (start + count) % total : 0;
+        return purged;
+    }
+
+    function afterCorruptPurge(purged) {
         if (purged) {
             if (global.invalidateStructureRoomCaches) global.invalidateStructureRoomCaches();
             delete Memory._corruptFindRooms;
@@ -1645,6 +1687,19 @@ let globals = function () {
             log.a(`Purged ${purged} corrupt owned object(s). Share Memory._corruptObjects with your server admin.`);
         }
         return purged;
+    }
+
+    // Routine sweep, called from main.js. Full pass in the first ticks after a
+    // global reset and every SWEEP_FULL_PERIOD ticks; otherwise a bounded slice.
+    global.sweepCorruptOwnedStructures = function () {
+        const sinceReset = global.ticksSinceLastGlobalReset();
+        const full = sinceReset <= 5 || Game.time % SWEEP_FULL_PERIOD === 0;
+        return afterCorruptPurge(sweepCorruptOwned(full));
+    };
+
+    // Full pass on demand (console use).
+    global.purgeCorruptOwnedStructures = function () {
+        return afterCorruptPurge(sweepCorruptOwned(true));
     };
 
     try {

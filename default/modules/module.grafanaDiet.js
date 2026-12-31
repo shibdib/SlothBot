@@ -156,12 +156,13 @@ const SHRINK_STEPS = [
     (s) => anyTrue(removeField(s.market, 'book'), removeField(s.market, 'prices'), removeField(s.market, 'dealsToday')),
 ];
 
-function shrink(stats, json) {
-    if (json.length <= MAX_SEGMENT) return json;
+function shrink(stats, json, limit) {
+    const cap = limit != null ? limit : MAX_SEGMENT;
+    if (json.length <= cap) return json;
     for (let i = 0; i < SHRINK_STEPS.length; i++) {
         if (!SHRINK_STEPS[i](stats)) continue;
         json = JSON.stringify(stats);
-        if (json.length <= MAX_SEGMENT) return json;
+        if (json.length <= cap) return json;
     }
     return json;
 }

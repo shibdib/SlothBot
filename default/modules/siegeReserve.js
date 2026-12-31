@@ -166,6 +166,15 @@ function dropHoldCaches() {
     stagingSet = null;
     shortTick = -2;
     shortByRes = null;
+    // The feedstock set and reserves depend on which rooms are staging, so a
+    // changed hold must not leave them stale for the rest of the tick.
+    feedTick = -2;
+    feedSet = null;
+    feedResTick = -2;
+    feedResByRes = null;
+    feedWaveTick = -2;
+    feedHaveTick = -2;
+    feedHaveByRes = null;
 }
 
 function publish(next) {
@@ -190,13 +199,35 @@ function publish(next) {
     dropHoldCaches();
 }
 
+let termKeepMod = null;
+function termKeep() {
+    if (termKeepMod) return termKeepMod;
+    try {
+        termKeepMod = require('termKeep');
+    } catch (e) {
+        return null;
+    }
+    return termKeepMod;
+}
+
+let reactionPlanMod = null;
+function reactionPlan() {
+    if (reactionPlanMod) return reactionPlanMod;
+    try {
+        reactionPlanMod = require('module.reactionPlan');
+    } catch (e) {
+        return null;
+    }
+    return reactionPlanMod;
+}
+
 function stocksOf(name) {
     if (!name || typeof Game === 'undefined' || !Game.rooms) return {};
     const room = Game.rooms[name];
     if (!room) return {};
     let bag = {};
     try {
-        bag = require('termKeep').warehouseBag(room) || {};
+        bag = termKeep().warehouseBag(room) || {};
     } catch (e) {
         bag = {};
     }
@@ -571,6 +602,7 @@ function combatShortRooms() {
     const staging = stagingRooms();
     const names = (typeof MY_ROOMS !== 'undefined' && MY_ROOMS) || [];
     let stockOf = null;
+    const roots = combatRoots();
     for (let i = 0; i < names.length; i++) {
         const name = names[i];
         const room = typeof Game !== 'undefined' && Game.rooms && Game.rooms[name];
@@ -585,7 +617,6 @@ function combatShortRooms() {
             }
         }
         const have = stocksOf(name);
-        const roots = combatRoots();
         for (let r = 0; r < roots.length; r++) {
             const res = roots[r];
             const need = stockOf(res) || waveAmount(res);
@@ -701,9 +732,15 @@ function namedResource(key, fallback) {
     return fallback;
 }
 
+let leadTick = -2;
+let leadCache = null;
+
 // Heal, tough, ranged, attack, move, dismantle. Ahead of upgrade.
 function combatLeadList() {
-    return [
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (leadCache && leadTick === now) return leadCache;
+    leadTick = now;
+    leadCache = [
         namedResource('RESOURCE_CATALYZED_LEMERGIUM_ALKALIDE', 'XLHO2'),
         namedResource('RESOURCE_CATALYZED_GHODIUM_ALKALIDE', 'XGHO2'),
         namedResource('RESOURCE_CATALYZED_KEANIUM_ALKALIDE', 'XKHO2'),
@@ -711,6 +748,7 @@ function combatLeadList() {
         namedResource('RESOURCE_CATALYZED_ZYNTHIUM_ALKALIDE', 'XZHO2'),
         namedResource('RESOURCE_CATALYZED_ZYNTHIUM_ACID', 'XZH2O'),
     ];
+    return leadCache;
 }
 
 function combatPriorityActive(now) {
@@ -785,37 +823,86 @@ function empireHealT3() {
     return xlAmt;
 }
 
+let feedResTick = -2;
+let feedResByRes = null;
+
 // Finite amount of a feedstock that stays home: the input for the missing
 // heal wave, or one lab batch (at least one combat wave) when the resource
 // feeds a live chain. Zero when the resource is not feedstock for anything
 // live. Stock above this amount is ordinary surplus.
+// Per-tick memo: every terminal asks for the same reserve each tick.
 function feedstockReserve(resource) {
     if (!resource) return 0;
-    const xl = empireHealT3();
-    let reserve = xl != null && holdHealFeed(resource, xl) ? HEAL_WAVE - (xl || 0) : 0;
-    if (!feedstockSaleSet()[resource]) return reserve;
-    const roots = combatRoots();
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (!feedResByRes || feedResTick !== now) {
+        feedResTick = now;
+        feedResByRes = Object.create(null);
+    }
+    if (feedResByRes[resource] !== undefined) return feedResByRes[resource];
+    const value = feedstockReserveUncached(resource);
+    feedResByRes[resource] = value;
+    return value;
+}
+
+let feedWaveTick = -2;
+let feedWaveAmt = 0;
+
+// Largest combat wave (at least one lab batch), decided once per tick
+// instead of re-walking every root for every feedstock resource.
+function combatWaveAmount() {
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (feedWaveTick === now) return feedWaveAmt;
+    feedWaveTick = now;
     let wave = typeof REACTION_AMOUNT === 'number' ? REACTION_AMOUNT : 10000;
+    const roots = combatRoots();
     for (let i = 0; i < roots.length; i++) {
         const amt = waveAmount(roots[i]);
         if (amt > wave) wave = amt;
     }
+    feedWaveAmt = wave;
+    return wave;
+}
+
+function feedstockReserveUncached(resource) {
+    let reserve = 0;
+    if (resource === 'X' || resource === 'LO') {
+        const xl = empireHealT3();
+        if (xl != null && holdHealFeed(resource, xl)) reserve = HEAL_WAVE - (xl || 0);
+    }
+    if (!feedstockSaleSet()[resource]) return reserve;
+    const wave = combatWaveAmount();
     if (wave > reserve) reserve = wave;
     return reserve;
 }
 
-// Only true when the empire stock is below the finite feedstock reserve.
-// Kept for callers that still ask a yes/no question.
-function blockHealFeedSale(resource) {
-    const reserve = feedstockReserve(resource);
-    if (!(reserve > 0)) return false;
+// Empire stock of a feedstock, memoized per tick. Every terminal asks the
+// same question each tick; getResourceTotal walks the empire.
+let feedHaveTick = -2;
+let feedHaveByRes = null;
+
+function empireFeedStock(resource) {
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (!feedHaveByRes || feedHaveTick !== now) {
+        feedHaveTick = now;
+        feedHaveByRes = Object.create(null);
+    }
+    if (feedHaveByRes[resource] !== undefined) return feedHaveByRes[resource];
     let have = 0;
     try {
         have = typeof getResourceTotal === 'function' ? (getResourceTotal(resource) || 0) : 0;
     } catch (e) {
         have = 0;
     }
-    return have < reserve;
+    feedHaveByRes[resource] = have;
+    return have;
+}
+
+// Only true when the empire stock is below the finite feedstock reserve.
+// Kept for callers that still ask a yes/no question.
+function blockHealFeedSale(resource, reserveArg) {
+    const reserve = reserveArg != null ? reserveArg : feedstockReserve(resource);
+    if (!(reserve > 0)) return false;
+    return empireFeedStock(resource) < reserve;
 }
 
 function waveAmount(resource) {
@@ -846,35 +933,51 @@ function feedstockSaleSet() {
     feedSet = Object.create(null);
     const components = typeof BOOST_COMPONENTS !== 'undefined' ? BOOST_COMPONENTS : null;
     if (!components || typeof Game === 'undefined' || !Game.rooms) return feedSet;
-    let plan = null;
-    try {
-        plan = require('module.reactionPlan');
-    } catch (e) {
-        return feedSet;
-    }
+    const plan = reactionPlan();
+    if (!plan) return feedSet;
     const rooms = feedRooms();
     const roots = combatRoots();
+    let markedAllRoots = false;
+    const marked = Object.create(null);
     for (let i = 0; i < rooms.length; i++) {
         const row = rooms[i];
-        if (row.underWave) {
+        if (row.underWave && !markedAllRoots) {
+            markedAllRoots = true;
             for (let r = 0; r < roots.length; r++) {
                 plan.markChainReagents(feedSet, components, roots[r]);
             }
         }
+        if (markedAllRoots) continue;
         const short = row.short;
         if (!short) continue;
         for (const boost in short) {
-            if (short[boost]) plan.markChainReagents(feedSet, components, boost);
+            if (short[boost] && !marked[boost]) {
+                marked[boost] = 1;
+                plan.markChainReagents(feedSet, components, boost);
+            }
         }
     }
     return feedSet;
 }
 
+let colonyProfileMod = null;
+function colonyProfile() {
+    if (colonyProfileMod) return colonyProfileMod;
+    try {
+        colonyProfileMod = require('module.colonyProfile');
+    } catch (e) {
+        return null;
+    }
+    return colonyProfileMod;
+}
+
 function roomIsLaunch(room) {
     if (!room) return false;
     if (room.memory && room.memory.forceRole === 'launch') return true;
+    const profile = colonyProfile();
+    if (!profile || typeof profile.isLaunchRoom !== 'function') return false;
     try {
-        return require('module.colonyProfile').isLaunchRoom(room);
+        return profile.isLaunchRoom(room);
     } catch (e) {
         return false;
     }
@@ -883,6 +986,7 @@ function roomIsLaunch(room) {
 function feedRooms() {
     const staging = stagingRooms();
     const names = (typeof MY_ROOMS !== 'undefined' && MY_ROOMS) || [];
+    const roots = combatRoots();
     const rows = [];
     let bagOf = null;
     for (let i = 0; i < names.length; i++) {
@@ -894,14 +998,13 @@ function feedRooms() {
         if (!underWave && !launch) continue;
         if (!bagOf) {
             try {
-                bagOf = require('termKeep').warehouseAmount;
+                bagOf = termKeep().warehouseAmount;
             } catch (e) {
                 bagOf = function () { return 0; };
             }
         }
         const short = Object.create(null);
         let anyShort = false;
-        const roots = combatRoots();
         for (let r = 0; r < roots.length; r++) {
             const boost = roots[r];
             const need = waveAmount(boost);
@@ -933,7 +1036,7 @@ function nukerGhodiumState() {
     let onHand = 0;
     let unfilled = 0;
     try {
-        onHand = require('termKeep').warehouseEmpireAmount(g) || 0;
+        onHand = termKeep().warehouseEmpireAmount(g) || 0;
     } catch (e) {
         onHand = 0;
     }
@@ -950,11 +1053,7 @@ function nukerGhodiumState() {
 }
 
 function nukerPlan() {
-    try {
-        return require('module.reactionPlan');
-    } catch (e) {
-        return null;
-    }
+    return reactionPlan();
 }
 
 function nukerGhodiumShort() {
@@ -1232,6 +1331,7 @@ module.exports = {
     holdHealFeed: holdHealFeed,
     blockHealFeedSale: blockHealFeedSale,
     feedstockReserve: feedstockReserve,
+    empireFeedStock: empireFeedStock,
     waveAmount: waveAmount,
     nukerGhodiumState: nukerGhodiumState,
     nukerGhodiumShort: nukerGhodiumShort,

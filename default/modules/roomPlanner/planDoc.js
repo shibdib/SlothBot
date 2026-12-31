@@ -1111,6 +1111,16 @@ const BOOTSTRAP_OK_TYPES = {
     spawn: 1, road: 1, rampart: 1, container: 1, wall: 1, constructedWall: 1,
 };
 
+/**
+ * Types the player never builds and that do not make a room developed:
+ * the controller (owned from the claim), the neutral terminal node on
+ * season shards, and map/terrain objects. Skipped by the blocker scan.
+ */
+const NON_BUILDABLE_TYPES = {
+    controller: 1, terminalNode: 1, portal: 1, invaderCore: 1, keeperLair: 1, source: 1,
+    mineral: 1, deposit: 1, powerBank: 1, ruin: 1, tombstone: 1, nuke: 1,
+};
+
 function roomHasFastfillBlocker(room) {
     if (!room) return false;
     if (room.storage || room.terminal) return true;
@@ -1121,7 +1131,8 @@ function roomHasFastfillBlocker(room) {
             const type = structs[i] && structs[i].structureType;
             if (!type) continue;
             if (type === 'storage' || type === 'terminal') return true;
-            if (!BOOTSTRAP_OK_TYPES[type]) return true;
+            if (NON_BUILDABLE_TYPES[type] || BOOTSTRAP_OK_TYPES[type]) continue;
+            return true;
         }
     }
     return false;
@@ -1564,6 +1575,32 @@ function storeReady(room) {
     }
 }
 
+const planDocStats = {reconcileCalls: 0, reconcileSkips: 0};
+
+function resetPlanDocStats() {
+    planDocStats.reconcileCalls = 0;
+    planDocStats.reconcileSkips = 0;
+}
+
+function planRevisionKey(plan) {
+    if (!plan || !plan.meta) return '';
+    const lv = plan.meta.layoutVersions || {};
+    const hub = plan.anchors && plan.anchors.hub;
+    return (plan.mode || '') + '|' + (hub ? hub.x + ',' + hub.y : '') + '|'
+        + (lv.extensions || 0) + '|' + (lv.towers || 0) + '|' + (lv.specials || 0)
+        + '|' + (plan.meta.authority || '');
+}
+
+function legacyInputsMatch(room, plan) {
+    const mem = room.memory;
+    const prev = plan.meta && plan.meta.legacyVersions;
+    if (!mem || !prev) return false;
+    return prev.extensionClearance === mem.extensionClearanceVersion
+        && prev.dynamicExtensions === mem.dynamicExtensionsVersion
+        && prev.dynamicSpecial === mem.dynamicSpecialVersion
+        && prev.towerLayout === mem.towerLayoutVersion;
+}
+
 function ensurePlan(room, options) {
     if (!room || !room.memory) return null;
     const opts = options || {};
@@ -1578,15 +1615,21 @@ function ensurePlan(room, options) {
         if (plan.meta.authority === 'plan') {
             syncToLegacy(room, plan);
         }
+        plan.meta.planRev = planRevisionKey(plan);
         return plan;
     }
 
     if (opts.resync !== false) {
         if (opts.authority === 'legacy') {
             syncFromLegacy(room, plan);
+            plan.meta.planRev = planRevisionKey(plan);
+        } else if (legacyInputsMatch(room, plan) && plan.meta.planRev === planRevisionKey(plan)) {
+            planDocStats.reconcileSkips++;
         } else {
             // Default + authority:'plan' — plan owns keys (Chunk 9).
+            planDocStats.reconcileCalls++;
             reconcilePlanLegacy(room, plan);
+            plan.meta.planRev = planRevisionKey(plan);
         }
     }
     return plan;
@@ -1598,13 +1641,15 @@ function ensurePlan(room, options) {
  * @returns {{synced: string[], skipped: number}}
  */
 function ensurePlansForOwnedRooms(options) {
-    void options;
     const synced = [];
     const skipped = 0;
+    const only = options && options.rooms;
 
-    const names = (typeof MY_ROOMS !== 'undefined' && MY_ROOMS && MY_ROOMS.length)
-        ? MY_ROOMS
-        : null;
+    const names = only && only.length
+        ? only
+        : ((typeof MY_ROOMS !== 'undefined' && MY_ROOMS && MY_ROOMS.length)
+            ? MY_ROOMS
+            : null);
     if (names) {
         for (let i = 0; i < names.length; i++) {
             const room = Game.rooms[names[i]];
@@ -1785,6 +1830,9 @@ module.exports = {
     isValidHub,
     getPlan,
     ensurePlan,
+    planRevisionKey,
+    planDocStats,
+    resetPlanDocStats,
     migrateFromLegacy,
     syncFromLegacy,
     syncToLegacy,

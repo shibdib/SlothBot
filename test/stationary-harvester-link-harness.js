@@ -277,6 +277,9 @@ Module.prototype.require = function (id) {
     if (id === 'planUtils') {
         return {harvestStandPos, sourceDumpLink};
     }
+    if (id === 'bodyEconomic') {
+        return {bootstrapEconomy: () => false, bootstrapExtensionSitesQueued: () => false};
+    }
     return origRequire.apply(this, arguments);
 };
 

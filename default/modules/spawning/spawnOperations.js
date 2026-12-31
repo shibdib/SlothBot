@@ -66,11 +66,15 @@ let militaryLoadCache = {tick: -1, loads: null};
 let assignedRoomCache = {tick: -1, results: {}};
 let waveBoostBodiesCache = {tick: -1, results: {}};
 let assignmentResolvedTick = -1;
+let globalOpsIndex = {tick: -1, byRoom: {}, shared: [], seen: {}};
+let globalCollectCache = {tick: -1, byRoom: {}};
 
 function invalidateAssignmentCaches() {
     assignedRoomCache = {tick: -1, results: {}};
     militaryLoadCache = {tick: -1, loads: null};
     waveBoostBodiesCache = {tick: -1, results: {}};
+    globalOpsIndex = {tick: -1, byRoom: {}, shared: [], seen: {}};
+    globalCollectCache = {tick: -1, byRoom: {}};
 }
 
 function markAssignmentExclude(destination, roomName) {
@@ -339,14 +343,72 @@ function resolvePendingAssignments(force) {
     }
 }
 
+function ensureGlobalOpsIndex(globalQueue) {
+    if (globalOpsIndex.tick !== Game.time) {
+        globalOpsIndex = {tick: Game.time, byRoom: {}, shared: [], seen: {}};
+    }
+    // Unseen keys are added on later calls in the same tick, so entries
+    // queued mid-tick are not missed until next tick. Seen keys are not
+    // re-bucketed, keeping destination entries to one consideration.
+    for (const key in globalQueue) {
+        if (globalOpsIndex.seen[key]) continue;
+        globalOpsIndex.seen[key] = true;
+        const entry = globalQueue[key];
+        if (!entry) continue;
+        if (!entry.destination) {
+            globalOpsIndex.shared.push(key);
+            continue;
+        }
+        const target = entryTarget(entry);
+        const opMemory = (Memory.targetRooms && Memory.targetRooms[target])
+            || (Memory.auxiliaryTargets && Memory.auxiliaryTargets[target]);
+        if (!opMemory || !opMemory.assignedRoom) {
+            // Keep the diagnostic, recorded once per tick instead of
+            // once per room (and no longer overwritten by recovering rooms).
+            rejectMilitaryEntry(entry, 'assign room=' + ((opMemory && opMemory.assignedRoom) || 'none'));
+            continue;
+        }
+        const roomName = opMemory.assignedRoom;
+        if (!globalOpsIndex.byRoom[roomName]) globalOpsIndex.byRoom[roomName] = [];
+        globalOpsIndex.byRoom[roomName].push(key);
+    }
+    return globalOpsIndex;
+}
+
 function collectGlobalOperations(room) {
     resolvePendingAssignments();
     const globalQueue = CREEP_QUEUES['global'];
     if (!globalQueue) return {};
+    const index = ensureGlobalOpsIndex(globalQueue);
+    // Once per entry per tick: repeated getQueue calls for the same room
+    // in one tick must not re-run considerGlobalEntry (routeDistance,
+    // boost checks) for entries already considered. Keys indexed
+    // mid-tick are still considered on the next call for this room.
+    if (globalCollectCache.tick !== Game.time) {
+        globalCollectCache = {tick: Game.time, byRoom: {}};
+    }
+    let roomCache = globalCollectCache.byRoom[room.name];
+    if (!roomCache) {
+        roomCache = globalCollectCache.byRoom[room.name] = {considered: {}, accepted: {}};
+    }
+    const considerKey = (key) => {
+        if (roomCache.considered[key]) return;
+        roomCache.considered[key] = true;
+        // Re-read at use: never memoize accepted copies. An entry spawned
+        // and cleared mid-tick must not be handed to a later room.
+        const entry = globalQueue[key];
+        if (!entry) return;
+        const accepted = considerGlobalEntry(room, entry);
+        if (accepted) roomCache.accepted[key] = true;
+    };
+    const bucket = index.byRoom[room.name] || [];
+    for (let i = 0; i < bucket.length; i++) considerKey(bucket[i]);
+    for (let i = 0; i < index.shared.length; i++) considerKey(index.shared[i]);
     const out = {};
-    for (const key in globalQueue) {
-        const accepted = considerGlobalEntry(room, globalQueue[key]);
-        if (accepted) out[key] = accepted;
+    for (const key in roomCache.accepted) {
+        const entry = globalQueue[key];
+        if (!entry) continue;
+        out[key] = {...entry};
     }
     return out;
 }
@@ -1038,6 +1100,7 @@ module.exports = {
     pruneEmptyOperations,
     resolvePendingAssignments,
     collectGlobalOperations,
+    considerGlobalEntry,
     unassignRoom,
     releaseAssignmentIfStuck,
     generatedBodyMissingBoosts,

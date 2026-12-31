@@ -11,6 +11,14 @@ const {
 } = require('bodyHelpers');
 const {towerFillFloor, closestTowerUnder, lowestTowerUnder, TOWER_FILL_URGENT} = require('spawnFlow');
 const {rebuildIsSafe} = require('hcAuxiliaryOps');
+// Stateless public-say gate (Memory.sayDebug only). Fall back to a no-op if a
+// stubbed harness cannot resolve publicSay, so loading a role never throws.
+let publicStatusSay;
+try {
+    publicStatusSay = require('publicSay');
+} catch (e) {
+    publicStatusSay = function () {};
+}
 
 class RoleDrone {
     constructor(creep) {
@@ -20,7 +28,7 @@ class RoleDrone {
     }
 
     performRoleActions() {
-        this.creep.say('🤖', true);
+        publicStatusSay(this.creep, '🤖');
         if (this.houseKeeping()) return;
         if (this.creep.memory.idleRecycle && this.recycleSelf()) return;
         const flags = droneRoomFlags(this.room);
@@ -56,7 +64,7 @@ class RoleDrone {
         if (isRebuildBootstrap(this.creep, this.room)) {
             const threats = rebuildNearbyArmed(this.creep);
             if (threats.length) {
-                this.creep.say('Retreat!', true);
+                publicStatusSay(this.creep, 'Retreat!');
                 if (rebuildFlee(this.creep, threats)) return true;
             }
         }
@@ -205,7 +213,12 @@ class RoleDrone {
             delete this.creep.memory.task;
         }
 
-        if (this.creep.memory.task && this.taskedOut()) return;
+        if (this.creep.memory.task) {
+            if (this.taskedOut()) return;
+            // The task was relinquished (ineligible upgrade or stale work).
+            // Clear it and fall through to normal selection this tick instead of idling.
+            if (this.creep.memory.task === 'upgrade') delete this.creep.memory.task;
+        }
 
         // Fill spawn/extensions before sites until a live shuttle or hauler exists.
         if (this.hauling()) return;
@@ -279,7 +292,7 @@ class RoleDrone {
         if (!creep.store.getUsedCapacity(RESOURCE_ENERGY)) return false;
         if (!creep.memory.other) creep.memory.other = {};
         creep.memory.task = 'upgrade';
-        creep.say('Praise!', true);
+        publicStatusSay(creep, 'Praise!');
         const result = creep.upgradeController(controller);
         if (result === OK) {
             creep.memory.other.stationary = true;
@@ -372,7 +385,7 @@ class RoleDrone {
             return false;
         }
         if (!this.creep.memory.other) this.creep.memory.other = {};
-        this.creep.say('Praise!', true);
+        publicStatusSay(this.creep, 'Praise!');
         const result = this.creep.upgradeController(controller);
         if (result === OK) {
             this.creep.memory.other.stationary = true;
@@ -399,7 +412,7 @@ class RoleDrone {
             this.creep.memory.targetWallHits = Math.min(target.hits + 50000, RAMPART_HITS_MAX[this.room.controller.level] || 300000000);
         }
 
-        this.creep.say(ICONS.castle, true);
+        publicStatusSay(this.creep, ICONS.castle);
         const result = this.creep.repair(target);
         if (result === OK) {
             if (target.hits >= this.creep.memory.targetWallHits) {
@@ -409,7 +422,9 @@ class RoleDrone {
                 delete this.creep.memory.task;
                 return false;
             }
-            this.creep.holdRangedWork(target, 3);
+            if (!this.creep.hasRangedYieldFor || !this.creep.hasRangedYieldFor(target, 3)) {
+                this.creep.holdRangedWork(target, 3);
+            }
             return true;
         }
         if (result === ERR_NOT_IN_RANGE) {
@@ -433,7 +448,7 @@ class RoleDrone {
         // Always re-validate via locateEnergy — a cached id can point at an emptied store.
         // Sitters keep mining (overflow drops) so extras can pick up.
         if (!sitterSourceId && this.creep.locateEnergy()) {
-            this.creep.say('Energy!', true);
+            publicStatusSay(this.creep, 'Energy!');
             return this.creep.withdrawResource();
         }
 
@@ -465,7 +480,7 @@ class RoleDrone {
             const intel = INTEL[this.room.name];
             if (source && (!intel?.owner || intel.owner === MY_USERNAME)) {
                 this.creep.memory.harvest = true;
-                this.creep.say('Harvest!', true);
+                publicStatusSay(this.creep, 'Harvest!');
                 const result = this.creep.harvest(source);
                 if (result === OK) {
                     this.creep.memory.other.stationary = true;
@@ -491,7 +506,7 @@ class RoleDrone {
         // Remote mining ONLY if the room literally has 0 sources (e.g. corridors)
         if (this.room.sources.length === 0) {
             if (this.creep.memory.remoteMining || (Game.time % 20 === 0 && findRemoteSource(this.creep))) {
-                this.creep.say('Remote!', true);
+                publicStatusSay(this.creep, 'Remote!');
                 if (this.creep.memory.remoteMining !== this.room.name) {
                     return this.creep.shibMove(new RoomPosition(25, 25, this.creep.memory.remoteMining), {range: 15});
                 }
@@ -530,7 +545,7 @@ class RoleDrone {
         }
 
         this.creep.memory.task = 'haul';
-        this.creep.say('Haul!', true);
+        publicStatusSay(this.creep, 'Haul!');
         const result = this.creep.transfer(target, RESOURCE_ENERGY);
         if (result === OK) {
             delete this.creep.memory.storageDestination;
@@ -571,7 +586,7 @@ class RoleDrone {
             return false;
         }
         this.creep.memory.task = 'upgrade';
-        this.creep.say('Praise!', true);
+        publicStatusSay(this.creep, 'Praise!');
         if (!this.creep.memory.other) this.creep.memory.other = {};
         const result = this.creep.upgradeController(this.room.controller);
         if (result === OK) {
@@ -794,8 +809,9 @@ function droneRoomFlags(room) {
         const t = sites[i].structureType;
         if (t === STRUCTURE_SPAWN || t === STRUCTURE_TOWER) spawnTowerSites = true;
         if (t === STRUCTURE_WALL || t === STRUCTURE_RAMPART) continue;
-        // Bootstrap: a container/road site is not builder work yet.
-        if (bootstrap && bootstrapDefersStructure(room, t)) continue;
+        // Bootstrap: a container/road site is not builder work yet, but an
+        // extension site is the whole point of bootstrap — never defer it.
+        if (bootstrap && t !== STRUCTURE_EXTENSION && bootstrapDefersStructure(room, t)) continue;
         if (deferSourcePads && isSourcePadConstructionSite(room, sites[i])) continue;
         hasBuilderWork = true;
     }
@@ -1271,19 +1287,18 @@ function droneHarvestIndex(room) {
             droneSource[c.id] = sid;
         }
         if (c.memory.role !== 'stationaryHarvester') continue;
+        if (c.spawning) continue;
         const assigned = (c.memory.other && c.memory.other.source) || c.memory.source;
         if (!assigned) continue;
-        if (c.memory.onContainer) {
-            stationary[assigned] = true;
-            continue;
-        }
+        // Only a harvester actually seated next to the source (on its
+        // container tile, which is adjacent) or standing adjacent marks
+        // the source taken. An assigned/en-route harvester must not make
+        // the source sourceless for drones: that starved spawn in startup
+        // rooms with no storage, so extensions/pad were never built.
         const src = sourceById[assigned];
         if (src && c.pos && c.pos.isNearTo(src)) {
             stationary[assigned] = true;
-            continue;
         }
-        // 0-MOVE inbound: leave the drone free to tow instead of sitting.
-        if (!c.hasActiveBodyparts(MOVE)) stationary[assigned] = true;
     }
     const idx = {counts, droneSource, stationary};
     room._droneHarvestTick = Game.time;

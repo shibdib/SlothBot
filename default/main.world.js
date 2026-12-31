@@ -22,6 +22,7 @@ const planner = require('module.roomPlanner');
 const {refreshColonyProfiles} = require('module.colonyProfile');
 const season = require('module.season');
 const scheduler = require('module.scheduler');
+const periodicJobs = require('module.periodicJobs');
 const creepFault = require('module.creepFault');
 const militaryBudget = require('militaryBudget');
 let tickTracker = {};
@@ -80,12 +81,17 @@ class World {
 
         // Exact energy ledger (instrumentation only). Samples every 20 ticks
         // and never throws; reads the same pre-roll expense bags as the tracker.
-        energyLedger.run();
+        // Both ledgers are timed as jobs ('ledger', 'rledger') so their periodic
+        // spikes reach the completed-tick record and the spike ring.
+        // The job tags feed the completed-tick record and the spike ring in cpuWatch,
+        // which keeps a moderate periodic spike regardless of the notify cooldown.
+        cpuWatch.noteHotPhase('ledger', null, () => energyLedger.run());
         cpuWatch.mark('ledger');
         try {
-            require('module.remoteLedger').run();
+            cpuWatch.noteHotPhase('rledger', null, () => require('module.remoteLedger').run());
         } catch (e) { /* stage b is optional */
         }
+        cpuWatch.mark('rledger');
 
         // Terminal/renewal/nuke/factory energy sinks live on the heap. Snapshot last
         // tick's bag for this tick's spare calc, then start a fresh bag.
@@ -136,6 +142,7 @@ class World {
                 this.hudManager();
             }
         }
+        cpuWatch.mark('hud');
 
         // Handle room building
         if (!global.ticksSinceLastGlobalReset || global.ticksSinceLastGlobalReset() > 5) this.constructionController();
@@ -266,6 +273,8 @@ class World {
         // every tick. Otherwise the period is 5, 10, or 20 from the scheduler:
         // 10 once this tick is past 90% of the account limit, 20 when it is
         // already over the limit or the bucket is under 5000.
+        const layoutRun = typeof Memory !== 'undefined' && Memory.constructionCheck;
+        if (!layoutRun && !periodicJobs.tickOpen()) return;
         if (!bootstrap) {
             const used = Game.cpu.getUsed();
             const limit = Game.cpu.limit || 20;
@@ -273,7 +282,7 @@ class World {
             const period = scheduler.plannerPeriod(used, limit, bucket, false);
             if (!period || Game.time % period !== 0) return;
         }
-        planner.buildRoom();
+        cpuWatch.noteHotPhase('planner', null, () => planner.buildRoom());
     }
 
     expansionManager() {
@@ -396,6 +405,14 @@ profiler.registerClass(World, 'World');
 module.exports = World;
 
 function ownedRoomNeedsHubBootstrap() {
+    // Unloaded plan segments look like "no hub" and would bypass plannerPeriod
+    // every tick until the store is ready, re-entering the orchestrator for
+    // a skip. Wait for the load; period ticks still visit and no-op.
+    try {
+        if (require('planStore').anyNotReady()) return false;
+        if (require('snapStore').anyNotReady()) return false;
+    } catch (e) { /* store optional */
+    }
     const names = global.MY_ROOMS || [];
     let hasHubFn;
     try {

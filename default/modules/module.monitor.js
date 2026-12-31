@@ -39,6 +39,8 @@ const WRITE_BUCKET_MIN = 2000;
 const MSG_MAX = 120;
 const SPAWN_IDLE = 300;
 const SPAWN_WATCH = 150;
+// Consecutive samples with no controller progress before rclStall is hard.
+const STALL_GRACE = 6;
 
 const last = {tick: 0, bytes: 0, skipped: '', skips: 0, skipTick: 0};
 
@@ -91,7 +93,11 @@ function roomWhy(row, fair) {
     else if (up === 0 && row.rcl >= 8 && row.energyState > 1) pushWhy(hard, soft, 'noUpgrader', 1);
     if (row.lastSp >= SPAWN_IDLE && (row.q > 0 || (row.rcl > 0 && row.rcl < 8))) pushWhy(hard, soft, 'spawnIdle', 2);
     else if (row.lastSp >= SPAWN_WATCH && row.q > 0) pushWhy(hard, soft, 'spawnIdle', 1);
-    if (row.hadPrev && row.rcl > 0 && row.rcl < 8 && row.d <= 0) pushWhy(hard, soft, 'rclStall', 2);
+    // Flat samples are normal while bodies turn over. rclStall is not reported at all
+    // until STALL_GRACE consecutive samples show no progress; then it is hard.
+    if (row.hadPrev && row.rcl > 0 && row.rcl < 8 && row.d <= 0 && (row.stallStreak || 0) >= STALL_GRACE) {
+        pushWhy(hard, soft, 'rclStall', 2);
+    }
     if (row.rampKnown) {
         if (row.rcl >= 6 && row.rampMin < 5) pushWhy(hard, soft, 'lowRamp', 2);
         else if (row.rcl >= 4 && row.rampMin < 50) pushWhy(hard, soft, 'lowRamp', 1);
@@ -135,14 +141,20 @@ function remoteWhy(row) {
     return statusOf(hard, soft);
 }
 
+/** Consecutive samples without progress. Any positive delta restarts the count. */
+function stalledStreak(d, prev) {
+    return d > 0 ? 0 : (prev.s || 0) + 1;
+}
+
 function progressDelta(rcl, progress, prev) {
-    if (!prev || prev.p == null) return {d: 0, had: false};
+    if (!prev || prev.p == null) return {d: 0, had: false, streak: 0};
     if (prev.l == null) {
         const d = progress - prev.p;
-        return d < 0 ? {d: progress, had: true} : {d: d, had: true};
+        return d < 0 ? {d: progress, had: true, streak: 0} : {d: d, had: true, streak: stalledStreak(d, prev)};
     }
-    if (prev.l !== rcl) return {d: progress, had: true};
-    return {d: progress - prev.p, had: true};
+    if (prev.l !== rcl) return {d: progress, had: true, streak: 0};
+    const d = progress - prev.p;
+    return {d: d, had: true, streak: stalledStreak(d, prev)};
 }
 
 /**
@@ -475,7 +487,7 @@ function prevOf(name) {
     const v = bag && bag[name];
     if (v == null) return null;
     if (typeof v === 'number') return {l: null, p: v};
-    if (v.length >= 2) return {l: v[0], p: v[1]};
+    if (v.length >= 2) return {l: v[0], p: v[1], s: v[2] || 0};
     return null;
 }
 
@@ -487,7 +499,7 @@ function rememberProgress(rows) {
         const row = rows[i];
         if (!row || !row.saw) continue;
         keep[row.name] = 1;
-        bag[row.name] = [row.rcl, row.progress];
+        bag[row.name] = [row.rcl, row.progress, row.stallStreak];
     }
     for (const name in bag) {
         if (!keep[name]) delete bag[name];
@@ -633,11 +645,19 @@ function rampFromRoom(room) {
 }
 
 function roomCpuAvg(name) {
-    const arr = typeof ROOM_CPU_ARRAY !== 'undefined' ? ROOM_CPU_ARRAY[name] : null;
-    if (!arr || !arr.length) return null;
+    const samples = typeof ROOM_CPU_ARRAY !== 'undefined' && ROOM_CPU_ARRAY ? ROOM_CPU_ARRAY : null;
+    const arr = samples ? samples[name] : null;
+    if (!Array.isArray(arr) || !arr.length) return null;
     let sum = 0;
-    for (let i = 0; i < arr.length; i++) sum += arr[i] || 0;
-    return round1(sum / arr.length);
+    let n = 0;
+    for (let i = 0; i < arr.length; i++) {
+        const v = arr[i];
+        if (typeof v === 'number' && isFinite(v)) {
+            sum += v;
+            n++;
+        }
+    }
+    return n ? round1(sum / n) : null;
 }
 
 function spawnPct(win, name) {
@@ -725,6 +745,7 @@ function ownedRow(name, rec, room, roles, win, lastSpawn, ramp) {
         pct: rclPct(level, progress, total),
         d: delta.d,
         hadPrev: delta.had,
+        stallStreak: delta.streak,
         progress: progress,
         saw: saw,
         en: Math.round(en),
@@ -1273,9 +1294,13 @@ module.exports = {
     fit,
     segmentId,
     progressDelta,
+    prevOf,
+    rememberProgress,
+    STALL_GRACE,
     roomWhy,
     remoteWhy,
     empireFromMemory,
+    roomCpuAvg,
 };
 
 if (typeof Game === 'undefined' && typeof require !== 'undefined' && require.main === module) {

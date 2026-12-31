@@ -736,7 +736,9 @@ function vacatePos(pos, options = {}) {
     return true;
 }
 
-const SPAWN_EXIT_DIRS = [TOP, TOP_RIGHT, RIGHT, BOTTOM_RIGHT, BOTTOM, BOTTOM_LEFT, LEFT, TOP_LEFT];
+// Screeps direction constants (TOP..TOP_LEFT = 1..8) as literals so this module
+// loads without the game globals (offline harnesses, partial sandboxes).
+const SPAWN_EXIT_DIRS = [1, 2, 3, 4, 5, 6, 7, 8];
 
 function spawnExitTiles(spawn) {
     const spawning = spawn && spawn.spawning;

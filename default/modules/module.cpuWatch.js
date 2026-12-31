@@ -39,6 +39,15 @@ const HOT_HOUR_AVG_LIMIT = 12;
 const HOT_HOUR_SPIKE_MIN = 12;
 const HOT_HOUR_SPIKE_EXTRA = 8;
 const HOT_ACCUM_MIN = 0.15;
+// Completed-tick records feed grafana (one per endTick). The spike ring keeps the worst
+// ticks in Memory, outside the notify cooldown and the hourly accumulator.
+const COMPLETED_RING = 24;
+const SPIKE_RING = 30;
+// A ring entry older than this many ticks expires before any ranking, so old high-total
+// ticks can never lock out a new job spike.
+const SPIKE_RING_AGE = 5000;
+const SPIKE_TOTAL_CPU = 40;
+const SPIKE_PART_CPU = 15;
 // Ticks at or above this share of the CPU limit keep a formatted snapshot for
 // a possible timeout report. Quieter ticks skip the string formatting entirely.
 const WARM_TICK_RATIO = 0.5;
@@ -49,6 +58,9 @@ const PF_INCOMPLETE_CAP = 35;
 const PF_INCOMPLETE_CLAMP = 20;
 const STALL_RING_SIZE = 24;
 const STALL_LINES_PER_TICK = 3;
+// Opt-in heap probe (CPU_HEAP_PROBE): keep only the top few CPU outliers per tick.
+const HEAP_PROBE_TOP = 3;
+const HEAP_PROBE_MIN_CPU = 1;
 
 const ROLE_ABBR = {
     remoteHauler: 'rh', remoteHarvester: 'rm', stationaryHarvester: 'sh',
@@ -142,10 +154,40 @@ function noteRoleCpu(role, spent, room) {
     }
 }
 
+function noteSliceOver(row) {
+    if (!row || !row.job) return;
+    noteHot(row.job, row.unit, row.cpu);
+    reportLine('[SL] t' + row.tick + ' ' + row.job + '.' + row.unit + ' ' + row.cpu);
+}
+
+// Per-tick tag totals for the completed-tick record. Summed across rooms by tag.
+// Sub-steps (noteSubStep) are not tags and never reach this bag, so nothing is counted twice.
+function addTickTag(key, spent) {
+    const h = heap();
+    if (h.tagTick !== Game.time) {
+        h.tagTick = Game.time;
+        h.tags = Object.create(null);
+    }
+    let row = h.tags[key];
+    if (!row) row = h.tags[key] = {s: 0, n: 0, m: 0};
+    row.s += spent;
+    row.n++;
+    if (spent > row.m) row.m = spent;
+}
+
+// Grafana run() cost on the write tick. It is billed to this tick's completed record,
+// which grafana ingests in the window after the write.
+function noteWriteCpu(spent) {
+    if (!(spent > 0)) return;
+    const h = heap();
+    h.carryWrite = (h.carryWrite || 0) + spent;
+}
+
 function noteHot(tag, room, spent) {
     if (!(spent >= HOT_ACCUM_MIN)) return;
     resetHookStats();
     const key = tag || 'hot';
+    addTickTag(key, spent);
     const h = getCpuHour();
     addBag(h.hot, key, spent);
     if (room) {
@@ -155,6 +197,22 @@ function noteHot(tag, room, spent) {
     }
     if (spent >= HOT_SPIKE_MIN) {
         hotNotes.push({t: key, r: room || '?', c: Math.round(spent)});
+    }
+}
+
+/**
+ * Times fn() and records its CPU as a noteHot tag for this tick's completed
+ * record. The result is returned unchanged; a throw still records the spent
+ * CPU in the finally block and then propagates to the caller's existing
+ * isolation boundary.
+ */
+function noteHotPhase(tag, room, fn) {
+    const t0 = Game.cpu.getUsed();
+    try {
+        return fn();
+    } finally {
+        const spent = Game.cpu.getUsed() - t0;
+        if (spent > 0) noteHot(tag, room, spent);
     }
 }
 
@@ -442,6 +500,17 @@ function timeMove(fn) {
 function moveSnapshot() {
     resetHookStats();
     return {cpu: moveCpu, calls: moveCalls};
+}
+
+// Copies of the per-role CPU and call counts for this tick: {role: {cpu, n}}.
+function roleSnapshot() {
+    resetHookStats();
+    const out = Object.create(null);
+    if (!roleCpu) return out;
+    for (const role in roleCpu) {
+        out[role] = {cpu: roleCpu[role], n: (roleCount && roleCount[role]) || 0};
+    }
+    return out;
 }
 
 function installHooks() {
@@ -823,6 +892,102 @@ function reportTimeout() {
     clearPendingTimeout(watch);
 }
 
+// Opt-in diagnostic. Heap bytes come from Game.cpu.getHeapStatistics when the
+// engine exposes it. A heap drop across a role burst is a GC candidate, not proof.
+function heapProbeOn() {
+    return typeof CPU_HEAP_PROBE !== 'undefined' && !!CPU_HEAP_PROBE;
+}
+
+function heapUsed() {
+    const cpu = Game.cpu;
+    if (!cpu || typeof cpu.getHeapStatistics !== 'function') return null;
+    const stats = cpu.getHeapStatistics();
+    return stats && typeof stats.used_heap_size === 'number' ? stats.used_heap_size : null;
+}
+
+function heapDeltaKb(before, after) {
+    if (before == null || after == null) return null;
+    return Math.round((after - before) / 1024);
+}
+
+// Keeps only the HEAP_PROBE_TOP highest-CPU rows for the current tick.
+function keepHeapOutlier(row) {
+    const h = heap();
+    if (h.heapTick !== Game.time) {
+        h.heapTick = Game.time;
+        h.heapRows = [];
+    }
+    h.heapRows.push(row);
+    h.heapRows.sort((a, b) => b.cpu - a.cpu);
+    if (h.heapRows.length > HEAP_PROBE_TOP) h.heapRows.length = HEAP_PROBE_TOP;
+}
+
+/**
+ * Runs fn() and, when CPU_HEAP_PROBE is on, records its CPU and heap delta.
+ * Returns fn's result unchanged. Disabled cost is one typeof check.
+ */
+function roleHeapProbe(creep, role, fn) {
+    if (!heapProbeOn()) return fn();
+    const heap0 = heapUsed();
+    const cpu0 = Game.cpu.getUsed();
+    const result = fn();
+    const spent = Game.cpu.getUsed() - cpu0;
+    if (spent >= HEAP_PROBE_MIN_CPU) {
+        keepHeapOutlier({
+            id: (creep && (creep.id || creep.name)) || '?',
+            role: role || '?',
+            cpu: spent,
+            heapKb: heapDeltaKb(heap0, heapUsed()),
+        });
+    }
+    return result;
+}
+
+// Routes Creep.prototype.performRoleActions through roleHeapProbe while
+// CPU_HEAP_PROBE is on, so every creep dispatch is measured. The original is
+// called with the same `this` and arguments and its result is returned
+// unchanged; when the flag is off the original is restored (zero overhead).
+function installRoleProbe() {
+    if (typeof Creep === 'undefined' || !Creep || !Creep.prototype) return false;
+    const proto = Creep.prototype;
+    const state = global._roleProbeWrap;
+    if (!heapProbeOn()) {
+        if (state) {
+            if (proto.performRoleActions === state.wrapped) proto.performRoleActions = state.orig;
+            global._roleProbeWrap = null;
+        }
+        return false;
+    }
+    if (state && proto.performRoleActions === state.wrapped) return true;
+    const orig = proto.performRoleActions;
+    if (typeof orig !== 'function') return false;
+    const wrapped = function () {
+        const self = this;
+        const args = arguments;
+        return roleHeapProbe(self, self && self.memory && self.memory.role, () => orig.apply(self, args));
+    };
+    global._roleProbeWrap = {orig: orig, wrapped: wrapped};
+    proto.performRoleActions = wrapped;
+    return true;
+}
+
+// One short segment for spike reports: tick-level heap delta plus the top outliers.
+function heapProbeBits() {
+    const h = global._cpuWatchHeap;
+    if (!h || h.tick !== Game.time) return '';
+    const bits = [];
+    const tickKb = heapDeltaKb(h.heapStart, h.heapEnd);
+    if (tickKb != null) bits.push(`heap${tickKb >= 0 ? '+' : ''}${tickKb}k`);
+    if (h.heapTick === Game.time && h.heapRows && h.heapRows.length) {
+        const rows = h.heapRows.map((r) => {
+            const kb = r.heapKb != null ? ` ${r.heapKb >= 0 ? '+' : ''}${r.heapKb}k` : '';
+            return `${abbrRole(r.role)}:${r.id}:${r.cpu.toFixed(0)}c${kb}`;
+        });
+        bits.push(rows.join(','));
+    }
+    return bits.length ? `hp ${bits.join(' ')}` : '';
+}
+
 function reportSpike(kind, used, limit, tickLimit, phases) {
     const sinceReset = global.ticksSinceLastGlobalReset ? global.ticksSinceLastGlobalReset() : 99;
     // Cold-cache ticks after a global reset are expected to spike.
@@ -837,6 +1002,7 @@ function reportSpike(kind, used, limit, tickLimit, phases) {
         formatPhases(phases),
         plannerBits(),
         subSummary(),
+        heapProbeBits(),
         fine,
         topRooms(4),
         armProfiler(AUTO_PROFILE_TICKS) ? 'arm15' : '',
@@ -1259,8 +1425,11 @@ function startTick() {
     h.phases = [{name: 'start', cpu: Game.cpu.getUsed()}];
     h.ended = 0;
     h.lastPf = null;
+    h.heapStart = heapProbeOn() ? heapUsed() : null;
+    h.heapEnd = null;
     watch.startedTick = Game.time;
     installHooks();
+    installRoleProbe();
     resetHookStats();
 }
 
@@ -1269,6 +1438,140 @@ function clearSnapshot(watch) {
     if (watch.prevHooks !== undefined) delete watch.prevHooks;
     if (watch.prevPhases !== undefined) delete watch.prevPhases;
     if (watch.prevRooms !== undefined) delete watch.prevRooms;
+}
+
+function addModPhases(mods, phases) {
+    if (!phases || !phases.length) return;
+    let prev = 0;
+    for (let i = 0; i < phases.length; i++) {
+        const p = phases[i];
+        const delta = p.spent != null ? p.spent : p.cpu - prev;
+        prev = p.cpu;
+        if (!(delta > 0)) continue;
+        // 'colony' rows are nested inside the 'colonies' mark, so they are skipped here.
+        if (p.name === 'start' || p.name === 'end' || p.name === 'world' || p.name === 'colony') continue;
+        mods[p.name] = (mods[p.name] || 0) + delta;
+    }
+}
+
+// One record per completed tick, stamped with Game.time. Module totals come from the
+// phase list; tag totals come from noteHot (already summed across rooms).
+function completedRecord(used, phases) {
+    const h = heap();
+    const mods = Object.create(null);
+    addModPhases(mods, phases);
+    const tags = Object.create(null);
+    if (h.tagTick === Game.time && h.tags) {
+        const keys = Object.keys(h.tags);
+        for (let i = 0; i < keys.length; i++) {
+            const k = keys[i];
+            let nested = false;
+            for (let j = 0; j < keys.length; j++) {
+                if (j !== i && k.length > keys[j].length && k.indexOf(keys[j] + '.') === 0) {
+                    nested = true;
+                    break;
+                }
+            }
+            if (!nested) tags[k] = {s: h.tags[k].s, n: h.tags[k].n, m: h.tags[k].m || h.tags[k].s};
+        }
+    }
+    if (h.carryWrite > 0) {
+        const row = tags['grafana.write'] || (tags['grafana.write'] = {s: 0, n: 0, m: 0});
+        row.s += h.carryWrite;
+        row.n++;
+        if (h.carryWrite > row.m) row.m = h.carryWrite;
+        h.carryWrite = 0;
+    }
+    return {t: Game.time, cpu: used, mods: mods, tags: tags};
+}
+
+// Individual jobs only (noteHot tags, already summed across rooms for the tick).
+function worstJob(rec) {
+    let name = '';
+    let cpu = 0;
+    for (const k in rec.tags) {
+        if (rec.tags[k].s > cpu) {
+            cpu = rec.tags[k].s;
+            name = k;
+        }
+    }
+    return {name: name, cpu: cpu};
+}
+
+// Module phases are aggregates (colonies sums every room), so they only name a tick
+// that is already a total-CPU spike. They never qualify a tick by themselves.
+function worstModule(rec) {
+    let name = '';
+    let cpu = 0;
+    for (const k in rec.mods) {
+        if (rec.mods[k] > cpu) {
+            cpu = rec.mods[k];
+            name = k;
+        }
+    }
+    return {name: name, cpu: cpu};
+}
+
+function spikeRing() {
+    const watch = watchMem();
+    if (!watch.spikes) watch.spikes = [];
+    return watch.spikes;
+}
+
+// Kept in Memory so it survives a global reset. Independent of classify(), canNotify()
+// and the hourly accumulator, so a moderate spike is not lost to the notify cooldown.
+// Entries older than SPIKE_RING_AGE expire first. When still full, drop the entry with the
+// lowest job/module CPU (v), the oldest among equals. Total tick CPU is not part of the
+// ranking, so a run of high-total ticks with a marginal job cannot evict or block a new
+// moderate job spike. The newest entry is never the one dropped.
+function trimSpikeRing(ring, now) {
+    for (let i = ring.length - 2; i >= 0; i--) {
+        if (now - ring[i].t > SPIKE_RING_AGE) ring.splice(i, 1);
+    }
+    while (ring.length > SPIKE_RING) {
+        let drop = 0;
+        let low = Infinity;
+        for (let i = 0; i < ring.length - 1; i++) {
+            if (ring[i].v < low) {
+                low = ring[i].v;
+                drop = i;
+            }
+        }
+        ring.splice(drop, 1);
+    }
+}
+
+function noteSpikeRing(rec, limit) {
+    const job = worstJob(rec);
+    const totalSpike = rec.cpu >= limit + SPIKE_TOTAL_CPU;
+    const jobSpike = job.cpu >= SPIKE_PART_CPU;
+    if (!totalSpike && !jobSpike) return;
+    const worst = jobSpike ? job : worstModule(rec);
+    const ring = spikeRing();
+    if (ring.length && ring[ring.length - 1].t === rec.t) return;
+    const entry = {t: rec.t, c: Math.round(rec.cpu), top: worst.name, v: Math.round(worst.cpu)};
+    ring.push(entry);
+    trimSpikeRing(ring, rec.t);
+    // Every qualifying tick gets its report line, whatever the ring kept.
+    reportLine(`[SX] t${rec.t} ${cpuCompact(rec.cpu)}/${limit} ${worst.name}:${Math.round(worst.cpu)}`);
+}
+
+function publishCompleted(rec, limit) {
+    const h = heap();
+    if (!h.completed) h.completed = [];
+    h.completed.push(rec);
+    while (h.completed.length > COMPLETED_RING) h.completed.shift();
+    noteSpikeRing(rec, limit);
+}
+
+// Completed-tick records newer than t, oldest first. Grafana keeps its own cursor.
+function completedSince(t) {
+    const list = heap().completed || [];
+    const out = [];
+    for (let i = 0; i < list.length; i++) {
+        if (list[i].t > t) out.push(list[i]);
+    }
+    return out;
 }
 
 function endTick() {
@@ -1291,6 +1594,8 @@ function endTick() {
     }
 
     const kind = classify(used, limit, tickLimit);
+    publishCompleted(completedRecord(used, h.phases), limit);
+    if (heapProbeOn()) h.heapEnd = heapUsed();
     // The sub-step summary is cheap and a timeout on the next tick reports it, so keep it every tick.
     const sub = subSummary();
     if (sub) watch.prevSub = sub;
@@ -1366,10 +1671,16 @@ if (typeof global !== 'undefined') {
     global.noteIntelCpu = noteIntelCpu;
     global.noteMarketCpu = noteMarketCpu;
     global.noteHot = noteHot;
+    global.noteHotPhase = noteHotPhase;
+    global.noteSliceOver = noteSliceOver;
     global.noteSubStep = noteSubStep;
     global.fineSampler = fineSampler;
     global.noteSpawnStall = noteSpawnStall;
     global.dumpSpawnStalls = dumpSpawnStalls;
+    // Opt-in heap probe flag (see roleHeapProbe). Off by default; set
+    // global.CPU_HEAP_PROBE = true (for example from the console) to enable it.
+    // A flag already defined by the project's global config is left alone.
+    if (typeof global.CPU_HEAP_PROBE === 'undefined') global.CPU_HEAP_PROBE = false;
 }
 
 // Sampled intent census (telemetry only). Every INTENT_CENSUS_EVERY ticks the
@@ -1576,11 +1887,14 @@ module.exports = {
     pfSearch,
     timeMove,
     moveSnapshot,
+    roleSnapshot,
     pathingSnapshot,
     noteObsCpu,
     noteIntelCpu,
     noteMarketCpu,
     noteHot,
+    noteHotPhase,
+    noteSliceOver,
     noteSubStep,
     subSummary,
     fineSampler,
@@ -1589,4 +1903,9 @@ module.exports = {
     armFineSample,
     noteSpawnStall,
     dumpSpawnStalls,
+    noteWriteCpu,
+    completedSince,
+    spikeRing,
+    roleHeapProbe,
+    installRoleProbe,
 };

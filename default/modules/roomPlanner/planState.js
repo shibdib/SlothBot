@@ -22,11 +22,30 @@ let plannerMinCuts = 0;
 let extensionWork = false;
 let heavySolve = false;
 
+let plannerSlice = null;
+
 function beginPlannerCpu() {
     plannerMinCuts = 0;
     extensionWork = false;
     heavySolve = false;
     plannerCpuSpent();
+    const sliceBudget = require('module.sliceBudget');
+    plannerSlice = sliceBudget.begin('planner', PLANNER_TICK_BUDGET, {
+        ignore: constructionLayoutRun(),
+    });
+}
+
+function plannerSliceRef() {
+    return plannerSlice;
+}
+
+function enterPlannerUnit(unit) {
+    if (plannerSlice) plannerSlice.enter(unit);
+}
+
+function endPlannerCpu() {
+    if (plannerSlice) plannerSlice.end();
+    plannerSlice = null;
 }
 
 function noteExtensionWork() {
@@ -99,6 +118,7 @@ function constructionLayoutRun() {
  */
 function cpuBudgetExhausted(reserve) {
     if (constructionLayoutRun()) return false;
+    if (plannerTickBudgetExhausted()) return true;
     const r = reserve != null ? reserve : CPU_RESERVE_BFS;
     return cpuTickRemaining() <= r || plannerCeilingExhausted(r);
 }
@@ -107,6 +127,9 @@ function cpuBudgetExhausted(reserve) {
 // scale with bucket or tickLimit, so a full bucket cannot let one room's planner
 // consume the whole tick. The baseline resets whenever Game.time changes.
 const PLANNER_CPU_CEILING = 200;
+// Live per-tick work cap. Construction-direct ignores this so layouts stay
+// deterministic. Resume checkpoints pick up the next phase next visit.
+const PLANNER_TICK_BUDGET = 5;
 let plannerTickStart = {tick: -1, used: 0};
 
 /** CPU ms the planner has spent so far this tick. */
@@ -123,6 +146,12 @@ function plannerCeilingExhausted(reserve) {
     if (constructionLayoutRun()) return false;
     const r = reserve != null ? reserve : CPU_RESERVE_BFS;
     return plannerCpuSpent() >= PLANNER_CPU_CEILING - r;
+}
+
+function plannerTickBudgetExhausted() {
+    if (constructionLayoutRun()) return false;
+    if (plannerSlice) return plannerSlice.over();
+    return plannerCpuSpent() >= PLANNER_TICK_BUDGET;
 }
 
 // Per-room resume state. Keyed by room name in module state, never on the room
@@ -187,6 +216,31 @@ function logPlannerYield(tag, roomName) {
     return true;
 }
 
+// After a mid-flood cut, planner walks are deferred for this many ticks. Without
+// this, every tick restarts the same discarded flood and spends the budget again.
+const FLOOD_BACKOFF_TICKS = 10;
+let floodBackoffUntil = -1;
+
+/**
+ * Record a flood pass that stopped at a mid-flood CPU checkpoint and start the
+ * backoff window. The discarded walk restarts on a later tick, after the window.
+ */
+function noteFloodCut() {
+    if (typeof Game !== 'undefined' && Game.time != null) {
+        floodBackoffUntil = Game.time + FLOOD_BACKOFF_TICKS;
+    }
+    if (typeof global !== 'undefined' && global._plannerStats) {
+        global._plannerStats.floodCut = (global._plannerStats.floodCut || 0) + 1;
+    }
+    logPlannerYield('flood-cut', 'access');
+}
+
+/** True during the backoff window after a mid-flood cut. */
+function floodBackedOff() {
+    if (typeof Game === 'undefined' || Game.time == null) return false;
+    return Game.time < floodBackoffUntil;
+}
+
 module.exports = {
     tickTracker,
     extensionPositionCache,
@@ -194,6 +248,9 @@ module.exports = {
     quadTraps,
     walkwayCache,
     beginPlannerCpu,
+    endPlannerCpu,
+    plannerSliceRef,
+    enterPlannerUnit,
     plannerShouldStop,
     canAffordMinCut,
     noteMinCut,
@@ -206,9 +263,13 @@ module.exports = {
     constructionLayoutRun,
     floodBudgetExhausted,
     floodYield,
+    noteFloodCut,
+    floodBackedOff,
     plannerCpuSpent,
     plannerCeilingExhausted,
     PLANNER_CPU_CEILING,
+    PLANNER_TICK_BUDGET,
+    plannerTickBudgetExhausted,
     getResume,
     setResume,
     clearResume,

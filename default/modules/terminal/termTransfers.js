@@ -508,11 +508,43 @@ function addTransfer(transfers, transfer) {
     return true;
 }
 
+const transferStats = {
+    planResourceCalls: 0,
+    profileWalks: 0,
+    demandIndexHits: 0,
+    fullPlans: 0,
+    deltaPlans: 0,
+    reusedPlans: 0,
+};
+
+function resetTransferStats() {
+    transferStats.planResourceCalls = 0;
+    transferStats.profileWalks = 0;
+    transferStats.demandIndexHits = 0;
+    transferStats.fullPlans = 0;
+    transferStats.deltaPlans = 0;
+    transferStats.reusedPlans = 0;
+}
+
 function planResourceTransfers(transfers, resource, profiles, options = {}) {
+    transferStats.planResourceCalls++;
     const {pressureRelief = false, kind = 'resource', bonus = 0, sourceNames = null} = options;
     const deficits = [];
 
-    for (const profile of profiles) {
+    let destList = profiles;
+    try {
+        const {roomsDemanding} = require('termNetwork');
+        const names = roomsDemanding(resource);
+        if (names) {
+            transferStats.demandIndexHits++;
+            destList = [];
+            for (let i = 0; i < names.length; i++) destList.push({name: names[i]});
+            if (!destList.length) return;
+        }
+    } catch (e) { /* demand index optional */ }
+    transferStats.profileWalks += destList.length;
+
+    for (const profile of destList) {
         const room = Game.rooms[profile.name];
         if (!room?.terminal || !canUseTerminal(profile.name)) continue;
         const demand = getRoomResourceDemand(room, resource);
@@ -1746,10 +1778,39 @@ function planCpuOverBudget() {
     return cpu.getUsed() > cpu.limit * PLAN_CPU_FRACTION;
 }
 
-function planTransfers(ledger) {
-    if (planCpuOverBudget()) return [];
-    pruneEnergyFlow();
+function restoreInbound(transfers) {
     resetInboundIndex();
+    for (let i = 0; i < transfers.length; i++) {
+        const t = transfers[i];
+        if (!t || t.sentAt) continue;
+        let bag = inboundIndex[t.to];
+        if (!bag) bag = inboundIndex[t.to] = Object.create(null);
+        bag[t.resource] = (bag[t.resource] || 0) + t.amount;
+    }
+}
+
+function planTransfers(ledger, options = {}) {
+    const out = options.out || {};
+    out.done = true;
+    const budget = options.budget;
+    const resume = options.resume || {step: 0, i: 0, transfers: null, resources: null, energyTouched: null, delta: null};
+    const yieldPlan = (step, i, transfers, extra) => {
+        out.done = false;
+        out.resume = Object.assign({step: step, i: i, transfers: transfers}, extra || {});
+        return transfers;
+    };
+
+    if (planCpuOverBudget()) {
+        if (resume.step > 0 && resume.transfers) {
+            return yieldPlan(resume.step, resume.i || 0, resume.transfers, {
+                resources: resume.resources,
+                energyTouched: resume.energyTouched,
+                delta: resume.delta,
+            });
+        }
+        return [];
+    }
+    if (resume.step === 0) pruneEnergyFlow();
     const profiles = MY_ROOMS
         .map(name => Game.rooms[name])
         .filter(room => room && room.terminal)
@@ -1757,37 +1818,106 @@ function planTransfers(ledger) {
 
     if (!profiles.length) return [];
 
-    // Only resources sitting in a terminal can be sent. Demand keys include
-    // every hub/core keep boost (~80) even when they live only in storage;
-    // walking those through dest×src scoring was most of the 117 ldgr spike.
-    const resources = terminalHeldResources();
-    // Bars before minerals so inbound bars count against dest mineral need.
-    const compressed = compressedSet();
-    resources.sort((a, b) => {
-        const ac = compressed && compressed.has(a) && a !== RESOURCE_BATTERY ? 0 : 1;
-        const bc = compressed && compressed.has(b) && b !== RESOURCE_BATTERY ? 0 : 1;
-        return ac - bc;
-    });
-    const transfers = [];
-
-    planUrgentTransfers(transfers, ledger, profiles);
-    // Evacuate overfull rooms before normal battery/energy/resource balancing.
-    planPressureTransfers(transfers, profiles);
-    planEnergyRescue(transfers, profiles);
-    planRecoveryRescue(transfers, profiles);
-    planFunnelEnergy(transfers, profiles);
-    planBatteryTransfers(transfers, profiles);
-    planEnergyTransfers(transfers, profiles);
-    planSurplusEnergyToCores(transfers, profiles);
-
-    for (let i = 0; i < resources.length; i++) {
-        planResourceTransfers(transfers, resources[i], profiles);
+    const changed = options.changedResources;
+    const previous = options.previousTransfers;
+    if (resume.step === 0 && previous && changed && changed.size === 0) {
+        transferStats.reusedPlans++;
+        const kept = previous.filter(t => !t.sentAt);
+        restoreInbound(kept);
+        return kept;
     }
 
-    planAllyTransfers(transfers, ledger, profiles);
-    planHubConsolidation(transfers, ledger, profiles);
-    if (typeof IS_SEASON !== 'undefined' && IS_SEASON) {
-        require('module.season').planThoriumTransfers(transfers, profiles);
+    let resources = resume.resources;
+    let energyTouched = resume.energyTouched;
+    let delta = resume.delta;
+    let transfers = resume.transfers;
+    let step = resume.step || 0;
+    let i0 = resume.i || 0;
+
+    if (step === 0) {
+        resources = terminalHeldResources();
+        const compressed = compressedSet();
+        resources.sort((a, b) => {
+            const ac = compressed && compressed.has(a) && a !== RESOURCE_BATTERY ? 0 : 1;
+            const bc = compressed && compressed.has(b) && b !== RESOURCE_BATTERY ? 0 : 1;
+            return ac - bc;
+        });
+
+        energyTouched = !changed || !previous
+            || changed.has(RESOURCE_ENERGY) || changed.has(RESOURCE_BATTERY);
+        delta = !!(changed && previous && previous.length && changed.size);
+        transfers = [];
+        if (delta) {
+            transferStats.deltaPlans++;
+            for (let i = 0; i < previous.length; i++) {
+                const t = previous[i];
+                if (!t || t.sentAt) continue;
+                if (changed.has(t.resource)) continue;
+                transfers.push(t);
+            }
+            restoreInbound(transfers);
+        } else {
+            transferStats.fullPlans++;
+            resetInboundIndex();
+        }
+        step = 1;
+        i0 = 0;
+        if (budget && budget()) {
+            return yieldPlan(step, i0, transfers, {resources, energyTouched, delta});
+        }
+    }
+
+    const extra = {resources, energyTouched, delta};
+
+    if (energyTouched) {
+        const energyFns = [
+            () => planUrgentTransfers(transfers, ledger, profiles),
+            () => planPressureTransfers(transfers, profiles),
+            () => planEnergyRescue(transfers, profiles),
+            () => planRecoveryRescue(transfers, profiles),
+            () => planFunnelEnergy(transfers, profiles),
+            () => planBatteryTransfers(transfers, profiles),
+            () => planEnergyTransfers(transfers, profiles),
+            () => planSurplusEnergyToCores(transfers, profiles),
+        ];
+        while (step >= 1 && step <= 8) {
+            energyFns[step - 1]();
+            step++;
+            if (budget && budget()) return yieldPlan(step, 0, transfers, extra);
+        }
+    } else if (step <= 1) {
+        if (!delta) {
+            planUrgentTransfers(transfers, ledger, profiles);
+        } else {
+            const urgentChanged = (ledger.urgent || []).some(u => changed.has(u.resource));
+            if (urgentChanged) planUrgentTransfers(transfers, ledger, profiles);
+        }
+        step = 9;
+        if (budget && budget()) return yieldPlan(step, 0, transfers, extra);
+    }
+
+    if (step < 10) step = 10;
+    if (step === 10) {
+        for (let i = i0; i < resources.length; i++) {
+            if (budget && budget()) return yieldPlan(10, i, transfers, extra);
+            if (delta && !changed.has(resources[i])) continue;
+            planResourceTransfers(transfers, resources[i], profiles);
+        }
+        step = 11;
+        if (budget && budget()) return yieldPlan(11, 0, transfers, extra);
+    }
+
+    if (step === 11 && (energyTouched || !delta)) {
+        planAllyTransfers(transfers, ledger, profiles);
+        step = 12;
+        if (budget && budget()) return yieldPlan(12, 0, transfers, extra);
+    }
+    if (step === 12 && (energyTouched || !delta)) {
+        planHubConsolidation(transfers, ledger, profiles);
+        if (typeof IS_SEASON !== 'undefined' && IS_SEASON) {
+            require('module.season').planThoriumTransfers(transfers, profiles);
+        }
+        step = 13;
     }
 
     transfers.sort((a, b) => {
@@ -1939,6 +2069,8 @@ profiler.registerObject({planTransfers, executePlannedTransfers, executeTransfer
 module.exports = {
     planTransfers,
     planResourceTransfers,
+    transferStats,
+    resetTransferStats,
     executePlannedTransfers,
     executeTransfer,
     energySpareAboveFloor,

@@ -97,6 +97,11 @@ function makeRoom(name, over) {
         controller: {my: true, level: 8, safeMode: 0},
         level: 8,
         towers: [{}],
+        // roomAllowsBunkerPerimeter needs a built spawn and a hub. Without the real
+        // Screeps constants that check threw (STRUCTURE_SPAWN undefined) and the
+        // caller's fallback only looked at RCL and towers; with them it runs for real.
+        spawns: [{}],
+        hub: {x: 25, y: 25},
         hostileCreeps: [],
         ramparts: [],
         barriers: [],

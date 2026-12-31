@@ -17,6 +17,14 @@ const {
     HUNGRY_POOR_WALL_CHUNK,
 } = require('spawnFlow');
 const {readThreat} = require('module.threatDecay');
+// Stateless public-say gate (Memory.sayDebug only). Fall back to a no-op if a
+// stubbed harness cannot resolve publicSay, so loading a role never throws.
+let publicStatusSay;
+try {
+    publicStatusSay = require('publicSay');
+} catch (e) {
+    publicStatusSay = function () {};
+}
 
 function roomThreat(room) {
     if (!room || typeof INTEL === 'undefined' || !INTEL) return 0;
@@ -167,12 +175,17 @@ function getWallerTargetIds(roomName) {
     if (wallerTargetTick !== Game.time) {
         wallerTargetTick = Game.time;
         wallerTargetCache = {};
-        for (const name in Game.creeps) {
-            const c = Game.creeps[name];
-            if (!c.my || c.memory.role !== 'waller' || !c.memory.currentTarget) continue;
-            const colony = c.memory.colony;
-            if (!wallerTargetCache[colony]) wallerTargetCache[colony] = new Set();
-            wallerTargetCache[colony].add(c.memory.currentTarget);
+        const rooms = (typeof Game !== 'undefined' && Game.rooms) || {};
+        for (const name in rooms) {
+            const room = rooms[name];
+            const creeps = (room && room.myCreeps) || [];
+            for (let i = 0; i < creeps.length; i++) {
+                const c = creeps[i];
+                if (!c || !c.my || !c.memory || c.memory.role !== 'waller' || !c.memory.currentTarget) continue;
+                // Key by the room the waller stands in, matching the lookup in walling().
+                if (!wallerTargetCache[name]) wallerTargetCache[name] = new Set();
+                wallerTargetCache[name].add(c.memory.currentTarget);
+            }
         }
     }
     return wallerTargetCache[roomName] || null;
@@ -231,7 +244,7 @@ class RoleWaller {
     }
 
     performRoleActions() {
-        this.creep.say('🤖', true);
+        publicStatusSay(this.creep, '🤖');
         if (this.rebuildRecycle()) return;
         if (this.houseKeeping()) return;
         if (!this.creep.memory.working) {
@@ -406,7 +419,7 @@ class RoleWaller {
             this.creep.memory.targetWallHits = nukeNeed < maxHits ? nukeNeed : maxHits;
         }
 
-        this.creep.say(ICONS.castle, true);
+        publicStatusSay(this.creep, ICONS.castle);
         const result = this.creep.repair(target);
         if (result === OK) {
             if (target.hits >= this.creep.memory.targetWallHits) {
@@ -417,7 +430,9 @@ class RoleWaller {
                 delete this.creep.memory.wallMaintenance;
                 return false;
             }
-            this.creep.holdRangedWork(target, 3);
+            if (!this.creep.hasRangedYieldFor || !this.creep.hasRangedYieldFor(target, 3)) {
+                this.creep.holdRangedWork(target, 3);
+            }
             return true;
         }
         if (result === ERR_NOT_IN_RANGE) {
@@ -439,7 +454,7 @@ class RoleWaller {
         if (!this.creep.memory.currentTarget) this.creep.memory.task = undefined;
 
         if (this.creep.memory.energyDestination || this.creep.locateEnergy()) {
-            this.creep.say('Energy!', true);
+            publicStatusSay(this.creep, 'Energy!');
             return this.creep.withdrawResource();
         }
 
@@ -460,7 +475,7 @@ class RoleWaller {
 
         if (this.creep.memory.task === 'haul' || (this.creep.isFull && needsHaul)) {
             this.creep.memory.task = 'haul';
-            this.creep.say('Haul!', true);
+            publicStatusSay(this.creep, 'Haul!');
             if (this.creep.memory.storageDestination || this.creep.haulerDelivery()) {
                 const storageItem = Game.getObjectById(this.creep.memory.storageDestination);
                 if (!storageItem) {
@@ -619,4 +634,5 @@ RoleWaller.minRampartHitsOf = minRampartHitsOf;
 RoleWaller.barrierSitesOf = barrierSitesOf;
 RoleWaller.lowestRampartHits = lowestRampartHits;
 RoleWaller.rampartRepairState = getRampartRepairState;
+RoleWaller.getWallerTargetIds = getWallerTargetIds;
 module.exports = RoleWaller;

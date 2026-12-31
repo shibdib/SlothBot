@@ -386,6 +386,30 @@ function powerPlanBoostMult(reservedMult) {
     return typeof reservedMult === 'number' && reservedMult > 1 ? reservedMult : 1;
 }
 
+/**
+ * True when a lab carries a flag that keeps it out of boost work: an unboost
+ * lab, a reagent hold, a boost claim, or a pause. The lab controller inlines
+ * this same check in its hot loop (see module.labController) to avoid a
+ * cross-module call per lab per tick; keep the two in sync.
+ */
+function labFlagBlocked(mem) {
+    return !!(mem && (mem.unboost || mem.itemNeeded || mem.neededBoost || mem.paused));
+}
+
+/**
+ * OPERATE_LAB. Fires only on a lab free of flags that holds room for the
+ * product, while the hub holds the reagents it reacts from.
+ * Callers must short-circuit cheap rejects (dry hub, flags, wrong mineral)
+ * before computing hasFreeCapacity: JS evaluates arguments eagerly, so
+ * getFreeCapacity() inside the opts object is paid even for blocked labs.
+ * That eager store read on every lab was the PR714 CPU spike.
+ */
+function operateLabFires(opts) {
+    if (!opts || !opts.hubReagentsReady) return false;
+    if (opts.isUnboost || opts.isReagent || opts.isBoostClaimed || opts.isPaused || opts.wrongMineral) return false;
+    return !!opts.hasFreeCapacity;
+}
+
 module.exports = {
     POWER_FRESH_RANGE,
     POWER_FAR_MIN_AMOUNT,
@@ -416,4 +440,6 @@ module.exports = {
     powerBankGoneOutcome,
     powerOpAlive,
     powerPlanBoostMult,
+    labFlagBlocked,
+    operateLabFires,
 };

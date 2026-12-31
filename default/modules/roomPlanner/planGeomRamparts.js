@@ -1067,6 +1067,13 @@ function computeMinCutSpots(roomName, protectTiles, region) {
         tiles.push({x: t.x, y: t.y});
     }
     if (!tiles.length) return [];
+    try {
+        const ps = require('planState');
+        if (!ps.constructionLayoutRun() && typeof ps.plannerTickBudgetExhausted === 'function'
+            && ps.plannerTickBudgetExhausted()) {
+            return {pending: true};
+        }
+    } catch (e) { /* isolated tests */ }
     noteMinCut();
     const cutRoom = typeof Game !== 'undefined' && Game.rooms && Game.rooms[roomName];
     if (cutRoom) cutRoom._heavyPlan = Game.time;
@@ -1083,12 +1090,23 @@ function computeMinCutSpots(roomName, protectTiles, region) {
     const cutOpts = {
         noCut: (x, y) => !barrierLegalXY(terrain, x, y) || !!(room && isNaturalUnbuildableXY(room, x, y)),
         sink: region && region.size ? (x, y) => !region.has(xyKey(x, y)) : null,
+        shouldYield: () => {
+            try {
+                const ps = require('planState');
+                if (ps.constructionLayoutRun()) return false;
+                return typeof ps.plannerTickBudgetExhausted === 'function'
+                    && ps.plannerTickBudgetExhausted();
+            } catch (e) {
+                return false;
+            }
+        },
     };
     try {
         positions = mincut.GetCutTilesFromTiles(roomName, tiles, undefined, cutOpts);
     } catch (e) {
         return null;
     }
+    if (positions && positions.pending) return {pending: true};
     if (!positions) return null;
     const spots = [];
     const used = new Set();
@@ -1313,8 +1331,7 @@ function computeFloodfillPerimeter(room, layout) {
     // the hub walk region so the seal is a core ring. A whole-room wall drags
     // tower hubs out to the exits and leaves the core towers/labs unplaced.
     let spots = computeMinCutSpots(room.name, protect);
-    // The min-cut solve cannot be interrupted. If it ran the tick out, drop its result.
-    if (sealBudgetSpent(room)) {
+    if (spots && spots.pending) {
         empty.aborted = true;
         empty.deferred = 'cpu';
         return empty;
@@ -1344,8 +1361,18 @@ function computeFloodfillPerimeter(room, layout) {
             if (hubEdge >= 16 && span <= 28 && wrap.interior && wrap.interior.size) {
                 bounded = computeMinCutSpots(room.name, protect, wrap.interior);
             }
+            if (bounded && bounded.pending) {
+                empty.aborted = true;
+                empty.deferred = 'cpu';
+                return empty;
+            }
             if (!bounded || !bounded.length) {
                 bounded = computeMinCutSpots(room.name, protect, flood.set);
+            }
+            if (bounded && bounded.pending) {
+                empty.aborted = true;
+                empty.deferred = 'cpu';
+                return empty;
             }
             if (sealBudgetSpent(room)) {
                 empty.aborted = true;
@@ -1990,11 +2017,39 @@ function isOnPerimeterPlanTile(room, x, y) {
     }
 }
 
-/** True when this planned hole can take a barrier site this tick. */
+/**
+ * True when this planned hole can take a barrier site this tick.
+ * An idle non-barrier site on the tile counts as placeable: ensurePerimeterSites
+ * clears it first, so the seal is never held hostage by a foreign site.
+ */
+// Churn guard shared with planRamparts.ensurePerimeterSites: a seal tile whose
+// foreign site was cleared this many times in the window is not offered again.
+const SEAL_SITE_CLEAR_MAX = 3;
+const SEAL_SITE_CLEAR_WINDOW = 1500;
+
+function sealSiteClearsExhausted(room, x, y) {
+    const clears = room.memory && room.memory._sealSiteClears;
+    const entry = clears && clears[x + ',' + y];
+    if (!entry) return false;
+    if (Game.time - entry.tick >= SEAL_SITE_CLEAR_WINDOW) return false;
+    return entry.n >= SEAL_SITE_CLEAR_MAX;
+}
+
+/** A foreign site we may clear: not a barrier and no build progress yet. */
+function isRemovableForeignSite(site) {
+    if (!site) return false;
+    if (site.structureType === STRUCTURE_RAMPART || site.structureType === STRUCTURE_WALL) return false;
+    return !site.progress;
+}
+
 function isPerimeterHolePlaceable(room, pos) {
     if (shouldBuildPerimeterTile(pos, room) !== true) return false;
-    if (pos.lookFor(LOOK_CONSTRUCTION_SITES).length) return false;
-    return true;
+    const sites = pos.lookFor(LOOK_CONSTRUCTION_SITES);
+    if (!sites.length) return true;
+    // A tile holds at most one construction site; it must be a clearable foreign
+    // one (never a barrier site, never one with build progress).
+    if (!isRemovableForeignSite(sites[0])) return false;
+    return !sealSiteClearsExhausted(room, pos.x, pos.y);
 }
 
 function perimeterBarrierSiteKeySet(room) {

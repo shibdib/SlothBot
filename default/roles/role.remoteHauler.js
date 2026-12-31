@@ -34,6 +34,14 @@ const {stepInlandOffExit} = require('pathFormation');
 const lootValue = require('lootValue');
 const remoteCpu = require('remoteCpu');
 const skThreat = require('skThreat');
+// Stateless public-say gate (Memory.sayDebug only). Fall back to a no-op if a
+// stubbed harness cannot resolve publicSay, so loading a role never throws.
+let publicStatusSay;
+try {
+    publicStatusSay = require('publicSay');
+} catch (e) {
+    publicStatusSay = function () {};
+}
 
 class RoleRemoteHauler {
     constructor(creep) {
@@ -155,7 +163,7 @@ class RoleRemoteHauler {
         if (this.store[RESOURCE_ENERGY] && this.room.name === this.memory.colony) {
             this.creep.opportunisticFill();
         }
-        this.creep.say(ICONS.haul2, true);
+        publicStatusSay(this.creep, ICONS.haul2);
         return false;
     }
 
@@ -204,38 +212,36 @@ class RoleRemoteHauler {
             return hopped;
         }
 
-        // Minerals and boosts never dump into a link, tower, pad, or container.
-        if (!lootValue.allowExitLink(this.store) && this.memory.storageDestination) {
-            const dest = Game.getObjectById(this.memory.storageDestination);
-            const type = dest && dest.structureType;
-            if (!dest || (type !== STRUCTURE_TERMINAL && type !== STRUCTURE_STORAGE)) {
-                this.memory.storageDestination = undefined;
-            }
+        // Single destination attempt per tick: resolve once, dump once.
+        // A second call in the same tick (e.g. after dumpTo clears a full
+        // destination) must not re-resolve or re-dump.
+        if (this.memory._dropOffTick === Game.time) return;
+
+        let dest = this.memory.storageDestination
+            ? Game.getObjectById(this.memory.storageDestination)
+            : null;
+        if (this.memory.energyDestination && !Game.getObjectById(this.memory.energyDestination)) {
+            this.memory.energyDestination = undefined;
         }
 
-        if (!Game.getObjectById(this.memory.energyDestination)) this.memory.energyDestination = undefined;
-
+        // One validity rule for cached target and picker: mineral cargo only
+        // goes to storage/terminal, and full targets are rejected immediately.
         const colonyRoom = Game.rooms[this.memory.colony] || this.room;
-        if (this.memory.storageDestination) {
-            const cached = Game.getObjectById(this.memory.storageDestination);
-            const towerHasMinerals = cached && cached.structureType === STRUCTURE_TOWER
-                && this.store.getUsedCapacity() > (this.store[RESOURCE_ENERGY] || 0);
-            if (towerHasMinerals || !isRemoteDumpTarget(colonyRoom, cached, this.memory.exitLink)) {
-                this.memory.storageDestination = undefined;
-            }
+        if (this.memory.storageDestination
+            && !validDumpTarget(colonyRoom, dest, this.store, this.memory.exitLink)) {
+            this.memory.storageDestination = undefined;
+            dest = null;
         }
         if (fs) fs.mark('rh.dl.pre');
-        if (!this.memory.storageDestination) dropOff(this.creep);
-        if (fs) fs.mark('rh.dl.drop');
-        let dest = Game.getObjectById(this.memory.storageDestination);
-        if (dest && dumpTo(this.creep, dest)) {
-            if (fs) fs.mark('rh.dl.dump');
-            return;
+        if (!this.memory.storageDestination) {
+            dropOff(this.creep);
+            dest = this.memory.storageDestination
+                ? Game.getObjectById(this.memory.storageDestination)
+                : null;
+        } else {
+            this.memory._dropOffTick = Game.time;
         }
-        if (fs) fs.mark('rh.dl.dump');
-        if (!this.memory.storageDestination) dropOff(this.creep);
         if (fs) fs.mark('rh.dl.drop');
-        dest = Game.getObjectById(this.memory.storageDestination);
         if (dest) dumpTo(this.creep, dest);
         if (fs) fs.mark('rh.dl.dump');
     }
@@ -1188,13 +1194,17 @@ let pileIndexTick = -1;
 const pileIndex = Object.create(null);
 
 function energyPilesFor(room) {
+    // Non-SK rooms: droppedEnergy already holds every energy pile for this tick.
+    // Only a room without that list (test harnesses) falls back to the per-tick find.
+    if (!roomIsSk(room) && room.droppedEnergy) return room.droppedEnergy;
     if (pileIndexTick !== Game.time) {
         pileIndexTick = Game.time;
         for (const k in pileIndex) delete pileIndex[k];
     }
     let list = pileIndex[room.name];
     if (!list) {
-        list = room.find(FIND_DROPPED_RESOURCES).filter(r => r.resourceType === RESOURCE_ENERGY);
+        const raw = room.droppedRaw || room.find(FIND_DROPPED_RESOURCES);
+        list = raw.filter(r => r.resourceType === RESOURCE_ENERGY);
         pileIndex[room.name] = list;
     }
     return list;
@@ -1392,17 +1402,39 @@ function isRemoteDumpTarget(colony, dest, exitLinkId) {
     return false;
 }
 
+/**
+ * One destination rule for both the cached target and the picker, so a target
+ * the picker selects is never rejected by the cached-target check.
+ */
+function validDumpTarget(colony, dest, store, exitLinkId) {
+    if (!dest || !dest.store || !isRemoteDumpTarget(colony, dest, exitLinkId)) return false;
+    const mineralCargo = !lootValue.allowExitLink(store);
+    if (mineralCargo && dest.structureType !== STRUCTURE_TERMINAL && dest.structureType !== STRUCTURE_STORAGE) {
+        return false;
+    }
+    const energy = store[RESOURCE_ENERGY] || 0;
+    if (dest.structureType === STRUCTURE_TOWER && store.getUsedCapacity() > energy) return false;
+    // One validity rule for selector and cache: a full target is invalid, so
+    // the picker never chooses a destination the cache check would reject.
+    if (typeof dest.store.getFreeCapacity === 'function') {
+        const free = mineralCargo
+            ? dest.store.getFreeCapacity()
+            : dest.store.getFreeCapacity(RESOURCE_ENERGY);
+        if (!(free > 0)) return false;
+    }
+    return true;
+}
+
 function dumpTo(creep, dest) {
     if (!dest || !dest.store) {
         delete creep.memory.storageDestination;
         return false;
     }
     const mineralCargo = !lootValue.allowExitLink(creep.store);
-    if (!mineralCargo && dest.store.getFreeCapacity(RESOURCE_ENERGY) <= 0) {
-        delete creep.memory.storageDestination;
-        return false;
-    }
-    if (mineralCargo && dest.store.getFreeCapacity() <= 0) {
+    const free = mineralCargo
+        ? dest.store.getFreeCapacity()
+        : dest.store.getFreeCapacity(RESOURCE_ENERGY);
+    if (free <= 0) {
         delete creep.memory.storageDestination;
         return false;
     }
@@ -1503,6 +1535,10 @@ function waitOffOwnedExit(creep) {
 
 function dropOff(creep) {
     const memory = creep.memory;
+    // At most one destination resolution per tick, even if deliverResource
+    // is re-entered after dumpTo clears a full/failed destination.
+    if (memory._dropOffTick === Game.time) return memory.storageDestination;
+    memory._dropOffTick = Game.time;
     if (memory.resourceDelivery) {
         if (memory.resourceDelivery !== creep.room.name) {
             creep.shibMove(new RoomPosition(25, 25, memory.resourceDelivery), {range: 18});
@@ -1533,16 +1569,20 @@ function dropOff(creep) {
     if (colony.memory.protoStorage) colony.protoStorage = Game.getObjectById(colony.memory.protoStorage);
 
     if (mineralCargo) {
-        if (colony.terminal) memory.storageDestination = colony.terminal.id;
-        else if (colony.storage) memory.storageDestination = colony.storage.id;
-        else memory.resourceDelivery = findClosestOwnedRoom(creep.room.name, false, 4);
+        if (colony.terminal && validDumpTarget(colony, colony.terminal, creep.store, memory.exitLink)) {
+            memory.storageDestination = colony.terminal.id;
+        } else if (colony.storage && validDumpTarget(colony, colony.storage, creep.store, memory.exitLink)) {
+            memory.storageDestination = colony.storage.id;
+        } else if (!colony.terminal && !colony.storage) {
+            memory.resourceDelivery = findClosestOwnedRoom(creep.room.name, false, 4);
+        }
         return;
     }
 
     // No exit link (or it is full). Fill a low tower before the warehouse.
     if (creep.room.name === colony.name && creep.store[RESOURCE_ENERGY] > 0) {
         const tower = closestTowerUnder(creep.pos, colony, towerFillFloor(colony));
-        if (tower) {
+        if (tower && validDumpTarget(colony, tower, creep.store, memory.exitLink)) {
             memory.storageDestination = tower.id;
             return;
         }
@@ -1557,23 +1597,21 @@ function dropOff(creep) {
         const destIsPad = pad && dest && dest.id === pad.id;
         const destIsWarehouse = warehouse && dest && dest.id === warehouse.id;
         const keep = dest
-            && dest.store
-            && dest.store.getFreeCapacity(RESOURCE_ENERGY) > 0
-            && isRemoteDumpTarget(colony, dest, memory.exitLink)
+            && validDumpTarget(colony, dest, creep.store, memory.exitLink)
             && !(destIsPad && !preferPad)
             && !(destIsWarehouse && preferPad);
         if (keep) return;
         memory.storageDestination = undefined;
     }
-    if (preferPad) {
+    if (preferPad && validDumpTarget(colony, pad, creep.store, memory.exitLink)) {
         memory.storageDestination = pad.id;
         return;
     }
-    if (warehouse) {
+    if (warehouse && validDumpTarget(colony, warehouse, creep.store, memory.exitLink)) {
         memory.storageDestination = warehouse.id;
         return;
     }
-    // No warehouse: fill spawn/extensions (then the pad via haulerDelivery).
+    // No valid warehouse/pad (e.g. full): fill spawn/extensions via haulerDelivery.
     if (creep.room.name === colony.name) creep.haulerDelivery();
 }
 

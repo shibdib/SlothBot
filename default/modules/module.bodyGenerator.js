@@ -30,6 +30,7 @@ const INCOME_BODY_ROLES = {
     shuttle: true,
     hauler: true,
     remoteHarvester: true,
+    upgrader: true,
 };
 const AVAILABLE_ENERGY_IDLE_TICKS = 30;
 
@@ -192,7 +193,7 @@ class ModuleBodyGenerator {
             const mineralBody = destBoosts || (listed && (
                 listed.includes(MOVE) || listed.includes(HEAL) || listed.includes(TOUGH)
             ));
-            if (!mineralBody) {
+            if (!mineralBody && this.bodyCost(bodyCache[cacheKey]) <= this.energyAmount) {
                 return {body: bodyCache[cacheKey], info: this.creepInfo};
             }
         }

@@ -237,6 +237,65 @@ function roomStructureFingerprint(roomName) {
     return stamp;
 }
 
+/**
+ * Cheap obstacle stamp for the persisted road plan: blockers, containers,
+ * ramparts and the controller level. Roads are excluded on purpose (the
+ * packed-tile check covers them), so placing a road does not invalidate it.
+ */
+function roadObstacleStamp(room) {
+    if (!room) return '0';
+    if (room._obstacleStampTick === Game.time && room._obstacleStamp) return room._obstacleStamp;
+    let blockers = 0;
+    let containers = 0;
+    let ramparts = 0;
+    const count = (list) => {
+        for (let i = 0; i < list.length; i++) {
+            const s = list[i];
+            if (!s) continue;
+            const t = s.structureType;
+            if (t === STRUCTURE_CONTAINER) containers++;
+            else if (t === STRUCTURE_RAMPART) ramparts++;
+            else if (isBlockingRoadStructureType(t)) blockers++;
+        }
+    };
+    count(room.structures || []);
+    count(room.constructionSites || []);
+    const level = room.controller ? (room.controller.level || 0) : 0;
+    const stamp = blockers + 'x' + containers + 'x' + ramparts + 'L' + level;
+    room._obstacleStamp = stamp;
+    room._obstacleStampTick = Game.time;
+    return stamp;
+}
+
+/**
+ * True when the persisted owned road plan is complete and nothing it depends
+ * on has changed: obstacle stamp unchanged, every packed tile still paved and
+ * no off-plan roads. Cheap: no fingerprint, no PathFinder, no exit flood.
+ */
+/** Per-tick memo wrapper: the completion check walks the room at most once per tick. */
+function roadPlanStillComplete(room) {
+    if (room && room._roadStillTick === Game.time) return room._roadStillComplete;
+    const result = computeRoadPlanStillComplete(room);
+    if (room) {
+        room._roadStillTick = Game.time;
+        room._roadStillComplete = result;
+    }
+    return result;
+}
+
+function computeRoadPlanStillComplete(room) {
+    const layer = getPersistedRoadLayer(room);
+    const extra = layer && layer.extra;
+    if (!extra || !extra.complete || !extra.obstacleSig) return false;
+    // A planner revision bump must go through the full check. Without this the
+    // fast path kept a stale plan "complete" and skipped the rebuild.
+    if (extra.planRev !== OWNED_ROAD_PLAN_REV) return false;
+    if (extra.obstacleSig !== roadObstacleStamp(room)) return false;
+    if (packedOwnedRoadsNeedPlacement(room)) return false;
+    if (!ownedRoadNetIsSpineOnly(room) && hasOffPlanOwnedRoads(room)) return false;
+    return true;
+}
+
 function getHeapEntry(roomName, profile) {
     const store = MATRIX_HEAP[profile];
     if (!store[roomName]) {
@@ -1500,7 +1559,11 @@ function collectExitKeyPathGoals(room, allowFlood) {
         if (terrain.get(0, i) !== wall) exits[7] = true;
         if (terrain.get(49, i) !== wall) exits[3] = true;
     }
-    if (!Object.keys(exits).length) return out;
+    if (!Object.keys(exits).length) {
+        // No open exit sides (terrain never changes): cache the empty result.
+        EXIT_KEY_PATH_CACHE[ekKey] = out;
+        return out;
+    }
     // Out of CPU: skip the flood and report nothing. Nothing is stored, so the
     // next tick with budget computes and caches the real result.
     if (plannerCpuLow()) return out;
@@ -1514,9 +1577,10 @@ function collectExitKeyPathGoals(room, allowFlood) {
         });
         room._exitKeyPathTick = Game.time;
         room._exitKeyPaths = paths;
-        if (paths && Game.cpu.getUsed() < Game.cpu.tickLimit * PLANNER_CPU_YIELD) {
-            EXIT_KEY_PATH_CACHE[ekKey] = paths;
-        }
+        // The flood finished, so the result is complete. Cache it even when the
+        // flood itself spent the tick budget; skipping the cache here made every
+        // later tick redo the same flood and drain the bucket.
+        if (paths) EXIT_KEY_PATH_CACHE[ekKey] = paths;
         return paths;
     } catch (e) {
         return out;
@@ -2379,12 +2443,19 @@ function sortOwnedRoadMissing(room, missing) {
     const terrain = Game.map.getRoomTerrain(room.name);
     const labRing = getLabRingRoadTiles(room);
     const walkway = getWalkwayRoadTiles(room);
+    // Memoize per tile: the comparator calls klass repeatedly, and each call
+    // rebuilt the key and re-tested three sets.
+    const classCache = new Map();
     const klass = (pos) => {
         const key = pos.x + 'x' + pos.y;
-        if (walkway.has(key)) return 3;
-        if (isOwnedExitBand(pos)) return 2;
-        if (labRing.has(key)) return 1;
-        return 0;
+        const hit = classCache.get(key);
+        if (hit !== undefined) return hit;
+        let k = 0;
+        if (walkway.has(key)) k = 3;
+        else if (isOwnedExitBand(pos)) k = 2;
+        else if (labRing.has(key)) k = 1;
+        classCache.set(key, k);
+        return k;
     };
     missing.sort((a, b) => {
         const ca = klass(a);
@@ -2498,6 +2569,7 @@ function persistOwnedRoadPlan(room, plan, extraMeta) {
             targetCount: plan.targetCount || 0,
             cpuYielded: !!plan.cpuYielded,
             fingerprint: plan.fingerprint,
+            obstacleSig: roadObstacleStamp(room),
             computedTick: plan.computedTick || Game.time,
             planRev: OWNED_ROAD_PLAN_REV,
         }, extraMeta || {});
@@ -2510,6 +2582,8 @@ function persistOwnedRoadPlan(room, plan, extraMeta) {
         room._roadKeepTick = undefined;
         room._roadKeepSet = undefined;
         needsRoadWorkMemo.delete(room.name);
+        room._roadStillTick = undefined;
+        room._obstacleStampTick = undefined;
         return doc;
     } catch (e) {
         return null;
@@ -3221,6 +3295,12 @@ function refreshRemotePlanMissing(room, plan) {
     } else if (plan.complete && countRoadConstructionSites(room) === 0 && intel && !intel.roadsBuilt) {
         setRoadsBuiltFlag(room, true);
     }
+    // Stamp the refresh so other callers this tick (several remoteBuilders
+    // reading the same cached plan) reuse `missing` instead of re-walking every
+    // desired tile. A direct call here (after sites are placed) always runs and
+    // re-stamps, so it is never served from the memo.
+    plan._missingTick = Game.time;
+    plan._missingSig = roomStructureFingerprint(room.name);
     return plan;
 }
 
@@ -3230,7 +3310,14 @@ function getRemoteRoadPlan(room, colony, context = {}) {
     const fingerprint = remoteRoadGeometryFingerprint(room, colony, context);
     if (cached && cached.fingerprint === fingerprint) {
         const retryIncomplete = cached.plan.pathIncomplete && shouldRetryFailedPaths(cached.plan);
-        if (!retryIncomplete) return refreshRemotePlanMissing(room, cached.plan);
+        if (!retryIncomplete) {
+            const hit = cached.plan;
+            // Already refreshed this tick against the same road/site signature.
+            if (hit._missingTick === Game.time && hit._missingSig === roomStructureFingerprint(room.name)) {
+                return hit;
+            }
+            return refreshRemotePlanMissing(room, hit);
+        }
     }
 
     const targets = getRemoteRoadTargets(room, colony, context);
@@ -3655,7 +3742,10 @@ function needsOwnedRoadWork(room) {
             try {
                 const extra = room.memory && room.memory.plan && room.memory.plan.layers
                     && room.memory.plan.layers.roads && room.memory.plan.layers.roads.extra;
-                if (!extra || extra.fingerprint !== ownedRoadFingerprint(room)) result = true;
+                // Fast path: complete plan, unchanged obstacles, nothing missing.
+                // Skips the fingerprint rebuild entirely.
+                if (roadPlanStillComplete(room)) result = false;
+                else if (!extra || extra.fingerprint !== ownedRoadFingerprint(room)) result = true;
                 else if (packedOwnedRoadsNeedPlacement(room)) result = true;
                 else if (!ownedRoadNetIsSpineOnly(room) && hasOffPlanOwnedRoads(room)) result = true;
             } catch (e) {
@@ -3745,6 +3835,7 @@ module.exports = {
     isOwnedHaulSpineEligible,
     ownedRoadNetIsSpineOnly,
     needsOwnedRoadWork,
+    roadPlanStillComplete,
     packedOwnedRoadsNeedPlacement,
     hasOffPlanOwnedRoads,
     getOwnedRoadKeepSet,

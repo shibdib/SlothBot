@@ -7,6 +7,14 @@ const lowPower = require('module.lowPower');
 const {towerFillFloor, closestTowerUnder, spawnEnergyHungry} = require('spawnFlow');
 const {roomHaulerBurstCount, burstTenderRole} = require('spawnHub');
 const RoleLabTech = require('role.labTech');
+// Stateless public-say gate (Memory.sayDebug only). Fall back to a no-op if a
+// stubbed harness cannot resolve publicSay, so loading a role never throws.
+let publicStatusSay;
+try {
+    publicStatusSay = require('publicSay');
+} catch (e) {
+    publicStatusSay = function () {};
+}
 
 // Same-tick "no energy" share for owned-room locateEnergy misses.
 // Claims only grow within a tick, so a hauler with at least as much free
@@ -137,7 +145,7 @@ class RoleHauler {
     }
 
     housekeeping() {
-        this.creep.say(ICONS.haul, true);
+        publicStatusSay(this.creep, ICONS.haul);
         if (this.creep.store[RESOURCE_ENERGY]
             && this.creep.room.energyAvailable < this.creep.room.energyCapacityAvailable) {
             this.creep.opportunisticFill();
@@ -202,7 +210,8 @@ class RoleHauler {
     }
 
     // Empty, or loaded with nowhere to stand: off the exit, then off-road
-    // near the hub. Never sit on an exit or a road chokepoint.
+    // near the hub. Never sit on an exit or a road chokepoint. An empty
+    // hauler that found no energy idles where it stands instead.
     parkIdle() {
         const creep = this.creep;
         const pos = creep.pos;
@@ -215,7 +224,9 @@ class RoleHauler {
             || (room.terminal && room.terminal.pos)
             || (room.spawns && room.spawns[0] && room.spawns[0].pos));
         const range = hub && pos && pos.getRangeTo ? pos.getRangeTo(hub) : 0;
-        if (hub && haulerShouldWalkToHub(range)) {
+        // Walking an empty hauler to the hub only re-runs the same empty
+        // search on arrival. A loaded hauler still needs a spot near the hub.
+        if (hub && haulerShouldWalkToHub(range) && creep.store.getUsedCapacity() > 0) {
             creep.shibMove(hub, {range: 4, offRoad: true});
             return true;
         }

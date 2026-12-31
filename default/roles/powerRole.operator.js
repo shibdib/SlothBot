@@ -43,6 +43,7 @@ const {
     threatDefense, operateTowerFires, operateSpawnFires, operatePowerFires,
     operatorHoldsRampart, opsWithdrawAmount,
     operateStorageFires, operateTerminalFires, operateFactoryFires,
+    operateLabFires,
 } = require('powerPlan');
 
 const SOURCE_REFRESH = 40;
@@ -53,11 +54,12 @@ const POWER_REFRESH = 200;
 
 const ECO_PLAN = [
     {power: PWR_GENERATE_OPS, max: 5},
+    {power: PWR_REGEN_SOURCE, max: 5},
     {power: PWR_OPERATE_SPAWN, max: 5},
     {power: PWR_OPERATE_POWER, max: 5},
     {power: PWR_OPERATE_EXTENSION, max: 5},
     {power: PWR_OPERATE_TOWER, max: 1},
-    {power: PWR_REGEN_SOURCE, max: 5},
+    {power: PWR_FORTIFY, max: 2},
 ];
 
 const LAB_PLAN = [
@@ -85,6 +87,7 @@ const GENERALIST_PLAN = [
     {power: PWR_OPERATE_TOWER, max: 1},
     {power: PWR_REGEN_MINERAL, max: 3},
     {power: PWR_OPERATE_LAB, max: 5},
+    {power: PWR_FORTIFY, max: 2},
 ];
 
 function ensureSpecialty(powerCreep) {
@@ -324,34 +327,95 @@ function pickRoomSource(room) {
     return best;
 }
 
+/**
+ * True when the hub pair holds the reagents for `producing`. Computed once
+ * per room per tick and shared by every lab in that room.
+ */
+function hubReagentsReady(room, producing) {
+    if (!room || !producing) return false;
+    if (room._opHubTick === Game.time && room._opHubKey === producing) return room._opHub;
+    const components = (typeof BOOST_COMPONENTS !== 'undefined' && BOOST_COMPONENTS[producing]) || [];
+    const min = typeof LAB_REACTION_MINERAL === 'number' ? LAB_REACTION_MINERAL : 5;
+    let ready = false;
+    if (components.length >= 2) {
+        const labs = room.labs || [];
+        let haveA = false;
+        let haveB = false;
+        for (let i = 0; i < labs.length; i++) {
+            const lab = labs[i];
+            if (!lab || !lab.store) continue;
+            if ((lab.store[components[0]] || 0) >= min) haveA = true;
+            if ((lab.store[components[1]] || 0) >= min) haveB = true;
+            if (haveA && haveB) break;
+        }
+        ready = haveA && haveB;
+    }
+    room._opHubTick = Game.time;
+    room._opHubKey = producing;
+    room._opHub = ready;
+    return ready;
+}
+
 function unboostedLabCount(room) {
     if (!room || !room.memory.producingBoost) return 0;
+    const producing = room.memory.producingBoost;
+    if (room._opCountTick === Game.time && room._opCountKey === producing) return room._opCount;
+    const hubReady = hubReagentsReady(room, producing);
     const labs = room.labs || [];
     let n = 0;
     for (let i = 0; i < labs.length; i++) {
-        if (isOperableLab(labs[i], room.memory.producingBoost)) n++;
+        if (isOperableLab(labs[i], producing, hubReady)) n++;
     }
+    room._opCountTick = Game.time;
+    room._opCountKey = producing;
+    room._opCount = n;
     return n;
 }
 
-function isOperableLab(lab, producing) {
+function isOperableLab(lab, producing, hubReady) {
     if (!lab || (lab.safeIsMy && !lab.safeIsMy())) return false;
-    const mem = lab.memory;
-    if (mem && (mem.itemNeeded || mem.neededBoost || mem.paused)) return false;
+    // Cheapest and most common reject (dry hub) goes first, before any store read.
+    if (!hubReady) return false;
+    const mem = lab.memory || {};
+    // Cheap flag/mineral rejects before the store read. operateLabFires
+    // would reject these too, but its opts object is evaluated eagerly:
+    // computing getFreeCapacity() there for every hub/reagent/claimed lab
+    // on every tick was the PR714 CPU spike (+8% empire CPU, bucket drop).
+    if (mem.unboost || mem.itemNeeded || mem.neededBoost || mem.paused) return false;
     if (lab.mineralType && producing && lab.mineralType !== producing) return false;
+    const min = typeof LAB_REACTION_MINERAL === 'number' ? LAB_REACTION_MINERAL : 5;
+    const ok = operateLabFires({
+        isUnboost: !!mem.unboost,
+        isReagent: !!mem.itemNeeded,
+        isBoostClaimed: !!mem.neededBoost,
+        isPaused: !!mem.paused,
+        wrongMineral: !!(lab.mineralType && producing && lab.mineralType !== producing),
+        hasFreeCapacity: !!lab.store && ((lab.store.getFreeCapacity(producing) || 0) >= min),
+        hubReagentsReady: !!hubReady,
+    });
+    if (!ok) return false;
     return powerEffectTicks(lab, PWR_OPERATE_LAB) < LAB_REFRESH;
 }
 
 function pickOperateLab(room) {
     if (!room || !room.memory.producingBoost) return null;
+    if (room._opLabTick === Game.time) return room._opLab;
+    const picked = pickOperateLabUncached(room);
+    room._opLabTick = Game.time;
+    room._opLab = picked;
+    return picked;
+}
+
+function pickOperateLabUncached(room) {
     const labs = room.labs || [];
     const producing = room.memory.producingBoost;
+    const hubReady = hubReagentsReady(room, producing);
     let best = null;
     let bestTicks = Infinity;
     let bestCd = -1;
     for (let i = 0; i < labs.length; i++) {
         const lab = labs[i];
-        if (!isOperableLab(lab, producing)) continue;
+        if (!isOperableLab(lab, producing, hubReady)) continue;
         const ticks = powerEffectTicks(lab, PWR_OPERATE_LAB);
         const cd = lab.cooldown || 0;
         if (ticks < bestTicks || (ticks === bestTicks && cd > bestCd)) {
@@ -501,6 +565,68 @@ function tryTower(powerCreep) {
         if (!tower) return false;
         powerCreep.say('TOWER', true);
         return abilitySwitch(powerCreep, PWR_OPERATE_TOWER, tower);
+    } catch (e) {
+        return false;
+    }
+}
+
+// A hostile can damage a rampart now only with ATTACK or WORK within range 1,
+// or RANGED_ATTACK within range 3. Anything else (healers, distant invaders,
+// scouts) is not a reason to spend FORTIFY.
+function hostileCanDamageRampart(hostile, range) {
+    if (range > 3) return false;
+    try {
+        if (range <= 1 && (hostile.hasActiveBodyparts(ATTACK) || hostile.hasActiveBodyparts(WORK))) return true;
+        return hostile.hasActiveBodyparts(RANGED_ATTACK);
+    } catch (e) {
+        return range <= 1;
+    }
+}
+
+function pickThreatenedRampart(room) {
+    const ramparts = room.ramparts || [];
+    const hostiles = room.hostileCreeps || [];
+    if (!ramparts.length || !hostiles.length) return null;
+    let best = null;
+    let bestRange = Infinity;
+    let bestHits = Infinity;
+    for (let i = 0; i < ramparts.length; i++) {
+        const rampart = ramparts[i];
+        if (!rampart || !rampart.pos || !isMine(rampart)) continue;
+        if (powerEffectTicks(rampart, PWR_FORTIFY) > 0) continue;
+        let range = Infinity;
+        for (let j = 0; j < hostiles.length; j++) {
+            const hostile = hostiles[j];
+            if (!hostile || !hostile.pos) continue;
+            const r = rampart.pos.getRangeTo(hostile.pos);
+            if (r >= range || r > 3) continue;
+            if (hostileCanDamageRampart(hostile, r)) range = r;
+        }
+        if (range === Infinity) continue;
+        const hits = rampart.hits || 0;
+        if (range < bestRange || (range === bestRange && hits < bestHits)) {
+            best = rampart;
+            bestRange = range;
+            bestHits = hits;
+        }
+    }
+    return best;
+}
+
+/**
+ * Fortify the owned rampart nearest to siege hostiles. Gated on power
+ * ownership, cooldown, and ops via canUse; movement to range is handled
+ * by abilitySwitch.
+ */
+function fortifyThreatenedRampart(powerCreep) {
+    try {
+        if (!canUse(powerCreep, PWR_FORTIFY)) return false;
+        const room = powerCreep.room;
+        if (!room || !room.ramparts || !room.ramparts.length) return false;
+        const target = pickThreatenedRampart(room);
+        if (!target) return false;
+        powerCreep.say('FORTIFY', true);
+        return abilitySwitch(powerCreep, PWR_FORTIFY, target);
     } catch (e) {
         return false;
     }
@@ -733,7 +859,10 @@ function doEcoWork(powerCreep, generalist) {
     if (tryTower(powerCreep)) return true;
     if (trySpawn(powerCreep)) return true;
     if (topUpDefenseOps(powerCreep)) return true;
-    if (shouldShelter(powerCreep) && shelterNow(powerCreep)) return true;
+    // Sheltering wins over the walk to a rampart. Fortify only when not sheltering.
+    const sheltering = shouldShelter(powerCreep);
+    if (sheltering && shelterNow(powerCreep)) return true;
+    if (!sheltering && fortifyThreatenedRampart(powerCreep)) return true;
     if (tryOperatePower(powerCreep)) return true;
     if (trySource(powerCreep, pickRoomSource(powerCreep.room))) return true;
     if (tryExtensions(powerCreep)) return true;
@@ -973,6 +1102,7 @@ function handleRenew(powerCreep) {
 }
 
 module.exports.handleRenew = handleRenew;
+module.exports.upgradePowers = upgradePowers;
 
 module.exports.role = function (powerCreep) {
     if (!powerCreep.ticksToLive) return;

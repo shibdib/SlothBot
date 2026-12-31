@@ -206,6 +206,28 @@ function containerById(room) {
     return map;
 }
 
+// Source audit and dropped-energy reads are diagnostics. They sample on a fixed
+// per-room phase, and also on any tick where harvest or repair events make them
+// useful. Event accounting (income/expense) still runs on every visit.
+const DIAG_CADENCE = 4;
+
+function diagnosticsDue(room, prior, harvestedIds, rpr) {
+    if (!prior || prior.samples === 0) return true;
+    if (harvestedIds || rpr > 0) return true;
+    return Game.time % DIAG_CADENCE === roomSlot(room.name, DIAG_CADENCE);
+}
+
+// Last sampled diagnostics, reused on quiet ticks so the hourly averages stay stable.
+function carriedAudit(prior) {
+    return {
+        pot: prior.lastPot,
+        idle: prior.lastIdle,
+        waste: prior.lastWaste,
+        cont: prior.lastCont,
+        padFull: prior.lastPadFull || 0,
+    };
+}
+
 function sourceAudit(room, harvestedIds, assignedIds) {
     const sources = room.sources || [];
     const regen = (typeof ENERGY_REGEN_TIME === 'number' && ENERGY_REGEN_TIME) || 300;
@@ -406,8 +428,18 @@ function repairTargetSets(room, targetId) {
     return sets;
 }
 
-function tickRoom(room, assignedIds) {
+// Per-tick memo of room.getEventLog(). The log is fixed for a tick, so the tracker and the
+// grafana fold share one read. Cached on the room object, like containerById and flowIds.
+function roomEventLog(room) {
+    if (room._eventLogTick === Game.time && room._eventLog) return room._eventLog;
     const events = room.getEventLog();
+    room._eventLogTick = Game.time;
+    room._eventLog = events;
+    return events;
+}
+
+function tickRoom(room, assignedIds) {
+    const events = roomEventLog(room);
     let inc = 0;
     let upg = 0;
     let bld = 0;
@@ -477,11 +509,18 @@ function tickRoom(room, assignedIds) {
     const eventExp = upg + bld + rpr + twr + lnk;
     let exp = eventExp + extra;
     let theoryUpg = (room.controller && room.controller.my) ? upgraderWorkIn(room.name) : 0;
-    const audit = sourceAudit(room, harvestedIds, assignedIds);
+    const prior = TRACKER[room.name];
+    let audit;
     let drop = 0;
-    const piles = room.droppedEnergy;
-    if (piles) {
-        for (let i = 0; i < piles.length; i++) drop += piles[i].amount || 0;
+    if (diagnosticsDue(room, prior, harvestedIds, rpr)) {
+        audit = sourceAudit(room, harvestedIds, assignedIds);
+        const piles = room.droppedEnergy;
+        if (piles) {
+            for (let i = 0; i < piles.length; i++) drop += piles[i].amount || 0;
+        }
+    } else {
+        audit = carriedAudit(prior);
+        drop = prior.lastDrop || 0;
     }
 
     if (!isFinite(inc)) inc = 0;
@@ -525,6 +564,8 @@ function tickRoom(room, assignedIds) {
     s.lastIdle = audit.idle;
     s.lastWaste = audit.waste;
     s.lastCont = audit.cont;
+    s.lastPadFull = audit.padFull;
+    s.lastDrop = drop;
     s.last = {
         upg, bld, rpr, rprBar, rprInf, twr, lnk, extra,
         terminal: parts.terminal, renewal: parts.renewal, nuke: parts.nuke,
@@ -1742,7 +1783,7 @@ profiler.registerObject({
 }, 'EnergyTracker');
 
 module.exports = {
-    tickRoom, snapshot, colonySnapshot, colonyTrend, runAll, roomSlot, finishTick,
+    tickRoom, roomEventLog, snapshot, colonySnapshot, colonyTrend, runAll, roomSlot, finishTick,
     noteSpawn, status, testNotify, remoteLeakReason,
     sourceAudit, upgraderWorkIn, liveRemoteHarvesterRooms, liveStaffedSourceIds,
     liveRemoteHaulerCounts,

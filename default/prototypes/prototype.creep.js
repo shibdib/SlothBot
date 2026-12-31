@@ -414,7 +414,9 @@ function weakestBarrierNearHostiles(barriers, hostiles) {
         const sp = s.pos;
         let near = false;
         for (let j = 0; j < hostiles.length; j++) {
-            const hp = hostiles[j].pos;
+            const hostile = hostiles[j];
+            if (!hostile || !hostile.pos) continue;
+            const hp = hostile.pos;
             if (hp.roomName !== sp.roomName) continue;
             if (Math.max(Math.abs(sp.x - hp.x), Math.abs(sp.y - hp.y)) <= 5) {
                 near = true;
@@ -691,24 +693,176 @@ Creep.prototype.parkOffBunkerTraffic = function (allowPath) {
     return true;
 };
 
-function isHaulTrafficTile(pos, room) {
+// One look over the 3x3 around the creep. Walls, roads and blocking structures
+// come from this single lookAtArea instead of per-tile checkFor* calls.
+function rangedWorkArea(room, pos) {
+    const area = Object.create(null);
+    if (!room || !pos || !room.lookAtArea) return area;
+    const top = Math.max(0, pos.y - 1);
+    const bottom = Math.min(49, pos.y + 1);
+    const left = Math.max(0, pos.x - 1);
+    const right = Math.min(49, pos.x + 1);
+    const looks = room.lookAtArea(top, left, bottom, right, true) || [];
+    for (let i = 0; i < looks.length; i++) {
+        const look = looks[i];
+        const key = look.x + ',' + look.y;
+        const cell = area[key] || (area[key] = {
+            x: look.x, y: look.y,
+            wall: false, road: false, obstacle: false, obstacleStructure: null,
+            terrain: null, creeps: [], powerCreeps: [], structures: [], sites: [], sources: [], minerals: [],
+        });
+        if (look.type === 'terrain') {
+            cell.terrain = look.terrain;
+            if (look.terrain === 'wall') cell.wall = true;
+        } else if (look.type === 'structure' && look.structure) {
+            cell.structures.push(look.structure);
+            const type = look.structure.structureType;
+            if (type === STRUCTURE_ROAD) cell.road = true;
+            else if (OBSTACLE_OBJECT_TYPES.includes(type)) {
+                cell.obstacle = true;
+                if (!cell.obstacleStructure) cell.obstacleStructure = look.structure;
+            }
+        } else if (look.type === 'creep') {
+            const creep = look.creep || look.object || look;
+            if (creep) cell.creeps.push(creep);
+        } else if (look.type === 'powerCreep') {
+            const powerCreep = look.powerCreep || look.creep || look.object || look;
+            if (powerCreep) {
+                cell.powerCreeps.push(powerCreep);
+                cell.creeps.push(powerCreep);
+            }
+        } else if (look.type === 'constructionSite') {
+            const site = look.constructionSite || look.object || look;
+            if (site) cell.sites.push(site);
+        } else if (look.type === 'source') {
+            const source = look.source || look.object || look;
+            if (source) cell.sources.push(source);
+        } else if (look.type === 'mineral') {
+            const mineral = look.mineral || look.object || look;
+            if (mineral) cell.minerals.push(mineral);
+        }
+    }
+    return area;
+}
+
+function roadAt(pos, area) {
+    const cell = area && area[pos.x + ',' + pos.y];
+    if (cell) return cell.road;
+    return !!(pos.checkForRoad && pos.checkForRoad());
+}
+
+function isHaulTrafficTile(pos, room, area) {
     if (!pos || !room) return false;
-    if (pos.checkForRoad && pos.checkForRoad()) return true;
+    if (roadAt(pos, area)) return true;
     if (spawnApronRange(room, pos.x, pos.y) <= 2) return true;
     const hub = ownedHubPos(room);
     return !!(hub && pos.getRangeTo(hub) <= 1);
 }
 
-function rangedWorkParkScore(pos, target, room, ignoreId) {
+function rangedWorkParkScore(pos, target, room, ignoreId, area) {
     if (!pos) return -Infinity;
-    if (pos.checkForWall && pos.checkForWall()) return -Infinity;
-    if (pos.checkForObstacleStructure && pos.checkForObstacleStructure()) return -Infinity;
-    if (pos.isExit && pos.isExit()) return -Infinity;
-    if (pos.checkIfOutOfBounds && pos.checkIfOutOfBounds()) return -Infinity;
-    if (!isTileWalkable(pos, ignoreId)) return -Infinity;
+    const cell = area && area[pos.x + ',' + pos.y];
+    if (cell) {
+        if (cell.wall || cell.obstacle) return -Infinity;
+        if (pos.x <= 0 || pos.x >= 49 || pos.y <= 0 || pos.y >= 49) return -Infinity;
+        if (typeof isTileWalkable === 'function') {
+            const view = Object.create(pos);
+            const creeps = cell.creeps || [];
+            const powerCreeps = cell.powerCreeps || [];
+            const structures = cell.structures || [];
+            const sites = cell.sites || [];
+            view.lookFor = function (type) {
+                const t = String(type);
+                if (t === 'powerCreep') return powerCreeps.slice();
+                if (t.indexOf('creep') !== -1) return creeps.slice();
+                if (t === 'structure') return structures.slice();
+                if (t.indexOf('constructionSite') !== -1) return sites.slice();
+                if (t === 'terrain') return cell.terrain ? [cell.terrain] : [];
+                if (t === 'source') return (cell.sources || []).slice();
+                if (t === 'mineral') return (cell.minerals || []).slice();
+                return pos.lookFor ? pos.lookFor(type) : [];
+            };
+            view.lookForNearby = function (type, asArray, range) {
+                const t = String(type);
+                const r = typeof range === 'number' ? range : 1;
+                const cells = Object.values(area);
+                const out = [];
+                for (let i = 0; i < cells.length; i++) {
+                    const c = cells[i];
+                    if (c.x != null && c.y != null && Math.max(Math.abs(c.x - pos.x), Math.abs(c.y - pos.y)) > r) continue;
+                    const objs = t === 'powerCreep' ? (c.powerCreeps || [])
+                        : t.indexOf('creep') !== -1 ? (c.creeps || [])
+                        : t === 'structure' ? (c.structures || [])
+                        : t.indexOf('constructionSite') !== -1 ? (c.sites || [])
+                        : t === 'source' ? (c.sources || [])
+                        : t === 'mineral' ? (c.minerals || [])
+                        : [];
+                    for (let j = 0; j < objs.length; j++) {
+                        if (asArray) {
+                            const entry = {x: c.x != null ? c.x : pos.x, y: c.y != null ? c.y : pos.y, type: t};
+                            entry[t] = objs[j];
+                            out.push(entry);
+                        } else {
+                            out.push(objs[j]);
+                        }
+                    }
+                }
+                return out;
+            };
+            view.checkForWall = function () { return cell.wall; };
+            view.checkForRoad = function () { return cell.road; };
+            view.checkForObstacleStructure = function () { return cell.obstacleStructure || null; };
+            view.checkForCreep = function () { return creeps[0] || null; };
+            view.checkForPowerCreep = function () { return powerCreeps[0] || null; };
+            view.checkForRampart = function () {
+                for (let i = 0; i < structures.length; i++) {
+                    if (structures[i].structureType === 'rampart') return structures[i];
+                }
+                return null;
+            };
+            view.checkForContainer = function () {
+                for (let i = 0; i < structures.length; i++) {
+                    if (structures[i].structureType === 'container') return structures[i];
+                }
+                return null;
+            };
+            view.checkForSource = function () { return (cell.sources || [])[0] || null; };
+            view.checkForMineral = function () { return (cell.minerals || [])[0] || null; };
+            let walkable;
+            try {
+                walkable = isTileWalkable(view, ignoreId);
+            } catch (e) {
+                walkable = true;
+                for (let i = 0; i < creeps.length; i++) {
+                    if (!creeps[i] || creeps[i].id !== ignoreId) { walkable = false; break; }
+                }
+                if (walkable) {
+                    for (let i = 0; i < sites.length; i++) {
+                        if (sites[i] && OBSTACLE_OBJECT_TYPES.includes(sites[i].structureType)) { walkable = false; break; }
+                    }
+                }
+            }
+            if (!walkable) return -Infinity;
+        } else {
+            for (let i = 0; i < (cell.creeps || []).length; i++) {
+                const occupant = cell.creeps[i];
+                if (!occupant || occupant.id !== ignoreId) return -Infinity;
+            }
+            for (let i = 0; i < (cell.sites || []).length; i++) {
+                const site = cell.sites[i];
+                if (site && OBSTACLE_OBJECT_TYPES.includes(site.structureType)) return -Infinity;
+            }
+        }
+    } else {
+        if (pos.checkForWall && pos.checkForWall()) return -Infinity;
+        if (pos.checkForObstacleStructure && pos.checkForObstacleStructure()) return -Infinity;
+        if (pos.isExit && pos.isExit()) return -Infinity;
+        if (pos.checkIfOutOfBounds && pos.checkIfOutOfBounds()) return -Infinity;
+        if (!isTileWalkable(pos, ignoreId)) return -Infinity;
+    }
     let score = 0;
     score -= pos.getRangeTo(target) * 3;
-    if (pos.checkForRoad && pos.checkForRoad()) score -= 8;
+    if (roadAt(pos, area)) score -= 8;
     else score += 6;
     if (spawnApronRange(room, pos.x, pos.y) <= 2) score -= 10;
     const hub = ownedHubPos(room);
@@ -720,30 +874,114 @@ function rangedWorkParkScore(pos, target, room, ignoreId) {
  * In-range repair/build: drop leftover path so traffic does not wait for a
  * move that will never happen, then step off roads/apron toward the target.
  */
+// After a successful yield move, remember the destination tile for this
+// target. Later ticks at that tile skip even the single-tile road check
+// (and waller/drone callers skip re-entering holdRangedWork at all via
+// hasRangedYieldFor), so a parked repairer does not rescan its 3x3.
+const RANGED_YIELD_MEMO = Object.create(null);
+const RANGED_YIELD_PRUNE_TICKS = 100;
+const RANGED_YIELD_DIRS = {
+    1: [0, -1], 2: [1, -1], 3: [1, 0], 4: [1, 1],
+    5: [0, 1], 6: [-1, 1], 7: [-1, 0], 8: [-1, -1],
+};
+let rangedYieldPruneTick = -1;
+
+function pruneRangedYieldMemo() {
+    if (typeof Game === 'undefined' || !Game || Game.time === rangedYieldPruneTick) return;
+    if (Game.time % RANGED_YIELD_PRUNE_TICKS !== 0) return;
+    rangedYieldPruneTick = Game.time;
+    const creeps = Game.creeps;
+    for (const name in RANGED_YIELD_MEMO) {
+        const row = RANGED_YIELD_MEMO[name];
+        if (!row) {
+            delete RANGED_YIELD_MEMO[name];
+            continue;
+        }
+        const live = creeps && creeps[name];
+        if (!live && (row.tick === undefined || Game.time - row.tick > RANGED_YIELD_PRUNE_TICKS)) {
+            delete RANGED_YIELD_MEMO[name];
+        }
+    }
+}
+
+function rangedYieldTargetKey(target) {
+    if (!target) return '';
+    if (target.id) return target.id;
+    const p = target.pos || target;
+    return (p.roomName || '') + ':' + p.x + ',' + p.y;
+}
+
+function rangedYieldMemoFor(creep, target, range) {
+    if (!creep || !creep.name || !target || !creep.pos) return null;
+    const memo = RANGED_YIELD_MEMO[creep.name];
+    if (!memo) return null;
+    if (memo.id && creep.id && memo.id !== creep.id) return null;
+    if (memo.roomName && creep.pos.roomName && memo.roomName !== creep.pos.roomName) return null;
+    if (range !== undefined && memo.range !== undefined && memo.range > range) return null;
+    return memo.targetKey === rangedYieldTargetKey(target)
+        && creep.pos.x === memo.x && creep.pos.y === memo.y ? memo : null;
+}
+
+Creep.prototype.hasRangedYieldFor = function (target, range = 3) {
+    return !!rangedYieldMemoFor(this, target, range);
+};
+
+Creep.prototype.onHaulTrafficTile = function () {
+    if (!this.pos || !this.room) return false;
+    return isHaulTrafficTile(this.pos, this.room);
+};
+
 Creep.prototype.holdRangedWork = function (target, range = 3) {
     clearShibMove(this);
     if (!target || !target.pos) return false;
     if (this.fatigue > 0) return false;
     if (this.memory && this.memory.moveBlocked === Game.time) return false;
     if (this.pos.getRangeTo(target) > range) return false;
+    if (rangedYieldMemoFor(this, target, range)) return false;
     const room = this.room;
     if (!isHaulTrafficTile(this.pos, room)) return false;
+    const area = rangedWorkArea(room, this.pos);
 
     let bestDir = 0;
-    let bestScore = rangedWorkParkScore(this.pos, target, room, this.id);
+    let bestScore = rangedWorkParkScore(this.pos, target, room, this.id, area);
     for (let dir = 1; dir <= 8; dir++) {
         const pos = this.pos.getAdjacentPosition(dir);
         if (!pos || pos.getRangeTo(target) > range) continue;
-        const score = rangedWorkParkScore(pos, target, room, this.id);
+        const score = rangedWorkParkScore(pos, target, room, this.id, area);
         if (score > bestScore) {
             bestScore = score;
             bestDir = dir;
         }
     }
     if (!bestDir) return false;
+    // Destination before move: real Screeps pos updates next tick, test
+    // doubles update immediately — either way this is the tile we land on.
+    let destX = this.pos.x;
+    let destY = this.pos.y;
+    const destPos = this.pos.getAdjacentPosition ? this.pos.getAdjacentPosition(bestDir) : null;
+    const destRoom = (destPos && destPos.roomName) || this.pos.roomName || (room && room.name);
+    if (destPos) {
+        destX = destPos.x;
+        destY = destPos.y;
+    } else if (RANGED_YIELD_DIRS[bestDir]) {
+        destX += RANGED_YIELD_DIRS[bestDir][0];
+        destY += RANGED_YIELD_DIRS[bestDir][1];
+    }
     const result = this.move(bestDir);
     if (result === OK) {
         markMoveBlocked(this);
+        if (this.name) {
+            pruneRangedYieldMemo();
+            RANGED_YIELD_MEMO[this.name] = {
+                targetKey: rangedYieldTargetKey(target),
+                roomName: destRoom,
+                x: destX,
+                y: destY,
+                id: this.id,
+                range,
+                tick: Game.time,
+            };
+        }
         return true;
     }
     return false;
@@ -817,14 +1055,19 @@ function roomSourceKeepersLive(room) {
     return !!(sks && sks.length);
 }
 
+let _idleSiegeSquad = null;
+
 function readIdle(creep, heap) {
         if (heap.idle === undefined) return 0;
         // A squad body must reach its role. Idle used to move it back to the
         // boost pad and then skip the squad step entirely.
-        if (creep.memory && (require('siegeSquad').squadOwnsBody(creep.memory) || require('siegeSquad').boostsPending(creep.memory))) {
-            delete heap.idle;
-            delete heap.idleSet;
-            return 0;
+        if (creep.memory) {
+            if (!_idleSiegeSquad) _idleSiegeSquad = require('siegeSquad');
+            if (_idleSiegeSquad.squadOwnsBody(creep.memory) || _idleSiegeSquad.boostsPending(creep.memory)) {
+                delete heap.idle;
+                delete heap.idleSet;
+                return 0;
+            }
         }
 
         const now = Game.time;
@@ -866,7 +1109,20 @@ function readIdle(creep, heap) {
 
         // 0-MOVE off a work tile must keep running so they can request a tow.
         // idleFor used to park them on the spawn apron and block eggs.
+        // Exception: 0-MOVE upgraders. Their role publishes towDestination
+        // before calling idleFor(5) (requestTowIfImmobile), and the tow
+        // itself is driven by haulers, not by re-running the role. Holding
+        // idle here lets economyIdleSkip skip the getter on most ticks
+        // instead of re-running the full upgrader role (stand picks,
+        // pad scans) every tick for a creep that cannot move anyway.
+        // className is unset on real creeps, so this is the live path;
+        // test doubles with className set already held via the path below.
         if (!creep.className && !creep.hasActiveBodyparts(MOVE) && !isIdleParked(creep)) {
+            const role = creep.memory && creep.memory.role;
+            if (role === 'upgrader') {
+                heap.idleSet = true;
+                return heap.idle;
+            }
             clearIdle(creep);
             delete heap.idle;
             delete heap.idleSet;
@@ -1010,13 +1266,24 @@ function idleOffExitFirst(creep) {
 Creep.prototype.idleFor = function (ticks = 0) {
     if (this.hits < this.hitsMax && this.hasActiveBodyparts(HEAL)) return this.heal(this);
     if (ticks > 0) {
-        idleOffExitFirst(this);
+        // A 0-MOVE upgrader cannot step off an exit and is towed into place.
+        // Skip that step and keep the idle hold. Other roles keep the step-off.
+        // MOVE is only read for upgraders, so other roles never evaluate it.
+        const holdUpgrader = !!(this.memory && this.memory.role === 'upgrader'
+            && !this.className && !this.hasActiveBodyparts(MOVE));
+        if (!holdUpgrader) idleOffExitFirst(this);
         const startHeap = creepIdleState(this);
         if (startHeap.idle === undefined) startHeap.idleHits = this.hits;
         this.idle = Game.time + ticks;
         clearShibMove(this);
         const heap = creepIdleState(this);
-        delete heap.idleSet;
+        // 0-MOVE upgraders have no idle step-off to run; marking idleSet now
+        // lets economyIdleSkip skip the getter on the very next tick.
+        if (holdUpgrader) {
+            heap.idleSet = true;
+        } else {
+            delete heap.idleSet;
+        }
     } else {
         const heap = creepIdleState(this);
         clearIdle(this);
@@ -1692,7 +1959,20 @@ Creep.prototype.haulerDelivery = function () {
         }
     } else if (carriedEnergy > 0 && this.room.controller && this.room.controller.my && this.room.controller.level >= 3) {
         const floor = towerFillFloor(this.room);
-        const tower = closestTowerUnder(this.pos, this.room, floor);
+        // Per-room, per-tick negative cache: if no tower was under the floor
+        // for an earlier hauler this tick, skip the closest-tower search for
+        // later haulers. A positive result is never cached as a tower object,
+        // because the closest tower depends on creep position.
+        let tower = null;
+        const towerRoom = this.room;
+        const towerCacheHit = towerRoom._towerUnderFloorTick === Game.time
+            && towerRoom._towerUnderFloorFloor === floor;
+        if (!towerCacheHit || towerRoom._towerUnderFloor) {
+            tower = closestTowerUnder(this.pos, towerRoom, floor);
+            towerRoom._towerUnderFloorTick = Game.time;
+            towerRoom._towerUnderFloorFloor = floor;
+            towerRoom._towerUnderFloor = !!tower;
+        }
         if (tower && this.memory.storageDestination !== tower.id) {
             const current = this.memory.storageDestination && Game.getObjectById(this.memory.storageDestination);
             const stickTower = current && current.structureType === STRUCTURE_TOWER
@@ -1712,6 +1992,10 @@ Creep.prototype.haulerDelivery = function () {
                 let result = this.transfer(storageItem, resourceType);
                 if (result === OK) {
                     noteNukerEnergyDeposit(storageItem, resourceType, moved);
+                    // A transfer without an amount moves min(carried, free), so
+                    // afterwards the hauler is empty of this resource or the
+                    // target is full. Clear the destination and path so fill
+                    // priority is replanned on the next call.
                     delete this.memory.storageDestination;
                     clearShibMove(this);
                     return true;
@@ -1720,6 +2004,7 @@ Creep.prototype.haulerDelivery = function () {
                     return true;
                 } else if (result === ERR_FULL) {
                     delete this.memory.storageDestination;
+                    clearShibMove(this);
                     noteStaleFill(this, storageItem);
                 }
             }
@@ -2199,7 +2484,7 @@ Creep.prototype.builderFunction = function () {
                 if (isNearRoomSource(this)) this.moveRandom();
                 else if (construction.structureType === STRUCTURE_RAMPART
                     || construction.structureType === STRUCTURE_WALL) {
-                    this.holdRangedWork(construction, 3);
+                    if (!rangedYieldMemoFor(this, construction, 3)) this.holdRangedWork(construction, 3);
                 } else {
                     clearShibMove(this);
                 }
@@ -2226,7 +2511,7 @@ Creep.prototype.builderFunction = function () {
                 if (isNearRoomSource(this)) this.moveRandom();
                 else if (construction.structureType === STRUCTURE_RAMPART
                     || construction.structureType === STRUCTURE_WALL) {
-                    this.holdRangedWork(construction, 3);
+                    if (!rangedYieldMemoFor(this, construction, 3)) this.holdRangedWork(construction, 3);
                 } else {
                     clearShibMove(this);
                 }
@@ -2320,6 +2605,16 @@ function liveBorderHold(creep) {
     return 1;
 }
 
+// Next cached path step lands in the destination room (exit crossing).
+function creepRouteEntersDest(creep, dest) {
+    const state = getShibMove(creep);
+    if (!state || !state.path || !state.path.length) return false;
+    const dir = parseInt(state.path[0], 10);
+    if (!dir) return false;
+    const next = creep.pos.getAdjacentPosition ? creep.pos.getAdjacentPosition(dir) : null;
+    return !!(next && next.roomName === dest);
+}
+
 function clearBorderHold(creep) {
     if (creep && creep.name) delete BORDER_HOLD[creep.name];
 }
@@ -2387,6 +2682,14 @@ Creep.prototype.borderCheck = function () {
     }
 
     if (pathIsSameRoomDetour(this)) {
+        this.memory.borderCountDown = undefined;
+        return false;
+    }
+
+    // Route is stepping out through this exit toward the destination: let the
+    // path cross instead of forcing the creep back inland.
+    if (dest && dest !== this.room.name && this.memory.role === 'reserver'
+        && this.pos && this.pos.getRangeTo && creepRouteEntersDest(this, dest)) {
         this.memory.borderCountDown = undefined;
         return false;
     }

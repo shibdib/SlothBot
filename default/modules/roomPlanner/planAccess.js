@@ -16,6 +16,9 @@ const SPAWN_LEAVE_CHEBY = 3;
 const UPGRADE_RANGE = 3;
 const TOWER_SEPARATION = 2;
 const ACCESS_CPU_LOG_MS = 5;
+// Expansions between mid-flood CPU checkpoints. Bounds the work done before a
+// tripped budget can stop a walk.
+const FLOOD_CHECKPOINT_NODES = 400;
 let accessCpuLogTick = -1;
 
 /** CPU used so far this tick, or 0 when Game.cpu is unavailable. */
@@ -23,11 +26,52 @@ function cpuUsed() {
     return typeof Game !== 'undefined' && Game.cpu && Game.cpu.getUsed ? Game.cpu.getUsed() : 0;
 }
 
+let budgetTrippedTick = -1;
+let budgetTrippedValue = false;
+
+/** True during the backoff window that follows a mid-flood cut. */
+function floodBackoffActive() {
+    try {
+        return !!require('planState').floodBackedOff();
+    } catch (e) {
+        return false;
+    }
+}
+
 /** True while the tick CPU budget is spent. Fails open (no gate) if planState is absent. */
 function budgetTripped() {
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    // Checked before the per-tick cache so a cut mid-tick takes effect at once.
+    if (floodBackoffActive()) return true;
+    if (budgetTrippedTick === now) return budgetTrippedValue;
+    let value = false;
     try {
         const ps = require('planState');
-        return ps.cpuBudgetExhausted(ps.CPU_RESERVE_BFS);
+        value = ps.cpuBudgetExhausted(ps.CPU_RESERVE_BFS);
+    } catch (e) {
+        value = false;
+    }
+    budgetTrippedTick = now;
+    budgetTrippedValue = value;
+    return value;
+}
+
+// Set when any flood in the current planning pass was cut at a checkpoint.
+// The caller then treats the whole pass as deferred and does not cache it.
+let floodCutSeen = false;
+
+/**
+ * Mid-flood checkpoint, read every FLOOD_CHECKPOINT_NODES expansions. Entry
+ * decisions still use the per-tick cached budgetTripped(), so one planning
+ * pass never flips between enter and yield on repeated calls. A tripped
+ * checkpoint cuts the walk; the partial result is discarded and retried later.
+ */
+function floodCheckpointTripped() {
+    try {
+        const ps = require('planState');
+        if (!ps.cpuBudgetExhausted(ps.CPU_RESERVE_FLOOD)) return false;
+        ps.noteFloodCut();
+        return true;
     } catch (e) {
         return false;
     }
@@ -122,6 +166,9 @@ function terrainAccess(terrain, spec) {
             const q = [x, y];
             comp[idx] = id;
             let qi = 0;
+            // Not checkpointed: this labeling runs once per terrain and is cached
+            // for good. A cut here would discard the whole pass and restart it
+            // from scratch on every later tick, which costs more CPU overall.
             while (qi < q.length) {
                 const cx = q[qi++];
                 const cy = q[qi++];
@@ -241,6 +288,8 @@ function floodMeta(seeds, blocked, groups, loose) {
     const goal = goalIndex(groups);
     const first = groups ? new Array(groups.length) : null;
     let left = groups ? groups.length : 0;
+    let work = 0;
+    let cut = false;
     const q = [];
     const stepOk = (x, y, dx, dy) => {
         if (!loose) return canStep(blocked, x, y, dx, dy);
@@ -270,6 +319,10 @@ function floodMeta(seeds, blocked, groups, loose) {
     }
     let qi = 0;
     while (qi < q.length && left > 0) {
+        if (++work % FLOOD_CHECKPOINT_NODES === 0 && floodCheckpointTripped()) {
+            cut = true;
+            break;
+        }
         const x = q[qi++];
         const y = q[qi++];
         const k = keyOf(x, y);
@@ -292,6 +345,10 @@ function floodMeta(seeds, blocked, groups, loose) {
     // No groups: walk the whole component (callers that need every distance).
     if (!groups) {
         while (qi < q.length) {
+            if (++work % FLOOD_CHECKPOINT_NODES === 0 && floodCheckpointTripped()) {
+                cut = true;
+                break;
+            }
             const x = q[qi++];
             const y = q[qi++];
             const k = keyOf(x, y);
@@ -310,7 +367,8 @@ function floodMeta(seeds, blocked, groups, loose) {
             }
         }
     }
-    return {dist, parent, first};
+    if (cut) floodCutSeen = true;
+    return {dist, parent, first, cut};
 }
 
 
@@ -611,6 +669,9 @@ function reservePaths(terrain, hub, obstacles, spec) {
     const empty = {ok: false, failed: ['no-hub'], reserved: new Set(), groups: []};
     if (!terrain || !hub) return empty;
     const index = terrainAccess(terrain, spec);
+    if (index.deferred) {
+        return {ok: false, failed: ['cpu-cut'], reserved: new Set(), groups: [], deferred: true};
+    }
     const all = accessGroups(terrain, spec);
     // Open-terrain reachability is the cached component id. Only the obstacle
     // flood depends on this hub, and that result is cached by cachedAccess.
@@ -673,10 +734,16 @@ function cachedAccess(terrain, hub, template, spec) {
         return blocked;
     }
     const t0 = cpuUsed();
+    floodCutSeen = false;
     const obstacles = obstacleKeys(terrain, hub, template);
     const plan = reservePaths(terrain, hub, obstacles, spec);
     const egress = plan.ok && spawnsCanLeave(terrain, hub, template, obstacles, spec);
     const spent = cpuUsed() - t0;
+    // A flood cut at a checkpoint is a partial walk: do not cache it, retry next tick.
+    if (floodCutSeen) {
+        floodCutSeen = false;
+        return {ok: false, failed: ['cpu-cut'], reserved: new Set(), groups: [], deferred: true};
+    }
     if (spent > ACCESS_CPU_LOG_MS && typeof Game !== 'undefined' && accessCpuLogTick !== Game.time) {
         accessCpuLogTick = Game.time;
         console.log('planAccess', 'hub=' + (hub.x | 0) + ',' + (hub.y | 0), 'cpu=' + spent.toFixed(2),
@@ -693,7 +760,11 @@ function cachedAccess(terrain, hub, template, spec) {
 }
 
 function stampKeepsAccess(terrain, hub, template, spec) {
-    return cachedAccess(terrain, hub, template, spec).ok;
+    const access = cachedAccess(terrain, hub, template, spec);
+    // Deferred means the budget ran out before the walk started. Fail open so
+    // the caller keeps its tiles instead of relocating on a partial verdict.
+    if (access && access.deferred) return true;
+    return !!(access && access.ok);
 }
 
 const KEY_PATH_SLACK = 12;
@@ -737,6 +808,11 @@ function keyPathsStayOpen(terrain, hub, obstacles, spec, slack) {
             emptyPath: new Set(), harvestPath: new Set(), plannedPath: new Set()};
     }
     const index = terrainAccess(terrain, spec);
+    if (index.deferred) {
+        floodCutSeen = false;
+        return {ok: true, failed: [], groups: [], deferred: true,
+            emptyPath: new Set(), harvestPath: new Set(), plannedPath: new Set()};
+    }
     const all = accessGroups(terrain, spec);
     const groups = [];
     for (let g = 0; g < all.length; g++) {
@@ -749,6 +825,7 @@ function keyPathsStayOpen(terrain, hub, obstacles, spec, slack) {
         groups.push(all[g]);
     }
     const walls = wallKeys(terrain, spec);
+    floodCutSeen = false;
     // The empty-room flood depends only on hub, core anchors, and groups.
     // Repeated scoring of different extension sets reuses it.
     let emptyKey = null;
@@ -766,10 +843,17 @@ function keyPathsStayOpen(terrain, hub, obstacles, spec, slack) {
     let emptyFlood = memo && memo.key === emptyKey ? memo.flood : null;
     if (!emptyFlood) {
         emptyFlood = floodMeta(walkSeeds(hub, walls, spec), walls, groups, true);
-        if (roomName && emptyKey !== null) emptyFloodByRoom.set(roomName, {key: emptyKey, flood: emptyFlood});
+        if (!emptyFlood.cut && roomName && emptyKey !== null) {
+            emptyFloodByRoom.set(roomName, {key: emptyKey, flood: emptyFlood});
+        }
     }
     const blocked = blockedSet(terrain, obstacles, spec);
     const plannedFlood = floodMeta(walkSeeds(hub, blocked, spec), blocked, groups, true);
+    if (emptyFlood.cut || plannedFlood.cut || floodCutSeen) {
+        floodCutSeen = false;
+        return {ok: true, failed: [], groups, deferred: true,
+            emptyPath: new Set(), harvestPath: new Set(), plannedPath: new Set()};
+    }
     const failed = [];
     const metrics = [];
     for (let g = 0; g < groups.length; g++) {
@@ -832,6 +916,7 @@ function exitKeyPaths(terrain, hub, spec) {
         if (hit) return hit;
     }
     const index = terrainAccess(terrain, spec);
+    if (index.deferred) return out;
     const all = accessGroups(terrain, spec);
     const groups = [];
     for (let g = 0; g < all.length; g++) {
@@ -853,6 +938,8 @@ function exitKeyPaths(terrain, hub, spec) {
     if (budgetTripped()) return out;
     const walls = wallKeys(terrain, spec);
     const flood = floodMeta(walkSeeds(hub, walls, spec), walls, groups, true);
+    // Partial walk: return empty and do not cache, so the next tick retries.
+    if (flood.cut) return out;
     const sideOf = (id) => {
         const d = +String(id).slice(5);
         if (d === 1) return 'N';

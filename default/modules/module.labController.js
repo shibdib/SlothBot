@@ -3,6 +3,10 @@
  */
 const profiler = require("tools.profiler");
 const {warehouseAmount, warehouseEmpireAmount, getRoomKeepAmount} = require('termKeep');
+// No powerPlan require here: LabManager runs for every room every tick and
+// isProductionOutputLab is its hottest lab check. PR714 added a cross-module
+// labFlagBlocked() call there; inlining the identical flag check below
+// avoids that per-lab call (and loading powerPlan from this module).
 const {
     empireStockFilled,
     soonestReactionCooldown,
@@ -592,10 +596,13 @@ class LabManager {
     }
 
     isProductionOutputLab(lab, hubIds, structMem) {
-        if (!lab || hubIds.includes(lab.id) || !this.inReactionRange(lab)) return false;
+        if (!lab || !hubIds || hubIds.includes(lab.id)) return false;
         const mem = (structMem && structMem[lab.id]) || lab.memory;
-        if (mem && (mem.itemNeeded || mem.neededBoost || mem.paused || mem.unboost)) return false;
-        return true;
+        // Inline labFlagBlocked (powerPlan): identical rule, no cross-module
+        // call in this hot loop. Flag check stays before inReactionRange's
+        // getRangeTo calls so blocked labs never pay for range math.
+        if (mem && (mem.unboost || mem.itemNeeded || mem.neededBoost || mem.paused)) return false;
+        return this.inReactionRange(lab);
     }
 
     isReadyReactionSecondary(lab, hubIds, structMem, producingBoost) {

@@ -52,6 +52,12 @@ function getCachedGlobalOrders() {
     if (!bookFetchAllowed(cache.tick, Game.time, currentBootAge(), MARKET_BOOT_FLOOR)) {
         return cache.orders || [];
     }
+    try {
+        const jobs = require('module.periodicJobs');
+        if (!jobs.tickOpen() || !jobs.claimKind(jobs.KIND.MARKET)) {
+            return cache.orders || [];
+        }
+    } catch (e) { /* schedule optional */ }
     const t0 = Game.cpu.getUsed();
     state.globalOrdersCache.tick = Game.time;
     state.globalOrdersCache.orders = Game.market.getAllOrders();

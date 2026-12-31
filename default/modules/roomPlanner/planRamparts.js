@@ -66,6 +66,31 @@ const {
 /** Ticks to skip automatic off-plan destroy after a no-destroy replan. */
 const OFF_PLAN_CLEANUP_HOLD = 200;
 
+// Churn guard for clearing foreign sites off seal tiles. Keep in sync with
+// SEAL_SITE_CLEAR_MAX / SEAL_SITE_CLEAR_WINDOW in planGeomRamparts.js.
+const SEAL_SITE_CLEAR_MAX = 3;
+const SEAL_SITE_CLEAR_WINDOW = 1500;
+
+/** True while this seal tile may still have a foreign site cleared. */
+function sealSiteClearAllowed(room, x, y) {
+    const clears = room.memory && room.memory._sealSiteClears;
+    const entry = clears && clears[x + ',' + y];
+    if (!entry) return true;
+    if (Game.time - entry.tick >= SEAL_SITE_CLEAR_WINDOW) return true;
+    return entry.n < SEAL_SITE_CLEAR_MAX;
+}
+
+function noteSealSiteClear(room, x, y) {
+    if (!room.memory) return;
+    if (!room.memory._sealSiteClears) room.memory._sealSiteClears = {};
+    const key = x + ',' + y;
+    let entry = room.memory._sealSiteClears[key];
+    if (!entry || Game.time - entry.tick >= SEAL_SITE_CLEAR_WINDOW) entry = {n: 0, tick: Game.time};
+    entry.n++;
+    entry.tick = Game.time;
+    room.memory._sealSiteClears[key] = entry;
+}
+
 /** Wall/rampart sites for a room — room cache can miss entries; Game.constructionSites is source of truth. */
 function listRoomBarrierSites(room) {
     const out = [];
@@ -321,6 +346,7 @@ function purgeOrphanBarriers(room) {
 
 function consumePerimeterDirty(room) {
     if (!room || !room.memory || !room.memory._perimeterDirty) return false;
+    markPerimeterIncomplete(room.name);
     if (!shouldComputeBunkerRampartSpots(room) || perimeterCacheValid(room)
         || perimeterFailIsCurrent(room)) {
         delete room.memory._perimeterDirty;
@@ -1200,8 +1226,31 @@ function ensurePerimeterSites(room, options = {}) {
         return 0;
     }
 
+    // Perimeter integrity outranks a stalled foreign site on a seal tile (e.g. a link
+    // site that never progressed). Clear idle non-barrier sites now; the rampart goes
+    // in on a later tick because the tile stays occupied until end of tick.
+    // Only real, buildable seal holes qualify (a rampart can follow), and each tile
+    // has a bounded clear budget so a planner re-queuing the same site cannot loop.
+    for (let i = 0; i < buildPositions.length; i++) {
+        const holePos = buildPositions[i];
+        if (shouldBuildPerimeterTile(holePos, room) !== true) continue;
+        // A tile holds at most one construction site, so clear at most one per pass.
+        const blockers = holePos.lookFor(LOOK_CONSTRUCTION_SITES);
+        for (let j = 0; j < blockers.length; j++) {
+            const s = blockers[j];
+            if (s.structureType === STRUCTURE_RAMPART || s.structureType === STRUCTURE_WALL) continue;
+            if (s.progress) continue;
+            if (!sealSiteClearAllowed(room, holePos.x, holePos.y)) break;
+            if (s.remove() === OK) {
+                noteSealSiteClear(room, holePos.x, holePos.y);
+                invalidateRoomConstructionSiteCache(room);
+            }
+            break;
+        }
+    }
+
     // Do not cannibalize other plan layers when no hole can take a site this tick
-    // (unbuildable, denylisted, or another construction site already on the tile).
+    // (unbuildable, denylisted, or a non-removable construction site already on the tile).
     const placeable = [];
     for (let i = 0; i < buildPositions.length; i++) {
         if (isPerimeterHolePlaceable(room, buildPositions[i])) placeable.push(buildPositions[i]);
@@ -1761,6 +1810,11 @@ function placeRamparts(room, options) {
 
 // Round-robin cursor (heap)
 let perimeterEnsureCursor = 0;
+const perimeterComplete = Object.create(null);
+
+function markPerimeterIncomplete(roomName) {
+    delete perimeterComplete[roomName];
+}
 
 /**
  * Global progress for incomplete perimeters — always siteBudget (Phase 2).
@@ -1787,6 +1841,9 @@ function ensureAllIncompletePerimeters() {
         const name = rooms[(start + offset) % rooms.length];
         const room = Game.rooms[name];
         if (!room || !bunkerLevelAllowsPerimeter(room) || !room.hub) continue;
+        if (perimeterComplete[name]
+            && Game.time - perimeterComplete[name] < 50
+            && !perimeterRevStale(room)) continue;
 
         // Re-init missing cache (at most one floodfill per ensure call).
         if (!hasPerimeterSpots(room.name)) {
@@ -1820,7 +1877,11 @@ function ensureAllIncompletePerimeters() {
         }
 
         // Finished old rings look complete and would starve a geometry rev bump.
-        if (!perimeterRevStale(room) && !perimeterHasPlaceableMissing(room)) continue;
+        if (!perimeterRevStale(room) && !perimeterHasPlaceableMissing(room)) {
+            perimeterComplete[name] = Game.time;
+            continue;
+        }
+        delete perimeterComplete[name];
         if (plannerShouldStop()) return 0;
 
         let placed = 0;
@@ -1907,6 +1968,7 @@ module.exports = Object.assign({}, geom, {
     cleanupOffPlanBarriers,
     ensurePerimeterSites,
     ensureAllIncompletePerimeters,
+    markPerimeterIncomplete,
     wipeRoomBarriers,
     migrateRampartVersion,
 });

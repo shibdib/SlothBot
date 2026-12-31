@@ -9,6 +9,9 @@ const {readThreat} = require('module.threatDecay');
 
 const towerCache = {};
 const drainState = {};
+// Tower shots and heals that returned OK since the last telemetry read, per room name.
+// module.grafana reads and clears this on its write tick.
+const towerActionCounts = Object.create(null);
 
 const DRAIN_BLACKLIST_TICKS = 50;
 const DRAIN_NO_PROGRESS_SHOTS = 4;
@@ -149,12 +152,31 @@ module.exports.towerController = function (room) {
         let attacked = false;
         // Safemode blocks hostile actions, not tower shots. Healers still soak
         // and drain energy, so do not chase kills — a defender cleans up.
-        if (cache.hasHostiles && !ownSafeModeActive(room)) {
+        const attackAllowed = cache.hasHostiles && !ownSafeModeActive(room);
+        // An injured combat creep gets one reserved tower to heal it. The tower is
+        // chosen before targeting, so the attack choice never spends it. Needs a
+        // second energized tower to attack with. One targeting pass per tick.
+        let healTower = null;
+        let healTargets = null;
+        let attackTowers = towers;
+        if (attackAllowed) {
             noteEdgeDancers(room, cache.hostiles);
             noteHealerFocus(room, cache.hostiles);
-            const pick = findBestTarget(room, towers, cache.hostiles, roomDrain, room.friendlyCreeps);
+            const emergency = cache.injuredFriendlies.length
+                ? combatFriendlies(selectHealCandidates(cache.injuredFriendlies, true))
+                : [];
+            if (emergency.length && countEnergized(towers) > 1) {
+                healTower = pickHealTower(towers, emergency[0]);
+                if (healTower) {
+                    healTargets = emergency;
+                    attackTowers = towers.filter(t => t !== healTower);
+                }
+            }
+        }
+        if (attackAllowed && attackTowers.length) {
+            const pick = findBestTarget(room, attackTowers, cache.hostiles, roomDrain, room.friendlyCreeps);
             if (pick && pick.target) {
-                const baited = pick.mode !== 'kill' && maybeBait(room, towers, pick);
+                const baited = pick.mode !== 'kill' && maybeBait(room, attackTowers, pick);
                 if (baited) {
                     attacked = true;
                     room._towersEngaged = true;
@@ -162,8 +184,8 @@ module.exports.towerController = function (room) {
                 } else {
                     updateDrainTracking(roomDrain, pick.target, currentTime, pick.expectProgress);
                     const fired = pick.mode === 'kill'
-                        ? fireKillShots(towers, pick.target, pick.heal, pick.ally)
-                        : fireAllShots(towers, pick.target);
+                        ? fireKillShots(attackTowers, pick.target, pick.heal, pick.ally)
+                        : fireAllShots(attackTowers, pick.target);
                     if (fired) {
                         attacked = true;
                         room._towersEngaged = true;
@@ -176,7 +198,9 @@ module.exports.towerController = function (room) {
         // Heal beats repair, but not attack. While hostiles are in the room, topping a
         // combat creep to full is how invader pairs live — the friendly cannot break
         // their heal and the towers are not shooting. Emergency-only in combat.
-        if (!attacked && cache.injuredFriendlies.length) {
+        if (healTower && attacked) {
+            fireHealShots([healTower], healTargets);
+        } else if (!attacked && cache.injuredFriendlies.length) {
             const healCandidates = selectHealCandidates(cache.injuredFriendlies, cache.hasHostiles);
             if (healCandidates.length) fireHealShots(towers, healCandidates);
         }
@@ -201,13 +225,35 @@ module.exports.towerController = function (room) {
         const target = nearestRepairTarget(tower, repair.list, claimed);
         if (!target) continue;
         claimed.add(target);
-        tower.repair(target);
+        recordTowerAction(tower, tower.repair(target));
     }
 };
 
 function noteIncomingDamage(roomName) {
     const cache = towerCache[roomName];
     if (cache) cache.peaceIdleUntil = 0;
+}
+
+/**
+ * True unless the engine rejected the action. Screeps error codes are negative
+ * and OK is 0, so this does not need the OK global.
+ */
+function shotAccepted(code) {
+    return !(code < 0);
+}
+
+/** Counts a tower action only when the engine accepted it. */
+function recordTowerAction(tower, code) {
+    if (!shotAccepted(code) || !tower || !tower.room) return;
+    const name = tower.room.name;
+    towerActionCounts[name] = (towerActionCounts[name] || 0) + 1;
+}
+
+function takeTowerActions(roomName) {
+    const n = towerActionCounts[roomName] || 0;
+    // Always clear the slot, including an explicit zero, so reads are read-and-clear.
+    delete towerActionCounts[roomName];
+    return n;
 }
 
 function activeTowers(room) {
@@ -318,6 +364,30 @@ function nearestRepairTarget(tower, list, claimed) {
         }
     }
     return best || fallback;
+}
+
+function countEnergized(towers) {
+    let n = 0;
+    for (let i = 0; i < towers.length; i++) {
+        if ((towers[i].store[RESOURCE_ENERGY] || 0) >= TOWER_ENERGY_COST) n++;
+    }
+    return n;
+}
+
+/** Tower with the shortest range to the target that still has energy for a heal. */
+function pickHealTower(towers, target) {
+    let best = null;
+    let bestRange = Infinity;
+    for (let i = 0; i < towers.length; i++) {
+        const tower = towers[i];
+        if ((tower.store[RESOURCE_ENERGY] || 0) < TOWER_ENERGY_COST) continue;
+        const range = tower.pos.getRangeTo(target);
+        if (range < bestRange) {
+            bestRange = range;
+            best = tower;
+        }
+    }
+    return best;
 }
 
 function ownSafeModeActive(room) {
@@ -775,8 +845,9 @@ function fireBait(towers, eligible, split) {
         const tower = towers[i];
         if ((tower.store[RESOURCE_ENERGY] || 0) <= BAIT_ENERGY) continue;
         const idx = split ? (i % eligible.length) : shared;
-        tower.attack(eligible[idx]);
-        fired++;
+        const code = tower.attack(eligible[idx]);
+        recordTowerAction(tower, code);
+        if (shotAccepted(code)) fired++;
     }
     return fired;
 }
@@ -929,8 +1000,9 @@ function fireAllShots(towers, target) {
     for (let i = 0; i < towers.length; i++) {
         const tower = towers[i];
         if ((tower.store[RESOURCE_ENERGY] || 0) < TOWER_ENERGY_COST) continue;
-        tower.attack(target);
-        fired++;
+        const code = tower.attack(target);
+        recordTowerAction(tower, code);
+        if (shotAccepted(code)) fired++;
     }
     return fired;
 }
@@ -952,7 +1024,9 @@ function fireKillShots(towers, target, heal, allyRaw) {
     let fired = 0;
     for (let i = 0; i < shots.length; i++) {
         if (fired && appliedTowerDamage(target, raw) >= need) break;
-        shots[i].tower.attack(target);
+        const code = shots[i].tower.attack(target);
+        recordTowerAction(shots[i].tower, code);
+        if (!shotAccepted(code)) continue;
         raw += shots[i].dmg;
         fired++;
     }
@@ -979,7 +1053,7 @@ function fireHealShots(towers, candidates) {
         const creep = candidates[slot];
         const range = tower.pos.getRangeTo(creep);
         const power = TOWER_POWER_FROM_RANGE(range, healBase) * getTowerBoost(tower);
-        tower.heal(creep);
+        recordTowerAction(tower, tower.heal(creep));
         deficit[slot] -= power;
         index++;
     }
@@ -1178,3 +1252,4 @@ module.exports.healsOthersFirst = healsOthersFirst;
 module.exports.getTowerBoost = getTowerBoost;
 module.exports.nearAnchors = nearAnchors;
 module.exports.nearestRepairTarget = nearestRepairTarget;
+module.exports.takeTowerActions = takeTowerActions;

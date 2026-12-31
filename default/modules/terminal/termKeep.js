@@ -64,18 +64,34 @@ function structureTypesFilled(room) {
     return !!(byType && byType._allFilled && room._structuresByType_ts === Game.time);
 }
 
-function warehouseBag(room) {
+function warehouseBag(room, budgetFn) {
     if (!room) return null;
     const filled = structureTypesFilled(room);
-    if (room._whBagTick === Game.time && room._whBag) {
+    if (room._whBagTick === Game.time && room._whBag && !room._whPending) {
         if (room._whBagFull || !filled) return room._whBag;
         addFactoryLabs(room, room._whBag);
         room._whBagFull = true;
         return room._whBag;
     }
-    const bag = Object.create(null);
-    if (room.storage) addStore(bag, room.storage.store);
-    if (room.terminal) addStore(bag, room.terminal.store);
+    const bag = (room._whBagTick === Game.time && room._whBag) ? room._whBag : Object.create(null);
+    let step = (room._whBagTick === Game.time && room._whStep) || 0;
+    if (step < 1) {
+        if (room.storage) addStore(bag, room.storage.store);
+        room._whBag = bag;
+        room._whBagTick = Game.time;
+        room._whStep = 1;
+        room._whPending = true;
+        if (budgetFn && budgetFn()) return null;
+        step = 1;
+    }
+    if (step < 2) {
+        if (room.terminal) addStore(bag, room.terminal.store);
+        room._whBag = bag;
+        room._whBagTick = Game.time;
+        room._whStep = 2;
+        if (budgetFn && budgetFn()) return null;
+        step = 2;
+    }
     // factory/labs getters FIND_STRUCTURES. A cold walk of all 26 rooms from
     // hubManager.planWarehouseTask billed 40–80 as hm. Skip until this room
     // already grouped structures this tick. Storage+terminal still cache.
@@ -87,14 +103,18 @@ function warehouseBag(room) {
     }
     room._whBag = bag;
     room._whBagTick = Game.time;
+    room._whPending = false;
+    room._whStep = 0;
     return bag;
 }
 
 function addStore(bag, store) {
     if (!store) return;
-    for (const res in store) {
-        const amt = store[res];
-        if (amt) bag[res] = (bag[res] || 0) + amt;
+    const keys = typeof RESOURCES_ALL !== 'undefined' ? RESOURCES_ALL : Object.keys(store);
+    for (let i = 0; i < keys.length; i++) {
+        const amt = store[keys[i]];
+        if (typeof amt !== 'number' || !amt) continue;
+        bag[keys[i]] = (bag[keys[i]] || 0) + amt;
     }
 }
 
@@ -448,7 +468,49 @@ function getRoomKeepAmount(room, resource) {
  * actually keep — the old cartesian (every tracked resource × every colony)
  * rebuilt keep for ~80 types in 25 rooms and billed ~40 as tm.
  */
+const keepStats = {addCalls: 0};
+
+function resetKeepStats() {
+    keepStats.addCalls = 0;
+}
+
+function roomDemandSignature(room) {
+    if (!room) return '';
+    const labs = room.labs || [];
+    let lab = '';
+    for (let i = 0; i < labs.length; i++) {
+        const mem = labs[i] && labs[i].memory;
+        if (!mem) continue;
+        lab += (mem.itemNeeded || '') + ':' + (mem.neededBoost || '') + ':' + (mem.amount || 0) + ',';
+    }
+    let siege = '';
+    try {
+        const plan = require('siegeReserve');
+        const reserved = plan.keepFor(room.name);
+        if (reserved) {
+            const keys = Object.keys(reserved).sort();
+            for (let i = 0; i < keys.length; i++) siege += keys[i] + ':' + reserved[keys[i]] + ',';
+        }
+        siege += plan.roomIsStaging(room.name) ? '1' : '0';
+    } catch (e) { /* optional */ }
+    const mem = room.memory || {};
+    let role = '';
+    try { role = require('module.colonyProfile').getColonyRole(room); } catch (e) { role = ''; }
+    return [
+        role,
+        (typeof Memory !== 'undefined' && Memory._banker && Memory._banker.marketHub === room.name) ? 1 : 0,
+        lab,
+        mem.neededCommodity || '',
+        mem.producingBoost || '',
+        mem.commodityProduction || '',
+        room.factory ? 1 : 0,
+        (room.mineral && room.mineral.mineralType) || '',
+        siege,
+    ].join('|');
+}
+
 function addRoomKeepDemand(room, demand, resourceSet) {
+    keepStats.addCalls++;
     if (!room || !demand) return;
     const add = (res) => {
         if (!res || (resourceSet && !resourceSet.has(res))) return;
@@ -714,6 +776,9 @@ module.exports = {
     warehouseEmpireAmount,
     getRoomKeepAmount,
     addRoomKeepDemand,
+    roomDemandSignature,
+    keepStats,
+    resetKeepStats,
     getPressureProtectAmount,
     getOperationalProtectAmount,
     getRoomOperationalNeed,

@@ -13,7 +13,18 @@
  * in planExtensions / templates / planRoads / planRamparts helpers.
  */
 
-const {tickTracker, beginPlannerCpu, plannerShouldStop, noteExtensionWork} = require('planState');
+const planState = require('planState');
+const tickTracker = planState.tickTracker;
+const beginPlannerCpu = planState.beginPlannerCpu;
+const endPlannerCpu = planState.endPlannerCpu || function () {};
+const enterPlannerUnit = planState.enterPlannerUnit || function () {};
+const plannerShouldStop = planState.plannerShouldStop;
+const noteExtensionWork = planState.noteExtensionWork;
+const getResume = planState.getResume || function () {};
+const setResume = planState.setResume || function () {};
+const clearResume = planState.clearResume || function () {};
+const plannerTickBudgetExhausted = planState.plannerTickBudgetExhausted || function () { return false; };
+const constructionLayoutRun = planState.constructionLayoutRun || function () { return false; };
 const {isColonyEarlyRush} = require('bodyHelpers');
 const {listVisibleOwnedRooms} = require('planUtils');
 
@@ -40,7 +51,16 @@ const {
     isPlannerEmpire,
     getPlannerConfig,
 } = require('planFlag');
-const {ensurePlan, ensurePlansForOwnedRooms, getPlan, hasHub} = require('planDoc');
+const planDoc = require('planDoc');
+const ensurePlan = planDoc.ensurePlan;
+const ensurePlansForOwnedRooms = planDoc.ensurePlansForOwnedRooms;
+const getPlan = planDoc.getPlan;
+const hasHub = planDoc.hasHub;
+const planRevisionKey = planDoc.planRevisionKey || function (plan) {
+    if (!plan) return '';
+    const hub = plan.anchors && plan.anchors.hub;
+    return (plan.mode || '') + '|' + (hub ? hub.x + ',' + hub.y : '');
+};
 const siteBudget = require('planSiteBudget');
 const anchors = require('planAnchors');
 const actors = require('planActors');
@@ -279,15 +299,105 @@ function isSoftLayoutWork(c) {
  * Classify work pressure for a room (diagnostics + queue membership).
  * @param {Room} room
  */
-/** Per-room classify memo, valid for the tick it was computed on (behavior-neutral). */
+/** Per-room classify memo. Fingerprint-stable across ticks until the room changes. */
 const classifyMemo = new Map();
+
+const orchStats = {
+    classifyCalls: 0,
+    classifySkips: 0,
+    dirtyMarks: 0,
+    cleanSkips: 0,
+    phaseRuns: 0,
+    resumes: 0,
+};
+
+function resetOrchStats() {
+    orchStats.classifyCalls = 0;
+    orchStats.classifySkips = 0;
+    orchStats.dirtyMarks = 0;
+    orchStats.cleanSkips = 0;
+    orchStats.phaseRuns = 0;
+    orchStats.resumes = 0;
+}
+
+function resetDirtyIndex() {
+    dirtyRooms.clear();
+    for (const k in roomFp) delete roomFp[k];
+}
+
+function roomChangeFingerprint(room) {
+    const c = room.controller;
+    const plan = getPlan(room);
+    const sites = room.constructionSites ? room.constructionSites.length : 0;
+    const mem = room.memory || {};
+    const rev = plan ? planRevisionKey(plan) : '';
+    // Typed structure lists are already grouped; do not read room.structures
+    // (that getter walks every structure and dirties unvisited rooms).
+    return [
+        c ? c.level : 0,
+        sites,
+        rev,
+        mem.dynamicLayout ? 1 : 0,
+        mem.plannerForce ? 1 : 0,
+        mem.rebuild && mem.rebuild.on ? 1 : 0,
+        room.spawns ? room.spawns.length : 0,
+        room.extensions ? room.extensions.length : 0,
+        room.towers ? room.towers.length : 0,
+        room.labs ? room.labs.length : 0,
+        room.storage ? 1 : 0,
+        room.terminal ? 1 : 0,
+        room.factory ? 1 : 0,
+        getForceRoom() || '',
+    ].join('|');
+}
+
+const dirtyRooms = new Set();
+const roomFp = Object.create(null);
+
+function refreshDirtyIndex(rooms) {
+    dirtyRooms.clear();
+    if (constructionLayoutRun()) {
+        for (let i = 0; i < rooms.length; i++) dirtyRooms.add(rooms[i].name);
+        return;
+    }
+    for (let i = 0; i < rooms.length; i++) {
+        const room = rooms[i];
+        const fp = roomChangeFingerprint(room);
+        const prev = roomFp[room.name];
+        // First observation after a reset only seeds the fingerprint. Marking
+        // every owned room dirty here re-solved finished plans for a full
+        // empire pass (min-cut + layout) on every deploy/reset.
+        if (prev === undefined) {
+            roomFp[room.name] = fp;
+        } else if (prev !== fp) {
+            dirtyRooms.add(room.name);
+            roomFp[room.name] = fp;
+            orchStats.dirtyMarks++;
+        }
+        const c = classifyRoom(room);
+        if (c.needsHub || c.needsSpawnSite || isSoftLayoutWork(c) || c.earlyRush) {
+            dirtyRooms.add(room.name);
+        }
+        if (getResume(room.name, 'roomPhases')) dirtyRooms.add(room.name);
+    }
+}
+
+function roomIsDirty(name) {
+    if (constructionLayoutRun()) return true;
+    return dirtyRooms.has(name);
+}
 
 function classifyRoom(room) {
     if (!room || !room.controller || !room.controller.my) {
         return {room: room && room.name, owned: false};
     }
+    const fp = roomChangeFingerprint(room);
     const memo = classifyMemo.get(room.name);
-    if (memo && memo.tick === Game.time && memo.room === room) return memo.value;
+    if (memo && memo.fp === fp && memo.room === room) {
+        orchStats.classifySkips++;
+        return memo.value;
+    }
+    orchStats.classifyCalls++;
     const hub = hasBunkerHub(room);
     const towerDeficit = hub ? getTowerDeficit(room) : 0;
     const extensionDeficit = hub && room.controller.level >= 2 ? getExtensionDeficit(room) : 0;
@@ -335,7 +445,7 @@ function classifyRoom(room) {
         shadow: isPlannerShadow(room),
         flagEnabled: isPlannerEnabled(room),
     };
-    classifyMemo.set(room.name, {tick: Game.time, room, value});
+    classifyMemo.set(room.name, {tick: Game.time, room, fp, value});
     return value;
 }
 
@@ -441,6 +551,22 @@ function markPlannerPhase(label) {
 }
 
 function safeRun(label, fn, report, always) {
+    if (report && report._phaseStep != null) {
+        const i = report._phaseStep++;
+        if (i < (report._startAt || 0)) return false;
+        // Live tick budget applies to hub/bootstrap/critical phases too.
+        // construction-direct ignores it so layouts stay deterministic.
+        if (plannerTickBudgetExhausted()) {
+            if (report.phases) report.phases.push({phase: label, ok: true, skipped: 'tick_budget'});
+            report._yielded = true;
+            report._resumeAt = i;
+            return false;
+        }
+        report._resumeAt = i + 1;
+    } else if (plannerTickBudgetExhausted()) {
+        if (report && report.phases) report.phases.push({phase: label, ok: true, skipped: 'tick_budget'});
+        return false;
+    }
     if (plannerShouldStop(label) && !always && !CRITICAL_PHASES[label]) {
         if (report && report.phases) {
             report.phases.push({phase: label, ok: true, skipped: 'cpu'});
@@ -576,6 +702,8 @@ const NOSPOT_MAX_TICKS = 50;
  * Tower layout reset is intentionally NOT here — V1 only runs it after throttle.
  */
 function runGlobalPhases(report) {
+    if (plannerTickBudgetExhausted()) return;
+    enterPlannerUnit('global.perimeter');
     safeRun(PHASE.GLOBAL_PERIMETER, () => {
         // Always siteBudget path (Phase 2 — no V1 ensure hybrid).
         require('planRamparts').ensureAllIncompletePerimeters();
@@ -585,6 +713,7 @@ function runGlobalPhases(report) {
     // same tick as the selected room's extension/hub work. Placement still runs
     // (at most a few ticks later); nothing is dropped.
     if (Game.time % SPREAD_SLOTS === PLANNER_ROADS_SLOT) {
+        enterPlannerUnit('global.roads');
         safeRun(PHASE.GLOBAL_ROADS, () => {
             require('planRoads').ensureOwnedRoadsProgress();
         }, report);
@@ -637,8 +766,16 @@ function captureMissingLiveSnapshots(room) {
  * @param {object} report
  */
 function runRoomPhases(room, lastRun, ctx, report) {
+    orchStats.phaseRuns++;
     captureMissingLiveSnapshots(room);
     const earlyRush = !!(ctx && ctx.earlyRush);
+    report.room = report.room || room.name;
+    if (!constructionLayoutRun()) {
+        const saved = getResume(room.name, 'roomPhases');
+        report._phaseStep = 0;
+        report._startAt = saved && saved.next || 0;
+        if (report._startAt) orchStats.resumes++;
+    }
     const shadow = isPlannerShadow(room);
     report.v2Anchors = true;
     report.placementPath = 'v2';
@@ -1026,6 +1163,13 @@ function runRoomPhases(room, lastRun, ctx, report) {
     }
 
     report.task = lastRun.task;
+    if (!constructionLayoutRun()) {
+        if (report._yielded) {
+            setResume(room.name, 'roomPhases', {next: report._resumeAt || 0});
+        } else {
+            clearResume(room.name, 'roomPhases');
+        }
+    }
 }
 
 /**
@@ -1064,6 +1208,15 @@ function publishProfile(report) {
 
 function buildRoom() {
     beginPlannerCpu();
+    enterPlannerUnit('setup');
+    try {
+        return buildRoomWork();
+    } finally {
+        endPlannerCpu();
+    }
+}
+
+function buildRoomWork() {
     const cpuStart = typeof Game !== 'undefined' && Game.cpu && Game.cpu.getUsed
         ? Game.cpu.getUsed()
         : 0;
@@ -1100,6 +1253,7 @@ function buildRoom() {
 
     const rooms = getVisibleOwnedRooms();
     report.ownedCount = rooms.length;
+    refreshDirtyIndex(rooms);
 
     // Hub bootstrap — bypass every-other-tick throttle (same as V1).
     // Do NOT empire-wide plan-sync first: that dirtied every room.memory.plan every tick.
@@ -1121,8 +1275,8 @@ function buildRoom() {
         }, report);
         tickTracker[room.name] = lastRun;
         noteRecentRoomTurn(room.name, QUEUE.HUB_BOOTSTRAP, report.v2, false);
-        // Keep GLOBAL_ROADS / GLOBAL_PERIMETER alive while a new room bootstraps.
-        runGlobalPhases(report);
+        // Hub search is the job. Global perimeter/roads re-solved min-cut every
+        // bootstrap tick and kept the planner over budget on ~half of all ticks.
         report.cpu = Math.round((Game.cpu.getUsed() - cpuStart) * 1000) / 1000;
         publishProfile(report);
         return report;
@@ -1147,6 +1301,15 @@ function buildRoom() {
         }, report);
         tickTracker[room.name] = lastRun;
         noteRecentRoomTurn(room.name, QUEUE.SPAWN_SITE, report.v2, false);
+        report.cpu = Math.round((Game.cpu.getUsed() - cpuStart) * 1000) / 1000;
+        publishProfile(report);
+        return report;
+    }
+
+    if (!constructionLayoutRun() && !getForceRoom() && dirtyRooms.size === 0) {
+        orchStats.cleanSkips++;
+        report.skipped = true;
+        report.skipReason = 'clean';
         runGlobalPhases(report);
         report.cpu = Math.round((Game.cpu.getUsed() - cpuStart) * 1000) / 1000;
         publishProfile(report);
@@ -1165,11 +1328,18 @@ function buildRoom() {
     }
 
     // Occasional empire plan reconcile only — per-room ensurePlan runs in runRoomPhases.
-    // Every-tick forceAll rewrote plan.meta.lastSyncTick for every room → massive
-    // Memory serialize cost and bucket drain.
+    // Used to sit on % 50 === 13, which is the Grafana stats tick.
     safeRun(PHASE.PLAN_SYNC, () => {
-        if (Game.time % 50 === 13) {
-            ensurePlansForOwnedRooms({forceAll: true});
+        let due = false;
+        try {
+            due = require('module.periodicJobs').empireSyncDue(Game.time);
+        } catch (e) {
+            due = Game.time % 50 === 23;
+        }
+        if (due) {
+            const dirty = [];
+            for (const name of dirtyRooms) dirty.push(name);
+            ensurePlansForOwnedRooms({rooms: dirty.length ? dirty : undefined});
             report.empirePlanSync = true;
         } else {
             report.empirePlanSync = false;
@@ -1237,6 +1407,29 @@ function buildRoom() {
     // Forced canary / critical core+economy use rush cadence (work every tick).
     tickTracker.lastTick = earlyRush ? Game.time : Game.time + 1;
     tickTracker.lastRoom = room.name;
+
+    if (!forced && !roomIsDirty(room.name) && !getResume(room.name, 'roomPhases')) {
+        let alt = null;
+        for (let i = 0; i < rooms.length; i++) {
+            if (roomIsDirty(rooms[i].name)) {
+                alt = rooms[i];
+                break;
+            }
+        }
+        if (!alt) {
+            orchStats.cleanSkips++;
+            report.skipped = true;
+            report.skipReason = 'clean';
+            runGlobalPhases(report);
+            report.cpu = Math.round((Game.cpu.getUsed() - cpuStart) * 1000) / 1000;
+            publishProfile(report);
+            return report;
+        }
+        room = alt;
+        queue = QUEUE.STEADY;
+        report.room = room.name;
+        report.queue = queue;
+    }
 
     const lastRun = tickTracker[room.name] || {};
     if (hasBunkerHub(room)) {
@@ -1350,4 +1543,11 @@ module.exports = {
     HUB_MEMO_MEMORY_FIELDS,
     HUB_MEMO_MAX_TICKS,
     hubMemoFingerprint,
+    orchStats,
+    resetOrchStats,
+    resetDirtyIndex,
+    roomChangeFingerprint,
+    roomIsDirty,
+    refreshDirtyIndex,
+    dirtyRooms,
 };

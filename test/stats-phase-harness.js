@@ -72,6 +72,7 @@ function fakeRoom(name) {
 }
 
 const grafana = require(path.join(ROOT, 'module.grafana.js'));
+const grafanaConstants = require(path.join(ROOT, 'module.grafanaConstants.js'));
 const segments = require(path.join(ROOT, 'module.segmentManager.js'));
 const ledger = require(path.join(ROOT, 'module.energyLedger.js'));
 
@@ -168,11 +169,100 @@ function testPhaseOverride() {
     }
 }
 
+const jobs = require(path.join(ROOT, 'module.periodicJobs.js'));
+
+function testPeriodicJobsAvoidStats() {
+    jobs._resetForTest();
+    for (let t = 1; t <= 100; t++) {
+        const grafana = memoryPersist.statsWriteDue(t, 1000, true, 20);
+        if (grafana) {
+            assert(!jobs.tickOpen(t), 'periodic jobs stay off grafana t=' + t);
+        }
+        const phase = t % 20;
+        if (phase === 6 || phase === 7) {
+            assert(!jobs.tickOpen(t), 'periodic jobs stay off energy ledger t=' + t);
+        }
+    }
+    global.GRAFANA_PHASE = 15;
+    jobs._resetForTest();
+    try {
+        assert(!jobs.tickOpen(15), 'override grafana 15 is reserved');
+        assert(!jobs.tickOpen(6) && !jobs.tickOpen(7), 'energy ticks stay reserved under override');
+        assert(jobs.tickOpen(13), 'default 13 is free when grafana moves');
+    } finally {
+        delete global.GRAFANA_PHASE;
+        jobs._resetForTest();
+    }
+}
+
+function testGrafanaStepCollectCap() {
+    global.GRAFANA_STATS = true;
+    setGame(20);
+    global.MY_ROOMS = [];
+    Game.rooms = {};
+    for (let i = 0; i < 16; i++) {
+        const name = 'W' + i + 'N1';
+        global.MY_ROOMS.push(name);
+        Game.rooms[name] = fakeRoom(name);
+    }
+    Game.time = 20;
+    Game.cpu.getUsed = () => Object.keys((global._grafanaDraft && global._grafanaDraft.rooms) || {}).length * 3;
+    global._grafanaDraft = null;
+    grafana.stepCollect();
+    const n = Object.keys((global._grafanaDraft && global._grafanaDraft.rooms) || {}).length;
+    assert(n >= 1, 'grafana stepCollect makes room progress');
+    assert(n < 16, 'grafana stepCollect returns once over COLLECT_CPU_CAP, n=' + n);
+    const cap = grafanaConstants.COLLECT_CPU_CAP;
+    assert(n * 3 <= cap + 3, 'grafana slice stays near the collect cap, n=' + n + ' cap=' + cap);
+    global._grafanaDraft = null;
+    Game.cpu.getUsed = () => 0;
+}
+
+function testGrafanaIncrementalStringify() {
+    global.GRAFANA_STATS = true;
+    setGame(20);
+    global.MY_ROOMS = ['W1N1', 'W2N1'];
+    Game.rooms = {W1N1: fakeRoom('W1N1'), W2N1: fakeRoom('W2N1')};
+    Game.creeps = {};
+    global._grafanaDraft = null;
+    grafana.stepCollect();
+    const d = global._grafanaDraft;
+    assert(d && d.roomJson && typeof d.roomJson.W1N1 === 'string',
+        'stepCollect pre-stringifies each owned room');
+    assert(typeof d.roomJson.W2N1 === 'string', 'every collected room has a JSON fragment');
+    const stats = {time: 20, rooms: d.rooms, remotes: {}};
+    const json = grafana._test.stringifyStats(stats);
+    const parsed = JSON.parse(json);
+    assert(parsed.time === 20, 'assembled json keeps non-room fields');
+    assert(parsed.rooms.W1N1 && parsed.rooms.W2N1, 'assembled json injects pre-stringified rooms');
+    global._grafanaDraft = null;
+}
+
+function testCollectDefenseUsesTypedLists() {
+    let structWalks = 0;
+    const room = {
+        get structures() {
+            structWalks++;
+            return [];
+        },
+        ramparts: [{hits: 100, hitsMax: 300, my: true, structureType: 'rampart'}],
+        constructedWalls: [{hits: 50, hitsMax: 300, my: true, structureType: 'constructedWall'}],
+    };
+    const def = grafana._test.collectDefense(room);
+    assert(structWalks === 0, 'collectDefense does not walk room.structures, walks=' + structWalks);
+    assert(def.rampartMin === 100, 'rampart min comes from room.ramparts');
+    assert(def.wallMin === 50, 'wall min comes from room.constructedWalls');
+}
+
+testGrafanaStepCollectCap();
+testGrafanaIncrementalStringify();
+testCollectDefenseUsesTypedLists();
 testStatsWriteDue();
 testShouldRunAgrees();
 testSegmentRequests();
 testLedgerPhase();
 testPhaseOverride();
+testPeriodicJobsAvoidStats();
 
 console.log(`stats-phase-harness: ${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

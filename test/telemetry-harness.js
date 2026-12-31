@@ -29,6 +29,7 @@ const LEAF_MODULES = [
     'module.grafanaCombat',
     'module.grafanaLabs',
     'module.grafanaDiet',
+    'module.sliceBudget',
 ];
 
 function loadScreepsFile(file, localRequire) {

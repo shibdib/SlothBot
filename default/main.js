@@ -164,11 +164,21 @@ function requestBootSegments() {
     }
 }
 
+// One corrupt-object sweep per tick. bootTickTowers can run after the loop's own
+// sweep (cooldown and pixel ticks); a second call would advance the slice cursor
+// twice or repeat a full pass. The full pass after a global reset is decided
+// inside the sweep from ticksSinceLastGlobalReset.
+function sweepCorruptOnce() {
+    if (!global.sweepCorruptOwnedStructures || global._corruptSweepTick === Game.time) return;
+    global._corruptSweepTick = Game.time;
+    global.sweepCorruptOwnedStructures();
+}
+
 // Towers still fire on parse/boot ticks so a global reset does not leave rooms undefended.
 function bootTickTowers() {
     if (tickLimitHeadroom() < scaledReserve(30)) return;
     try {
-        if (global.purgeCorruptOwnedStructures) global.purgeCorruptOwnedStructures();
+        sweepCorruptOnce();
         const towerCtrl = require('module.towerController');
         for (const name in Game.rooms) {
             if (tickLimitHeadroom() < scaledReserve(15)) break;
@@ -247,7 +257,8 @@ module.exports.loop = function () {
 
         profiler.wrap(function () {
             // Purge broken owner refs before any room.find() rebuilds driver FIND caches.
-            if (global.purgeCorruptOwnedStructures) global.purgeCorruptOwnedStructures();
+            // Scheduled sweep: full pass after reset, otherwise a bounded slice per tick.
+            sweepCorruptOnce();
             // The engine sets room.storage/terminal to ANY storage/terminal, so a
             // claimed room's leftover enemy store looked like our bank. Park them on
             // _hostileStorage/_hostileTerminal; hostileLootTargets drains them.
@@ -516,19 +527,28 @@ module.exports.loop = function () {
                     if (grafana) {
                         const gs0 = Game.cpu.getUsed();
                         grafana.sample();
+                        if (typeof grafana.stepCollect === 'function') grafana.stepCollect();
                         global._grafanaSampleCpu = {tick: Game.time, cpu: Game.cpu.getUsed() - gs0};
                         if (grafana.shouldRun()) {
                             cpuWatch.mark('graf');
-                            grafana.run();
+                            const gw0 = Game.cpu.getUsed();
+                            try {
+                                grafana.run();
+                            } finally {
+                                // Billed to this tick's completed record (job grafana.write).
+                                // grafana.sample() ingests it on the following tick, so the
+                                // write cost lands in the next window.
+                                cpuWatch.noteWriteCpu(Game.cpu.getUsed() - gw0);
+                            }
                         }
                     }
                 } catch (e) {
                     // Skip the block until the window passes. The first throw in a window is the only log.
                     global._grafanaFailTick = Game.time;
-                            // Drop the cached module and start the shared retry window, so the next
-                            // access goes through loadGrafana() and does not re-throw every tick.
-                            grafana = null;
-                            global._grafanaDisabledUntil = Game.time + GRAFANA_RETRY_TICKS;
+                    // Drop the cached module and start the shared retry window, so the next
+                    // access goes through loadGrafana() and does not re-throw every tick.
+                    grafana = null;
+                    global._grafanaDisabledUntil = Game.time + GRAFANA_RETRY_TICKS;
                     log.e(`grafana: ${e && e.message || e}`);
                     if (e && e.stack) log.d(e.stack);
                 }

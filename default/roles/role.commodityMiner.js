@@ -65,8 +65,10 @@ class RoleCommodityMiner {
         if (!this.creep.memory.tickCutoff) this.creep.memory.tickCutoff = (Game.map.getRoomLinearDistance(this.creep.memory.closestRoom, this.creep.memory.destination) + 3) * 50;
 
         // Old age and work/carry part check. One retire rule: deliver a carried load, otherwise recycle.
-        if (this.creep.ticksToLive < this.creep.memory.tickCutoff || !this.creep.hasActiveBodyparts(WORK) || !this.creep.hasActiveBodyparts(CARRY)) {
-            if (this.creep.store.getUsedCapacity() && this.creep.hasActiveBodyparts(CARRY)) {
+        // The cutoff is inclusive. A creep with cargo but no active CARRY waits for the cutoff instead of being recycled early.
+        const retireCargo = this.creep.store.getUsedCapacity();
+        if (this.creep.ticksToLive <= this.creep.memory.tickCutoff || !this.creep.hasActiveBodyparts(WORK) || (!retireCargo && !this.creep.hasActiveBodyparts(CARRY))) {
+            if (retireCargo && this.creep.hasActiveBodyparts(CARRY)) {
                 this.creep.memory.deposit = undefined;
                 this.returnResource();
                 return true;
@@ -133,7 +135,8 @@ class RoleCommodityMiner {
                 }
                 break;
             case ERR_TIRED:
-                if (this.creep.pos.isNearTo(deposit)) this.creep.idleFor(Math.min(deposit.cooldown, Math.max(0, this.creep.ticksToLive - this.creep.memory.tickCutoff)));
+                // Cap the sleep to a short interval so the creep re-checks the deposit regularly; still bounded by the TTL.
+                if (this.creep.pos.isNearTo(deposit)) this.creep.idleFor(Math.min(deposit.cooldown, 10, Math.max(0, this.creep.ticksToLive - this.creep.memory.tickCutoff)));
         }
     }
 

@@ -103,11 +103,21 @@ function setGame(tick, world) {
     global.Memory = {targetRooms: {}};
 }
 
+// Current entries are plain data holding absolute expiries; the pre-change
+// fixture still carries minTTL fields. Both reduce to the same remaining TTL.
+function entryTTL(e, expiryField, ttlField) {
+    if (expiryField in e) {
+        return e[expiryField] === Infinity ? Infinity : e[expiryField] - Game.time;
+    }
+    return e[ttlField];
+}
+
 function normCounts(counts) {
     const out = {};
     for (const k of Object.keys(counts).sort()) {
         const e = counts[k];
-        out[k] = [e.count, e.minTTL, e.bodyLen, e.minTTLAtDest, e.bodyLenAtDest];
+        out[k] = [e.count, entryTTL(e, 'minExpiry', 'minTTL'), e.bodyLen,
+            entryTTL(e, 'minExpiryAtDest', 'minTTLAtDest'), e.bodyLenAtDest];
     }
     return JSON.stringify(out);
 }
@@ -385,6 +395,59 @@ assert(Object.keys(MEMS).length > 400, 'the fixture has the live creep set');
     world.creeps[anyName].memory.role = role;
 }
 
+// Regression: a consecutive-tick update is incremental. It must not run a full
+// rebuild and must not enumerate the counts object. An explicit invalidation
+// must still rebuild, which proves the counters actually observe rebuilds.
+{
+    const world = buildCreeps(1);
+    let tick = 60;
+    setGame(tick, world);
+    newMod.invalidateCreepCountCache();
+    newMod.primeCreepCounts();
+
+    tick++;
+    advanceWorld(world);
+    setGame(tick, world);
+    const cache = newMod._cacheForTest();
+    const rawCounts = cache.counts;
+    let enumerations = 0;
+    cache.counts = new Proxy(rawCounts, {
+        ownKeys(target) {
+            enumerations++;
+            return Reflect.ownKeys(target);
+        },
+    });
+    const before = Object.assign({}, newMod._testStatsForTest());
+    newMod.primeCreepCounts();
+    const after = Object.assign({}, newMod._testStatsForTest());
+    const enumeratedOnTick = enumerations;
+    cache.counts = rawCounts;
+
+    assert(after.fullRebuilds === before.fullRebuilds,
+        'consecutive tick does not call fullRebuildCreepCountCache');
+    assert(after.countsScans === before.countsScans,
+        'consecutive tick does not run the counts integrity scan');
+    assert(enumeratedOnTick === 0, 'consecutive tick does not enumerate counts, got ' + enumeratedOnTick);
+
+    forceFullRebuild(fullMod);
+    assertCacheEqual('consecutive tick after regression capture', newMod, fullMod);
+
+    // Count entries must read minTTL/minTTLAtDest from one shared prototype,
+    // not allocate per-entry getter closures on every recompute.
+    const sampleCounts = newMod._cacheForTest().counts;
+    const sampleKey = Object.keys(sampleCounts)[0];
+    const sample = sampleCounts[sampleKey];
+    assert(sample && !Object.prototype.hasOwnProperty.call(sample, 'minTTL')
+        && !Object.prototype.hasOwnProperty.call(sample, 'minTTLAtDest'),
+        'count entries read minTTL from the shared prototype, not per-entry getters');
+
+    newMod.invalidateCreepCountCache();
+    const beforeInvalidate = newMod._testStatsForTest().fullRebuilds;
+    newMod.primeCreepCounts();
+    assert(newMod._testStatsForTest().fullRebuilds === beforeInvalidate + 1,
+        'explicit invalidation still runs exactly one full rebuild');
+}
+
 // Rough speed check (informational; not a gate).
 {
     const world = buildCreeps(1);
@@ -447,3 +510,35 @@ if (failed) {
     process.exit(1);
 }
 console.log('spawn-count-equivalence-harness ok');
+
+// ---------------------------------------------------------------------------
+// Consolidated duplicate harnesses (SB-300 audit). Each original file is kept
+// verbatim under test/fixtures/consolidated/ (not a gate entry itself) and run
+// here as its own node process from test/, exactly as the gate ran it before,
+// so every original assertion still gates.
+// ---------------------------------------------------------------------------
+(function runConsolidatedHarnesses() {
+    const __cPath = require('path');
+    const __cSpawn = require('child_process').spawnSync;
+    const __cNames = ["spawn-counts-consecutive-tick-harness.js","spawn-counts-no-full-rebuild-regression-harness.js","spawn-counts-steady-state-regression-harness.js"];
+    const __cPreload = __cPath.join(__dirname, 'screeps-resolve.js');
+    const __cArgs = require('fs').existsSync(__cPreload) ? ['-r', __cPreload] : [];
+    let __cFailed = 0;
+    for (const __cName of __cNames) {
+        const __cFile = __cPath.join(__dirname, 'fixtures', 'consolidated', __cName);
+        const __cRunner = __cPath.join(__dirname, 'fixtures', 'consolidated', 'run-as-test.js');
+        const __cRes = __cSpawn(process.execPath, __cArgs.concat([__cRunner, __cFile, __cName]), {
+            cwd: __cPath.join(__dirname, '..'), encoding: 'utf8', timeout: 55000,
+        });
+        const __cOut = String(__cRes.stdout || '') + String(__cRes.stderr || '');
+        if (__cOut.trim()) console.log(__cOut.replace(/\s+$/, ''));
+        if (__cRes.status === 0 && !__cRes.error) {
+            console.log('PASS consolidated ' + __cName);
+        } else {
+            __cFailed++;
+            console.log('FAIL consolidated ' + __cName + ' (status ' + __cRes.status + (__cRes.error ? ', ' + __cRes.error.message : '') + ')');
+        }
+    }
+    if (__cFailed) process.exitCode = 1;
+    else console.log('consolidated harnesses ok (' + __cNames.length + ')');
+})();
