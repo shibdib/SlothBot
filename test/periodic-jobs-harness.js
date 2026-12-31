@@ -128,6 +128,53 @@ function testLedgerMarketMutex() {
     check(!jobs.claimKind(jobs.KIND.MARKET, 13), 'market does not claim grafana');
 }
 
+function testCollectionSharesWithinCombinedCap() {
+    jobs._resetForTest();
+    // Collection alone, then alongside one other slice: 1.5 + 1.5 = 3 CPU.
+    check(jobs.claimKind(jobs.KIND.COLLECT, 1), 'collection claims an open tick');
+    check(jobs.claimKind(jobs.KIND.COLLECT, 1), 'collection may re-claim its tick');
+    check(jobs.claimKind(jobs.KIND.LEDGER, 1), 'ledger step may share a tick with one collection slice');
+    check(!jobs.claimKind(jobs.KIND.MARKET, 1), 'market still excluded once ledger owns the tick');
+    check(jobs.claimedCpu(1) <= jobs.COMBINED_CPU_CAP,
+        'combined periodic cost on tick 1 stays within cap, got ' + jobs.claimedCpu(1));
+
+    // A slice that would push the combined cost over the cap yields.
+    check(jobs.claimKind(jobs.KIND.LEDGER, 2, 2), 'ledger claims tick 2 with a 2 CPU slice');
+    check(!jobs.claimKind(jobs.KIND.COLLECT, 2), 'collection yields when combined cost would exceed 3 CPU');
+    check(jobs.claimedCpu(2) === 2, 'rejected collection adds no cost, got ' + jobs.claimedCpu(2));
+
+    check(jobs.claimKind(jobs.KIND.MARKET, 3), 'market claims tick 3');
+    check(jobs.claimKind(jobs.KIND.COLLECT, 3), 'collection shares tick 3 with market within the cap');
+    check(!jobs.claimKind(jobs.KIND.LEDGER, 3), 'ledger cannot join market on tick 3');
+
+    check(jobs.claimKind(jobs.KIND.COLLECT, 4, 2), 'collection claims tick 4 with a 2 CPU slice');
+    check(!jobs.claimKind(jobs.KIND.MARKET, 4), 'market yields to a 2 CPU collection slice (2 + 1.5 > 3)');
+
+    // Reserved ticks are never claimable by collection, including relocated ones.
+    check(!jobs.claimKind(jobs.KIND.COLLECT, 6), 'collection refuses energy ledger tick 6');
+    check(!jobs.claimKind(jobs.KIND.COLLECT, 7), 'collection refuses energy ledger tick 7');
+    check(!jobs.claimKind(jobs.KIND.COLLECT, 13), 'collection refuses grafana tick 13');
+
+    global.GRAFANA_PHASE = 6;
+    jobs._resetForTest();
+    check(!jobs.claimKind(jobs.KIND.COLLECT, 6), 'collection refuses grafana tick 6 under override');
+    check(!jobs.claimKind(jobs.KIND.COLLECT, 16), 'collection refuses relocated ledger tick 16');
+    check(!jobs.claimKind(jobs.KIND.COLLECT, 17), 'collection refuses relocated ledger tick 17');
+    check(jobs.claimKind(jobs.KIND.COLLECT, 7), 'collection may use freed tick 7');
+    delete global.GRAFANA_PHASE;
+    jobs._resetForTest();
+
+    // Sweep: no tick in a cycle ever carries more than the combined cap.
+    const kinds = [jobs.KIND.COLLECT, jobs.KIND.LEDGER, jobs.KIND.MARKET];
+    for (let t = 100; t < 120; t++) {
+        for (let i = 0; i < kinds.length; i++) jobs.claimKind(kinds[i], t);
+        check(jobs.claimedCpu(t) <= jobs.COMBINED_CPU_CAP,
+            'combined periodic cost within cap at t=' + t + ', got ' + jobs.claimedCpu(t));
+        if (!jobs.tickOpen(t)) check(jobs.claimedCpu(t) === 0, 'reserved tick carries no claims at t=' + t);
+    }
+    jobs._resetForTest();
+}
+
 function testEmpireSyncAvoidsGrafana() {
     jobs._resetForTest();
     const hits = [];
@@ -156,6 +203,7 @@ testGrafanaOverride();
 testOverrideOntoEnergyTick();
 testLedgerNeverOverlapsGrafana();
 testLedgerMarketMutex();
+testCollectionSharesWithinCombinedCap();
 testEmpireSyncAvoidsGrafana();
 
 if (failed) {

@@ -24,9 +24,21 @@ const GRAFANA_DEFAULT = 13;
 const KIND = {
     LEDGER: 'ledger',
     MARKET: 'market',
+    COLLECT: 'collect',
 };
 
-let claimed = {tick: -1, kind: null};
+// Combined periodic CPU allowed on any single tick, and the default cost of one
+// slice per kind. Ledger and market remain mutually exclusive; incremental
+// collection may share a tick with at most one of them, and only while the sum
+// of their declared costs stays within the cap.
+const COMBINED_CPU_CAP = 3;
+const SLICE_CPU = {
+    [KIND.LEDGER]: 1.5,
+    [KIND.MARKET]: 1.5,
+    [KIND.COLLECT]: 1.5,
+};
+
+let claimed = {tick: -1, kind: null, collect: false, cpu: 0};
 
 function grafanaPhase(interval) {
     const n = interval > 0 ? interval : PERIOD;
@@ -77,21 +89,43 @@ function isEnergyLedgerTick(time, interval) {
 }
 
 /**
- * Mutual exclusion for terminal ledger steps vs market-book fetches.
- * A reserved tick always refuses. The first kind to claim a tick owns it.
+ * Mutual exclusion for terminal ledger steps vs market-book fetches, plus a
+ * shared claim for incremental collection.
+ * A reserved tick always refuses. The first non-collect kind to claim a tick
+ * owns it. Collection may share the tick with that owner only while the
+ * combined declared CPU stays within COMBINED_CPU_CAP; otherwise it yields.
+ * `cpu` is the caller's slice cost and defaults to the kind's SLICE_CPU.
  */
-function claimKind(kind, time) {
+function claimKind(kind, time, cpu) {
     const t = time != null ? time : (typeof Game !== 'undefined' ? Game.time : 0);
     if (!tickOpen(t)) return false;
-    if (claimed.tick === t && claimed.kind && claimed.kind !== kind) return false;
-    claimed.tick = t;
+    if (claimed.tick !== t) claimed = {tick: t, kind: null, collect: false, cpu: 0};
+    const cost = cpu != null ? cpu : (SLICE_CPU[kind] != null ? SLICE_CPU[kind] : COMBINED_CPU_CAP);
+    if (kind === KIND.COLLECT) {
+        if (claimed.collect) return true;
+        if (claimed.cpu + cost > COMBINED_CPU_CAP) return false;
+        claimed.collect = true;
+        claimed.cpu += cost;
+        return true;
+    }
+    if (claimed.kind) {
+        return claimed.kind === kind;
+    }
+    if (claimed.cpu + cost > COMBINED_CPU_CAP) return false;
     claimed.kind = kind;
+    claimed.cpu += cost;
     return true;
 }
 
 function claimedKind(time) {
     const t = time != null ? time : (typeof Game !== 'undefined' ? Game.time : 0);
     return claimed.tick === t ? claimed.kind : null;
+}
+
+/** Declared periodic CPU claimed on this tick (0 when nothing claimed it). */
+function claimedCpu(time) {
+    const t = time != null ? time : (typeof Game !== 'undefined' ? Game.time : 0);
+    return claimed.tick === t ? claimed.cpu : 0;
 }
 
 /**
@@ -109,7 +143,7 @@ function empireSyncDue(time) {
 }
 
 function _resetForTest() {
-    claimed = {tick: -1, kind: null};
+    claimed = {tick: -1, kind: null, collect: false, cpu: 0};
 }
 
 module.exports = {
@@ -117,6 +151,8 @@ module.exports = {
     ENERGY_SNAP,
     ENERGY_CLOSE,
     GRAFANA_DEFAULT,
+    COMBINED_CPU_CAP,
+    SLICE_CPU,
     KIND,
     grafanaPhase,
     phaseOf,
@@ -127,6 +163,7 @@ module.exports = {
     isEnergyLedgerTick,
     claimKind,
     claimedKind,
+    claimedCpu,
     empireSyncDue,
     _resetForTest,
 };
