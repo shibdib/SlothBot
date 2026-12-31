@@ -33,6 +33,11 @@ class RoleLongbow {
             this.operationManagement();
         } else if (this.creep.memory.destination) {
             this.destinationManagement();
+        } else if ((this.room.hostileCreeps && this.room.hostileCreeps.length)
+            || (this.room.hostileStructures && this.room.hostileStructures.length)) {
+            // Idle leftover longbows still fight. Without dest/op they used
+            // to sit at spawn while a kiter walked the room.
+            this.creep.handleMilitaryCreep(false, true, false);
         }
     }
 

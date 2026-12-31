@@ -214,14 +214,28 @@ function clearHomeDefenseQueues(roomName) {
 
 function queueHomeRangedSquad(room, waitFor, inRoom) {
     clearRoomRoleQueue(room.name, 'defender');
+    const priority = inRoom ? PRIORITIES.hauler : PRIORITIES.borderPatrol;
+    // In-room home defense is unboosted so the body leaves the spawn now.
+    // Labs would hold the queue until boosts that this room may not have.
+    if (!(waitFor > 1)) {
+        clearOpQueueRole('longbowSquad', room.name, 'homeDefense');
+        queueCreepIfNeeded({
+            room, role: 'longbow',
+            priority,
+            numberNeeded: 1,
+            destination: room.name,
+            operation: 'homeDefense',
+        });
+        return;
+    }
     clearOpQueueRole('longbow', room.name, 'homeDefense');
     queueCreepIfNeeded({
         room, role: 'longbowSquad',
-        priority: inRoom ? PRIORITIES.hauler : PRIORITIES.borderPatrol,
+        priority,
         numberNeeded: waitFor,
         destination: room.name,
         operation: 'homeDefense',
-        misc: {waitFor, boosts: [RANGED_ATTACK, HEAL, MOVE]},
+        misc: {waitFor},
     });
 }
 
@@ -280,8 +294,8 @@ function queueRoomDefenders(room) {
         clearRoomRoleQueue(room.name, 'defender');
         return;
     }
-    if (plan.queue === 'squad' || plan.queue === 'quad') {
-        const waitFor = plan.waitFor || (plan.queue === 'quad' ? 4 : 2);
+    if (plan.queue === 'solo' || plan.queue === 'squad' || plan.queue === 'quad') {
+        const waitFor = plan.waitFor || (plan.queue === 'quad' ? 4 : (plan.queue === 'solo' ? 1 : 2));
         queueHomeRangedSquad(room, waitFor, true);
         return;
     }

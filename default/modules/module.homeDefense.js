@@ -6,7 +6,7 @@
  * should open safe mode. Spawn counts live here too: a lone invader the
  * towers can kill is not a defender, and a remote response is sized to the
  * body and the time left to reach it. Unsealed rooms and remotes queue a
- * ranged duo or quad; melee defenders are for a sealed rampart perimeter
+ * ranged solo, duo, or quad; melee defenders are for a sealed rampart perimeter
  * (and melee-only NPC invaders). The math does not touch Game. Live
  * wrappers below read the room only when a creep or the defense manager asks.
  */
@@ -617,7 +617,9 @@ function defenderPlan(count, reason, extra) {
 /**
  * Melee on the wall is only useful with a sealed perimeter, or against
  * melee-only NPC invaders that will walk onto the defender. Players, ranged
- * kiters, and any remote fight need a duo or quad in the open.
+ * kiters, and any remote fight need a ranged response in the open. A single
+ * kiter is a solo longbow; two bodies is a duo. Do not wait to form a quad
+ * for a small threat.
  */
 function homeMeleeOk(summary, view) {
     if (view.remote) return false;
@@ -626,10 +628,15 @@ function homeMeleeOk(summary, view) {
 }
 
 function homeSquadWaitFor(summary) {
-    if (summary.n >= 4 || summary.boosted || (summary.player && summary.n >= 2) || summary.dps > 400) {
-        return 4;
-    }
-    return 2;
+    if (summary.n >= 4 || summary.boosted || summary.dps > 400) return 4;
+    if (summary.n >= 2) return 2;
+    return 1;
+}
+
+function homeRangedQueue(waitFor) {
+    if (waitFor >= 4) return 'quad';
+    if (waitFor > 1) return 'squad';
+    return 'solo';
 }
 
 /**
@@ -669,7 +676,7 @@ function homeSpawnPlan(view) {
             boost: false,
             reason,
             player: summary.player,
-            queue: waitFor >= 4 ? 'quad' : 'squad',
+            queue: homeRangedQueue(waitFor),
             waitFor,
         };
     }
@@ -947,6 +954,11 @@ function stationForCreep(creep) {
         rampartId: creep.memory && creep.memory.assignedRampart,
     }, ramparts, ctx.hostiles, {cores: ctx.cores});
     if (!decision || decision.reason === 'quiet') return null;
+    // Kite hold must reach fightFromRampart. Mapping a missing rampartId to
+    // {stepOut:false} without hold used to fall through to attackHostile chase.
+    if (decision.reason === 'kite') {
+        return {rampart: null, stepOut: false, hold: true, reason: 'kite'};
+    }
     if (decision.stepOut || !decision.rampartId) return {rampart: null, stepOut: !!decision.stepOut};
     for (let i = 0; i < ramparts.length; i++) {
         if (ramparts[i].id === decision.rampartId) return {rampart: ramparts[i]._obj, stepOut: false};

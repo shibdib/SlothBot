@@ -740,6 +740,7 @@ function selectStickyFightingRampart(creep, target) {
             try {
                 const station = home.stationForCreep(creep);
                 if (station) {
+                    if (station.hold) return {kiteHold: true};
                     if (station.stepOut || !station.rampart) {
                         if (creep.memory.assignedRampart) delete creep.memory.assignedRampart;
                         return null;
@@ -854,6 +855,16 @@ Creep.prototype.fightFromRampart = function (hostile = undefined) {
     if (!target || !isValidHostileTarget(target) || !target.pos || !(this.hasActiveBodyparts(ATTACK) || this.hasActiveBodyparts(RANGED_ATTACK))) return false;
 
     const rampart = selectStickyFightingRampart(this, target);
+    if (rampart && rampart.kiteHold) {
+        // Unsealed kite: shoot if already in range, never walk onto the kiter.
+        if (this.hasActiveBodyparts(RANGED_ATTACK) && this.pos.getRangeTo(target) <= 3) {
+            const threats = this.pos.findInRange(FIND_HOSTILE_CREEPS, 3);
+            if (threats.length >= 2 && !this.alliedInMassRange()) this.rangedMassAttack();
+            else this.rangedAttack(target);
+        }
+        if (this.hasActiveBodyparts(ATTACK) && this.pos.isNearTo(target)) this.attack(target);
+        return true;
+    }
     if (!rampart) return false;
 
     if (!this.pos.isEqualTo(rampart.pos)) moveAlongRamparts(this, rampart.pos);

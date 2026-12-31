@@ -438,13 +438,13 @@ function testHomeSpawnPlan() {
         towerPower: 600,
     });
     assert.ok(edge.count >= 1, 'an invader on the exit is not left to a tower that will not shoot a dancer');
-    assert.strictEqual(edge.queue, 'squad', 'a ranged invader in an unsealed room is a duo, not melee');
+    assert.strictEqual(edge.queue, 'solo', 'a ranged invader in an unsealed room is a solo longbow, not melee');
 
     const dry = hd.homeSpawnPlan({hostiles: [invader], towerPower: 0});
     assert.ok(dry.count >= 1);
     assert.strictEqual(dry.reason, 'invader');
     assert.strictEqual(dry.boost, false, 'the local body is not sent to a lab');
-    assert.strictEqual(dry.queue, 'squad', 'ranged invaders without a seal are a duo');
+    assert.strictEqual(dry.queue, 'solo', 'ranged invaders without a seal are a solo longbow');
 
     const healed = hd.homeSpawnPlan({
         hostiles: [{owner: 'Invader', attack: 6, heal: 5, healBoost: 4, boosted: true}],
@@ -459,7 +459,7 @@ function testHomeSpawnPlan() {
     });
     assert.strictEqual(player.reason, 'player');
     assert.ok(player.count >= 1, 'a player in the room still gets a response when towers are ahead');
-    assert.strictEqual(player.queue, 'squad', 'an unsealed player raid is a ranged squad, not melee');
+    assert.strictEqual(player.queue, 'solo', 'an unsealed player raid is a solo longbow, not melee');
 
     const quiet = hd.homeSpawnPlan({hostiles: [], towerPower: 600});
     assert.strictEqual(quiet.count, 0);
@@ -479,9 +479,9 @@ function testDefenseComposition() {
         towerPower: 150,
         sealed: false,
     });
-    assert.strictEqual(unsealed.queue, 'squad', 'unsealed home vs a ranged kiter is a ranged squad');
+    assert.strictEqual(unsealed.queue, 'solo', 'unsealed home vs a ranged kiter is a solo longbow');
     assert.notStrictEqual(unsealed.queue, 'defender', 'must not spawn melee in an unsealed room');
-    assert.strictEqual(unsealed.waitFor, 2);
+    assert.strictEqual(unsealed.waitFor, 1);
 
     const sealedMelee = hd.homeSpawnPlan({
         hostiles: [{owner: 'Bob', attack: 10, ranged: 0, heal: 1}],
@@ -511,7 +511,7 @@ function testDefenseComposition() {
         sealed: false,
         remote: true,
     });
-    assert.ok(remote.queue === 'squad' || remote.queue === 'quad', 'a remote fight is ranged');
+    assert.ok(remote.queue === 'solo' || remote.queue === 'squad' || remote.queue === 'quad', 'a remote fight is ranged');
     assert.notStrictEqual(remote.queue, 'defender');
 
     const e2n28 = hd.homeSpawnPlan({
@@ -524,7 +524,8 @@ function testDefenseComposition() {
     });
     assert.ok(e2n28.queue === 'squad' || e2n28.queue === 'quad', 'E2N28-style kiters get a ranged squad');
     assert.notStrictEqual(e2n28.queue, 'defender');
-    assert.strictEqual(e2n28.queue, 'quad', 'two player kiters are a quad, not a lone melee');
+    assert.strictEqual(e2n28.queue, 'squad', 'two player kiters are a duo, not a 4-body wait');
+    assert.strictEqual(e2n28.waitFor, 2);
 }
 
 function testRemoteResponse() {
@@ -747,6 +748,7 @@ function naiveStationForCreep(creep) {
         rampartId: creep.memory && creep.memory.assignedRampart,
     }, ramparts, raw, {cores});
     if (!decision || decision.reason === 'quiet') return null;
+    if (decision.reason === 'kite') return {rampart: null, stepOut: false, hold: true, reason: 'kite'};
     if (decision.stepOut || !decision.rampartId) return {rampart: null, stepOut: !!decision.stepOut};
     for (let i = 0; i < ramparts.length; i++) {
         if (ramparts[i].id === decision.rampartId) return {rampart: ramparts[i]._obj, stepOut: false};
@@ -851,6 +853,53 @@ function testStationContextMatchesNaive() {
     assert.strictEqual(afterSecond, afterFirst, 'the second defender reuses the rampart looks from this tick');
 }
 
+function testKiteHoldAndSoloQueue() {
+    global.Game = global.Game || {};
+    global.Game.time = 9100;
+    const room = {
+        name: 'W0N1',
+        controller: {my: true, pos: {x: 25, y: 25}},
+        ramparts: [],
+        hostileCreeps: [{
+            id: 'kiter', pos: {x: 25, y: 8},
+            body: [{type: 'ranged_attack', hits: 100}, {type: 'ranged_attack', hits: 100}],
+        }],
+        myCreeps: [],
+        towers: [],
+        storage: null,
+        terminal: null,
+        spawns: [],
+    };
+    const melee = {
+        id: 'melee',
+        pos: {x: 25, y: 20},
+        body: [{type: 'attack', hits: 100}, {type: 'attack', hits: 100}, {type: 'move', hits: 100}],
+        memory: {role: 'defender'},
+        room,
+    };
+    room.myCreeps = [melee];
+    const station = hd.stationForCreep(melee);
+    assert.ok(station, 'kite station is not quiet');
+    assert.strictEqual(station.hold, true, 'stationForCreep must pass kite hold through');
+    assert.strictEqual(station.stepOut, false);
+    assert.strictEqual(station.reason, 'kite');
+
+    const spawnSrc = fs.readFileSync(path.join(__dirname, '../default/modules/spawning/spawnEssential.js'), 'utf8');
+    const start = spawnSrc.indexOf('function queueHomeRangedSquad');
+    const end = spawnSrc.indexOf('\nfunction ', start + 10);
+    const fn = spawnSrc.slice(start, end > start ? end : start + 1200);
+    assert.ok(/role: 'longbow'/.test(fn), 'a small home threat queues a solo longbow');
+    assert.ok(!/boosts:\s*\[RANGED_ATTACK/.test(fn), 'home defense does not wait on labs');
+
+    const combatSrc = fs.readFileSync(path.join(__dirname, '../default/prototypes/prototype.creepCombat.js'), 'utf8');
+    assert.ok(/station\.hold/.test(combatSrc) && /kiteHold/.test(combatSrc),
+        'fightFromRampart consumes kite hold instead of chasing');
+
+    const longbowSrc = fs.readFileSync(path.join(__dirname, '../default/roles/role.longbow.js'), 'utf8');
+    assert.ok(/Idle leftover longbows still fight/.test(longbowSrc),
+        'idle longbows without dest/op still call handleMilitaryCreep');
+}
+
 function main() {
     testThreatBeatsNearestMelee();
     testRangedCoversTheCluster();
@@ -868,6 +917,7 @@ function main() {
     testUnarmedHunters();
     testLiveUnarmedE48S24();
     testStationContextMatchesNaive();
+    testKiteHoldAndSoloQueue();
     console.log('home-defense-harness: ok');
 }
 
