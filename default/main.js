@@ -535,8 +535,9 @@ module.exports.loop = function () {
                             try {
                                 grafana.run();
                             } finally {
-                                // Carried into this tick's completed record and ingested
-                                // by grafana.sample() on the following tick/window.
+                                // Billed to this tick's completed record (job grafana.write).
+                                // grafana.sample() ingests it on the following tick, so the
+                                // write cost lands in the next window.
                                 cpuWatch.noteWriteCpu(Game.cpu.getUsed() - gw0);
                             }
                         }

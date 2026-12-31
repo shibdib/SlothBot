@@ -682,6 +682,111 @@ function testCompletedWindow(W) {
         '(f) grafana.write lands in following window, got ' + JSON.stringify(out2 && out2.jobs));
 }
 
+// Aggregate module phases (colonies sums every room) routinely pass 15 CPU. They must not
+// fill the ring or the report log, and trimming must keep the worst entries, not the newest.
+function testSpikeRingKeepsWorst(W) {
+    resetHeap();
+    sandbox.Memory.cpuWatch.spikes = [];
+    reports.length = 0;
+
+    nextTick();
+    W.startTick();
+    W.noteHot('tm.ldgr', 'E1N1', 55);
+    GAME.cpu.used = 70;
+    W.endTick();
+    const realT = GAME.time;
+    assert(W.spikeRing().length === 1, '(g) real spike recorded, got ' + W.spikeRing().length);
+
+    const sxBefore = reports.filter(r => r.tag === 'SX').length;
+    for (let i = 0; i < 10; i++) {
+        nextTick();
+        W.startTick();
+        GAME.cpu.used = 18;
+        W.mark('colonies');
+        W.endTick();
+    }
+    assert(W.spikeRing().length === 1,
+        '(g) routine aggregate phases over 15 add no ring entries, got ' + W.spikeRing().length);
+    assert(reports.filter(r => r.tag === 'SX').length === sxBefore,
+        '(g) routine aggregate phases write no [SX] lines');
+
+    for (let i = 0; i < 40; i++) {
+        nextTick();
+        W.startTick();
+        W.noteHot('pf', 'E1N1', 16);
+        GAME.cpu.used = 20;
+        W.endTick();
+    }
+    const ring = W.spikeRing();
+    assert(ring.length === 30, '(g) ring stays bounded at 30, got ' + ring.length);
+    assert(ring.some(e => e.t === realT && e.top === 'tm.ldgr'),
+        '(g) the earlier real spike survives a flood of small ones');
+    for (let i = 1; i < ring.length; i++) {
+        if (ring[i].t <= ring[i - 1].t) {
+            assert(false, '(g) ring stays in tick order');
+            break;
+        }
+    }
+    GAME.cpu.used = 5;
+}
+
+// More than 12 frequent cheap tags plus one rare periodic spike: the spike must survive the
+// job cap, and the published collect() output must carry cpu.completed with the existing
+// cpu fields unchanged and the segment inside its size limit.
+function testJobCapAndPublish(W) {
+    const G = loadGrafanaForTest(W);
+    resetHeap();
+    sandbox._grafanaCompletedT = 0;
+    sandbox.Memory.cpuWatch.spikes = [];
+    G.resetWin();
+    const win = G._test.getWin();
+
+    for (let i = 1; i <= 20; i++) {
+        nextTick();
+        W.startTick();
+        for (let j = 0; j < 15; j++) W.noteHot('freq' + j, 'E1N1', 1);
+        if (i === 7) W.noteHot('tm.ldgr', 'E1N1', 53);
+        GAME.cpu.used = i === 7 ? 70 : 5;
+        W.endTick();
+        G._test.ingestCompleted(win);
+    }
+
+    const out = G._test.completedOut(win);
+    assert(out && Object.keys(out.jobs).length <= 12, '(h) job export stays capped, got ' + (out && Object.keys(out.jobs).length));
+    assert(out && out.jobs['tm.ldgr'] && out.jobs['tm.ldgr'].max === 53 && out.jobs['tm.ldgr'].n === 1,
+        '(h) rare periodic job survives the cap, got ' + JSON.stringify(out && out.jobs['tm.ldgr']));
+
+    GAME.gcl = {level: 3, progress: 10, progressTotal: 100};
+    GAME.gpl = {level: 1, progress: 1, progressTotal: 10};
+    GAME.market = {credits: 1000, orders: {}};
+    let stats = null;
+    try {
+        stats = G.collect();
+    } catch (e) {
+        assert(false, '(h) collect threw: ' + (e && e.stack || e));
+    }
+    delete GAME.gcl;
+    delete GAME.gpl;
+    delete GAME.market;
+    if (!stats) return;
+
+    const cpu = stats.cpu;
+    assert(cpu && cpu.completed, '(h) cpu.completed is published');
+    assert(cpu.completed && cpu.completed.max === 70 && cpu.completed.ticks === 20,
+        '(h) published completed max and ticks, got ' + JSON.stringify(cpu.completed && {max: cpu.completed.max, ticks: cpu.completed.ticks}));
+    assert(cpu.completed && cpu.completed.jobs['tm.ldgr'] && cpu.completed.jobs['tm.ldgr'].max === 53,
+        '(h) published jobs keep the rare spike');
+    assert(JSON.stringify(cpu.completed || {}).length < 2500,
+        '(h) cpu.completed stays compact, got ' + JSON.stringify(cpu.completed || {}).length);
+    assert(cpu.used === 5 && cpu.limit === 20 && cpu.tickLimit === 500 && cpu.bucket === 10000,
+        '(h) existing cpu fields keep their meaning, got ' + JSON.stringify({used: cpu.used, limit: cpu.limit, tickLimit: cpu.tickLimit, bucket: cpu.bucket}));
+    assert(cpu.byModule && typeof cpu.byModule === 'object' && typeof cpu.globalAge === 'number',
+        '(h) byModule and globalAge still published');
+    assert(stats.time === GAME.time, '(h) stats time unchanged');
+    const json = JSON.stringify(stats);
+    assert(json.length < G.MAX_SEGMENT, '(h) segment 30 stays under its limit, got ' + json.length);
+}
+
 function main() {
     const W = loadModule(FILES.watch);
     const origNoteHot = sandbox.noteHot;
@@ -704,6 +809,8 @@ function main() {
     testOverheadSanity(W);
     testCompletedRecord(W);
     testCompletedWindow(W);
+    testSpikeRingKeepsWorst(W);
+    testJobCapAndPublish(W);
 
     console.log('cpu-watch-substep-harness: ' + passed + ' passed, ' + failed + ' failed');
     process.exitCode = failed ? 1 : 0;

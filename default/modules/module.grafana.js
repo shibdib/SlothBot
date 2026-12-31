@@ -512,6 +512,26 @@ function ingestCompleted(win) {
     }
 }
 
+// Picks up to `cap` job keys: half by total CPU, the rest by per-tick max, so a rare
+// periodic spike is not crowded out by frequent cheap tags. Leftover slots fill by total.
+function pickJobKeys(tagStat, cap) {
+    const keys = Object.keys(tagStat);
+    const byTotal = keys.slice().sort((a, b) => tagStat[b].total - tagStat[a].total);
+    const byMax = keys.slice().sort((a, b) => (tagStat[b].max - tagStat[a].max) || (tagStat[b].total - tagStat[a].total));
+    const picked = [];
+    const seen = Object.create(null);
+    const take = function (k) {
+        if (seen[k] || picked.length >= cap) return;
+        seen[k] = 1;
+        picked.push(k);
+    };
+    const half = Math.ceil(cap / 2);
+    for (let i = 0; i < half && i < byTotal.length; i++) take(byTotal[i]);
+    for (let i = 0; i < byMax.length; i++) take(byMax[i]);
+    for (let i = 0; i < byTotal.length; i++) take(byTotal[i]);
+    return picked;
+}
+
 // Compact window view: average, p95, max with its tick, top modules and jobs (capped).
 function completedOut(win) {
     const series = win.cpuSeries;
@@ -534,8 +554,8 @@ function completedOut(win) {
         const row = win.modMax[mods[i]];
         out.mods[mods[i]] = {max: round1(row.max), t: row.t};
     }
-    const jobs = Object.keys(win.tagStat).sort((a, b) => win.tagStat[b].total - win.tagStat[a].total);
-    for (let i = 0; i < jobs.length && i < COMPLETED_LABEL_CAP; i++) {
+    const jobs = pickJobKeys(win.tagStat, COMPLETED_LABEL_CAP);
+    for (let i = 0; i < jobs.length; i++) {
         const row = win.tagStat[jobs[i]];
         out.jobs[jobs[i]] = {n: row.n, max: round1(row.max), runMax: round1(row.runMax || row.max), avg: round1(row.total / row.active)};
     }

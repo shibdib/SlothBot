@@ -1482,18 +1482,27 @@ function completedRecord(used, phases) {
     return {t: Game.time, cpu: used, mods: mods, tags: tags};
 }
 
-function worstPart(rec) {
+// Individual jobs only (noteHot tags, already summed across rooms for the tick).
+function worstJob(rec) {
+    let name = '';
+    let cpu = 0;
+    for (const k in rec.tags) {
+        if (rec.tags[k].s > cpu) {
+            cpu = rec.tags[k].s;
+            name = k;
+        }
+    }
+    return {name: name, cpu: cpu};
+}
+
+// Module phases are aggregates (colonies sums every room), so they only name a tick
+// that is already a total-CPU spike. They never qualify a tick by themselves.
+function worstModule(rec) {
     let name = '';
     let cpu = 0;
     for (const k in rec.mods) {
         if (rec.mods[k] > cpu) {
             cpu = rec.mods[k];
-            name = k;
-        }
-    }
-    for (const k in rec.tags) {
-        if (rec.tags[k].s > cpu) {
-            cpu = rec.tags[k].s;
             name = k;
         }
     }
@@ -1508,13 +1517,35 @@ function spikeRing() {
 
 // Kept in Memory so it survives a global reset. Independent of classify(), canNotify()
 // and the hourly accumulator, so a moderate spike is not lost to the notify cooldown.
+// When full, drop the lowest-severity entry (the oldest among equals), so a real spike
+// is not evicted by a run of marginal ones.
+function trimSpikeRing(ring) {
+    while (ring.length > SPIKE_RING) {
+        let drop = 0;
+        let low = Infinity;
+        for (let i = 0; i < ring.length; i++) {
+            const score = Math.max(ring[i].c, ring[i].v);
+            if (score < low) {
+                low = score;
+                drop = i;
+            }
+        }
+        ring.splice(drop, 1);
+    }
+}
+
 function noteSpikeRing(rec, limit) {
-    const worst = worstPart(rec);
-    if (!(rec.cpu >= limit + SPIKE_TOTAL_CPU) && !(worst.cpu >= SPIKE_PART_CPU)) return;
+    const job = worstJob(rec);
+    const totalSpike = rec.cpu >= limit + SPIKE_TOTAL_CPU;
+    const jobSpike = job.cpu >= SPIKE_PART_CPU;
+    if (!totalSpike && !jobSpike) return;
+    const worst = jobSpike ? job : worstModule(rec);
     const ring = spikeRing();
     if (ring.length && ring[ring.length - 1].t === rec.t) return;
-    ring.push({t: rec.t, c: Math.round(rec.cpu), top: worst.name, v: Math.round(worst.cpu)});
-    while (ring.length > SPIKE_RING) ring.shift();
+    const entry = {t: rec.t, c: Math.round(rec.cpu), top: worst.name, v: Math.round(worst.cpu)};
+    ring.push(entry);
+    trimSpikeRing(ring);
+    if (ring.indexOf(entry) === -1) return;
     reportLine(`[SX] t${rec.t} ${cpuCompact(rec.cpu)}/${limit} ${worst.name}:${Math.round(worst.cpu)}`);
 }
 

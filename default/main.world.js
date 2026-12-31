@@ -81,6 +81,8 @@ class World {
 
         // Exact energy ledger (instrumentation only). Samples every 20 ticks
         // and never throws; reads the same pre-roll expense bags as the tracker.
+        // Both ledgers are timed as jobs ('ledger', 'rledger') so their periodic
+        // spikes reach the completed-tick record and the spike ring.
         cpuWatch.noteHotPhase('ledger', null, () => energyLedger.run());
         cpuWatch.mark('ledger');
         try {
