@@ -592,9 +592,89 @@ function testLedgerYieldsToGrafanaPhase() {
     ledger.reset();
 }
 
+// The ledger never samples on Grafana's tick, and keeps sampling when an override
+// lands on its default pair (it relocates instead of going silent).
+function testLedgerNeverOverlapsGrafana() {
+    const overrides = [undefined, 3, 6, 7, 13, 16, 17];
+    for (let k = 0; k < overrides.length; k++) {
+        const gp = overrides[k];
+        ledger.reset();
+        global.MY_ROOMS = ['W1N1'];
+        const heap = ledger._heap();
+        if (gp === undefined) delete global.GRAFANA_PHASE;
+        else global.GRAFANA_PHASE = gp;
+        const owner = gp === undefined ? 13 : gp % 20;
+        let snaps = 0;
+        let closes = 0;
+        for (let t = 1; t <= 200; t++) {
+            setGame(t);
+            global.Game.rooms.W1N1 = fakeRoom('W1N1');
+            const samplesBefore = heap.samples;
+            ledger.run();
+            const snapped = !!(heap.prev && heap.prev.tick === t);
+            const closed = heap.samples === samplesBefore + 1;
+            if (snapped) snaps++;
+            if (closed) closes++;
+            assert(!((snapped || closed) && t % 20 === owner),
+                'ledger sampled on the grafana tick t=' + t + ' override=' + gp);
+            assert(!(ledger.isSamplingTick(t) && t % 20 === owner),
+                'isSamplingTick overlaps grafana at t=' + t + ' override=' + gp);
+        }
+        assert(snaps === 10 && closes === 10,
+            'ledger keeps sampling under override=' + gp + ' (snaps=' + snaps + ' closes=' + closes + ')');
+    }
+    delete global.GRAFANA_PHASE;
+    ledger.reset();
+}
+
+// Incremental collection also stays off the relocated ledger pair.
+function testCollectionSkipsRelocatedLedgerTicks() {
+    global.GRAFANA_PHASE = 6;
+    try {
+        for (const t of [36, 37]) {
+            setupGrafanaGame(t, ['W1N1']);
+            assert(ledger.isSamplingTick(t), 'relocated ledger pair covers t=' + t);
+            grafana.run();
+            assert(global._grafanaDraft === null, 'no incremental collection on relocated ledger tick t=' + t);
+        }
+        setupGrafanaGame(38, ['W1N1']);
+        grafana.run();
+        assert(global._grafanaDraft !== null, 'collection runs on a free tick t=38');
+    } finally {
+        delete global.GRAFANA_PHASE;
+        global._grafanaDraft = null;
+        global._grafanaCycleCpu = null;
+    }
+}
+
+// An empire too large for one cycle budget still publishes: the draft carries over.
+function testLargeEmpirePublishesAcrossCycles() {
+    const ctx = setupGrafanaGame(20, roomNameList(16));
+    Memory._grafana = {transferLog: [{id: 't1'}]};
+    installCpuModel(3, 0);
+    let wroteAt = 0;
+    for (let t = 20; t < 20 + 20 * 14 && !wroteAt; t++) {
+        Game.time = t;
+        grafana.run();
+        if (ctx.segWrites.filter(function (x) { return x === '30'; }).length) wroteAt = t;
+    }
+    assert(wroteAt > 0, 'large empire eventually publishes segment 30');
+    assert(wroteAt % 20 === 13, 'large empire publishes on the write tick, t=' + wroteAt);
+    assert(wroteAt > 33, 'large empire needed more than one cycle, t=' + wroteAt);
+    const parsed = JSON.parse(ctx.segData[30]);
+    assert(Object.keys(parsed.rooms).length === 16, 'carried draft publishes every room');
+    assert(global._grafanaDraft && global._grafanaDraft.published === true, 'published draft is marked published');
+    Game.cpu.getUsed = function () { return 0; };
+    global._grafanaDraft = null;
+    global._grafanaCycleCpu = null;
+}
+
 testGrafanaStepCollectCap();
 testGrafanaIncrementalStringify();
 testCollectDefenseUsesTypedLists();
+testLedgerNeverOverlapsGrafana();
+testCollectionSkipsRelocatedLedgerTicks();
+testLargeEmpirePublishesAcrossCycles();
 testWriteTickDoesNotRecollect();
 testWriteTickAssemblesPrebuiltDraft();
 testStepCollectDistributesRooms();

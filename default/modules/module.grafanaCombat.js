@@ -161,6 +161,14 @@ function countPowerAtRisk() {
     }
 }
 
+function strongholdBlocked() {
+    try {
+        return require('hcTargets').strongholdBlockedCount();
+    } catch (e) {
+        return 0;
+    }
+}
+
 // Runs from the incremental tail, never on the publication tick. It does not
 // walk Game.creeps: assigned counts come from the shared creep pass.
 function collectCombat(assigned) {
@@ -180,13 +188,7 @@ function collectCombat(assigned) {
         campaignRooms: camp && camp.rooms && camp.rooms.length ? camp.rooms.length : 0,
         strongholdOps: byType.stronghold || 0,
         powerAtRisk: countPowerAtRisk(),
-        strongholdBlocked: (function () {
-            try {
-                return require('hcTargets').strongholdBlockedCount();
-            } catch (e) {
-                return 0;
-            }
-        })(),
+        strongholdBlocked: strongholdBlocked(),
     };
 }
 

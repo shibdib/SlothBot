@@ -29,6 +29,9 @@ const COLLECT_CYCLE_CPU_BUDGET = 12;
 // Tail steps are unsplittable units. They only start while the slice is less than this
 // fraction spent, so a step never begins on an almost exhausted slice.
 const TAIL_FRESH_FRACTION = 0.5;
+// An unpublished draft carries over cycle boundaries so large empires still publish.
+// Past this age (ticks) it is discarded and collection restarts.
+const DRAFT_MAX_AGE_TICKS = 200;
 const MAX_REMOTES = 40;
 const MAX_TARGETS = 24;
 const TRANSFER_LOG_MAX = 200;
@@ -68,7 +71,8 @@ const EMPIRE_ENERGY_FIELDS = ['income', 'expense', 'spare', 'stockEnergy', 'rawE
 
 module.exports = {
     ROLE_CODE, OP_CODE, PHASE_CODE, MAX_SEGMENT, HEADROOM, COLLECT_CPU_CAP, STEP_COLLECT_CPU_CAP,
-    WRITE_ASSEMBLE_CPU_CAP, COLLECT_CYCLE_CPU_BUDGET, TAIL_FRESH_FRACTION, MAX_REMOTES, MAX_TARGETS,
+    WRITE_ASSEMBLE_CPU_CAP, COLLECT_CYCLE_CPU_BUDGET, TAIL_FRESH_FRACTION, DRAFT_MAX_AGE_TICKS,
+    MAX_REMOTES, MAX_TARGETS,
     TRANSFER_LOG_MAX, TRANSFER_LOG_BYTES, BOOK_CAP, BOOST_SHORT, CRITICAL_T3, HEAP_MB,
     SPAWN_IDLE_TICKS, PIXEL_HOUR, DOWNGRADE_WARN, SAFE_MODE_DURATION, EV_ATTACK, EV_DESTROYED,
     PHASE_SKIP, PHASE_RENAME, MODULE_NAMES, COLONY_CPU, KEY_UNSAFE, GRAFANA_DISABLE_TICKS,

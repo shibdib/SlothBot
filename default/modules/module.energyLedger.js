@@ -8,7 +8,9 @@
  * Game.time % 20 === 7 (snapshot again, read the event log of the tick
  * between, accumulate). Both ticks sit off the stats tick (13) and off the
  * % 5 / % 10 / % 20 === 0 gameplay cadences. Skipped entirely when the bucket
- * is under 3000.
+ * is under 3000. When a GRAFANA_PHASE override lands on phase 6 or 7 the pair
+ * moves to phases 16 and 17, so sampling keeps running and never shares a tick
+ * with Grafana publication.
  *
  * Stock = energy in storage, terminal, containers, links, spawns, extensions,
  * towers, labs, nuker, power spawn, factory, plus creep stores in the room,
@@ -46,6 +48,10 @@ const PERIOD = 20;
 // 7 is not a multiple of 5 and is not the stats phase (13).
 const LEDGER_PHASE = 7;
 const SNAP_PHASE = LEDGER_PHASE - 1;
+// Fallback pair, used only while a GRAFANA_PHASE override sits on the default pair.
+const FALLBACK_LEDGER_PHASE = 17;
+const FALLBACK_SNAP_PHASE = FALLBACK_LEDGER_PHASE - 1;
+const DEFAULT_GRAFANA_PHASE = 13;
 const SNAP_CPU_CAP = 4;
 const sliceBudget = require('module.sliceBudget');
 const WINDOW = 50;
@@ -726,10 +732,26 @@ function closeSample() {
     return any;
 }
 
-// Grafana publication owns its tick: the ledger never samples on it, even when a
-// GRAFANA_PHASE override moves the stats write onto a ledger phase.
-function grafanaOwnsTick(phase) {
-    return typeof GRAFANA_PHASE === 'number' && GRAFANA_PHASE % PERIOD === phase;
+function grafanaPhase() {
+    if (typeof GRAFANA_PHASE !== 'number') return DEFAULT_GRAFANA_PHASE;
+    return ((GRAFANA_PHASE % PERIOD) + PERIOD) % PERIOD;
+}
+
+// Grafana publication owns its tick: the ledger never samples on it. When a
+// GRAFANA_PHASE override lands on the default pair, the whole pair relocates
+// instead of the ledger going silent.
+function activePhases() {
+    const g = grafanaPhase();
+    if (g === SNAP_PHASE || g === LEDGER_PHASE) {
+        return {snap: FALLBACK_SNAP_PHASE, close: FALLBACK_LEDGER_PHASE};
+    }
+    return {snap: SNAP_PHASE, close: LEDGER_PHASE};
+}
+
+function isSamplingTick(time) {
+    const phase = time % PERIOD;
+    const active = activePhases();
+    return phase === active.snap || phase === active.close;
 }
 
 function run() {
@@ -738,10 +760,10 @@ function run() {
         const cpu = Game.cpu;
         if (cpu && cpu.bucket != null && cpu.bucket < MIN_BUCKET) return false;
         const phase = Game.time % PERIOD;
-        if (phase !== SNAP_PHASE && phase !== LEDGER_PHASE) return false;
-        if (grafanaOwnsTick(phase)) return false;
+        const active = activePhases();
+        if (phase !== active.snap && phase !== active.close) return false;
         const t0 = cpu && cpu.getUsed ? cpu.getUsed() : 0;
-        const did = phase === SNAP_PHASE ? takeSnapshots() : closeSample();
+        const did = phase === active.snap ? takeSnapshots() : closeSample();
         if (cpu && cpu.getUsed) heap.lastCpu = cpu.getUsed() - t0;
         return did;
     } catch (e) {
@@ -909,6 +931,8 @@ module.exports = {
     WINDOW,
     SNAP_PHASE,
     LEDGER_PHASE,
+    activePhases,
+    isSamplingTick,
     _heap: function () {
         return heap;
     },

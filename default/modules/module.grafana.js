@@ -1542,6 +1542,9 @@ function cycleBudgetLeft() {
 // Enforces COLLECT_CYCLE_CPU_BUDGET: once the cycle has spent it, collection stops and
 // the write tick skips with reason 'budget' instead of publishing a partial draft.
 function stepCollectMetered() {
+    // Collection never shares a tick with the energy ledger, including its
+    // relocated pair when a GRAFANA_PHASE override lands on the default phases.
+    if (require('module.energyLedger').isSamplingTick(Game.time)) return false;
     if (!(cycleBudgetLeft() > 0)) return false;
     const t0 = Game.cpu.getUsed();
     const ran = stepCollect();
@@ -1560,9 +1563,20 @@ function transferLogFingerprint() {
 
 function getDraft() {
     const cycle = collectCycle();
-    if (!global._grafanaDraft || global._grafanaDraft.cycle !== cycle) {
+    const old = global._grafanaDraft;
+    // An unpublished draft survives the cycle boundary, so an empire too large to
+    // collect inside one cycle budget still finishes and publishes. A published
+    // draft, or one older than DRAFT_MAX_AGE_TICKS, is replaced.
+    if (old && old.cycle !== cycle && !old.published
+        && Game.time - old.born <= require('module.grafanaConstants').DRAFT_MAX_AGE_TICKS) {
+        old.cycle = cycle;
+        return old;
+    }
+    if (!old || old.cycle !== cycle) {
         global._grafanaDraft = {
             cycle,
+            born: Game.time,
+            published: false,
             roles: null,
             rooms: Object.create(null),
             remotes: Object.create(null),
@@ -2258,7 +2272,8 @@ function publishMonitor(stats) {
 function draftReady() {
     const d = global._grafanaDraft;
     const owned = global.MY_ROOMS || [];
-    return !!(d && d.cycle === collectCycle() && d.roles && d.roomCursor >= owned.length && d.tail && d.tail.step >= 6 && d.stats && d.json && d.monitorStats);
+    const maxAge = require('module.grafanaConstants').DRAFT_MAX_AGE_TICKS;
+    return !!(d && !d.published && Game.time - d.born <= maxAge && d.roles && d.roomCursor >= owned.length && d.tail && d.tail.step >= 6 && d.stats && d.json && d.monitorStats);
 }
 
 function writeNow() {
@@ -2327,6 +2342,7 @@ function writeNow() {
     last.bytes = json.length;
     last.cpu = Game.cpu.getUsed() - t0;
     last.skipped = '';
+    draft.published = true;
     snapshotPrev(stats);
     resetWin();
     return true;
