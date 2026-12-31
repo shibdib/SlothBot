@@ -136,6 +136,11 @@ function loadPathMove(counters) {
     // mazeOpsCapForSearch), so exports added later are never missing.
     check(stubs.pathUtils.mazeOpsCapForSearch === realPathUtils.mazeOpsCapForSearch,
         'pathUtils stub uses the real mazeOpsCapForSearch');
+    check(typeof stubs.pathUtils.mazeOpsCapForSearch === 'function',
+        'pathUtils stub exposes mazeOpsCapForSearch as a function');
+    check(stubs.pathUtils.HOP_MAXOPS === realPathUtils.HOP_MAXOPS
+        && stubs.pathUtils.ECON_MAZE_MAXOPS === realPathUtils.ECON_MAZE_MAXOPS,
+        'pathUtils stub uses the real HOP_MAXOPS and ECON_MAZE_MAXOPS');
     const missingExports = Object.keys(realPathUtils).filter((k) => !(k in stubs.pathUtils));
     check(missingExports.length === 0,
         'pathUtils stub has every real export' + (missingExports.length ? ' (missing ' + missingExports.join(', ') + ')' : ''));

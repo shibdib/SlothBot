@@ -23,6 +23,17 @@ assert.strictEqual(global.RIGHT, 3, 'full Screeps constants are preloaded (RIGHT
 assert.strictEqual(vm.runInNewContext('MOVE + ":" + ERR_TIRED', {}), 'move:-11',
     'vm contexts receive the full Screeps constants');
 
+// Fail fast if the real pathUtils lacks the maze-ops helpers that fixtures
+// layer their stubs over ({...realPathUtils, <overrides>}). pathUtils has no
+// top-level requires, so loading it here is side-effect free.
+const realPathUtilsForCheck = require(path.join(testDir, '..', 'default', 'modules', 'pathFinder', 'pathUtils.js'));
+assert.strictEqual(typeof realPathUtilsForCheck.mazeOpsCapForSearch, 'function',
+    'real pathUtils exports mazeOpsCapForSearch');
+assert.strictEqual(typeof realPathUtilsForCheck.HOP_MAXOPS, 'number',
+    'real pathUtils exports HOP_MAXOPS');
+assert.strictEqual(typeof realPathUtilsForCheck.ECON_MAZE_MAXOPS, 'number',
+    'real pathUtils exports ECON_MAZE_MAXOPS');
+
 // Module stubs: a fixture that stubs a bot module such as 'pathUtils' must
 // layer its overrides over the real module ({...realPathUtils, <overrides>},
 // with realPathUtils required by relative path from the fixture) so exports

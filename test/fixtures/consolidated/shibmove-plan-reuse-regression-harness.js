@@ -205,6 +205,12 @@ const stubs = {
     const assert = require('assert');
     assert.strictEqual(stubs.pathUtils.mazeOpsCapForSearch, realPathUtils.mazeOpsCapForSearch,
         'pathUtils stub uses the real mazeOpsCapForSearch');
+    assert.strictEqual(typeof stubs.pathUtils.mazeOpsCapForSearch, 'function',
+        'pathUtils stub exposes mazeOpsCapForSearch as a function');
+    assert.strictEqual(stubs.pathUtils.HOP_MAXOPS, realPathUtils.HOP_MAXOPS,
+        'pathUtils stub uses the real HOP_MAXOPS');
+    assert.strictEqual(stubs.pathUtils.ECON_MAZE_MAXOPS, realPathUtils.ECON_MAZE_MAXOPS,
+        'pathUtils stub uses the real ECON_MAZE_MAXOPS');
     for (const key of Object.keys(realPathUtils)) {
         assert.ok(key in stubs.pathUtils, 'pathUtils stub is missing real export ' + key);
     }

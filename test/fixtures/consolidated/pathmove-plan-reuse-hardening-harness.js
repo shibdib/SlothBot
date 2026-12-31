@@ -223,6 +223,12 @@ function loadEnv() {
     // mazeOpsCapForSearch), so exports added later are never missing.
     assert.strictEqual(mocks.pathUtils.mazeOpsCapForSearch, realPathUtils.mazeOpsCapForSearch,
         'pathUtils stub uses the real mazeOpsCapForSearch');
+    assert.strictEqual(typeof mocks.pathUtils.mazeOpsCapForSearch, 'function',
+        'pathUtils stub exposes mazeOpsCapForSearch as a function');
+    assert.strictEqual(mocks.pathUtils.HOP_MAXOPS, realPathUtils.HOP_MAXOPS,
+        'pathUtils stub uses the real HOP_MAXOPS');
+    assert.strictEqual(mocks.pathUtils.ECON_MAZE_MAXOPS, realPathUtils.ECON_MAZE_MAXOPS,
+        'pathUtils stub uses the real ECON_MAZE_MAXOPS');
     for (const key of Object.keys(realPathUtils)) {
         assert.ok(key in mocks.pathUtils, 'pathUtils stub is missing real export ' + key);
     }

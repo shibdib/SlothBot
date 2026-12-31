@@ -224,6 +224,11 @@ checkTrue('module loads shibMove', typeof mod.shibMove === 'function');
     const stubUtils = mockRequire('pathUtils');
     check('pathUtils stub uses the real mazeOpsCapForSearch',
         stubUtils.mazeOpsCapForSearch === realPathUtils.mazeOpsCapForSearch, true);
+    check('pathUtils stub exposes mazeOpsCapForSearch as a function',
+        typeof stubUtils.mazeOpsCapForSearch, 'function');
+    check('pathUtils stub uses the real HOP_MAXOPS and ECON_MAZE_MAXOPS',
+        stubUtils.HOP_MAXOPS === realPathUtils.HOP_MAXOPS
+            && stubUtils.ECON_MAZE_MAXOPS === realPathUtils.ECON_MAZE_MAXOPS, true);
     const missingExports = Object.keys(realPathUtils).filter((k) => !(k in stubUtils));
     check('pathUtils stub has every real export', missingExports.join(','), '');
 }
