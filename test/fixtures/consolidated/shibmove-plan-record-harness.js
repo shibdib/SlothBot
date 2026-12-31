@@ -85,7 +85,6 @@ function makeStubs(counters) {
             ensureShibMove: (c) => c.memory._shibState || (c.memory._shibState = {}),
             clearShibMove: (c) => { delete c.memory._shibState; },
             roomNeedsMazeOps: () => false,
-            mazeOpsCapForSearch: (opts, base) => base,
             getMoveWeight: () => { counters.weight++; },
             inRangeSameRoom: (a, b, r) => a.roomName === b.roomName
                 && Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y)) <= (r == null ? 1 : r),

@@ -92,6 +92,10 @@ assert.strictEqual(pathUtils.mazeOpsCapForSearch(true, false, true, 99999), 9999
 // The economy cap never follows the full maze budget.
 assert.strictEqual(pathUtils.mazeOpsCapForSearch(true, true, false, 99999), 3000);
 
+// Hops in rooms without obstacles are never raised, for any mover type.
+assert.strictEqual(pathUtils.mazeOpsCapForSearch(false, true, true, 99999), 0);
+assert.strictEqual(pathUtils.mazeOpsCapForSearch(false, false, true, 99999), 0);
+
 // Harnesses layer call-counting overrides over the real module with a spread;
 // the cap helper must survive that layering so pathMove.js can destructure it.
 const layered = Object.assign({}, pathUtils, {getMoveWeight: () => {}});

@@ -206,6 +206,20 @@ function checkCombatHopSearch() {
     return ops;
 }
 
+function checkEscalatedEconomyHopSearch() {
+    // One bounded escalation: after a miss, _mazeOpsRetry raises the economy
+    // hop search to the full maze budget instead of re-capping it at HOP_MAXOPS.
+    const ops = searchMaxOpsFor(new FakeRoomPosition(25, 25, 'W3N1'),
+        {role: 'hauler', _mazeOpsRetry: Game.time}, 'W1N1');
+    assert.ok(hopCalls > 0, 'cross-room escalated economy move must use the exit hop');
+    assert.ok(ops.length > 0, 'expected a PathFinder search for the escalated economy hop');
+    for (const maxOps of ops) {
+        assert.strictEqual(maxOps, STUBS.pathState.MAZE_MAXOPS,
+            `escalated economy hop used maxOps ${maxOps}, expected ${STUBS.pathState.MAZE_MAXOPS}`);
+    }
+    return ops;
+}
+
 function checkNonObstacleEconomySearch() {
     // Same economy mover in a room with no obstacles: the obstacle cap does not apply.
     const ops = searchMaxOpsFor(new FakeRoomPosition(40, 40, 'W4N1'), undefined, 'W4N1');
@@ -221,6 +235,7 @@ const hopOps = checkHopSearch();
 const mainOps = checkMainSearch();
 const combatOps = checkCombatMainSearch();
 const combatHopOps = checkCombatHopSearch();
+const escalatedHopOps = checkEscalatedEconomyHopSearch();
 const plainOps = checkNonObstacleEconomySearch();
 
-console.log('pathMoveMazeOpsCap: ok', {hop: hopOps, main: mainOps, combat: combatOps, combatHop: combatHopOps, plain: plainOps});
+console.log('pathMoveMazeOpsCap: ok', {hop: hopOps, main: mainOps, combat: combatOps, combatHop: combatHopOps, escalatedHop: escalatedHopOps, plain: plainOps});

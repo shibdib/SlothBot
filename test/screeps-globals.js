@@ -18,6 +18,9 @@
  * ECON_MAZE_MAXOPS and mazeOpsCapForSearch from pathUtils at load time, so a
  * stub without them fails at load. Fix the stub (spread the real module);
  * do not add defensive guards in production code around a missing export.
+ * A stub must also not replace an export the production module computes
+ * (for example mazeOpsCapForSearch) with a fake of a different signature;
+ * keep the real implementation unless the test is about that function.
  *
  * Rules:
  * - A constant is installed only when the target does not already have it

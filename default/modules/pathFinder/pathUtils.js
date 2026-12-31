@@ -978,6 +978,7 @@ function pathIsSameRoomDetour(creep) {
 // HOP_MAXOPS. A hop can still cross a maze, so one _mazeOpsRetry raises it to
 // MAZE_MAXOPS. Economy main searches in an obstacle room start at
 // ECON_MAZE_MAXOPS with the same single retry. Combat movers keep their budget.
+// Rooms without obstacles are never capped by these constants.
 const HOP_MAXOPS = 2000;
 const ECON_MAZE_MAXOPS = 3000;
 

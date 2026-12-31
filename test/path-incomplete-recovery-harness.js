@@ -628,6 +628,7 @@ const idleFor = loadIdleFor();
     assert(lastMaxOps === 12000, 'escalated economy hop searches at MAZE_MAXOPS, got ' + lastMaxOps);
     assert(e.moves.length === 1 && e.moves[0] === RIGHT, 'escalated economy hop recovers and steps');
     assert(e.idleCalls.length === 0, 'economy hop escalation does not idle the creep');
+    assert(!e.memory._mazeOpsRetry, 'escalated economy hop recovery clears the retry flag');
     completeAboveOps = 0;
     delete global.INTEL[HOME];
     global._pfFail = Object.create(null);

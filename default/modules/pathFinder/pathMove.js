@@ -120,6 +120,8 @@ function applyClaimRouting(creep, options, target) {
 
 // Hop until dest is the next room. PathFinder default maxRooms is 7, so a
 // single search to a far target is incomplete even with a valid findRoute.
+// Hop budgets: economy movers start at HOP_MAXOPS; combat hops keep their
+// previous budgets. One _mazeOpsRetry raises either kind (see shibPath).
 const HOP_WINDOW = 2;
 const HOP_AFTER = 2;
 
