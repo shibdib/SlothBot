@@ -1239,7 +1239,9 @@ class RoleLongbowSquad {
 
         if (forming) {
             this.noteSquad(creep, 'forming', 'waitFor ' + ((creep.memory.misc && creep.memory.misc.waitFor) || 0));
-            this.holdForWave(creep);
+            // holdForWave owns movement while the wave gathers. Do not fall
+            // through to squadEngine.run, which would plan a 2x2 anchor.
+            if (this.holdForWave(creep)) return;
         }
         if (this.remnantHome(creep)) return;
         this.handleRefillTrip(creep, squad);
