@@ -326,7 +326,85 @@ function indexOrders(orders, myRoomList) {
             if (!mine) bucket.foreignSell.push(order);
         }
     }
+    // Price-sorted foreign books so a surplus deal walk can stop once remaining
+    // asks cannot beat the current net even with zero energy cost.
+    for (const resource in byResource) {
+        const bucket = byResource[resource];
+        if (bucket.foreignBuy.length > 1) {
+            bucket.foreignBuy.sort((a, b) => b.price - a.price);
+        }
+        if (bucket.foreignSell.length > 1) {
+            bucket.foreignSell.sort((a, b) => a.price - b.price);
+        }
+    }
     return {byResource: byResource, myRooms: myRooms};
+}
+
+const DEAL_FIRE_SALE_MIN = 100;
+const DEAL_MIN_PROFIT = 100;
+
+/**
+ * Highest-net foreign buy for one resource. `candidates` is foreignBuy,
+ * price-desc when `sortedDesc` (indexOrders). Same winner as a full scan:
+ * a later cheaper nearby order still wins when its net is higher. Early-out
+ * only when sellAmount * price cannot beat the current net at zero energy.
+ */
+function pickBestBuyDeal(candidates, opts) {
+    const list = candidates || [];
+    const n = list.length;
+    const empty = {order: null, net: 0, visits: 0};
+    if (!n) return empty;
+    const sellAmount = opts.sellAmount;
+    const fireMin = opts.fireSaleMin > 0 ? opts.fireSaleMin : DEAL_FIRE_SALE_MIN;
+    const minProfit = opts.minProfit != null ? opts.minProfit : DEAL_MIN_PROFIT;
+    const from = opts.from;
+    const energy = opts.energy || 0;
+    const sortedDesc = !!opts.sortedDesc;
+    const transferFactor = opts.transferFactor;
+    const isHostile = opts.isHostile;
+    const canDeal = opts.canDeal;
+    const getEnergyPrice = opts.getEnergyPrice;
+
+    let bestPrice = 0;
+    if (sortedDesc) {
+        bestPrice = list[0].price || 0;
+    } else {
+        for (let i = 0; i < n; i++) {
+            const p = list[i].price;
+            if (p > bestPrice) bestPrice = p;
+        }
+    }
+    const priceFloor = Math.max(bestPrice * 0.85, opts.priceFloor || 0);
+
+    let bestOrder = null;
+    let bestNet = minProfit;
+    let visits = 0;
+    let energyPrice = null;
+
+    for (let i = 0; i < n; i++) {
+        const o = list[i];
+        visits++;
+        if (sortedDesc && sellAmount * (o.price || 0) <= bestNet) break;
+        if (o.price < priceFloor) {
+            if (sortedDesc) break;
+            continue;
+        }
+        if (o.remainingAmount < fireMin) continue;
+        if (o.roomName === from) continue;
+        if (isHostile && isHostile(o.roomName)) continue;
+        if (canDeal && !canDeal(o)) continue;
+        const factor = transferFactor(o.roomName);
+        const maxAff = factor <= 0 ? energy : Math.floor(energy / factor);
+        const amount = Math.min(sellAmount, o.remainingAmount, maxAff);
+        if (amount < fireMin) continue;
+        if (energyPrice === null) energyPrice = getEnergyPrice();
+        const net = amount * o.price - Math.ceil(amount * factor) * energyPrice;
+        if (net > bestNet) {
+            bestOrder = o;
+            bestNet = net;
+        }
+    }
+    return {order: bestOrder, net: bestOrder ? bestNet : 0, visits: visits};
 }
 
 /**
@@ -561,6 +639,7 @@ module.exports = {
     energyOpportunityPrice,
     deferOrderScan,
     indexOrders,
+    pickBestBuyDeal,
     armsReverseCooldown,
     sellStaleBounds,
     buyStaleBounds,

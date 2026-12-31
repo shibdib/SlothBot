@@ -5,6 +5,7 @@
 
 'use strict';
 
+require('./screeps-globals');
 const math = require('../default/modules/terminal/termMarketMath');
 
 let failed = 0;
@@ -110,11 +111,71 @@ const orders = [
     {type: 'sell', resourceType: 'U', roomName: 'E1N1', price: 0.1, remainingAmount: 500},
     {type: 'buy', resourceType: 'energy', roomName: 'W1N1', price: 0.02, remainingAmount: 5000},
 ];
+assert(Array.isArray(RESOURCES_ALL) && RESOURCES_ALL.length > 50, 'full Screeps constants are preloaded');
+
 const indexed = math.indexOrders(orders, ['E1N1']);
 assert(indexed.byResource.U.buy.length === 1, 'own buy stays in the buy list');
 assert(indexed.byResource.U.foreignBuy.length === 0, 'own buy is not foreign');
 assert(indexed.byResource.U.foreignSell.length === 1, 'only the other room is a foreign sell');
 assert(indexed.byResource.U.foreignSell[0].roomName === 'E2N2', 'foreign sell is the other room');
+
+{
+    const fat = [];
+    for (let i = 0; i < 3000; i++) {
+        fat.push({
+            type: 'buy',
+            resourceType: 'energy',
+            roomName: 'W' + (i % 80) + 'N' + (i % 17),
+            price: 0.01 + (i % 40) * 0.001,
+            remainingAmount: 1000 + i,
+        });
+    }
+    fat.push({
+        type: 'buy', resourceType: 'energy', roomName: 'E9N9',
+        price: 0.20, remainingAmount: 5000,
+    });
+    fat.push({
+        type: 'buy', resourceType: 'energy', roomName: 'E1N2',
+        price: 0.18, remainingAmount: 5000,
+    });
+    const book = math.indexOrders(fat, ['E1N1']);
+    const buys = book.byResource.energy.foreignBuy;
+    assert(buys[0].price >= buys[buys.length - 1].price, 'foreign buy book is price-desc');
+    const dist = {
+        E9N9: 30,
+        E1N2: 1,
+    };
+    const factorOf = (room) => 1 - Math.exp(-(dist[room] != null ? dist[room] : 20) / 30);
+    const naive = math.pickBestBuyDeal(buys, {
+        from: 'E1N1',
+        sellAmount: 4000,
+        energy: 100000,
+        priceFloor: 0,
+        sortedDesc: false,
+        transferFactor: factorOf,
+        isHostile: () => false,
+        canDeal: () => true,
+        getEnergyPrice: () => 0.05,
+    });
+    const bounded = math.pickBestBuyDeal(buys, {
+        from: 'E1N1',
+        sellAmount: 4000,
+        energy: 100000,
+        priceFloor: 0,
+        sortedDesc: true,
+        transferFactor: factorOf,
+        isHostile: () => false,
+        canDeal: () => true,
+        getEnergyPrice: () => 0.05,
+    });
+    assert(naive.order && bounded.order, 'both walks pick a deal');
+    assert(naive.order.roomName === bounded.order.roomName, 'bounded walk picks the same room as a full scan');
+    assert(Math.abs(naive.net - bounded.net) < 1e-6, 'bounded walk matches full-scan net');
+    assert(bounded.visits < 200, 'bounded walk does not scan the whole energy book, visits=' + bounded.visits);
+    assert(naive.visits === buys.length, 'unsorted walk still visits every foreign buy');
+    // Near 0.18 beats far 0.20 once energy cost is counted.
+    assert(bounded.order.roomName === 'E1N2', 'nearer slightly cheaper bid wins on net, got ' + bounded.order.roomName);
+}
 
 assert(math.armsReverseCooldown('energy', undefined) === true, 'energy still arms the reverse block');
 assert(math.armsReverseCooldown('battery', 'hub') === true, 'battery still arms the reverse block');
