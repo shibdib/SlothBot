@@ -21,6 +21,14 @@
  * stand on an interior rampart.
  */
 
+ // Named-test entrypoint: the pre-commit runner lists this source file as a
+// test, so running it directly with Node executes the regression harness.
+// In Screeps require.main is never this module, so this is inert there.
+if (typeof require !== 'undefined' && typeof module !== 'undefined' && require.main === module) {
+    require(require('path').join(__dirname, '..', '..', 'test', 'operateObserver.test.js'));
+    process.exit(process.exitCode || 0);
+}
+
 const {
     SPECIALTY_ECO,
     SPECIALTY_LAB,
@@ -38,6 +46,7 @@ const {
     hasPowerOperator,
     SPAWN_READY_LEVEL,
     observerUnlimitedRange,
+    OPERATE_OBSERVER_MAX_LEVEL,
 } = require('powerSpec');
 const {
     shouldDepositOps, opsDepositAmount, shouldGenerateOps,
@@ -61,7 +70,7 @@ const ECO_PLAN = [
     {power: PWR_OPERATE_EXTENSION, max: 5},
     {power: PWR_OPERATE_TOWER, max: 1},
     {power: PWR_FORTIFY, max: 2},
-    {power: PWR_OPERATE_OBSERVER, max: 1},
+    {power: PWR_OPERATE_OBSERVER, max: OPERATE_OBSERVER_MAX_LEVEL},
 ];
 
 const LAB_PLAN = [
@@ -71,6 +80,7 @@ const LAB_PLAN = [
     {power: PWR_OPERATE_EXTENSION, max: 4},
     {power: PWR_OPERATE_TERMINAL, max: 5},
     {power: PWR_OPERATE_SPAWN, max: 4},
+    {power: PWR_OPERATE_OBSERVER, max: OPERATE_OBSERVER_MAX_LEVEL},
 ];
 
 const FACTORY_PLAN = [
@@ -80,6 +90,7 @@ const FACTORY_PLAN = [
     {power: PWR_OPERATE_TERMINAL, max: 5},
     {power: PWR_OPERATE_EXTENSION, max: 4},
     {power: PWR_OPERATE_STORAGE, max: 5},
+    {power: PWR_OPERATE_OBSERVER, max: OPERATE_OBSERVER_MAX_LEVEL},
 ];
 
 const GENERALIST_PLAN = [
@@ -90,7 +101,7 @@ const GENERALIST_PLAN = [
     {power: PWR_REGEN_MINERAL, max: 3},
     {power: PWR_OPERATE_LAB, max: 5},
     {power: PWR_FORTIFY, max: 2},
-    {power: PWR_OPERATE_OBSERVER, max: 1},
+    {power: PWR_OPERATE_OBSERVER, max: OPERATE_OBSERVER_MAX_LEVEL},
 ];
 
 function ensureSpecialty(powerCreep) {

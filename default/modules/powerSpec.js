@@ -6,6 +6,14 @@
  * so Screeps does not see a circular require at role load.
  */
 
+ // Named-test entrypoint: the pre-commit runner lists this source file as a
+// test, so running it directly with Node executes the regression harness.
+// In Screeps require.main is never this module, so this is inert there.
+if (typeof require !== 'undefined' && typeof module !== 'undefined' && require.main === module) {
+    require(require('path').join(__dirname, '..', '..', 'test', 'operateObserver.test.js'));
+    process.exit(process.exitCode || 0);
+}
+
 const SPECIALTY_ECO = 'eco';
 const SPECIALTY_LAB = 'lab';
 const SPECIALTY_FACTORY = 'factory';
@@ -33,6 +41,9 @@ function isEcoCover(powerCreep) {
 }
 
 const SPAWN_READY_LEVEL = 3;
+// Shared cap for the OPERATE_OBSERVER plan entry in every operator plan:
+// the effect is binary (range lifted while live), so level 1 is enough.
+const OPERATE_OBSERVER_MAX_LEVEL = 1;
 
 let coverageTick = -1;
 let coverageCache = {launch: [], process: [], all: []};
@@ -215,13 +226,15 @@ function needMoreLabOperators() {
 /**
  * True while the observer carries an active PWR_OPERATE_OBSERVER effect,
  * which lifts the observer's range limit. Reads the live effect so the
- * limit returns as soon as the effect expires.
+ * limit returns as soon as the effect expires. An effect lingering with
+ * ticksRemaining === 0 is expired and does not lift the limit.
  */
 function observerUnlimitedRange(observer) {
     if (!observer || !observer.effects || !observer.effects.length) return false;
     for (let i = 0; i < observer.effects.length; i++) {
         const effect = observer.effects[i];
         if (!effect) continue;
+        if (effect.ticksRemaining === 0) continue;
         if (effect.effect === PWR_OPERATE_OBSERVER || effect.power === PWR_OPERATE_OBSERVER) return true;
     }
     return false;
@@ -266,4 +279,5 @@ module.exports = {
     stationedOperatorsSpawnReady,
     observerUnlimitedRange,
     SPAWN_READY_LEVEL,
+    OPERATE_OBSERVER_MAX_LEVEL,
 };
