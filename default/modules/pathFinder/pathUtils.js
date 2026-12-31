@@ -974,6 +974,11 @@ function pathIsSameRoomDetour(creep) {
     return !!(move && move.sameRoomDetour);
 }
 
+// Search budgets for obstacle-room moves. A one-room exit hop never needs maze
+// ops. Economy movers get ECON_MAZE_MAXOPS and only escalate on a retry.
+const HOP_MAXOPS = 2000;
+const ECON_MAZE_MAXOPS = 3000;
+
 function roomNeedsMazeOps(roomName) {
     const intel = typeof INTEL !== 'undefined' && INTEL[roomName];
     if (!intel) return false;
@@ -1041,5 +1046,7 @@ module.exports = {
     parsePosKey,
     endpointInRange,
     roomNeedsMazeOps,
+    HOP_MAXOPS,
+    ECON_MAZE_MAXOPS,
     gatherThreats,
 };

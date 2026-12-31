@@ -185,8 +185,9 @@ function applyLongDistanceHop(creep, origin, target, options, replan) {
             options.range = 0;
             options.hopGoals = lastHop.goals;
             options.hopExitDir = lastHop.exitDir;
-            const hopCap = roomNeedsMazeOps(origin.roomName) ? MAZE_MAXOPS : 2000;
-            if (options.maxOps == null || options.maxOps > hopCap) options.maxOps = hopCap;
+            // A single-room exit hop does not need maze ops, even in an obstacle room.
+            const {HOP_MAXOPS} = require('pathUtils');
+            if (options.maxOps == null || options.maxOps > HOP_MAXOPS) options.maxOps = HOP_MAXOPS;
             return lastHop.pos;
         }
         options.route = route.slice(idx);
@@ -210,8 +211,9 @@ function applyLongDistanceHop(creep, origin, target, options, replan) {
     options.range = 0;
     options.hopGoals = hop.goals;
     options.hopExitDir = hop.exitDir;
-    const hopCap = roomNeedsMazeOps(origin.roomName) ? MAZE_MAXOPS : 2000;
-    if (options.maxOps == null || options.maxOps > hopCap) options.maxOps = hopCap;
+    // A single-room exit hop does not need maze ops, even in an obstacle room.
+    const {HOP_MAXOPS} = require('pathUtils');
+    if (options.maxOps == null || options.maxOps > HOP_MAXOPS) options.maxOps = HOP_MAXOPS;
     return hop.pos;
 }
 
@@ -1307,8 +1309,12 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
     if (creep.memory && creep.memory._pathRangeBump) {
         options.range = Math.max(options.range ?? 1, creep.memory._pathRangeBump);
     }
+    // Maze ops are reserved for searches that traverse an obstacle room. An
+    // economy mover gets the lower cap; the retry below still escalates to MAZE_MAXOPS.
     if (roomNeedsMazeOps(origin.roomName) || roomNeedsMazeOps(target.roomName)) {
-        options.maxOps = Math.max(options.maxOps, MAZE_MAXOPS);
+        const {ECON_MAZE_MAXOPS} = require('pathUtils');
+        const mazeCap = isEconomyPathMover(creep) ? ECON_MAZE_MAXOPS : MAZE_MAXOPS;
+        options.maxOps = Math.max(options.maxOps, mazeCap);
     }
 
     // Prefer precomputed / in-progress route. Always re-calling findRoute ignored
