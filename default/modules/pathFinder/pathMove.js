@@ -200,6 +200,10 @@ function applyLongDistanceHop(creep, origin, target, options, replan) {
     const lookAhead = route[idx + 2] || destRoom;
     const hop = exitHopTarget(origin.roomName, nextRoom, origin, lookAhead);
     if (!hop) {
+        // 2-room fallback hop: previous 2500 budget for every mover.
+        // Economy hops stay clamped in shibPath; combat hops in obstacle
+        // rooms are raised by mazeOpsCapForSearch, and a _mazeOpsRetry
+        // retry raises either kind of hop in shibPath.
         options.route = route.slice(idx, idx + HOP_WINDOW);
         options.maxRooms = HOP_WINDOW;
         options.range = 23;
@@ -1306,7 +1310,10 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
     const hopSearch = !!(options.hopSearch || options.hopGoals);
     const economyBudgetMover = !options.tunnel && !options.flee && isEconomyPathMover(creep);
     const needsMaze = roomNeedsMazeOps(origin.roomName) || roomNeedsMazeOps(target.roomName);
-    // The economy maze cap applies only to a non-hop search that touches an obstacle room.
+    // The one scoping predicate for the ECON cap: economy mover, not
+    // tunnel/flee, touching an obstacle room, on a non-hop main search.
+    // Hop budgets are scoped separately in applyLongDistanceHop (economy
+    // only) and by the hop clamp below; combat movers are never capped here.
     const econCapApplies = economyBudgetMover && needsMaze && !hopSearch;
     if (roomDistance && !hopSearch) {
         const scaled = Math.min(12000, DEFAULT_MAXOPS * (roomDistance + 2));
@@ -1315,6 +1322,8 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
     } else {
         options.maxOps = options.maxOps || DEFAULT_MAXOPS;
     }
+    // One bounded escalation: a retry raises main and hop searches alike,
+    // so an incomplete obstacle-room hop at HOP_MAXOPS can still resolve.
     if (creep.memory && creep.memory._mazeOpsRetry) {
         options.maxOps = Math.max(options.maxOps, MAZE_MAXOPS);
     }
@@ -1323,9 +1332,10 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
     }
     // Maze ops are reserved for searches that traverse an obstacle room. An
     // economy mover in an obstacle room gets ECON_MAZE_MAXOPS on its first
-    // search, and one _mazeOpsRetry raises it to MAZE_MAXOPS. An economy hop
-    // keeps the HOP_MAXOPS budget from applyLongDistanceHop. Combat movers keep
-    // their full budget in an obstacle room.
+    // main search, and one _mazeOpsRetry raises it to MAZE_MAXOPS. An economy
+    // hop keeps the HOP_MAXOPS budget on its first search; the retry above
+    // raises an escalated hop too. Combat movers keep their full budget in
+    // an obstacle room, for hops and main searches alike.
     const escalated = !!(creep.memory && creep.memory._mazeOpsRetry);
     const mazeCap = mazeOpsCapForSearch(needsMaze, economyBudgetMover, hopSearch, MAZE_MAXOPS);
     if (mazeCap) options.maxOps = Math.max(options.maxOps || 0, mazeCap);
@@ -1496,10 +1506,14 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
     // Incomplete often means the tunnel was not explored. Retry once with the
     // full maze budget next tick so an obstacle-room search can finish.
     // Chaining PathFinder.search here (1500 + 4000 detour + 12000 maze + another
-    // detour) is how one stuck creep burns several CPU. A miss on a search that
-    // already had the full maze budget counts as the maze miss for economy
-    // movers, and they back off instead of retrying (spike pf:E48S22:78).
-    const spentMaze = escalated || (options.maxOps || 0) >= MAZE_MAXOPS;
+    // detour) is how one stuck creep burns several CPU. Only a miss on the
+    // escalated retry counts as the maze miss for economy movers, and they
+    // back off instead of retrying (spike pf:E48S22:78). Do not derive this
+    // from maxOps or the ECON cap: a capped first search (3000, or a 2000-op
+    // hop) has not spent the maze budget yet, and an ordinary long search in
+    // a non-obstacle room that happens to run at MAZE_MAXOPS is not a maze
+    // miss. The _mazeOpsRetry flag alone means "already escalated".
+    const spentMaze = escalated;
     if (isEconomyPathMover(creep) && spentMaze) {
         noteEconomySearchFail(creep, origin, target);
         if (creep.memory) delete creep.memory._mazeOpsRetry;

@@ -609,8 +609,9 @@ const idleFor = loadIdleFor();
     global._pfSkipWork = Object.create(null);
 }
 
-// Economy cross-room hop in an obstacle room: the first search runs at the hop
+ // Economy cross-room hop in an obstacle room: the first search runs at the hop
 // budget and misses, then one escalated retry at MAZE_MAXOPS completes.
+// The retry raises the hop budget in shibPath via _mazeOpsRetry.
 {
     global.INTEL[HOME] = {obstacles: 1};
     global._pfFail = Object.create(null);
@@ -621,6 +622,7 @@ const idleFor = loadIdleFor();
     const e = makeCreep('hau-escalate', 25, 25, {role: 'hauler', colony: HOME, destination: 'E37S16'});
     step(e, hopTarget(), {range: 22});
     assert(e.moves.length === 0, 'first economy hop miss does not move the creep');
+    assert(lastMaxOps > 0 && lastMaxOps <= 3000, 'first economy hop search stays at the hop budget, got ' + lastMaxOps);
     step(e, hopTarget(), {range: 22});
     assert(searches === 2, 'economy hop escalates exactly once, got ' + searches);
     assert(lastMaxOps === 12000, 'escalated economy hop searches at MAZE_MAXOPS, got ' + lastMaxOps);

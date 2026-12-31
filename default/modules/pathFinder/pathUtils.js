@@ -992,10 +992,11 @@ function roomNeedsMazeOps(roomName) {
 /**
  * Scope-aware maze-ops cap for shibPath. Applies only when the origin or
  * target room has obstacles. An economy mover's main search gets
- * ECON_MAZE_MAXOPS. An economy hop search gets 0, because its HOP_MAXOPS
- * budget is already set by applyLongDistanceHop. Combat movers get
- * fullMazeOps for hop and main searches. A miss on the first search sets one
- * _mazeOpsRetry, which shibPath uses to raise the search to MAZE_MAXOPS.
+ * ECON_MAZE_MAXOPS. An economy hop search gets 0 from this helper on its
+ * first search, because its HOP_MAXOPS budget is already set by
+ * applyLongDistanceHop; a hop can still be a maze crossing, so shibPath's
+ * one _mazeOpsRetry escalation raises a retry (hop or main) to
+ * MAZE_MAXOPS. Combat movers get fullMazeOps for hop and main searches.
  * Returns 0 when no maze raise applies.
  */
 function mazeOpsCapForSearch(needsMaze, isEconomy, hopSearch, fullMazeOps) {

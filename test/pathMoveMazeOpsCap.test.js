@@ -193,6 +193,19 @@ function checkCombatMainSearch() {
     return ops;
 }
 
+function checkCombatHopSearch() {
+    // A military creep in the obstacles room keeps the full maze budget
+    // on its exit hop too (no HOP_MAXOPS / 2500 economy clamp).
+    const ops = searchMaxOpsFor(new FakeRoomPosition(25, 25, 'W3N1'), {role: 'attacker', military: true}, 'W1N1');
+    assert.ok(hopCalls > 0, 'cross-room combat move must use the exit hop');
+    assert.ok(ops.length > 0, 'expected at least one PathFinder search for the combat hop');
+    for (const maxOps of ops) {
+        assert.strictEqual(maxOps, STUBS.pathState.MAZE_MAXOPS,
+            `combat hop search used maxOps ${maxOps}, expected full ${STUBS.pathState.MAZE_MAXOPS}`);
+    }
+    return ops;
+}
+
 function checkNonObstacleEconomySearch() {
     // Same economy mover in a room with no obstacles: the obstacle cap does not apply.
     const ops = searchMaxOpsFor(new FakeRoomPosition(40, 40, 'W4N1'), undefined, 'W4N1');
@@ -207,6 +220,7 @@ function checkNonObstacleEconomySearch() {
 const hopOps = checkHopSearch();
 const mainOps = checkMainSearch();
 const combatOps = checkCombatMainSearch();
+const combatHopOps = checkCombatHopSearch();
 const plainOps = checkNonObstacleEconomySearch();
 
-console.log('pathMoveMazeOpsCap: ok', {hop: hopOps, main: mainOps, combat: combatOps, plain: plainOps});
+console.log('pathMoveMazeOpsCap: ok', {hop: hopOps, main: mainOps, combat: combatOps, combatHop: combatHopOps, plain: plainOps});

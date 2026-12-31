@@ -16,7 +16,8 @@
  * over the real module ({...realModule, <overrides>}) so exports added later
  * are never missing from the stub. pathMove.js destructures HOP_MAXOPS,
  * ECON_MAZE_MAXOPS and mazeOpsCapForSearch from pathUtils at load time, so a
- * stub without them fails at load.
+ * stub without them fails at load. Fix the stub (spread the real module);
+ * do not add defensive guards in production code around a missing export.
  *
  * Rules:
  * - A constant is installed only when the target does not already have it
