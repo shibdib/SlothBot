@@ -1450,7 +1450,7 @@ function dumpTo(creep, dest) {
             return true;
         }
         if (result === ERR_NOT_IN_RANGE) {
-            creep.shibMove(dest, {range: 1, maxRooms: 1, maxOps: 800});
+            creep.shibMove(dest, {range: 1, maxRooms: 1, maxOps: 800, honorMaxOps: true});
             return true;
         }
         // Energy can be full while the terminal still takes the boost.
