@@ -471,10 +471,33 @@ function nearAnchors(hostile, room, range) {
         }
     }
     if (!hit) {
+        hit = structuresNearPos(structurePosMap(room.extensions || [], room, '_extensionPosMap'), pos, range).length > 0;
+    }
+    if (!hit) {
         hostile._anchorMissTick = Game.time;
         hostile._anchorMiss = range;
     }
     return hit;
+}
+
+/**
+ * Our own structures worth defending: everything we own in the room, extensions
+ * included. Cached per tick like the other position maps.
+ */
+function ownedStructureMap(room) {
+    const tickKey = '_ownedPosMapTick';
+    if (room[tickKey] === Game.time && room._ownedPosMap) return room._ownedPosMap;
+    const list = [];
+    const all = room.structures || [];
+    for (let i = 0; i < all.length; i++) {
+        const s = all[i];
+        if (s && s.my) list.push(s);
+    }
+    const extensions = room.extensions || [];
+    for (let i = 0; i < extensions.length; i++) {
+        if (extensions[i] && extensions[i].my) list.push(extensions[i]);
+    }
+    return structurePosMap(list, room, '_ownedPosMap');
 }
 
 /** WORK/ATTACK/RANGED/CLAIM about to hit the base. Idle border kites are not this. */
@@ -482,6 +505,7 @@ function isStructureThreat(hostile, room, profile) {
     if (!profile.offensive) return false;
     if (profile.claim && room.controller && hostile.pos.getRangeTo(room.controller) <= 1) return true;
     if (nearAnchors(hostile, room, STRUCTURE_THREAT_RANGE)) return true;
+    if (structuresNearPos(ownedStructureMap(room), hostile.pos, STRUCTURE_THREAT_RANGE).length > 0) return true;
     const barrierMap = structurePosMap(room.barriers || [], room, '_barrierPosMap');
     return structuresNearPos(barrierMap, hostile.pos, STRUCTURE_THREAT_RANGE).length > 0;
 }
@@ -491,6 +515,10 @@ function isInContact(hostile, room, profile) {
     if (!profile.offensive) return false;
     if (profile.claim && room.controller && hostile.pos.getRangeTo(room.controller) <= CONTACT_RANGE) return true;
     if (nearAnchors(hostile, room, CONTACT_RANGE)) return true;
+    // Extensions and other owned structures are not anchors or barriers, but
+    // a creep dismantling one at range 1 is in contact with the base. Without
+    // this, an out-healed hostile on an extension is ignored by shotMode.
+    if (structuresNearPos(ownedStructureMap(room), hostile.pos, CONTACT_RANGE).length > 0) return true;
     const barrierMap = structurePosMap(room.barriers || [], room, '_barrierPosMap');
     return structuresNearPos(barrierMap, hostile.pos, CONTACT_RANGE).length > 0;
 }
@@ -679,6 +707,7 @@ function isEdgeDancing(room, id) {
 function onStructure(hostile, room) {
     if (!hostile || !hostile.pos) return false;
     if (nearAnchors(hostile, room, CONTACT_RANGE)) return true;
+    if (structuresNearPos(ownedStructureMap(room), hostile.pos, CONTACT_RANGE).length > 0) return true;
     const barrierMap = structurePosMap(room.barriers || [], room, '_barrierPosMap');
     return structuresNearPos(barrierMap, hostile.pos, CONTACT_RANGE).length > 0;
 }
@@ -862,6 +891,11 @@ function findBestTarget(room, towers, hostiles, roomDrain, friendlies) {
         // A healer saves a creep whenever applied damage < hits + heal.
         const killThisTick = !blacklisted && applied >= hostile.hits + totalHeal;
         const structureThreat = isStructureThreat(hostile, room, profile);
+        // Only an offensive creep near a core anchor (spawn, tower, lab,
+        // storage, extension, ...) overrides the out-healed rule. Barriers
+        // and remote owned structures do not: a healer-tank parked outside
+        // the perimeter would otherwise drain tower energy forever.
+        const coreThreat = profile.offensive && nearAnchors(hostile, room, STRUCTURE_THREAT_RANGE);
         const contact = isInContact(hostile, room, profile);
         const cover = fight.cover;
         const invader = isInvader(hostile);
@@ -879,7 +913,7 @@ function findBestTarget(room, towers, hostiles, roomDrain, friendlies) {
             kill: killThisTick,
             blacklisted,
             contact,
-            structureThreat,
+            structureThreat: coreThreat,
             cover,
             invader,
             net
@@ -966,8 +1000,12 @@ function shotMode(state) {
     // Edge dancers are dropped before this runs. A player standing in the
     // room is shot when the volley beats their heal, same as an invader.
     // An out-healed creep that is not on a structure and not in a fight is
-    // still a drain.
-    if (!state.kill && !(state.net > 0) && !state.contact && !state.cover) return null;
+    // still a drain. A structure threat here is an offensive creep inside
+    // the base (within STRUCTURE_THREAT_RANGE of a core anchor, not merely
+    // a barrier or remote structure), so towers engage it even when its
+    // heal pool outmatches the volley and no friendly is in cover range
+    // yet; waiting for contact lets it dismantle or reach the core unshot.
+    if (!state.kill && !(state.net > 0) && !state.contact && !state.cover && !state.structureThreat) return null;
     return state.kill ? 'kill' : 'defend';
 }
 
