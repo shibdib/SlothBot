@@ -1526,6 +1526,38 @@ function collectCycle() {
     return Game.time - (Game.time % n);
 }
 
+// CPU spent by incremental collection in the current cycle. Kept on global (not on the
+// draft) so it also covers ticks that scan roles or return early before a draft exists.
+function cycleCpu() {
+    const cycle = collectCycle();
+    let rec = global._grafanaCycleCpu;
+    if (!rec || rec.cycle !== cycle) rec = global._grafanaCycleCpu = {cycle, spent: 0};
+    return rec;
+}
+
+function cycleBudgetLeft() {
+    return require('module.grafanaConstants').COLLECT_CYCLE_CPU_BUDGET - cycleCpu().spent;
+}
+
+// Enforces COLLECT_CYCLE_CPU_BUDGET: once the cycle has spent it, collection stops and
+// the write tick skips with reason 'budget' instead of publishing a partial draft.
+function stepCollectMetered() {
+    if (!(cycleBudgetLeft() > 0)) return false;
+    const t0 = Game.cpu.getUsed();
+    const ran = stepCollect();
+    cycleCpu().spent += Game.cpu.getUsed() - t0;
+    return ran;
+}
+
+// Cheap identity of the rolling transfer log that segment 31 serializes
+// (Memory._grafana.transferLog): length plus the first and last entry.
+function transferLogFingerprint() {
+    const log = Memory._grafana && Memory._grafana.transferLog;
+    const n = log ? log.length : 0;
+    if (!n) return '0';
+    return n + '|' + JSON.stringify(log[0]) + '|' + JSON.stringify(log[n - 1]);
+}
+
 function getDraft() {
     const cycle = collectCycle();
     if (!global._grafanaDraft || global._grafanaDraft.cycle !== cycle) {
@@ -1755,8 +1787,11 @@ function stepCollect() {
             d.remoteJson[rName] = JSON.stringify(d.remotes[rName]);
         }
     }
-    slice.enter('tail');
-    stepCollectTail(d, slice);
+    // Tail steps are unsplittable units: start them only on a mostly fresh slice.
+    if (slice.spent() < slice.cap * require('module.grafanaConstants').TAIL_FRESH_FRACTION) {
+        slice.enter('tail');
+        stepCollectTail(d, slice);
+    }
     slice.end();
     return true;
 }
@@ -1793,6 +1828,7 @@ function collect(slice) {
         claimCreeps = [];
         for (const k in d.roleScan.claimByName) claimCreeps.push(d.roleScan.claimByName[k]);
     }
+    if (!claimCreeps) claimCreeps = [];
     const creeps = roles.n;
     const empireMinerals = useDraft ? d.empireMinerals : Object.create(null);
     const prev = global._grafanaPrev;
@@ -1869,7 +1905,7 @@ function collect(slice) {
             readiness = {};
         }
     }
-    const combat = tail && tail.combat ? tail.combat : collectCombat(roles.assigned, claimCreeps);
+    const combat = tail && tail.combat ? tail.combat : collectCombat(roles.assigned);
     const denial = tail && tail.denial ? tail.denial : foldDenial(combat.targets);
     const cpu = Game.cpu;
     const gcl = Game.gcl;
@@ -2145,7 +2181,11 @@ function collect(slice) {
         } catch (e) { /* lab stats optional on the stats tick */
         }
     }
-    return diet(stats);
+    const out = diet(stats);
+    // The tail's shrink mutates d.stats afterwards. The monitor reads this copy, taken
+    // from the stats as collected, so segment 32 and the alerts never see dieted data.
+    if (tail) d.monitorStats = JSON.parse(stringifyStats(out));
+    return out;
 }
 
 function eventBlock(win, empireAlerts) {
@@ -2218,7 +2258,7 @@ function publishMonitor(stats) {
 function draftReady() {
     const d = global._grafanaDraft;
     const owned = global.MY_ROOMS || [];
-    return !!(d && d.cycle === collectCycle() && d.roles && d.roomCursor >= owned.length && d.tail && d.tail.step >= 6 && d.stats && d.json);
+    return !!(d && d.cycle === collectCycle() && d.roles && d.roomCursor >= owned.length && d.tail && d.tail.step >= 6 && d.stats && d.json && d.monitorStats);
 }
 
 function writeNow() {
@@ -2248,7 +2288,7 @@ function writeNow() {
     // rebuilds its summary live and scans Game.creeps). Segment 32 keeps its last
     // stamped payload until the next finished draft.
     if (!draftReady()) {
-        last.skipped = 'draft';
+        last.skipped = cycleBudgetLeft() > 0 ? 'draft' : 'budget';
         return false;
     }
     const slice = sliceBudget.begin('grafana', require('module.grafanaConstants').WRITE_ASSEMBLE_CPU_CAP);
@@ -2257,8 +2297,9 @@ function writeNow() {
     const stats = draft.stats;
     const json = draft.json;
     try {
-        // Before shrink mutates stats. Segment 30 JSON is unchanged.
-        publishMonitor(stats);
+        // The copy taken in collect(), before the tail's shrink dieted d.stats.
+        // Segment 30 JSON is unchanged.
+        publishMonitor(draft.monitorStats);
         slice.enter('write.assemble');
     } catch (e) {
         slice.end();
@@ -2268,7 +2309,7 @@ function writeNow() {
         if (!stats) publishMonitor(null);
         return false;
     }
-    const transferFingerprint = draft.tail && draft.tail.transferFingerprint;
+    const transferFingerprint = transferLogFingerprint();
     if (transferFingerprint !== global._grafanaTransferFingerprintLast) {
         writeTransferLog();
         global._grafanaTransferFingerprintLast = transferFingerprint;
@@ -2297,7 +2338,7 @@ function run() {
     if (global.ticksSinceLastGlobalReset && global.ticksSinceLastGlobalReset() < 10) return false;
     // Publication tick only assembles. Incremental collection runs on every other tick.
     if (!shouldRun()) {
-        stepCollect();
+        stepCollectMetered();
         return false;
     }
     return writeNow();

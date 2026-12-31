@@ -19,6 +19,8 @@ const STUBS = {
     'hcReadiness': {getEmpireReadiness() { return {}; }},
     'hcState': {},
     'cpuPhases': {
+        phaseDeltas() { return {deltas: {}, colonyWall: null}; },
+        topKeysBySize() { return []; },
         // Complete mock of the API module.grafana uses: CPU not attributed to any module.
         unlabeled(byModule, avgTickCpu) {
             if (avgTickCpu == null) return 0;
@@ -49,11 +51,23 @@ function assert(cond, msg) {
     }
 }
 
+// Standard Screeps constants (real values) so no module under test sees an undefined global.
 Object.assign(global, {
-    FIND_STRUCTURES: 1, FIND_DROPPED_RESOURCES: 2, FIND_TOMBSTONES: 3, FIND_RUINS: 4,
-    FIND_HOSTILE_CREEPS: 5, FIND_SOURCES: 6,
-    EVENT_HARVEST: 1, EVENT_BUILD: 2, EVENT_REPAIR: 3, EVENT_ATTACK: 4, EVENT_HEAL: 5,
-    EVENT_UPGRADE_CONTROLLER: 6, EVENT_TRANSFER: 7,
+    FIND_CREEPS: 101, FIND_MY_CREEPS: 102, FIND_HOSTILE_CREEPS: 103, FIND_SOURCES_ACTIVE: 104,
+    FIND_SOURCES: 105, FIND_DROPPED_RESOURCES: 106, FIND_STRUCTURES: 107, FIND_MY_STRUCTURES: 108,
+    FIND_HOSTILE_STRUCTURES: 109, FIND_FLAGS: 110, FIND_CONSTRUCTION_SITES: 111, FIND_MY_SPAWNS: 112,
+    FIND_HOSTILE_SPAWNS: 113, FIND_MY_CONSTRUCTION_SITES: 114, FIND_HOSTILE_CONSTRUCTION_SITES: 115,
+    FIND_MINERALS: 116, FIND_NUKES: 117, FIND_TOMBSTONES: 118, FIND_POWER_CREEPS: 119,
+    FIND_MY_POWER_CREEPS: 120, FIND_HOSTILE_POWER_CREEPS: 121, FIND_DEPOSITS: 122, FIND_RUINS: 123,
+    EVENT_ATTACK: 1, EVENT_OBJECT_DESTROYED: 2, EVENT_ATTACK_CONTROLLER: 3, EVENT_BUILD: 4,
+    EVENT_HARVEST: 5, EVENT_HEAL: 6, EVENT_REPAIR: 7, EVENT_RESERVE_CONTROLLER: 8,
+    EVENT_UPGRADE_CONTROLLER: 9, EVENT_EXIT: 10, EVENT_POWER: 11, EVENT_TRANSFER: 12,
+    MOVE: 'move', WORK: 'work', CARRY: 'carry', ATTACK: 'attack', RANGED_ATTACK: 'ranged_attack',
+    TOUGH: 'tough', HEAL: 'heal', CLAIM: 'claim',
+    BODYPART_COST: {move: 50, work: 100, attack: 80, carry: 50, heal: 250, ranged_attack: 150, tough: 10, claim: 600},
+    RESOURCE_ENERGY: 'energy', RESOURCE_POWER: 'power',
+    STRUCTURE_POWER_BANK: 'powerBank',
+    CONTROLLER_SAFE_MODE_DURATION: 20000, TOWER_ENERGY_COST: 10, LINK_LOSS_RATIO: 0.03,
 });
 global.GRAFANA_STATS = true;
 global.ticksSinceLastGlobalReset = () => 1000;
@@ -343,6 +357,7 @@ function setupGrafanaGame(time, roomNames) {
     global.MY_USERNAME = 'me';
     global._grafanaDraft = null;
     global._grafanaPrev = null;
+    global._grafanaCycleCpu = null;
     const segWrites = [];
     const segData = {30: '', 31: '', 32: ''};
     global.RawMemory = {segments: new Proxy(segData, {
@@ -470,6 +485,113 @@ function testClaimEtaUsesSharedPass() {
     Game.creeps = {};
 }
 
+// Rising CPU clock: every collected room and every finished tail step costs a fixed unit.
+function installCpuModel(roomCost, stepCost) {
+    Game.cpu.getUsed = function () {
+        const d = global._grafanaDraft;
+        if (!d) return 0;
+        return Object.keys(d.rooms || {}).length * roomCost + ((d.tail && d.tail.step) || 0) * stepCost;
+    };
+}
+
+function roomNameList(count) {
+    const names = [];
+    for (let i = 0; i < count; i++) names.push('W' + i + 'N1');
+    return names;
+}
+
+// Incremental collection through run(): bounded per tick, bounded per cycle, draft complete
+// for the write tick, and the monitor copy is independent of the shrinkable stats.
+function testIncrementalCostPerTickAndCycle() {
+    const ctx = setupGrafanaGame(20, roomNameList(16));
+    Memory._grafana = {transferLog: [{id: 't1'}]};
+    const roomCost = 0.25;
+    const stepCost = 0.25;
+    installCpuModel(roomCost, stepCost);
+    const cap = grafanaConstants.STEP_COLLECT_CPU_CAP;
+    const budget = grafanaConstants.COLLECT_CYCLE_CPU_BUDGET;
+    let total = 0;
+    let worst = 0;
+    for (let t = 20; t <= 32; t++) {
+        Game.time = t;
+        const before = Game.cpu.getUsed();
+        grafana.run();
+        const cost = Game.cpu.getUsed() - before;
+        total += cost;
+        worst = Math.max(worst, cost);
+    }
+    assert(worst <= cap + Math.max(roomCost, stepCost) + 1e-9, 'every incremental tick stays near the cap, worst=' + worst + ' cap=' + cap);
+    assert(total <= budget + 1e-9, 'incremental collection stays within the cycle budget, total=' + total + ' budget=' + budget);
+    assert(Math.abs(global._grafanaCycleCpu.spent - total) < 1e-9, 'cycle ledger matches measured CPU, spent=' + global._grafanaCycleCpu.spent + ' total=' + total);
+    const d = global._grafanaDraft;
+    assert(d && d.tail && d.tail.step >= 6 && d.stats && d.json && d.monitorStats, 'draft is complete before the write tick');
+    assert(d.monitorStats !== d.stats, 'monitor gets its own copy of the stats');
+    assert(Object.keys(d.monitorStats.rooms).length === 16, 'monitor copy has every room');
+    const room0 = Object.keys(d.stats.rooms)[0];
+    const kept = d.stats.rooms[room0];
+    d.stats.rooms[room0] = {shrunk: 1};
+    assert(d.monitorStats.rooms[room0] && !d.monitorStats.rooms[room0].shrunk, 'shrinking d.stats leaves the monitor copy intact');
+    d.stats.rooms[room0] = kept;
+    Game.time = 33;
+    let scans = 0;
+    Game.creeps = new Proxy(Game.creeps, {ownKeys: function (t) { scans++; return Reflect.ownKeys(t); }});
+    grafana.run();
+    assert(scans === 0, 'write tick after the cycle does zero Game.creeps scans, scans=' + scans);
+    assert(ctx.segData[30] === d.json, 'write tick publishes the prebuilt json');
+    Game.cpu.getUsed = function () { return 0; };
+    Game.creeps = {};
+    global._grafanaDraft = null;
+    global._grafanaCycleCpu = null;
+}
+
+// Expensive rooms: the cycle budget stops collection and the write tick reports why.
+function testCycleBudgetStopsCollection() {
+    setupGrafanaGame(20, roomNameList(16));
+    Memory._grafana = {transferLog: [{id: 't1'}]};
+    const roomCost = 3;
+    installCpuModel(roomCost, 0);
+    const budget = grafanaConstants.COLLECT_CYCLE_CPU_BUDGET;
+    for (let t = 20; t <= 32; t++) {
+        Game.time = t;
+        grafana.run();
+    }
+    const total = Game.cpu.getUsed();
+    const collected = Object.keys(global._grafanaDraft.rooms).length;
+    assert(total <= budget + roomCost + 1e-9, 'cycle budget stops incremental collection, total=' + total + ' budget=' + budget);
+    assert(collected < 16, 'budget left the draft unfinished, collected=' + collected);
+    Game.time = 33;
+    grafana.run();
+    assert(grafana.status().skipped === 'budget', 'write tick reports the exhausted cycle budget');
+    Game.cpu.getUsed = function () { return 0; };
+    global._grafanaDraft = null;
+    global._grafanaCycleCpu = null;
+}
+
+// The energy ledger never samples on the tick Grafana publishes on, including overrides.
+function testLedgerYieldsToGrafanaPhase() {
+    ledger.reset();
+    global.MY_ROOMS = ['W1N1'];
+    const heap = ledger._heap();
+    global.GRAFANA_PHASE = 6;
+    setGame(26);
+    global.Game.rooms.W1N1 = fakeRoom('W1N1');
+    ledger.run();
+    assert(heap.prev === null, 'ledger does not snapshot on a tick Grafana owns');
+    delete global.GRAFANA_PHASE;
+    setGame(26);
+    global.Game.rooms.W1N1 = fakeRoom('W1N1');
+    ledger.run();
+    assert(heap.prev && heap.prev.tick === 26, 'ledger snapshots on its own phase when Grafana is elsewhere');
+    const samplesBefore = heap.samples;
+    global.GRAFANA_PHASE = 7;
+    setGame(27);
+    global.Game.rooms.W1N1 = fakeRoom('W1N1');
+    ledger.run();
+    assert(heap.prev && heap.prev.tick === 26 && heap.samples === samplesBefore, 'ledger does not close on a tick Grafana owns');
+    delete global.GRAFANA_PHASE;
+    ledger.reset();
+}
+
 testGrafanaStepCollectCap();
 testGrafanaIncrementalStringify();
 testCollectDefenseUsesTypedLists();
@@ -479,6 +601,9 @@ testStepCollectDistributesRooms();
 testTransferLogNotRewrittenWhenUnchanged();
 testWriteTickRefusesStaleDraft();
 testClaimEtaUsesSharedPass();
+testIncrementalCostPerTickAndCycle();
+testCycleBudgetStopsCollection();
+testLedgerYieldsToGrafanaPhase();
 testStepCollectSkipsLedgerSlots();
 testStatsWriteDue();
 testShouldRunAgrees();

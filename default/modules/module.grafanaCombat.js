@@ -39,26 +39,14 @@ function claimInProgress() {
 }
 
 // sharedClaimCreeps comes from the incremental creep pass in module.grafana, so the
-// stats path never walks Game.creeps again. The Game.creeps walk below is only the
-// fallback for callers that have no shared list.
+// stats path never walks Game.creeps. Callers must always pass the shared list.
 function claimEtaFor(roomName, sharedClaimCreeps) {
     if (!roomName) return 0;
-    if (sharedClaimCreeps) {
-        for (let i = 0; i < sharedClaimCreeps.length; i++) {
-            const c = sharedClaimCreeps[i];
-            if (!c || c.destination !== roomName) continue;
-            if (c.roomName === roomName) return 1;
-            if (c.roomName) return Math.max(1, Game.map.getRoomLinearDistance(c.roomName, roomName) * 50);
-        }
-    } else {
-        for (const n in Game.creeps) {
-            const c = Game.creeps[n];
-            const mem = c && c.memory;
-            if (!mem || (mem.role !== 'claimer' && mem.role !== 'claimAttacker')) continue;
-            if (mem.destination !== roomName) continue;
-            if (c.room && c.room.name === roomName) return 1;
-            if (c.room) return Math.max(1, Game.map.getRoomLinearDistance(c.room.name, roomName) * 50);
-        }
+    for (let i = 0; i < sharedClaimCreeps.length; i++) {
+        const c = sharedClaimCreeps[i];
+        if (!c || c.destination !== roomName) continue;
+        if (c.roomName === roomName) return 1;
+        if (c.roomName) return Math.max(1, Game.map.getRoomLinearDistance(c.roomName, roomName) * 50);
     }
     const owned = global.MY_ROOMS || [];
     let min = 99;

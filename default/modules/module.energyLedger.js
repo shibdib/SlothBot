@@ -726,6 +726,12 @@ function closeSample() {
     return any;
 }
 
+// Grafana publication owns its tick: the ledger never samples on it, even when a
+// GRAFANA_PHASE override moves the stats write onto a ledger phase.
+function grafanaOwnsTick(phase) {
+    return typeof GRAFANA_PHASE === 'number' && GRAFANA_PHASE % PERIOD === phase;
+}
+
 function run() {
     try {
         if (typeof Game === 'undefined') return false;
@@ -733,6 +739,7 @@ function run() {
         if (cpu && cpu.bucket != null && cpu.bucket < MIN_BUCKET) return false;
         const phase = Game.time % PERIOD;
         if (phase !== SNAP_PHASE && phase !== LEDGER_PHASE) return false;
+        if (grafanaOwnsTick(phase)) return false;
         const t0 = cpu && cpu.getUsed ? cpu.getUsed() : 0;
         const did = phase === SNAP_PHASE ? takeSnapshots() : closeSample();
         if (cpu && cpu.getUsed) heap.lastCpu = cpu.getUsed() - t0;

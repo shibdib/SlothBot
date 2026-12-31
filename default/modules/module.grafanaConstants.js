@@ -23,8 +23,12 @@ const COLLECT_CPU_CAP = 8;
 const STEP_COLLECT_CPU_CAP = 1.5;
 // The write tick assembles and serializes prebuilt data only (segments 30, 31, 32).
 const WRITE_ASSEMBLE_CPU_CAP = 3;
-// Target ceiling for all incremental collection CPU within one 20-tick cycle.
+// Ceiling for all incremental collection CPU within one 20-tick cycle. Enforced by
+// module.grafana (stepCollectMetered): collection stops once the cycle has spent it.
 const COLLECT_CYCLE_CPU_BUDGET = 12;
+// Tail steps are unsplittable units. They only start while the slice is less than this
+// fraction spent, so a step never begins on an almost exhausted slice.
+const TAIL_FRESH_FRACTION = 0.5;
 const MAX_REMOTES = 40;
 const MAX_TARGETS = 24;
 const TRANSFER_LOG_MAX = 200;
@@ -64,7 +68,7 @@ const EMPIRE_ENERGY_FIELDS = ['income', 'expense', 'spare', 'stockEnergy', 'rawE
 
 module.exports = {
     ROLE_CODE, OP_CODE, PHASE_CODE, MAX_SEGMENT, HEADROOM, COLLECT_CPU_CAP, STEP_COLLECT_CPU_CAP,
-    WRITE_ASSEMBLE_CPU_CAP, COLLECT_CYCLE_CPU_BUDGET, MAX_REMOTES, MAX_TARGETS,
+    WRITE_ASSEMBLE_CPU_CAP, COLLECT_CYCLE_CPU_BUDGET, TAIL_FRESH_FRACTION, MAX_REMOTES, MAX_TARGETS,
     TRANSFER_LOG_MAX, TRANSFER_LOG_BYTES, BOOK_CAP, BOOST_SHORT, CRITICAL_T3, HEAP_MB,
     SPAWN_IDLE_TICKS, PIXEL_HOUR, DOWNGRADE_WARN, SAFE_MODE_DURATION, EV_ATTACK, EV_DESTROYED,
     PHASE_SKIP, PHASE_RENAME, MODULE_NAMES, COLONY_CPU, KEY_UNSAFE, GRAFANA_DISABLE_TICKS,
