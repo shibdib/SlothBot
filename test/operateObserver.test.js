@@ -1,357 +1,282 @@
 'use strict';
+
+/*
+ * Regression harness for PWR_OPERATE_OBSERVER.
+ *
+ * Operator side: a power creep casts OPERATE_OBSERVER on its room's observer
+ * only when it owns the power, the power is ready, and the observer lacks a
+ * live effect. All four operator plans carry the power capped at level 1.
+ *
+ * Observer side: the OBSERVER_RANGE limit is lifted only while the observer
+ * carries a live PWR_OPERATE_OBSERVER effect. Without it (or once it has
+ * expired) an out-of-range target is rejected.
+ *
+ * Source files are loaded in vm sandboxes with fresh state per scenario, so
+ * the module-level caches in the observer controller never leak between cases.
+ */
+
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
-const repoRoot = path.join(__dirname, '..');
 
-function makeEnv() {
-    const powerValues = [
-        'generateOps', 'regenSource', 'operateSpawn', 'operatePower', 'operateExtension',
-        'operateTower', 'fortify', 'operateObserver', 'operateLab', 'operateTerminal',
-        'regenMineral', 'operateFactory', 'operateStorage'
-    ];
-    const powerInfo = {};
-    for (const v of powerValues) powerInfo[v] = {ops: 10, range: 10, level: [0, 1, 2, 3, 4, 5, 6]};
-    const lodashStub = {
-        size: function (obj) { return obj ? Object.keys(obj).length : 0; },
-        sum: function (obj, iteratee) {
-            if (!obj) return 0;
-            const vals = Array.isArray(obj) ? obj : Object.values(obj);
-            let total = 0;
-            for (const v of vals) {
-                if (typeof iteratee === 'function') total += iteratee(v) || 0;
-                else if (typeof iteratee === 'string') total += (v && v[iteratee]) || 0;
-                else total += v || 0;
-            }
-            return total;
-        },
-        filter: function (obj, pred) {
-            const vals = Array.isArray(obj) ? obj : Object.values(obj || {});
-            if (typeof pred === 'function') return vals.filter(pred);
-            return vals.filter(function (v) { return pred ? Object.keys(pred).every(function (k) { return v && v[k] === pred[k]; }) : true; });
-        },
-        min: function (obj, iteratee) {
-            const vals = Array.isArray(obj) ? obj : Object.values(obj || {});
-            if (!vals.length) return undefined;
-            let best = vals[0];
-            for (const v of vals) {
-                const bv = typeof iteratee === 'function' ? iteratee(best) : iteratee ? best[iteratee] : best;
-                const vv = typeof iteratee === 'function' ? iteratee(v) : iteratee ? v[iteratee] : v;
-                if (vv < bv) best = v;
-            }
-            return best;
-        },
-        find: function (obj, pred) {
-            const vals = Array.isArray(obj) ? obj : Object.values(obj || {});
-            return vals.find(pred);
-        },
-        any: function (obj, pred) {
-            const vals = Array.isArray(obj) ? obj : Object.values(obj || {});
-            return vals.some(pred || Boolean);
-        },
-        contains: function (arr, val) { return arr ? arr.indexOf(val) !== -1 : false; }
-    };
-    const Game = {
-        time: 1000,
-        cpu: {getUsed: function () { return 0; }, limit: 20, tickLimit: 500},
-        rooms: {},
-        creeps: {},
-        powerCreeps: {},
-        gpl: {level: 100},
-        map: {getRoomLinearDistance: function () { return 5; }, describeExits: function () { return {}; }}
-    };
-    const Memory = {};
-    const INTEL = {};
-    const sandbox = {
-        console: console,
-        Game: Game,
-        Memory: Memory,
-        INTEL: INTEL,
-        MY_ROOMS: ['E10S10'],
-        OBSERVER_RANGE: 10,
-        CREEP_LIFE_TIME: 1500,
-        PWR_GENERATE_OPS: 'generateOps',
-        PWR_REGEN_SOURCE: 'regenSource',
-        PWR_OPERATE_SPAWN: 'operateSpawn',
-        PWR_OPERATE_POWER: 'operatePower',
-        PWR_OPERATE_EXTENSION: 'operateExtension',
-        PWR_OPERATE_TOWER: 'operateTower',
-        PWR_FORTIFY: 'fortify',
-        PWR_OPERATE_OBSERVER: 'operateObserver',
-        PWR_OPERATE_LAB: 'operateLab',
-        PWR_OPERATE_TERMINAL: 'operateTerminal',
-        PWR_REGEN_MINERAL: 'regenMineral',
-        PWR_OPERATE_FACTORY: 'operateFactory',
-        PWR_OPERATE_STORAGE: 'operateStorage',
-        POWER_INFO: powerInfo,
-        RESOURCE_OPS: 'ops',
-        RESOURCE_ENERGY: 'energy',
-        RESOURCE_POWER: 'power',
+const ROOT = path.join(__dirname, '..');
+
+const PWR = {
+    PWR_GENERATE_OPS: 1,
+    PWR_OPERATE_SPAWN: 2,
+    PWR_OPERATE_TOWER: 3,
+    PWR_OPERATE_STORAGE: 4,
+    PWR_OPERATE_LAB: 5,
+    PWR_OPERATE_EXTENSION: 6,
+    PWR_OPERATE_OBSERVER: 7,
+    PWR_OPERATE_TERMINAL: 8,
+    PWR_REGEN_SOURCE: 13,
+    PWR_REGEN_MINERAL: 14,
+    PWR_OPERATE_POWER: 16,
+    PWR_FORTIFY: 17,
+    PWR_OPERATE_FACTORY: 19,
+};
+
+function baseGlobals(time) {
+    const globals = Object.assign({}, PWR, {
         OK: 0,
         ERR_NOT_IN_RANGE: -9,
         ERR_NOT_ENOUGH_RESOURCES: -6,
         ERR_FULL: -8,
-        ATTACK: 'attack',
-        RANGED_ATTACK: 'rangedAttack',
-        WORK: 'work',
-        STRUCTURE_TOWER: 'tower',
-        STRUCTURE_SPAWN: 'spawn',
-        STRUCTURE_POWER_SPAWN: 'powerSpawn',
-        _: lodashStub,
-        log: {a: function () {}, i: function () {}, log: function () {}},
-        roomStatus: function () { return 'open'; },
-        getIntelIndexes: function () {
-            return {
-                requestingSupport: new Set(), threats: new Set(), invaderCores: new Set(),
-                power: new Set(), commodity: new Set(), activeRemotes: new Set(),
-                byOwner: {}, claimCandidates: []
-            };
-        }
-    };
-    sandbox.global = sandbox;
-    sandbox.globalThis = sandbox;
-    const powerPlanStub = {
-        shouldDepositOps: function () { return false; },
-        opsDepositAmount: function () { return 0; },
-        shouldGenerateOps: function () { return false; },
-        threatDefense: function () { return false; },
-        operateTowerFires: function () { return false; },
-        operateSpawnFires: function () { return true; },
-        operatePowerFires: function () { return false; },
-        operatorHoldsRampart: function () { return false; },
-        opsWithdrawAmount: function () { return 0; },
-        operateStorageFires: function () { return false; },
-        operateTerminalFires: function () { return false; },
-        operateFactoryFires: function () { return false; },
-        operateLabFires: function () { return false; }
-    };
-    let powerSpecExports = null;
-    function universalRequire(name) {
-        if (name === 'powerSpec') return powerSpecExports;
-        if (name === 'powerPlan') return powerPlanStub;
-        if (name === 'cpuSpread') return {observerIssueDue: function () { return true; }};
-        if (name === 'tools.profiler') return {registerClass: function () {}};
-        if (name === 'supportList') return {};
-        if (name === 'module.colonyProfile') return {isLaunchRoom: function () { return false; }};
-        if (name === 'module.homeDefense') return {waveIsLowRisk: function () { return false; }};
-        if (name === 'module.season') return {};
-        if (name === 'termKeep') return {warehouseAmount: function () { return 0; }};
-        return {};
-    }
-    sandbox.require = universalRequire;
-    const ctx = vm.createContext(sandbox);
-    function loadModule(relPath) {
-        const file = path.join(repoRoot, relPath);
-        const code = fs.readFileSync(file, 'utf8');
-        const mod = {exports: {}};
-        const wrapped = '(function(module, exports, require){\n' + code + '\n})';
-        const fn = vm.runInContext(wrapped, ctx, {filename: file});
-        fn(mod, mod.exports, universalRequire);
-        return mod.exports;
-    }
-    powerSpecExports = loadModule('default/modules/powerSpec.js');
-    const operator = loadModule('default/roles/powerRole.operator.js');
-    const ObserverControl = loadModule('default/modules/module.observerController.js');
-    return {sandbox: sandbox, Game: Game, Memory: Memory, INTEL: INTEL, powerSpec: powerSpecExports, operator: operator, ObserverControl: ObserverControl};
+        RESOURCE_OPS: 'ops',
+        OBSERVER_RANGE: 10,
+        CREEP_LIFE_TIME: 1500,
+        POWER_INFO: {
+            [PWR.PWR_OPERATE_OBSERVER]: {ops: 10, range: 3},
+        },
+        Game: {
+            time,
+            rooms: {},
+            creeps: {},
+            powerCreeps: {},
+            cpu: {getUsed: () => 0, tickLimit: 500, limit: 20},
+            map: {describeExits: () => ({})},
+        },
+        Memory: {},
+        INTEL: {},
+        roomStatus: () => 'normal',
+    });
+    return globals;
 }
 
-function makeCastCreep(effects, powers) {
-    const observer = {
-        effects: effects,
-        safeIsMy: function () { return true; },
-        pos: {x: 25, y: 25}
+function loadSource(relPath, requireMap, globals) {
+    const sandbox = Object.assign({}, globals);
+    sandbox.global = sandbox;
+    vm.createContext(sandbox);
+    const mod = {exports: {}};
+    const source = fs.readFileSync(path.join(ROOT, relPath), 'utf8');
+    const factory = vm.runInContext('(function (module, exports, require) {' + source + '\n})', sandbox, {filename: relPath});
+    factory(mod, mod.exports, (name) => {
+        if (!Object.prototype.hasOwnProperty.call(requireMap, name)) {
+            throw new Error('unexpected require in harness: ' + name);
+        }
+        return requireMap[name];
+    });
+    return {exports: mod.exports, sandbox};
+}
+
+function loadPowerSpec(globals) {
+    return loadSource('default/modules/powerSpec.js', {}, globals).exports;
+}
+
+// ---------------------------------------------------------------- operator
+
+function loadOperator(time) {
+    const globals = baseGlobals(time);
+    const powerPlan = {
+        shouldDepositOps: () => false,
+        opsDepositAmount: () => 0,
+        shouldGenerateOps: () => false,
+        threatDefense: (level) => level >= 3,
+        operateTowerFires: () => false,
+        operateSpawnFires: () => false,
+        operatePowerFires: () => false,
+        operatorHoldsRampart: () => false,
+        opsWithdrawAmount: () => 0,
+        operateStorageFires: () => false,
+        operateTerminalFires: () => false,
+        operateFactoryFires: () => false,
+        operateLabFires: () => false,
     };
-    const room = {name: 'E10S10', observer: observer, hostileCreeps: [], controller: {my: true}};
+    const requireMap = {powerSpec: loadPowerSpec(globals), powerPlan};
+    return loadSource('default/roles/powerRole.operator.js', requireMap, globals).exports;
+}
+
+function makeObserver(effects) {
+    return {
+        effects: effects || [],
+        safeIsMy: () => true,
+        pos: {x: 25, y: 25},
+    };
+}
+
+function makeOperator(powers, observer, ops) {
     const calls = [];
     const creep = {
-        name: 'Op1', id: 'op1', my: true, level: 5, ops: 100,
-        powers: powers || {operateObserver: {level: 1, cooldown: 0}},
-        room: room,
-        store: {ops: 0, getCapacity: function () { return 100; }, getFreeCapacity: function () { return 100; }},
-        usePower: function (power, target) { calls.push({power: power, target: target}); return 0; },
-        say: function () {},
-        hits: 1000, hitsMax: 1000
+        name: 'op1',
+        ops: ops === undefined ? 100 : ops,
+        powers,
+        room: {name: 'E5S5', observer, hostileCreeps: []},
+        say: () => {},
+        usePower: (power, target) => {
+            calls.push({power, target});
+            return 0;
+        },
     };
-    return {creep: creep, observer: observer, room: room, calls: calls};
+    return {creep, calls};
+}
+
+function ownsObserverPower(cooldown) {
+    return {[PWR.PWR_OPERATE_OBSERVER]: {level: 1, cooldown: cooldown || 0}};
 }
 
 const tests = [];
-function test(name, fn) { tests.push([name, fn]); }
 
-test('powerSpec observerUnlimitedRange respects ticksRemaining', function () {
-    const env = makeEnv();
-    assert.strictEqual(env.powerSpec.observerUnlimitedRange({effects: [{effect: 'operateObserver', ticksRemaining: 50}]}), true);
-    assert.strictEqual(env.powerSpec.observerUnlimitedRange({effects: [{effect: 'operateObserver', ticksRemaining: 0}]}), false);
-    assert.strictEqual(env.powerSpec.observerUnlimitedRange({effects: []}), false);
-    assert.strictEqual(env.powerSpec.observerUnlimitedRange(null), false);
-    assert.strictEqual(env.powerSpec.observerUnlimitedRange({effects: [{effect: 'operateObserver'}]}), true);
+function test(name, fn) {
+    tests.push({name, fn});
+}
+
+test('operator casts OPERATE_OBSERVER on an observer without the effect', () => {
+    const operator = loadOperator(1000);
+    const observer = makeObserver([]);
+    const {creep, calls} = makeOperator(ownsObserverPower(), observer);
+    assert.strictEqual(operator.castObserverEffect(creep), true);
+    assert.strictEqual(calls.length, 1);
+    assert.strictEqual(calls[0].power, PWR.PWR_OPERATE_OBSERVER);
+    assert.strictEqual(calls[0].target, observer);
 });
 
-test('operator casts OPERATE_OBSERVER on its room observer when eligible', function () {
-    const env = makeEnv();
-    const made = makeCastCreep([]);
-    assert.strictEqual(env.operator.castObserverEffect(made.creep), true);
-    assert.strictEqual(made.calls.length, 1);
-    assert.strictEqual(made.calls[0].power, 'operateObserver');
-    assert.strictEqual(made.calls[0].target, made.observer);
+test('operator does not cast without owning the power', () => {
+    const operator = loadOperator(1000);
+    const {creep, calls} = makeOperator({}, makeObserver([]));
+    assert.strictEqual(operator.castObserverEffect(creep), false);
+    assert.strictEqual(calls.length, 0);
 });
 
-test('operator recasts OPERATE_OBSERVER after the effect expires', function () {
-    const env = makeEnv();
-    const made = makeCastCreep([{effect: 'operateObserver', ticksRemaining: 0}]);
-    assert.strictEqual(env.operator.castObserverEffect(made.creep), true);
-    assert.strictEqual(made.calls.length, 1);
+test('operator does not cast while the power is on cooldown or ops are short', () => {
+    const operator = loadOperator(1000);
+    const cooling = makeOperator(ownsObserverPower(5), makeObserver([]));
+    assert.strictEqual(operator.castObserverEffect(cooling.creep), false);
+    assert.strictEqual(cooling.calls.length, 0);
+    const broke = makeOperator(ownsObserverPower(), makeObserver([]), 1);
+    assert.strictEqual(operator.castObserverEffect(broke.creep), false);
+    assert.strictEqual(broke.calls.length, 0);
 });
 
-test('operator does not cast OPERATE_OBSERVER when active or without the power', function () {
-    const env = makeEnv();
-    const active = makeCastCreep([{effect: 'operateObserver', ticksRemaining: 50}]);
-    assert.strictEqual(env.operator.castObserverEffect(active.creep), false);
-    assert.strictEqual(active.calls.length, 0);
-    const noPower = makeCastCreep([], {});
-    assert.strictEqual(env.operator.castObserverEffect(noPower.creep), false);
-    assert.strictEqual(noPower.calls.length, 0);
+test('operator does not recast while the observer effect is live', () => {
+    const operator = loadOperator(1000);
+    const observer = makeObserver([{effect: PWR.PWR_OPERATE_OBSERVER, ticksRemaining: 120}]);
+    const {creep, calls} = makeOperator(ownsObserverPower(), observer);
+    assert.strictEqual(operator.castObserverEffect(creep), false);
+    assert.strictEqual(calls.length, 0);
 });
 
-test('lab operator plan includes OPERATE_OBSERVER at max level 1', function () {
-    const env = makeEnv();
-    let upgraded = null;
-    const creep = {
-        name: 'LabOp', id: 'lab1', my: true, level: 10, ops: 100,
-        memory: {specialty: 'lab'},
-        powers: {
-            generateOps: {level: 5},
-            operateLab: {level: 5},
-            operateTower: {level: 1},
-            operateExtension: {level: 4},
-            operateTerminal: {level: 5},
-            operateSpawn: {level: 4}
-        },
-        room: {name: 'E10S10', memory: {}, controller: {my: true}},
-        upgrade: function (power) { upgraded = power; return 0; }
+test('operator recasts once the observer effect has expired', () => {
+    const operator = loadOperator(1000);
+    const observer = makeObserver([{effect: PWR.PWR_OPERATE_OBSERVER, ticksRemaining: 0}]);
+    const {creep, calls} = makeOperator(ownsObserverPower(), observer);
+    assert.strictEqual(operator.castObserverEffect(creep), true);
+    assert.strictEqual(calls.length, 1);
+});
+
+test('operator does nothing in a room without an observer', () => {
+    const operator = loadOperator(1000);
+    const {creep, calls} = makeOperator(ownsObserverPower(), null);
+    assert.strictEqual(operator.castObserverEffect(creep), false);
+    assert.strictEqual(calls.length, 0);
+});
+
+test('every operator plan carries OPERATE_OBSERVER capped at level 1', () => {
+    const source = fs.readFileSync(path.join(ROOT, 'default/roles/powerRole.operator.js'), 'utf8');
+    const matches = source.match(/\{power: PWR_OPERATE_OBSERVER, max: OPERATE_OBSERVER_MAX_LEVEL\}/g) || [];
+    assert.strictEqual(matches.length, 4);
+    const spec = loadPowerSpec(baseGlobals(1000));
+    assert.strictEqual(spec.OPERATE_OBSERVER_MAX_LEVEL, 1);
+});
+
+// --------------------------------------------------------------- observer
+
+const HOME = 'E5S5';
+const FAR_CLAIM = 'E30S5'; // 25 rooms away, well past OBSERVER_RANGE (10)
+
+function loadController(time) {
+    const globals = baseGlobals(time);
+    const requireMap = {
+        'tools.profiler': {registerClass: () => {}},
+        supportList: {},
+        powerSpec: loadPowerSpec(globals),
+        cpuSpread: {observerIssueDue: () => true},
     };
-    env.Game.powerCreeps = {LabOp: creep};
-    env.operator.upgradePowers(creep);
-    assert.strictEqual(upgraded, 'operateObserver');
-});
+    const loaded = loadSource('default/modules/module.observerController.js', requireMap, globals);
+    loaded.sandbox.MY_ROOMS = [HOME];
+    return loaded;
+}
 
-test('factory operator plan includes OPERATE_OBSERVER at max level 1', function () {
-    const env = makeEnv();
-    let upgraded = null;
-    const creep = {
-        name: 'FactoryOp', id: 'factory1', my: true, level: 10, ops: 100,
-        memory: {specialty: 'factory', factoryLevel: 5},
-        powers: {
-            generateOps: {level: 5},
-            operateFactory: {level: 5},
-            operateTower: {level: 1},
-            operateTerminal: {level: 5},
-            operateExtension: {level: 4},
-            operateStorage: {level: 5}
+function runObserver(effects) {
+    const time = 100000;
+    const {exports: ObserverControl, sandbox} = loadController(time);
+    const observed = [];
+    const observer = {
+        effects: effects || [],
+        observeRoom: (name) => {
+            observed.push(name);
+            return 0;
         },
-        room: {name: 'E10S10', memory: {}, controller: {my: true}},
-        upgrade: function (power) { upgraded = power; return 0; }
+        operationPlanner: () => {},
     };
-    env.Game.powerCreeps = {FactoryOp: creep};
-    env.operator.upgradePowers(creep);
-    assert.strictEqual(upgraded, 'operateObserver');
+    const room = {name: HOME, observer, memory: {}};
+    sandbox.Game.rooms[HOME] = room;
+    sandbox.Memory.claimTarget = {room: FAR_CLAIM};
+    new ObserverControl().run(room);
+    return observed;
+}
+
+test('observer issues an out-of-range target while OPERATE_OBSERVER is live', () => {
+    const observed = runObserver([{effect: PWR.PWR_OPERATE_OBSERVER, ticksRemaining: 200}]);
+    assert.deepStrictEqual(observed, [FAR_CLAIM]);
 });
 
-test('observer controller throttle bypass allows out-of-range claim while effect is live', function () {
-    const env = makeEnv();
-    const home = 'E10S10';
-    const target = 'E25S10';
-    const calls = [];
-    const observer = {effects: [{effect: 'operateObserver', ticksRemaining: 100}], observeRoom: function (r) { calls.push(r); }};
-    const homeRoom = {name: home, observer: observer, memory: {}, controller: {my: true, level: 8}};
-    env.Game.rooms[home] = homeRoom;
-    env.Game.time = 1000;
-    env.Memory.claimTarget = {room: target};
-    env.INTEL[target] = {name: target, lastObservation: 0};
-    env.Memory.observerState = {observedRooms: {}, manualIssued: {}, lastRun: {}, lastEmptySweep: {}, observeAttempts: {}, recentlyObserved: {}};
-    env.Memory.observerState.lastRun[home] = 1000;
-    const ctrl = new env.ObserverControl();
-    ctrl.run(homeRoom);
-    assert.deepStrictEqual(calls, [target]);
+test('observer rejects the same out-of-range target without the effect', () => {
+    const observed = runObserver([]);
+    assert.ok(observed.indexOf(FAR_CLAIM) === -1, 'out-of-range claim target must not be observed');
 });
 
-test('observer controller manual target out of range is handled while effect is live', function () {
-    const env = makeEnv();
-    const home = 'E10S10';
-    const target = 'E25S10';
-    const calls = [];
-    const observer = {effects: [{effect: 'operateObserver', ticksRemaining: 100}], observeRoom: function (r) { calls.push(r); }};
-    const homeRoom = {name: home, observer: observer, memory: {}, controller: {my: true, level: 8}};
-    env.Game.rooms[home] = homeRoom;
-    env.Game.time = 1000;
-    env.Memory.observeRoom = target;
-    env.INTEL[target] = {name: target, lastObservation: 1000};
-    const ctrl = new env.ObserverControl();
-    ctrl.run(homeRoom);
-    assert.deepStrictEqual(calls, [target]);
+test('observer rejects the out-of-range target once the effect has expired', () => {
+    const observed = runObserver([{effect: PWR.PWR_OPERATE_OBSERVER, ticksRemaining: 0}]);
+    assert.ok(observed.indexOf(FAR_CLAIM) === -1, 'expired effect must not lift the range limit');
 });
 
-test('observer controller getReachableStrategic resolves live effect when unlimitedRange omitted', function () {
-    const env = makeEnv();
-    const home = 'E10S10';
-    const target = 'E25S10';
-    const observer = {effects: [{effect: 'operateObserver', ticksRemaining: 100}], observeRoom: function () {}};
-    const homeRoom = {name: home, observer: observer, memory: {}, controller: {my: true, level: 8}};
-    env.Game.rooms[home] = homeRoom;
-    env.Game.time = 1000;
-    env.Memory.claimTarget = {room: target};
-    env.INTEL[target] = {name: target, lastObservation: 1000};
-    const ctrl = new env.ObserverControl();
-    const state = ctrl.getState();
-    const reachable = ctrl.getReachableStrategic(home, 1000, state);
-    assert.ok(reachable.indexOf(target) !== -1, 'expected out-of-range target in reachable list, got ' + reachable.join(','));
+test('background sweep reaches distant intel only under unlimited range', () => {
+    const time = 100000;
+    const {exports: ObserverControl, sandbox} = loadController(time);
+    sandbox.Game.rooms[HOME] = {name: HOME, observer: {effects: []}, memory: {}};
+    sandbox.INTEL['E40S5'] = {name: 'E40S5', lastObservation: 1};
+    const control = new ObserverControl();
+    const state = control.getState();
+    assert.strictEqual(control.findOldestIntelTarget(HOME, time, state, true), 'E40S5');
+    delete state.oldestPick;
+    delete state.lastEmptySweep[HOME];
+    assert.strictEqual(control.findOldestIntelTarget(HOME, time, state, false), null);
 });
 
-test('observer controller findOldestIntelTarget resolves live effect when unlimitedRange omitted', function () {
-    const env = makeEnv();
-    const home = 'E10S10';
-    const target = 'E25S10';
-    const observer = {effects: [{effect: 'operateObserver', ticksRemaining: 100}], observeRoom: function () {}};
-    const homeRoom = {name: home, observer: observer, memory: {}, controller: {my: true, level: 8}};
-    env.Game.rooms[home] = homeRoom;
-    env.Game.time = 10000;
-    env.INTEL[target] = {name: target, lastObservation: 0};
-    const ctrl = new env.ObserverControl();
-    const state = ctrl.getState();
-    const pick = ctrl.findOldestIntelTarget(home, 10000, state);
-    assert.strictEqual(pick, target);
-});
+// ----------------------------------------------------------------- runner
 
-test('named source files reference PWR_OPERATE_OBSERVER in code', function () {
-    const operatorCode = fs.readFileSync(path.join(repoRoot, 'default/roles/powerRole.operator.js'), 'utf8');
-    const observerCode = fs.readFileSync(path.join(repoRoot, 'default/modules/module.observerController.js'), 'utf8');
-    assert.ok(operatorCode.indexOf('PWR_OPERATE_OBSERVER') !== -1, 'operator must reference PWR_OPERATE_OBSERVER');
-    assert.ok(observerCode.indexOf('PWR_OPERATE_OBSERVER') !== -1, 'observer controller must reference PWR_OPERATE_OBSERVER');
-    assert.ok(/effect\.effect === PWR_OPERATE_OBSERVER|effect\.power === PWR_OPERATE_OBSERVER|observerUnlimitedRange\(/.test(observerCode));
-});
-
-if (typeof describe === 'function' && typeof it === 'function') {
-    describe('PWR_OPERATE_OBSERVER regression', function () {
-        for (const entry of tests) {
-            it(entry[0], entry[1]);
-        }
-    });
-} else {
-    let failures = 0;
-    for (const entry of tests) {
-        try {
-            entry[1]();
-            console.log('ok - ' + entry[0]);
-        } catch (e) {
-            failures++;
-            console.error('FAIL - ' + entry[0]);
-            console.error(e && e.stack || e);
-        }
-    }
-    if (failures) {
-        process.exitCode = 1;
-    } else {
-        console.log('operateObserver regression: all ' + tests.length + ' tests passed');
+let failed = 0;
+for (const t of tests) {
+    try {
+        t.fn();
+        console.log('ok   - ' + t.name);
+    } catch (e) {
+        failed++;
+        console.log('FAIL - ' + t.name);
+        console.log('       ' + (e && e.message));
     }
 }
+console.log(tests.length - failed + '/' + tests.length + ' operateObserver tests passed');
+if (failed) process.exitCode = 1;

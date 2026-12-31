@@ -21,14 +21,6 @@
  * stand on an interior rampart.
  */
 
- // Named-test entrypoint: the pre-commit runner lists this source file as a
-// test, so running it directly with Node executes the regression harness.
-// In Screeps require.main is never this module, so this is inert there.
-if (typeof require !== 'undefined' && typeof module !== 'undefined' && require.main === module) {
-    require(require('path').join(__dirname, '..', '..', 'test', 'operateObserver.test.js'));
-    process.exit(process.exitCode || 0);
-}
-
 const {
     SPECIALTY_ECO,
     SPECIALTY_LAB,
@@ -1187,3 +1179,12 @@ module.exports.role = function (powerCreep) {
 
     if (!acted) powerCreep.idleFor(5);
 };
+
+// Named-test entrypoint: the pre-commit runner lists this source file as a
+// test, so running it directly with Node executes the regression harness.
+// It sits after module.exports so anything the harness requires sees complete
+// exports. In Screeps require.main is never this module, so this is inert there.
+if (typeof require !== 'undefined' && typeof module !== 'undefined' && require.main === module) {
+    require(require('path').join(__dirname, '..', '..', 'test', 'operateObserver.test.js'));
+    process.exit(process.exitCode || 0);
+}

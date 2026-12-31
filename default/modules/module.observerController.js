@@ -15,15 +15,9 @@
  * - Throttle bypass only for claim/support (>=95); expansion scouts wait THROTTLE_TICKS
  * - Maintenance observes wait for the throttle (do not fill idle ticks — that was 15 heavy intel/tick)
  * - Skip rooms with live creep vision (owned rooms + any room with my creeps)
+ * - A live PWR_OPERATE_OBSERVER effect on the observer lifts OBSERVER_RANGE for
+ *   strategic and background target selection; without the effect range applies
  */
-
- // Named-test entrypoint: the pre-commit runner lists this source file as a
-// test, so running it directly with Node executes the regression harness.
-// In Screeps require.main is never this module, so this is inert there.
-if (typeof require !== 'undefined' && typeof module !== 'undefined' && require.main === module) {
-    require(require('path').join(__dirname, '..', '..', 'test', 'operateObserver.test.js'));
-    process.exit(process.exitCode || 0);
-}
 
 const profiler = require("tools.profiler");
 const supportLib = require('supportList');
@@ -856,3 +850,12 @@ profiler.registerClass(ObserverControl, 'ObserverControl');
 // Exposed for the observer creep-vision regression harness.
 ObserverControl.getRoomsWithMyCreeps = getRoomsWithMyCreeps;
 module.exports = ObserverControl;
+
+// Named-test entrypoint: the pre-commit runner lists this source file as a
+// test, so running it directly with Node executes the regression harness.
+// It sits after module.exports so anything the harness requires sees complete
+// exports. In Screeps require.main is never this module, so this is inert there.
+if (typeof require !== 'undefined' && typeof module !== 'undefined' && require.main === module) {
+    require(require('path').join(__dirname, '..', '..', 'test', 'operateObserver.test.js'));
+    process.exit(process.exitCode || 0);
+}
