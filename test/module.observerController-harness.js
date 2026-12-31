@@ -162,6 +162,20 @@ test('background sweep: an expired effect no longer reaches distant ancient inte
     assert.deepStrictEqual(t.calls, []);
 });
 
+test('manual request: live effect observes an out-of-range room', () => {
+    const t = setup({effects: live()});
+    global.Memory.observeRoom = FAR;
+    t.control.run(t.room);
+    assert.deepStrictEqual(t.calls, [FAR]);
+});
+
+test('manual request: an expired effect does not reach an out-of-range room', () => {
+    const t = setup({effects: expired()});
+    global.Memory.observeRoom = FAR;
+    t.control.run(t.room);
+    assert.deepStrictEqual(t.calls, []);
+});
+
 if (failed) {
     console.log(failed + '/' + total + ' module.observerController tests FAILED');
     process.exitCode = 1;

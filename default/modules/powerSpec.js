@@ -220,6 +220,7 @@ function needMoreLabOperators() {
  * which lifts the observer's range limit. Reads the live effect so the
  * limit returns as soon as the effect expires. An effect lingering with
  * ticksRemaining <= 0 is expired and does not lift the limit.
+ * The power id is accepted under either `effect` or `power`.
  * Shared by the observer controller and the operator cast, so both agree
  * on when the effect is live.
  */

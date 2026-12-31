@@ -16,7 +16,7 @@
  * - Maintenance observes wait for the throttle (do not fill idle ticks — that was 15 heavy intel/tick)
  * - Skip rooms with live creep vision (owned rooms + any room with my creeps)
  * - A live PWR_OPERATE_OBSERVER effect on the observer lifts OBSERVER_RANGE for
- *   strategic and background target selection; without the effect range applies
+ *   manual, strategic and background target selection; without the effect range applies
  */
 
 const profiler = require("tools.profiler");

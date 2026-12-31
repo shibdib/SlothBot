@@ -210,6 +210,13 @@ test('operator recasts once the observer effect has expired', () => {
     assert.strictEqual(creep.calls.usePower.length, 1);
 });
 
+test('operator treats negative ticksRemaining as expired and recasts', () => {
+    const observer = makeObserver([{effect: PWR.PWR_OPERATE_OBSERVER, ticksRemaining: -1}]);
+    const creep = makeOperator(makeRoom(observer));
+    assert.strictEqual(operator.castObserverEffect(creep), true);
+    assert.strictEqual(creep.calls.usePower.length, 1);
+});
+
 test('operator waits without moving when the observer is out of range', () => {
     const creep = makeOperator(makeRoom(makeObserver()));
     creep.usePower = () => ERR_NOT_IN_RANGE;
