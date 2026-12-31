@@ -257,4 +257,55 @@ assert.ok(!/depth === g\.rear/.test(src), 'destBodyIntent does not yank the dest
     assert.ok(engine.isSquare(group), 'the retreat squares up, ' + snapshot(group));
 }
 
+// --- 4. Split dest enter: front already in W0N4 at y=48, rear on W0N3
+// y=0. No saved cross latch. Dest reform used to hold dest y=49 after
+// the rear transferred in; Screeps bounced them back (stage4 oscillate). ---
+{
+    const members = [
+        {name: 'A0', x: 25, y: 48, room: 'W0N4', leader: true},
+        {name: 'A1', x: 26, y: 48, room: 'W0N4'},
+        {name: 'A2', x: 26, y: 0, room: 'W0N3'},
+        {name: 'A3', x: 25, y: 0, room: 'W0N3'},
+    ];
+    let sq = {phase: 'travel', since: 1, shape: 'pack', why: 'route'};
+    let entered = false;
+    for (let t = 1; t <= 8; t++) {
+        const planned = planDest(members, 1000 + t, sq);
+        sq = planned.sq;
+        const stillSplit = members.some(function (m) { return m.room !== 'W0N4'; })
+            && members.some(function (m) { return m.room === 'W0N4'; });
+        const destExit = members.some(function (m) {
+            return m.room === 'W0N4' && (m.y === 0 || m.y === 49);
+        });
+        if (stillSplit || destExit) {
+            assert.strictEqual(planned.phase, 'exit-cross',
+                'tick ' + t + ' split dest is enter, got ' + planned.phase
+                + ' ' + planned.why + ' ' + snapshot(members));
+        }
+        for (let i = 0; i < members.length; i++) {
+            const m = members[i];
+            const step = planned.intents[m.name];
+            const dir = step && step.dir || 0;
+            if (m.room === 'W0N3' && m.y === 0) {
+                assert.notStrictEqual(dir, 5,
+                    m.name + ' tick ' + t + ' must not step south off the dest door, '
+                    + JSON.stringify(step));
+            }
+            if (m.room === 'W0N4' && m.y === 49) {
+                assert.ok(dir === 1 && !endsOnExit(m, step),
+                    m.name + ' tick ' + t + ' dest y=49 must roll inland, '
+                    + JSON.stringify(step));
+            }
+        }
+        applyStep(members, planned.intents);
+        applyScreepsTransfer(members, 'W0N4', 'W0N3');
+        if (members.every(function (m) { return m.room === 'W0N4'; })) entered = true;
+    }
+    assert.ok(entered, 'rear pair enters dest, ' + snapshot(members));
+    assert.ok(members.every(function (m) { return m.room === 'W0N4'; }),
+        'nobody bounced back to W0N3, ' + snapshot(members));
+    assert.ok(members.every(function (m) { return m.y < 49; }),
+        'dest y=49 did not re-hold, ' + snapshot(members));
+}
+
 console.log('squad-dest-edge-harness: PASS');
