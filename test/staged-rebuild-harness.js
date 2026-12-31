@@ -39,6 +39,22 @@ global.RawMemory = {segments: {}, setActiveSegments() {}, setPublicSegments() {}
 global.PathFinder = {search() { return {path: [], incomplete: true}; }, CostMatrix: function () { this.set = function () {}; this.get = function () { return 0; }; }};
 global.log = {a() {}, d() {}, e() {}};
 global.RoomPosition = function (x, y, r) { this.x = x; this.y = y; this.roomName = r; this.lookFor = () => []; };
+global.RoomPosition.prototype.getRangeTo = function (t) {
+    const p = t && t.pos ? t.pos : t;
+    if (!p || (p.roomName && this.roomName && p.roomName !== this.roomName)) return Infinity;
+    return Math.max(Math.abs(this.x - p.x), Math.abs(this.y - p.y));
+};
+global.RoomPosition.prototype.isNearTo = function (t) { return this.getRangeTo(t) <= 1; };
+global.RoomPosition.prototype.isEqualTo = function (t) { return this.getRangeTo(t) === 0; };
+global.RoomPosition.prototype.findClosestByRange = function (targets) {
+    if (!Array.isArray(targets) || !targets.length) return null;
+    let best = null, bestD = Infinity;
+    for (let i = 0; i < targets.length; i++) {
+        const d = this.getRangeTo(targets[i]);
+        if (d < bestD) { bestD = d; best = targets[i]; }
+    }
+    return best;
+};
 
 const FIX = path.join(__dirname, 'fixtures/live-rooms');
 const load = (name) => JSON.parse(fs.readFileSync(path.join(FIX, name), 'utf8'));
