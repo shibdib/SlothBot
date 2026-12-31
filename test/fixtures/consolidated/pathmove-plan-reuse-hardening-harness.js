@@ -230,6 +230,14 @@ function loadEnv() {
         },
     };
 
+    // The stub must expose every real pathUtils export (including
+    // mazeOpsCapForSearch), so exports added later are never missing.
+    assert.strictEqual(mocks.pathUtils.mazeOpsCapForSearch, realPathUtils.mazeOpsCapForSearch,
+        'pathUtils stub uses the real mazeOpsCapForSearch');
+    for (const key of Object.keys(realPathUtils)) {
+        assert.ok(key in mocks.pathUtils, 'pathUtils stub is missing real export ' + key);
+    }
+
     sandbox.require = (name) => {
         if (!(name in mocks)) throw new Error('Unexpected require: ' + name);
         return mocks[name];

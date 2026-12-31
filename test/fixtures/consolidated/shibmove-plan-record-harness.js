@@ -132,6 +132,13 @@ function makeStubs(counters) {
 
 function loadPathMove(counters) {
     const stubs = makeStubs(counters);
+    // The stub must expose every real pathUtils export (including
+    // mazeOpsCapForSearch), so exports added later are never missing.
+    check(stubs.pathUtils.mazeOpsCapForSearch === realPathUtils.mazeOpsCapForSearch,
+        'pathUtils stub uses the real mazeOpsCapForSearch');
+    const missingExports = Object.keys(realPathUtils).filter((k) => !(k in stubs.pathUtils));
+    check(missingExports.length === 0,
+        'pathUtils stub has every real export' + (missingExports.length ? ' (missing ' + missingExports.join(', ') + ')' : ''));
     const sandbox = {
         console,
         module: {exports: {}},

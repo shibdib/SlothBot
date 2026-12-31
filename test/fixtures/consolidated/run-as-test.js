@@ -10,6 +10,11 @@ const file = process.argv[2];
 const asName = process.argv[3];
 const testDir = path.resolve(__dirname, '..', '..');
 
+// Preload the full standard Screeps constants for every child harness. This
+// also patches vm.createContext, so harnesses that evaluate bot source in a vm
+// sandbox get the complete constants list too.
+require(path.join(testDir, 'screeps-globals.js'));
+
 // Module stubs: a fixture that stubs a bot module such as 'pathUtils' must
 // layer its overrides over the real module ({...realPathUtils, <overrides>},
 // with realPathUtils required by relative path from the fixture) so exports

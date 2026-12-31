@@ -197,6 +197,17 @@ const stubs = {
     }
 };
 
+// The stub must expose every real pathUtils export (including
+// mazeOpsCapForSearch), so exports added later are never missing.
+{
+    const assert = require('assert');
+    assert.strictEqual(stubs.pathUtils.mazeOpsCapForSearch, realPathUtils.mazeOpsCapForSearch,
+        'pathUtils stub uses the real mazeOpsCapForSearch');
+    for (const key of Object.keys(realPathUtils)) {
+        assert.ok(key in stubs.pathUtils, 'pathUtils stub is missing real export ' + key);
+    }
+}
+
 const originalLoad = Module._load;
 Module._load = function (request, parent, isMain) {
     if (Object.prototype.hasOwnProperty.call(stubs, request)) return stubs[request];

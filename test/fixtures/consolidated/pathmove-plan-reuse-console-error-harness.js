@@ -217,6 +217,15 @@ const code = fs.readFileSync(path.join(__dirname, '../default/modules/pathFinder
 vm.runInContext(code, sandbox, {filename: 'pathMove.js'});
 const mod = sandbox.module.exports;
 checkTrue('module loads shibMove', typeof mod.shibMove === 'function');
+{
+    // The stub must expose every real pathUtils export (including
+    // mazeOpsCapForSearch), so exports added later are never missing.
+    const stubUtils = mockRequire('pathUtils');
+    check('pathUtils stub uses the real mazeOpsCapForSearch',
+        stubUtils.mazeOpsCapForSearch === realPathUtils.mazeOpsCapForSearch, true);
+    const missingExports = Object.keys(realPathUtils).filter((k) => !(k in stubUtils));
+    check('pathUtils stub has every real export', missingExports.join(','), '');
+}
 
 function scenarioMain() {
     const creep = new Creep('haulerA', 40, 25, 'W1N1');
