@@ -48,6 +48,27 @@ function scaledReserve(base) {
     return Math.max(1, Math.round(base * cpuScale()));
 }
 
+function ownedMembershipChanged(prevSet, names) {
+    if (!prevSet) return true;
+    if (prevSet.size !== names.length) return true;
+    for (let i = 0; i < names.length; i++) {
+        if (!prevSet.has(names[i])) return true;
+    }
+    return false;
+}
+
+function sweepIntelForLostOwnedRooms(ownedSet) {
+    if (typeof INTEL === 'undefined' || !INTEL || !ownedSet) return 0;
+    let n = 0;
+    for (const key in INTEL) {
+        if (INTEL[key] && INTEL[key].owner === MY_USERNAME && !ownedSet.has(key)) {
+            purgeIntel(key);
+            n++;
+        }
+    }
+    return n;
+}
+
 function tickLimitHeadroom() {
     const limit = (Game.cpu && Game.cpu.tickLimit) || REFERENCE_TICK_LIMIT;
     return limit - Game.cpu.getUsed();
@@ -201,6 +222,9 @@ function logBootSkip(reason) {
     else console.log(msg);
 }
 
+module.exports.ownedMembershipChanged = ownedMembershipChanged;
+module.exports.sweepIntelForLostOwnedRooms = sweepIntelForLostOwnedRooms;
+
 module.exports.loop = function () {
     const cpuAtLoopStart = Game.cpu.getUsed();
     try {
@@ -340,21 +364,27 @@ module.exports.loop = function () {
                         if (r.controller && r.controller.my) ownedRooms.push(r);
                     }
                     if (ownedRooms.length) {
-                        global.MY_ROOMS = ownedRooms.map((r) => r.name);
-                        global.MY_ROOM_SET = new Set(global.MY_ROOMS);
+                        const names = [];
+                        for (let i = 0; i < ownedRooms.length; i++) names.push(ownedRooms[i].name);
+                        const prevSet = global.MY_ROOM_SET;
+                        const ownedChanged = ownedMembershipChanged(prevSet, names);
+                        global.MY_ROOMS = names;
+                        global.MY_ROOM_SET = new Set(names);
                         global.MAX_LEVEL = Math.max(...ownedRooms.map((r) => r.controller.level));
-
-                        for (const key in INTEL) {
-                            if (INTEL[key] && INTEL[key].owner === MY_USERNAME && !global.MY_ROOMS.includes(key)) {
-                                purgeIntel(key);
-                            }
-                        }
+                        // Visibility of remotes/scouts used to walk every INTEL key.
+                        // Sweep after retrieveIntel actually loads; INTEL is empty on the
+                        // first ticks after a global reset.
+                        if (ownedChanged) global._intelOwnedSweepPending = true;
                     }
                 }
             }
 
             // Initialize Intel Cache
             if (!segments.retrieveIntel()) return;
+            if (global._intelOwnedSweepPending && segments.intelLoaded && segments.intelLoaded()) {
+                if (global.MY_ROOM_SET) sweepIntelForLostOwnedRooms(global.MY_ROOM_SET);
+                global._intelOwnedSweepPending = false;
+            }
 
             // Initialize Pathing Cache
             if (!segments.retrievePathing()) return;
