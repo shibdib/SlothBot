@@ -174,9 +174,10 @@ function sectorAverages(deposits) {
 /**
  * deposits: {room, resource, cooldown, ticksToDecay, dist, blocked}
  * existing: room names that already have a commodity team
- * ctx: {bucket, roomCount, stocks, maxRange, freezeAdds, allowNewTypes}
- * allowNewTypes lets a resource with no stock open its first team. Only the
- * season deposit run sets it; every other check (range, cooldown, overstock,
+ * ctx: {bucket, roomCount, stocks, maxRange, freezeAdds, allowNewTypes, season}
+ * allowNewTypes (alias: season) lets a resource with no stock open its
+ * first team, bypassing only the new-type stock check. Only the season
+ * deposit run sets it; every other check (range, cooldown, overstock,
  * freeze, team slots) still applies.
  * blocked rooms still count toward the sector average (a walled or
  * power-bank highway is part of the sector) but do not get a team.
@@ -191,7 +192,7 @@ function planTeams(deposits, existing, ctx) {
     const stocks = options.stocks || {};
     const roomCount = options.roomCount || 1;
     const bucket = options.bucket || 0;
-    const allowNewTypes = !!options.allowNewTypes;
+    const allowNewTypes = !!(options.allowNewTypes || options.season);
     const haveRooms = Object.create(null);
     for (let i = 0; i < have.length; i++) haveRooms[have[i]] = 1;
     // Only types already worked by a team, or with real stock, may open a team.
