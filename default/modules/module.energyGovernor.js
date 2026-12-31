@@ -714,6 +714,30 @@ function funnelSpendShouldHold(isSink, finishedUnpack, pool) {
     return !funnelUpgradeAllowed(pool);
 }
 
+/**
+ * Storage energy an OPERATE_CONTROLLER cast must sit above: the room's raw
+ * operating target at the spare-stock line (1.5x). Below it the room keeps
+ * its energy for its own spending. 0 when the target is unknown.
+ */
+function controllerSurplusFloor(room) {
+    if (!room) return 0;
+    const profile = require('module.colonyProfile');
+    return (profile.rawEnergyTarget(room) || 0) * PACK_ENTER_MULT;
+}
+
+/**
+ * Per-room surplus predicate for OPERATE_CONTROLLER: storage strictly above
+ * the surplus floor, a known (non-zero) floor, and the empire governor's
+ * discretionary-spend signal on. Fails closed when the floor is unknown.
+ */
+function controllerSurplusAllowed(room, storageEnergy) {
+    if (!room) return false;
+    const floor = controllerSurplusFloor(room);
+    if (!(floor > 0)) return false;
+    if (!((storageEnergy || 0) > floor)) return false;
+    return discretionarySpendAllowed();
+}
+
 function discretionarySpendAllowed() {
     try {
         return !!refresh().allowed;
@@ -792,5 +816,7 @@ module.exports = {
     batterySpendEnergy: batterySpendEnergy,
     empireTrend: empireTrend,
     discretionarySpendAllowed: discretionarySpendAllowed,
+    controllerSurplusFloor: controllerSurplusFloor,
+    controllerSurplusAllowed: controllerSurplusAllowed,
     view: view,
 };
