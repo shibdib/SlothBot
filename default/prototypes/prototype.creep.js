@@ -2000,7 +2000,7 @@ Creep.prototype.haulerDelivery = function () {
                     clearShibMove(this);
                     return true;
                 } else if (result === ERR_NOT_IN_RANGE) {
-                    this.shibMove(storageItem);
+                    this.shibMove(storageItem, {range: 1, maxRooms: 1, maxOps: 800});
                     return true;
                 } else if (result === ERR_FULL) {
                     delete this.memory.storageDestination;

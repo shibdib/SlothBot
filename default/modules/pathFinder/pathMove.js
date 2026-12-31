@@ -1224,6 +1224,60 @@ function handleBarrier(creep, nextPos, options) {
     return false;
 }
 
+// Maze raise is for hostile/obstacle tunnels. dumpTo/haulerDelivery already
+// cap in-room searches (maxOps 800). Raising those to MAZE_MAXOPS (12000) made
+// every dumper in a maze-flagged owned room pay a 12k-op search. Incomplete
+// still maze-retries next tick via _mazeOpsRetry. Military/squad unchanged.
+function shouldRaiseMazeOps(creep, origin, target, options) {
+    if (creep.memory && creep.memory._mazeOpsRetry) return true;
+    if (!(roomNeedsMazeOps(origin.roomName) || roomNeedsMazeOps(target.roomName))) return false;
+    if (options && (options.flee || options.squad || options.hopGoals)) return true;
+    if (origin.roomName === target.roomName && isEconomyPathMover(creep)) return false;
+    return true;
+}
+
+function destSearchMemoKey(target, options) {
+    return target.roomName + ':' + target.x + ':' + target.y + ':' + (options.range || 1);
+}
+
+function destSearchMemo() {
+    if (!global._econDestSearch || global._econDestSearchTick !== Game.time) {
+        global._econDestSearchTick = Game.time;
+        global._econDestSearch = Object.create(null);
+    }
+    return global._econDestSearch;
+}
+
+function reuseDestSearch(creep, origin, target, options) {
+    if (!isEconomyPathMover(creep) || origin.roomName !== target.roomName) return null;
+    if (options && (options.flee || options.squad || options.hopGoals)) return null;
+    const hit = destSearchMemo()[destSearchMemoKey(target, options)];
+    if (!hit || !hit.path || !hit.path.length) return null;
+    if (hit.origin.x === origin.x && hit.origin.y === origin.y && hit.origin.roomName === origin.roomName) {
+        return {path: hit.path, incomplete: false, ops: 0};
+    }
+    for (let i = 0; i < hit.path.length; i++) {
+        const p = hit.path[i];
+        if (p.x === origin.x && p.y === origin.y && (p.roomName || origin.roomName) === origin.roomName) {
+            return {path: hit.path.slice(i + 1), incomplete: false, ops: 0};
+        }
+    }
+    return null;
+}
+
+function rememberDestSearch(creep, origin, target, options, result) {
+    if (!isEconomyPathMover(creep) || origin.roomName !== target.roomName) return;
+    if (options && (options.flee || options.squad || options.hopGoals)) return;
+    if (!result || result.incomplete || !result.path || !result.path.length) return;
+    const bag = destSearchMemo();
+    const key = destSearchMemoKey(target, options);
+    if (bag[key]) return;
+    bag[key] = {
+        origin: {x: origin.x, y: origin.y, roomName: origin.roomName},
+        path: result.path,
+    };
+}
+
 function shibPath(creep, heading, pathInfo, origin, target, options) {
     pathInfo.pathOptions = {
         range: options.range,
@@ -1301,13 +1355,10 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
     } else {
         options.maxOps = options.maxOps || DEFAULT_MAXOPS;
     }
-    if (creep.memory && creep.memory._mazeOpsRetry) {
-        options.maxOps = Math.max(options.maxOps, MAZE_MAXOPS);
-    }
     if (creep.memory && creep.memory._pathRangeBump) {
         options.range = Math.max(options.range ?? 1, creep.memory._pathRangeBump);
     }
-    if (roomNeedsMazeOps(origin.roomName) || roomNeedsMazeOps(target.roomName)) {
+    if (shouldRaiseMazeOps(creep, origin, target, options)) {
         options.maxOps = Math.max(options.maxOps, MAZE_MAXOPS);
     }
 
@@ -1392,13 +1443,15 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
     // (applySameRoomDetour used to chain a second search this tick).
     // Multi-room: never cap below the allowed list (Math.min with maxRooms=7
     // used to abort 8+ room trips).
-    let result = runSearch(
+    const reused = !detourPending ? reuseDestSearch(creep, origin, target, options) : null;
+    let result = reused || runSearch(
         allowedRooms,
         detourPending ? Math.max(options.maxOps || 0, SAME_ROOM_DETOUR_OPS) : options.maxOps,
         origin.roomName === target.roomName && !detourPending
             ? 1
             : (allowedRooms.length ? allowedRooms.length + 2 : (options.maxRooms || 1)),
     );
+    if (!reused) rememberDestSearch(creep, origin, target, options, result);
     // Economy partial result: keep it for recoverIncompletePath (never complete).
     if (result.incomplete && result.path && result.path.length && isEconomyPathMover(creep)) {
         pathInfo._incPartial = result.path;
@@ -1917,6 +1970,9 @@ module.exports = {
     economySearchFailUntil,
     clearEconomySearchFail,
     isEconomyPathMover,
+    shouldRaiseMazeOps,
+    reuseDestSearch,
+    rememberDestSearch,
     dropUnreachableWorkDest,
     workDestSkipped,
     skipWorkDest,
