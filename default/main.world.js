@@ -81,12 +81,17 @@ class World {
 
         // Exact energy ledger (instrumentation only). Samples every 20 ticks
         // and never throws; reads the same pre-roll expense bags as the tracker.
-        energyLedger.run();
+        // Both ledgers are timed as jobs ('ledger', 'rledger') so their periodic
+        // spikes reach the completed-tick record and the spike ring.
+        // The job tags feed the completed-tick record and the spike ring in cpuWatch,
+        // which keeps a moderate periodic spike regardless of the notify cooldown.
+        cpuWatch.noteHotPhase('ledger', null, () => energyLedger.run());
         cpuWatch.mark('ledger');
         try {
-            require('module.remoteLedger').run();
+            cpuWatch.noteHotPhase('rledger', null, () => require('module.remoteLedger').run());
         } catch (e) { /* stage b is optional */
         }
+        cpuWatch.mark('rledger');
 
         // Terminal/renewal/nuke/factory energy sinks live on the heap. Snapshot last
         // tick's bag for this tick's spare calc, then start a fresh bag.
@@ -277,7 +282,7 @@ class World {
             const period = scheduler.plannerPeriod(used, limit, bucket, false);
             if (!period || Game.time % period !== 0) return;
         }
-        planner.buildRoom();
+        cpuWatch.noteHotPhase('planner', null, () => planner.buildRoom());
     }
 
     expansionManager() {
