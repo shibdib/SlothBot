@@ -216,7 +216,6 @@ function testSpikeLineKeepsSubThresholdTags(W, H, Harv) {
 function testFlagOffNoExtraGetUsed(W, H, Harv, U) {
     nextTick();
     assert(W.fineOn() === false, '(b) flag is off');
-    W.noteHot = undefined; // harmless: roles resolve the sandbox global, not this property
 
     const hv = makeHarvester(Harv, 'E44S23');
     hv.harvestSource = () => {

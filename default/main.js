@@ -526,20 +526,24 @@ module.exports.loop = function () {
                     }
                     if (grafana) {
                         const gs0 = Game.cpu.getUsed();
-                        grafana.sample();
-                        if (typeof grafana.stepCollect === 'function') grafana.stepCollect();
-                        global._grafanaSampleCpu = {tick: Game.time, cpu: Game.cpu.getUsed() - gs0};
-                        if (grafana.shouldRun()) {
-                            const gw0 = Game.cpu.getUsed();
-                            try {
-                                grafana.run();
-                            } finally {
-                                const writeSpent = Game.cpu.getUsed() - gw0;
-                                cpuWatch.mark('graf', null, Game.cpu.getUsed() - gs0);
-                                // Carried into this tick's completed record and ingested
-                                // by grafana.sample() on the following tick/window.
-                                cpuWatch.noteWriteCpu(writeSpent);
+                        try {
+                            grafana.sample();
+                            if (typeof grafana.stepCollect === 'function') grafana.stepCollect();
+                            global._grafanaSampleCpu = {tick: Game.time, cpu: Game.cpu.getUsed() - gs0};
+                            if (grafana.shouldRun()) {
+                                const gw0 = Game.cpu.getUsed();
+                                try {
+                                    grafana.run();
+                                } finally {
+                                    // Carried into this tick's completed record and ingested
+                                    // by grafana.sample() on the following tick/window.
+                                    cpuWatch.noteWriteCpu(Game.cpu.getUsed() - gw0);
+                                }
                             }
+                        } finally {
+                            // The graf phase is billed on every tick the module is loaded,
+                            // not only on write ticks, so quiet ticks keep the same mark order.
+                            cpuWatch.mark('graf', null, Game.cpu.getUsed() - gs0);
                         }
                     }
                 } catch (e) {
