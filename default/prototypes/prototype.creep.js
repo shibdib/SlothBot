@@ -1988,21 +1988,16 @@ Creep.prototype.haulerDelivery = function () {
         let storageItem = Game.getObjectById(this.memory.storageDestination);
         if (storageItem && storageItem.store.getFreeCapacity(RESOURCE_ENERGY) > 0) {
             for (let resourceType in this.store) {
-                const carried = this.store[resourceType] || 0;
-                const free = storageItem.store.getFreeCapacity(resourceType) || 0;
-                const moved = Math.min(carried, free);
+                const moved = Math.min(this.store[resourceType] || 0, storageItem.store.getFreeCapacity(resourceType) || 0);
                 let result = this.transfer(storageItem, resourceType);
                 if (result === OK) {
                     noteNukerEnergyDeposit(storageItem, resourceType, moved);
-                    // A transfer without an amount moves min(carried, free),
-                    // so afterwards the hauler is empty of this resource or the
-                    // target is full. Keep the destination only if both
-                    // pre-transfer remainders are positive; otherwise clear it
-                    // and the path so fill priority is replanned next call.
-                    if (carried - moved <= 0 || free - moved <= 0) {
-                        delete this.memory.storageDestination;
-                        clearShibMove(this);
-                    }
+                    // A transfer without an amount moves min(carried, free), so
+                    // afterwards the hauler is empty of this resource or the
+                    // target is full. Clear the destination and path so fill
+                    // priority is replanned on the next call.
+                    delete this.memory.storageDestination;
+                    clearShibMove(this);
                     return true;
                 } else if (result === ERR_NOT_IN_RANGE) {
                     this.shibMove(storageItem);

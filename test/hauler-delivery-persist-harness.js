@@ -373,11 +373,6 @@ const stubs = {
   },
 };
 
-const genericStub = new Proxy(function () {}, {
-  get: () => (() => false),
-  apply: () => false,
-});
-
 const originalLoad = Module._load;
 Module._load = function (request) {
   if (Object.prototype.hasOwnProperty.call(stubs, request)) return stubs[request];
@@ -385,7 +380,7 @@ Module._load = function (request) {
   if (isBuiltin || request.startsWith('.') || request.startsWith('/') || request.includes(':')) {
     return originalLoad.apply(this, arguments);
   }
-  return genericStub;
+  throw new Error('hauler-delivery-persist harness: unmocked module require: ' + request);
 };
 
 const prototypePath = path.join(__dirname, '..', 'default', 'prototypes', 'prototype.creep.js');
