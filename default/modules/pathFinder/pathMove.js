@@ -1300,7 +1300,7 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
 
     // Single scale by distance. Previous code did (distance+4)*distance which pushed
     // multi-room CLAIM searches into 40k–60k maxOps and multi-CPU repaths.
-    const {ECON_MAZE_MAXOPS} = require('pathUtils');
+    const {ECON_MAZE_MAXOPS, mazeOpsCapForSearch} = require('pathUtils');
     const hopSearch = !!(options.hopSearch || options.hopGoals);
     const economyMoverForOps = !hopSearch && !options.tunnel && !options.flee && isEconomyPathMover(creep);
     if (roomDistance && !hopSearch) {
@@ -1321,10 +1321,10 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
     // Scope matters, not just the origin room: a hop search (hopSearch /
     // hopGoals, already capped by applyLongDistanceHop) never traverses a
     // maze, so an obstacles flag must not raise it above the hop cap.
-    if (!hopSearch && (roomNeedsMazeOps(origin.roomName) || roomNeedsMazeOps(target.roomName))) {
-        const mazeCap = economyMoverForOps ? ECON_MAZE_MAXOPS : MAZE_MAXOPS;
-        options.maxOps = Math.max(options.maxOps || 0, mazeCap);
-    }
+    const mazeCap = mazeOpsCapForSearch(
+        roomNeedsMazeOps(origin.roomName) || roomNeedsMazeOps(target.roomName),
+        economyMoverForOps, hopSearch, MAZE_MAXOPS);
+    if (mazeCap) options.maxOps = Math.max(options.maxOps || 0, mazeCap);
     if (!(creep.memory && creep.memory._mazeOpsRetry)) {
         if (hopSearch && options.maxOps > 2500) options.maxOps = 2500;
         else if (economyMoverForOps && options.maxOps > ECON_MAZE_MAXOPS) options.maxOps = ECON_MAZE_MAXOPS;
@@ -1495,7 +1495,10 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
     // After the maze search itself is still incomplete, stop leaving
     // _mazeOpsRetry set: that used 12000 ops on every later tick for the
     // same dest (spike pf:E48S22:78). Economy movers back off instead.
-    const usedMaze = (options.maxOps || 0) >= MAZE_MAXOPS;
+    // An economy mover capped at ECON_MAZE_MAXOPS has spent its whole budget, so
+    // that miss counts as the maze miss and goes straight to the search backoff.
+    const usedMaze = (options.maxOps || 0) >= MAZE_MAXOPS
+        || (economyMoverForOps && (options.maxOps || 0) >= ECON_MAZE_MAXOPS);
     if (isEconomyPathMover(creep) && usedMaze) {
         noteEconomySearchFail(creep, origin, target);
         if (creep.memory) delete creep.memory._mazeOpsRetry;
@@ -1503,7 +1506,7 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
         // Incomplete forced repath (not maze-ops): same hold, no dest drop.
         noteEconomySearchFail(creep, origin, target, false);
     }
-    if (!creep.memory._mazeOpsRetry && (options.maxOps || 0) < MAZE_MAXOPS) {
+    if (!usedMaze && !creep.memory._mazeOpsRetry && (options.maxOps || 0) < MAZE_MAXOPS) {
         creep.memory._mazeOpsRetry = Game.time;
         stepOffArrivalExit(creep, options);
         return false;

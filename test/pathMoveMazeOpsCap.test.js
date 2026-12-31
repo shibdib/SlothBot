@@ -71,6 +71,7 @@ class FakeRoomPosition {
 }
 
 global.RoomPosition = FakeRoomPosition;
+global.Creep = class Creep {};
 global.MOVE = 'move';
 global.CARRY = 'carry';
 global.WORK = 'work';
