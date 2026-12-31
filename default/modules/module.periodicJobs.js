@@ -40,9 +40,21 @@ function phaseOf(time, interval) {
     return ((t % n) + n) % n;
 }
 
+/**
+ * Phases the energy ledger currently samples on. The ledger owns the relocation
+ * logic (default 6/7, fallback pair when Grafana is overridden onto them), so
+ * the schedule asks it instead of hardcoding the pair.
+ */
+function ledgerPhases(interval) {
+    const n = interval > 0 ? interval : PERIOD;
+    const raw = require('module.energyLedger').activePhases();
+    const list = Array.isArray(raw) ? raw : Object.values(raw || {});
+    return list.map((p) => (((p | 0) % n) + n) % n);
+}
+
 function reservedPhase(phase, interval) {
     const n = interval > 0 ? interval : PERIOD;
-    if (phase === (ENERGY_SNAP % n) || phase === (ENERGY_CLOSE % n)) return true;
+    if (ledgerPhases(n).indexOf(phase) !== -1) return true;
     return phase === grafanaPhase(n);
 }
 
@@ -57,8 +69,7 @@ function isGrafanaTick(time, interval) {
 
 function isEnergyLedgerTick(time, interval) {
     const p = phaseOf(time, interval);
-    const n = interval > 0 ? interval : PERIOD;
-    return p === (ENERGY_SNAP % n) || p === (ENERGY_CLOSE % n);
+    return ledgerPhases(interval).indexOf(p) !== -1;
 }
 
 /**
@@ -105,6 +116,7 @@ module.exports = {
     KIND,
     grafanaPhase,
     phaseOf,
+    ledgerPhases,
     reservedPhase,
     tickOpen,
     isGrafanaTick,
