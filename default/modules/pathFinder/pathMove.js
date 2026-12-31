@@ -185,6 +185,7 @@ function applyLongDistanceHop(creep, origin, target, options, replan) {
             options.range = 0;
             options.hopGoals = lastHop.goals;
             options.hopExitDir = lastHop.exitDir;
+            options.hopSearch = true;
             // A single-room exit hop does not need maze ops, even in an obstacle room.
             const {HOP_MAXOPS} = require('pathUtils');
             if (options.maxOps == null || options.maxOps > HOP_MAXOPS) options.maxOps = HOP_MAXOPS;
@@ -200,6 +201,7 @@ function applyLongDistanceHop(creep, origin, target, options, replan) {
         options.route = route.slice(idx, idx + HOP_WINDOW);
         options.maxRooms = HOP_WINDOW;
         options.range = 23;
+        options.hopSearch = true;
         if (options.maxOps == null || options.maxOps > 3000) options.maxOps = 2500;
         return new RoomPosition(25, 25, nextRoom);
     }
@@ -211,6 +213,7 @@ function applyLongDistanceHop(creep, origin, target, options, replan) {
     options.range = 0;
     options.hopGoals = hop.goals;
     options.hopExitDir = hop.exitDir;
+    options.hopSearch = true;
     // A single-room exit hop does not need maze ops, even in an obstacle room.
     const {HOP_MAXOPS} = require('pathUtils');
     if (options.maxOps == null || options.maxOps > HOP_MAXOPS) options.maxOps = HOP_MAXOPS;
@@ -853,7 +856,7 @@ function shibMove(creep, heading, options = {}, pathOnly = false) {
 // beside the heap path (heap only, keyed by creep name). Heap-only so hop goals
 // holding RoomPositions never reach Memory.
 const PLAN_OPTION_KEYS = ['range', 'route', 'fullRoute', 'claimRoute', 'maxRooms', 'maxOps',
-    'hopGoals', 'hopExitDir', 'offRoad', 'ignoreRoads', 'avoidHostiles', 'shortest',
+    'hopGoals', 'hopExitDir', 'hopSearch', 'offRoad', 'ignoreRoads', 'avoidHostiles', 'shortest',
     'weight', 'moveWeight', '_moveWeight', 'ignoreCreeps', 'useCache'];
 const TRANSIENT_PLAN_KEYS = new Set(['_forcedRepath', '_prevPath', '_sameRoomDetourPending']);
 const PLAN_SWEEP_EVERY = 100;
@@ -1297,9 +1300,13 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
 
     // Single scale by distance. Previous code did (distance+4)*distance which pushed
     // multi-room CLAIM searches into 40k–60k maxOps and multi-CPU repaths.
-    if (roomDistance) {
+    const {ECON_MAZE_MAXOPS, mazeOpsCapForSearch} = require('pathUtils');
+    const hopSearch = !!(options.hopSearch || options.hopGoals);
+    const economyMoverForOps = !hopSearch && !options.tunnel && !options.flee && isEconomyPathMover(creep);
+    if (roomDistance && !hopSearch) {
         const scaled = Math.min(12000, DEFAULT_MAXOPS * (roomDistance + 2));
-        options.maxOps = Math.max(options.maxOps || 0, scaled);
+        const cappedScaled = economyMoverForOps ? Math.min(scaled, ECON_MAZE_MAXOPS) : scaled;
+        options.maxOps = Math.max(options.maxOps || 0, cappedScaled);
     } else {
         options.maxOps = options.maxOps || DEFAULT_MAXOPS;
     }
@@ -1311,10 +1318,18 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
     }
     // Maze ops are reserved for searches that traverse an obstacle room. An
     // economy mover gets the lower cap; the retry below still escalates to MAZE_MAXOPS.
-    if (roomNeedsMazeOps(origin.roomName) || roomNeedsMazeOps(target.roomName)) {
-        const {ECON_MAZE_MAXOPS} = require('pathUtils');
-        const mazeCap = isEconomyPathMover(creep) ? ECON_MAZE_MAXOPS : MAZE_MAXOPS;
-        options.maxOps = Math.max(options.maxOps, mazeCap);
+    // Scope matters, not just the origin room: a hop search (hopSearch /
+    // hopGoals, already capped by applyLongDistanceHop) never traverses a
+    // maze, so an obstacles flag must not raise it above the hop cap.
+    const mazeCap = mazeOpsCapForSearch(
+        roomNeedsMazeOps(origin.roomName) || roomNeedsMazeOps(target.roomName),
+        economyMoverForOps,
+        hopSearch,
+        MAZE_MAXOPS);
+    if (mazeCap) options.maxOps = Math.max(options.maxOps || 0, mazeCap);
+    if (!(creep.memory && creep.memory._mazeOpsRetry)) {
+        if (hopSearch && options.maxOps > 2500) options.maxOps = 2500;
+        else if (economyMoverForOps && options.maxOps > ECON_MAZE_MAXOPS) options.maxOps = ECON_MAZE_MAXOPS;
     }
 
     // Prefer precomputed / in-progress route. Always re-calling findRoute ignored

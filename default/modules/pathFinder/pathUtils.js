@@ -987,6 +987,21 @@ function roomNeedsMazeOps(roomName) {
     return false;
 }
 
+/**
+ * Scope-aware maze-ops cap for shibPath. A hop search (single-room exit
+ * hop, or the 2-room fallback hop from applyLongDistanceHop) never
+ * traverses a maze, so an obstacles flag on the origin room must not
+ * raise it above the hop cap applyLongDistanceHop already set. Economy
+ * movers on a real multi-room search are capped at ECON_MAZE_MAXOPS;
+ * the one-tick _mazeOpsRetry escalation in shibPath remains the only
+ * way they reach full maze ops. Returns 0 when no maze raise applies.
+ */
+function mazeOpsCapForSearch(needsMaze, isEconomy, hopSearch, fullMazeOps) {
+    if (!needsMaze || hopSearch) return 0;
+    if (isEconomy) return ECON_MAZE_MAXOPS;
+    return fullMazeOps || 0;
+}
+
 module.exports = {
     getShibMove,
     setShibMove,
@@ -1046,6 +1061,7 @@ module.exports = {
     parsePosKey,
     endpointInRange,
     roomNeedsMazeOps,
+    mazeOpsCapForSearch,
     HOP_MAXOPS,
     ECON_MAZE_MAXOPS,
     gatherThreats,
