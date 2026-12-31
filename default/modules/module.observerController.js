@@ -55,7 +55,7 @@ function resolveUnlimitedRange(observer, explicit) {
     if (typeof PWR_OPERATE_OBSERVER === 'undefined' || !observer.effects) return false;
     for (let i = 0; i < observer.effects.length; i++) {
         const effect = observer.effects[i];
-        if (!effect || effect.ticksRemaining === 0) continue;
+        if (!effect || (effect.ticksRemaining !== undefined && effect.ticksRemaining <= 0)) continue;
         if (effect.effect === PWR_OPERATE_OBSERVER || effect.power === PWR_OPERATE_OBSERVER) return true;
     }
     return false;
@@ -849,10 +849,13 @@ function chebyshev(a, b) {
 profiler.registerClass(ObserverControl, 'ObserverControl');
 // Exposed for the observer creep-vision regression harness.
 ObserverControl.getRoomsWithMyCreeps = getRoomsWithMyCreeps;
+ObserverControl.resolveUnlimitedRange = resolveUnlimitedRange;
 module.exports = ObserverControl;
 
 // Named-test entrypoint: the pre-commit runner lists this source file as a
 // test, so running it directly with Node executes the regression harness.
+// Shared harness: test/operateObserver.test.js, mapped by
+// test/powerRole.operator.js and test/module.observerController.js.
 // It sits after module.exports so anything the harness requires sees complete
 // exports. In Screeps require.main is never this module, so this is inert there.
 if (typeof require !== 'undefined' && typeof module !== 'undefined' && require.main === module) {

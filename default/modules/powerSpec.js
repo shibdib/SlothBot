@@ -219,14 +219,14 @@ function needMoreLabOperators() {
  * True while the observer carries an active PWR_OPERATE_OBSERVER effect,
  * which lifts the observer's range limit. Reads the live effect so the
  * limit returns as soon as the effect expires. An effect lingering with
- * ticksRemaining === 0 is expired and does not lift the limit.
+ * ticksRemaining <= 0 is expired and does not lift the limit.
  */
 function observerUnlimitedRange(observer) {
     if (!observer || !observer.effects || !observer.effects.length) return false;
     for (let i = 0; i < observer.effects.length; i++) {
         const effect = observer.effects[i];
         if (!effect) continue;
-        if (effect.ticksRemaining === 0) continue;
+        if (effect.ticksRemaining !== undefined && effect.ticksRemaining <= 0) continue;
         if (effect.effect === PWR_OPERATE_OBSERVER || effect.power === PWR_OPERATE_OBSERVER) return true;
     }
     return false;
@@ -276,6 +276,8 @@ module.exports = {
 
 // Named-test entrypoint: the pre-commit runner lists this source file as a
 // test, so running it directly with Node executes the regression harness.
+// Shared harness: test/operateObserver.test.js, mapped by
+// test/powerRole.operator.js and test/module.observerController.js.
 // It sits after module.exports so anything the harness requires sees complete
 // exports. In Screeps require.main is never this module, so this is inert there.
 if (typeof require !== 'undefined' && typeof module !== 'undefined' && require.main === module) {

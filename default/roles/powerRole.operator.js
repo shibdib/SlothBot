@@ -1127,6 +1127,7 @@ function handleRenew(powerCreep) {
 module.exports.handleRenew = handleRenew;
 module.exports.upgradePowers = upgradePowers;
 module.exports.castObserverEffect = castObserverEffect;
+module.exports.plans = {ECO_PLAN, LAB_PLAN, FACTORY_PLAN, GENERALIST_PLAN};
 
 module.exports.role = function (powerCreep) {
     if (!powerCreep.ticksToLive) return;
@@ -1182,6 +1183,8 @@ module.exports.role = function (powerCreep) {
 
 // Named-test entrypoint: the pre-commit runner lists this source file as a
 // test, so running it directly with Node executes the regression harness.
+// Shared harness: test/operateObserver.test.js, mapped by
+// test/powerRole.operator.js and test/module.observerController.js.
 // It sits after module.exports so anything the harness requires sees complete
 // exports. In Screeps require.main is never this module, so this is inert there.
 if (typeof require !== 'undefined' && typeof module !== 'undefined' && require.main === module) {
