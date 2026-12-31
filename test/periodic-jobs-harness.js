@@ -67,6 +67,7 @@ function testOverrideOntoEnergyTick() {
     // to its fallback pair 16/17 so the two never share a tick.
     global.GRAFANA_PHASE = 6;
     jobs._resetForTest();
+    check(jobs.grafanaPhase(20) === 6, 'grafana phase is 6 under GRAFANA_PHASE=6');
     check(!jobs.tickOpen(6), 'grafana on 6 keeps 6 reserved');
     check(jobs.tickOpen(7), 'energy close 7 is free once the ledger relocates');
     check(!jobs.tickOpen(16) && !jobs.tickOpen(17), 'relocated ledger pair 16/17 reserved');
@@ -175,6 +176,32 @@ function testCollectionSharesWithinCombinedCap() {
     jobs._resetForTest();
 }
 
+// Sweep every GRAFANA_PHASE override: no job kind (collection included) ever claims
+// the grafana tick or a ledger tick, and every other tick stays claimable.
+function testCollectionNeverOnReservedTicks() {
+    const kinds = [jobs.KIND.COLLECT, jobs.KIND.LEDGER, jobs.KIND.MARKET];
+    for (let p = -1; p < 20; p++) {
+        if (p < 0) delete global.GRAFANA_PHASE;
+        else global.GRAFANA_PHASE = p;
+        jobs._resetForTest();
+        for (let t = 100; t < 140; t++) {
+            const grafanaTick = jobs.isGrafanaTick(t);
+            const ledgerTick = jobs.isEnergyLedgerTick(t);
+            check(!(grafanaTick && ledgerTick),
+                'grafana and ledger overlap at t=' + t + ' override=' + p);
+            for (let k = 0; k < kinds.length; k++) {
+                jobs._resetForTest();
+                const got = jobs.claimKind(kinds[k], t);
+                check(got === (!grafanaTick && !ledgerTick),
+                    kinds[k] + ' claim=' + got + ' at t=' + t + ' override=' + p);
+            }
+        }
+        check(closedPhases().length === 3, 'exactly three reserved phases under override=' + p);
+    }
+    delete global.GRAFANA_PHASE;
+    jobs._resetForTest();
+}
+
 function testEmpireSyncAvoidsGrafana() {
     jobs._resetForTest();
     const hits = [];
@@ -204,6 +231,7 @@ testOverrideOntoEnergyTick();
 testLedgerNeverOverlapsGrafana();
 testLedgerMarketMutex();
 testCollectionSharesWithinCombinedCap();
+testCollectionNeverOnReservedTicks();
 testEmpireSyncAvoidsGrafana();
 
 if (failed) {

@@ -522,6 +522,8 @@ function testIncrementalCostPerTickAndCycle() {
         total += cost;
         worst = Math.max(worst, cost);
     }
+    console.log('cpu-scale (modeled, after): worst incremental tick ' + worst.toFixed(2) + ' CPU (cap ' + cap +
+        '), cycle total ' + total.toFixed(2) + ' CPU (budget ' + budget + ')');
     assert(worst <= cap + Math.max(roomCost, stepCost) + 1e-9, 'every incremental tick stays near the cap, worst=' + worst + ' cap=' + cap);
     assert(total <= budget + 1e-9, 'incremental collection stays within the cycle budget, total=' + total + ' budget=' + budget);
     assert(Math.abs(global._grafanaCycleCpu.spent - total) < 1e-9, 'cycle ledger matches measured CPU, spent=' + global._grafanaCycleCpu.spent + ' total=' + total);
@@ -649,6 +651,30 @@ function testCollectionSkipsRelocatedLedgerTicks() {
     }
 }
 
+// Every GRAFANA_PHASE override: incremental collection starts on exactly the open ticks of the
+// shared schedule, never on Grafana's tick or a ledger tick (relocated pair included).
+function testCollectionRunsOnlyOnOpenTicks() {
+    for (let p = -1; p < 20; p++) {
+        if (p < 0) delete global.GRAFANA_PHASE;
+        else global.GRAFANA_PHASE = p;
+        for (let t = 20; t < 60; t++) {
+            jobs._resetForTest();
+            setupGrafanaGame(t, ['W1N1']);
+            grafana.stepCollect();
+            const started = global._grafanaDraft !== null;
+            assert(started === jobs.tickOpen(t),
+                'collection started=' + started + ' but tickOpen=' + jobs.tickOpen(t) + ' at t=' + t + ' override=' + p);
+            if (jobs.isGrafanaTick(t) || ledger.isSamplingTick(t)) {
+                assert(!started, 'no collection on a grafana or ledger tick t=' + t + ' override=' + p);
+            }
+        }
+    }
+    delete global.GRAFANA_PHASE;
+    jobs._resetForTest();
+    global._grafanaDraft = null;
+    global._grafanaCycleCpu = null;
+}
+
 // An empire too large for one cycle budget still publishes: the draft carries over.
 function testLargeEmpirePublishesAcrossCycles() {
     const ctx = setupGrafanaGame(20, roomNameList(16));
@@ -724,6 +750,7 @@ testGrafanaIncrementalStringify();
 testCollectDefenseUsesTypedLists();
 testLedgerNeverOverlapsGrafana();
 testCollectionSkipsRelocatedLedgerTicks();
+testCollectionRunsOnlyOnOpenTicks();
 testLargeEmpirePublishesAcrossCycles();
 testWriteTickDoesNotRecollect();
 testWriteTickAssemblesPrebuiltDraft();

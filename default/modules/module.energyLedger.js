@@ -51,9 +51,10 @@ const SNAP_PHASE = LEDGER_PHASE - 1;
 // Fallback pair, used only while a GRAFANA_PHASE override sits on the default pair.
 const FALLBACK_LEDGER_PHASE = 17;
 const FALLBACK_SNAP_PHASE = FALLBACK_LEDGER_PHASE - 1;
-const DEFAULT_GRAFANA_PHASE = 13;
 const SNAP_CPU_CAP = 4;
 const sliceBudget = require('module.sliceBudget');
+// Single schedule authority: the Grafana phase comes from the shared module.
+const periodicJobs = require('module.periodicJobs');
 const WINDOW = 50;
 const MIN_BUCKET = 3000;
 const SIZE_LIMIT = 1200;
@@ -733,8 +734,7 @@ function closeSample() {
 }
 
 function grafanaPhase() {
-    if (typeof GRAFANA_PHASE !== 'number') return DEFAULT_GRAFANA_PHASE;
-    return ((GRAFANA_PHASE % PERIOD) + PERIOD) % PERIOD;
+    return periodicJobs.grafanaPhase(PERIOD);
 }
 
 // Grafana publication owns its tick: the ledger never samples on it. When a

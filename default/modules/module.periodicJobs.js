@@ -63,9 +63,8 @@ function phaseOf(time, interval) {
  */
 function ledgerPhases(interval) {
     const n = interval > 0 ? interval : PERIOD;
-    const raw = require('module.energyLedger').activePhases();
-    const list = Array.isArray(raw) ? raw : Object.values(raw || {});
-    return list.map((p) => (((p | 0) % n) + n) % n);
+    const active = require('module.energyLedger').activePhases();
+    return [active.snap, active.close].map((p) => (((p | 0) % n) + n) % n);
 }
 
 function reservedPhase(phase, interval) {

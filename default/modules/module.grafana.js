@@ -1554,9 +1554,8 @@ function cycleBudgetLeft() {
 // Enforces COLLECT_CYCLE_CPU_BUDGET: once the cycle has spent it, collection stops and
 // the write tick skips with reason 'budget' instead of publishing a partial draft.
 function stepCollectMetered() {
-    // Collection never shares a tick with the energy ledger, including its
-    // relocated pair when a GRAFANA_PHASE override lands on the default phases.
-    if (require('module.energyLedger').isSamplingTick(Game.time)) return false;
+    // The tick veto is the shared schedule claim inside stepCollect; this wrapper
+    // only enforces the per-cycle CPU budget.
     if (!(cycleBudgetLeft() > 0)) return false;
     // Do not start a step the cycle ceiling cannot absorb.
     if (cycleBudgetLeft() < require('module.grafanaConstants').COLLECT_STEP_RESERVE) return false;
@@ -1703,7 +1702,7 @@ function stepCollectTail(d, slice) {
             tail.step++;
         } else if (tail.step === 2) {
             const win = getWin();
-            try { tail.readiness = getEmpireReadiness() || {}; } catch (e) { tail.readiness = {}; }
+            tail.readiness = getEmpireReadiness() || {};
             tail.byModule = collectByModule(win);
             tail.heapStats = heapStatsOut();
             tail.roleStats = roleStatsOut(win);
@@ -1726,7 +1725,8 @@ function stepCollectTail(d, slice) {
         } else if (tail.step === 3) {
             tail.pixelLastHour = pixelLastHour();
             tail.spawnSkips = spawnSkipsOut();
-            try { const ledgerOut = require('module.energyLedger').graphite(); if (ledgerOut) tail.ledger = ledgerOut; } catch (e) { /* optional */ }
+            const ledgerOut = require('module.energyLedger').graphite();
+            if (ledgerOut) tail.ledger = ledgerOut;
             try { tail.remoteDrop = require('module.remoteLedger').stats(); } catch (e) { /* optional */ }
             try { tail.segmentsStats = require('module.segmentManager').stats(); } catch (e) { /* optional */ }
             try { tail.plansStats = require('planStore').stats(); } catch (e) { /* optional */ }
@@ -1756,9 +1756,13 @@ function stepCollectTail(d, slice) {
 function stepCollect() {
     if (!enabled()) return false;
     if (global.ticksSinceLastGlobalReset && global.ticksSinceLastGlobalReset() < 10) return false;
-    const slot = Game.time % interval();
-    if (slot === 6 || slot === 7) return false;
-    const slice = sliceBudget.begin('grafana', require('module.grafanaConstants').STEP_COLLECT_CPU_CAP);
+    const constants = require('module.grafanaConstants');
+    const jobs = require('module.periodicJobs');
+    // One shared schedule: refuses Grafana's publication tick, both energy-ledger
+    // ticks (relocated pair included) and any tick whose combined periodic CPU
+    // would exceed the shared cap.
+    if (!jobs.claimKind(jobs.KIND.COLLECT, Game.time, constants.STEP_COLLECT_CPU_CAP)) return false;
+    const slice = sliceBudget.begin('grafana', constants.STEP_COLLECT_CPU_CAP);
     slice.enter('roles');
     const d = getDraft();
     const owned = global.MY_ROOMS || [];
