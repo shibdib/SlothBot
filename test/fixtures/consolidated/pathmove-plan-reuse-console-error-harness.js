@@ -2,6 +2,15 @@
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+
+// Full standard Screeps constants (no hand-written partial list). This also
+// fills the vm context created below.
+require(path.join(__dirname, 'screeps-globals.js'));
+
+// Real pathUtils (no top-level requires), so new exports are never missing
+// from the mock. Only the counting/behavior overrides below replace it.
+const realPathUtils = require(path.join(__dirname, '..', 'default', 'modules', 'pathFinder', 'pathUtils.js'));
+
 let failures = 0;
 function check(name, actual, expected) {
     if (actual !== expected) { failures++; console.log('FAIL ' + name + ': expected ' + expected + ', got ' + actual); }
@@ -91,6 +100,7 @@ function mockRequire(name) {
     if (name === 'tools.profiler') return {registerFN: (fn) => fn};
     if (name === 'pathState') return {DEFAULT_MAXOPS: 2000, MAZE_MAXOPS: 12000, STATE_REPATH: 2, notePath: () => {}, pathFlagOn: () => false};
     if (name === 'pathUtils') return {
+        ...realPathUtils,
         normalizePos(obj) {
             if (!obj) return null;
             const p = obj.pos || obj;

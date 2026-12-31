@@ -10,26 +10,13 @@ const file = process.argv[2];
 const asName = process.argv[3];
 const testDir = path.resolve(__dirname, '..', '..');
 
-// Several consolidated harnesses hand-stub 'pathUtils' and predate the
-// maze-ops budget exports pathMove.js now imports at load time. Wire the real
-// module's exports in for those three names only when the stub lacks them, so
-// pathMove.js always sees the production helpers. Every other stub entry
-// (call counters, overrides) is left exactly as the harness wrote it.
-// This only covers harnesses that load pathMove.js through Module require.
-// Harnesses that evaluate pathMove.js in a vm with their own require must
-// build their stub as {...realPathUtils, <overrides>} instead.
-const MAZE_OPS_EXPORTS = ['HOP_MAXOPS', 'ECON_MAZE_MAXOPS', 'mazeOpsCapForSearch'];
-const realPathUtils = require(path.join(testDir, '..', 'default', 'modules', 'pathFinder', 'pathUtils.js'));
-const origRequire = Module.prototype.require;
-Module.prototype.require = function (request) {
-    const loaded = origRequire.apply(this, arguments);
-    if (request === 'pathUtils' && loaded && loaded !== realPathUtils) {
-        for (const key of MAZE_OPS_EXPORTS) {
-            if (loaded[key] === undefined) loaded[key] = realPathUtils[key];
-        }
-    }
-    return loaded;
-};
+// Module stubs: a fixture that stubs a bot module such as 'pathUtils' must
+// layer its overrides over the real module ({...realPathUtils, <overrides>},
+// with realPathUtils required by relative path from the fixture) so exports
+// added later are never missing from the stub. This runner does not patch
+// require; each fixture owns its stub wiring. Fixtures preload the full
+// standard Screeps constants with require(path.join(__dirname,
+// 'screeps-globals.js')); __dirname is test/ here.
 const filename = path.join(testDir, asName);
 const src = fs.readFileSync(file, 'utf8');
 const fn = vm.runInThisContext(

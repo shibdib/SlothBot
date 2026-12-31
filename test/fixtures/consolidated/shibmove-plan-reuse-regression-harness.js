@@ -1,6 +1,13 @@
 const path = require('path');
 const Module = require('module');
 
+// Full standard Screeps constants (no hand-written partial list).
+require(path.join(__dirname, 'screeps-globals.js'));
+
+// Real pathUtils (no top-level requires), so new exports are never missing
+// from the mock. Only the counting/behavior overrides below replace it.
+const realPathUtils = require(path.join(__dirname, '..', 'default', 'modules', 'pathFinder', 'pathUtils.js'));
+
 const counters = {findRoute: 0, exitHopTarget: 0, considerPortalShortcut: 0, getMoveWeight: 0, pfSearch: 0, getPath: 0};
 function resetCounters() { for (const k in counters) counters[k] = 0; }
 const heap = new Map();
@@ -27,16 +34,6 @@ class Creep {}
 
 global.RoomPosition = RoomPosition;
 global.Creep = Creep;
-global.OK = 0;
-global.ERR_TIRED = -4;
-global.ERR_BUSY = -4;
-global.MOVE = 'MOVE';
-global.CLAIM = 'CLAIM';
-global.WORK = 'WORK';
-global.ATTACK = 'ATTACK';
-global.RANGED_ATTACK = 'RANGED_ATTACK';
-global.TERRAIN_MASK_WALL = 1;
-global.TERRAIN_MASK_SWAMP = 2;
 global.ICONS = {};
 global.MY_USERNAME = 'me';
 global.MY_ROOMS = [];
@@ -92,6 +89,7 @@ const stubs = {
         pathFlagOn: function () { return false; }
     },
     pathUtils: {
+        ...realPathUtils,
         normalizePos: function (p) {
             if (!p) return null;
             if (p.pos) return p.pos;

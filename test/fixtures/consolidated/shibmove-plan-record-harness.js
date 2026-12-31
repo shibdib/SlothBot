@@ -9,6 +9,14 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 
+// Full standard Screeps constants (no hand-written partial list). This also
+// fills the vm context created in loadPathMove.
+require(path.join(__dirname, 'screeps-globals.js'));
+
+// Real pathUtils (no top-level requires), so new exports are never missing
+// from the mock. Only the counting/behavior overrides below replace it.
+const realPathUtils = require(path.join(__dirname, '..', 'default', 'modules', 'pathFinder', 'pathUtils.js'));
+
 const SRC_PATH = path.join(__dirname, '..', 'default', 'modules', 'pathFinder', 'pathMove.js');
 const SRC = fs.readFileSync(SRC_PATH, 'utf8');
 
@@ -62,6 +70,7 @@ function makeStubs(counters) {
             pathFlagOn: () => false,
         },
         pathUtils: {
+            ...realPathUtils,
             normalizePos: (p) => {
                 const s = p && p.pos ? p.pos : p;
                 return s ? {x: s.x, y: s.y, roomName: s.roomName} : null;

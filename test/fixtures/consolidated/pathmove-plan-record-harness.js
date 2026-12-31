@@ -7,6 +7,7 @@ const path = require('path');
 const Module = require('module');
 
 // Full standard Screeps constants (no hand-written partial list).
+// run-as-test.js sets __dirname to test/, so this resolves test/screeps-globals.js.
 require(path.join(__dirname, 'screeps-globals.js'));
 
 const counts = {findRoute: 0, weight: 0, pfSearch: 0};

@@ -5,6 +5,14 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 
+// Full standard Screeps constants (no hand-written partial list). This also
+// fills the vm contexts created below.
+require(path.join(__dirname, 'screeps-globals.js'));
+
+// Real pathUtils (no top-level requires), so new exports are never missing
+// from the mock. Only the counting/behavior overrides below replace it.
+const realPathUtils = require(path.join(__dirname, '..', 'default', 'modules', 'pathFinder', 'pathUtils.js'));
+
 const PATH_MOVE_FILE = path.join(__dirname, '..', 'default', 'modules', 'pathFinder', 'pathMove.js');
 const VALID_ROOM_RE = /^([WE]\d+[NS]\d+|sim)$/;
 
@@ -134,6 +142,7 @@ function loadEnv() {
             pathFlagOn() { return false; },
         },
         pathUtils: {
+            ...realPathUtils,
             normalizePos(p) {
                 if (!p) return null;
                 const pos = p.pos || p;
