@@ -571,6 +571,25 @@ function scenarioTowerPositiveNotCached() {
   assert.equal(b.memory.storageDestination, 'tower1', 'second hauler preempted to tower');
 }
 
+function scenarioOutOfRangeKeepsDestination() {
+  resetState();
+  Game.time = 6500;
+  const ext = makeStructure('ext1', STRUCTURE_EXTENSION, 10, 10, 'W1N1', 1000, 0);
+  const room = makeRoom('W1N1', [ext], []);
+  // Far from the extension: the transfer reports ERR_NOT_IN_RANGE, so the
+  // hauler walks and must keep its planned destination without replanning.
+  const creep = makeCreep('hau1', room, 30, 30, 500);
+  room.myCreeps = [creep];
+  creep.memory.storageDestination = 'ext1';
+
+  creep.haulerDelivery();
+  assert.equal(state.transferCalls, 1, 'out of range: transfer attempted once');
+  assert.equal(creep.memory.storageDestination, 'ext1',
+    'out of range: destination kept while walking');
+  assert.equal(state.planningCalls, 0, 'out of range: no fill replanning');
+  assert.equal(creep.store[RESOURCE_ENERGY], 500, 'out of range: nothing transferred');
+}
+
 scenarioDrainClears();
 console.log('PASS draining transfer clears the destination');
 scenarioTargetFillsFirst();
@@ -589,6 +608,8 @@ scenarioTowerDropsBelowFloorNextTick();
 console.log('PASS tower dropping below floor preempts on a later tick');
 scenarioTowerPositiveNotCached();
 console.log('PASS closest tower not cached across creeps');
+scenarioOutOfRangeKeepsDestination();
+console.log('PASS out-of-range hauler keeps its destination without replanning');
 
 Module._load = originalLoad;
 console.log('hauler-delivery-persist harness: all scenarios passed');
