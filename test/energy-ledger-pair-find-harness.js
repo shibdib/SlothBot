@@ -146,12 +146,43 @@ function lastDelta() {
         'default job phases 8/9/10, got ' + s.terminalPhase + '/' + s.remotePhase + '/' + s.plannerPhase);
     const ticks = [s.snapPhase, s.closePhase, s.terminalPhase, s.remotePhase, s.plannerPhase, s.grafanaPhase];
     check(new Set(ticks).size === ticks.length, 'jobs share a tick: ' + ticks.join(','));
+    check(s.remotePhases.length > 1, 'remote refreshes spread across leftover phases, got ' + s.remotePhases.length);
+    check(s.plannerPhases.length === 4, 'planner owns four phases for period 5');
+    check(s.slots.length <= ts.MAX_LEDGER_SLOTS, 'ledger does not fill every leftover pair');
+    let planner5 = 0, planner10 = 0, planner20 = 0;
+    for (let t = 0; t < 20; t++) {
+        if (ts.isPlanner(t, 5)) planner5++;
+        if (ts.isPlanner(t, 10)) planner10++;
+        if (ts.isPlanner(t, 20)) planner20++;
+    }
+    check(planner5 === 4 && planner10 === 2 && planner20 === 1,
+        'plannerPeriod 5/10/20 uses 4/2/1 ticks, got ' + planner5 + '/' + planner10 + '/' + planner20);
     const termSrc = fs.readFileSync(path.join(ROOT, 'default/modules/terminal/termNetwork.js'), 'utf8');
     const remoteSrc = fs.readFileSync(path.join(ROOT, 'default/modules/spawning/spawnRemote.js'), 'utf8');
     const worldSrc = fs.readFileSync(path.join(ROOT, 'default/main.world.js'), 'utf8');
-    check(termSrc.indexOf("isJob(Game.time, 'terminal')") !== -1, 'terminal ledger gates on tickSchedule');
-    check(remoteSrc.indexOf("isJob(Game.time, 'remote')") !== -1, 'remote refresh gates on tickSchedule');
-    check(worldSrc.indexOf("isJob(Game.time, 'planner')") !== -1, 'planner gates on tickSchedule');
+    check(termSrc.indexOf('ts.canResume(Game.time)') !== -1, 'in-progress terminal ledger resumes on free ticks');
+    check(termSrc.indexOf("isJob(Game.time, 'terminal')") !== -1, 'terminal ledger starts on tickSchedule');
+    check(remoteSrc.indexOf('isRemoteFor(roomName, Game.time)') !== -1, 'remote refresh spreads by colony');
+    check(worldSrc.indexOf('isPlanner(Game.time, period)') !== -1, 'planner honors plannerPeriod');
+}
+
+// room.tombstones getter must not run when includeFind is false.
+{
+    world();
+    let tombFinds = 0;
+    const room = Game.rooms.W1N1;
+    Object.defineProperty(room, 'tombstones', {
+        configurable: true,
+        get() {
+            tombFinds++;
+            return room.find(FIND_TOMBSTONES);
+        },
+    });
+    expensiveCreeps();
+    Game.time = 226;
+    used = 0;
+    ledger.run();
+    check(tombFinds === 0, 'snap does not evaluate room.tombstones when skipping FIND, got ' + tombFinds);
 }
 
 if (failed) {

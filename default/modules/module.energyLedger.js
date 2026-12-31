@@ -79,8 +79,11 @@ function hasHeadroom() {
         slice.cap - slice.spent() >= FIND_HEADROOM_CPU;
 }
 
-// Cached accessor first; room.find only when this pair includes ground finds.
-function findList(room, cached, type, includeFind) {
+// Use a room cache field only if it is already populated. Never read
+// room.tombstones / room.ruins: those getters always FIND and also walk
+// hostileCreeps, so includeFind === false would still pay the find.
+function findList(room, cacheKey, type, includeFind) {
+    const cached = room[cacheKey];
     if (Array.isArray(cached)) return cached;
     if (!room.find || !includeFind) return [];
     return room.find(type) || [];
@@ -373,10 +376,10 @@ function snapRoom(room, creepEnergy, wantLists, includeFind) {
     }
     total += ground;
     if (slice) slice.enter('snap.tombs');
-    const tombs = findList(room, room.tombstones, FIND_TOMBSTONES, doFind);
+    const tombs = findList(room, '_tombstones', FIND_TOMBSTONES, doFind);
     for (let i = 0; i < tombs.length; i++) total += energyOf(tombs[i]);
     if (slice) slice.enter('snap.ruins');
-    const ruins = findList(room, room.ruins, FIND_RUINS, doFind);
+    const ruins = findList(room, '_ruins', FIND_RUINS, doFind);
     for (let i = 0; i < ruins.length; i++) total += energyOf(ruins[i]);
 
     const cont = {};

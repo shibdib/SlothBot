@@ -275,12 +275,12 @@ class World {
         // already over the limit or the bucket is under 5000.
         const layoutRun = typeof Memory !== 'undefined' && Memory.constructionCheck;
         if (!bootstrap && !layoutRun) {
-            if (!require('module.tickSchedule').isJob(Game.time, 'planner')) return;
             const used = Game.cpu.getUsed();
             const limit = Game.cpu.limit || 20;
             const bucket = Game.cpu.bucket != null ? Game.cpu.bucket : 10000;
             const period = scheduler.plannerPeriod(used, limit, bucket, false);
             if (!period) return;
+            if (!require('module.tickSchedule').isPlanner(Game.time, period)) return;
         } else if (!layoutRun && !periodicJobs.tickOpen()) return;
         cpuWatch.noteHotPhase('planner', null, () => planner.buildRoom());
     }

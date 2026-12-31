@@ -613,7 +613,12 @@ function getLedger(force = false, options = {}) {
     }
     try {
         const jobs = require('module.periodicJobs');
-        if (!force && !require('module.tickSchedule').isJob(Game.time, 'terminal')) return state.ledger;
+        const ts = require('module.tickSchedule');
+        if (!force) {
+            if (rebuild.phase) {
+                if (!ts.canResume(Game.time)) return state.ledger;
+            } else if (!ts.isJob(Game.time, 'terminal')) return state.ledger;
+        }
         if (!jobs.tickOpen()) return state.ledger;
         if (!jobs.claimKind(jobs.KIND.LEDGER)) return state.ledger;
     } catch (e) { /* schedule optional in isolated tests */ }

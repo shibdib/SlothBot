@@ -561,8 +561,36 @@ function assignedLookup(colonyName) {
     return set;
 }
 
+function ensureRefreshHeap(roomName) {
+    let heap = refreshHeap[roomName];
+    if (!heap) heap = refreshHeap[roomName] = {sigs: Object.create(null), cold: true};
+    return heap;
+}
+
+/** Stagger tick latches a pending refresh; work starts on that colony's remote phase. */
+function markRemoteRefreshDue(roomName) {
+    ensureRefreshHeap(roomName).due = true;
+}
+
+function remoteRefreshInFlight(roomName) {
+    return !!(refreshHeap[roomName] && refreshHeap[roomName].candidates);
+}
+
+function remoteRefreshShouldRun(roomName, forceRefresh) {
+    if (forceRefresh) markRemoteRefreshDue(roomName);
+    const heap = refreshHeap[roomName];
+    return !!(forceRefresh || remoteRefreshInFlight(roomName) || (heap && heap.due));
+}
+
+/** In-flight slices resume on any remote phase; a new refresh uses the colony offset. */
+function remoteRefreshTickOk(roomName) {
+    if (!periodicJobs.tickOpen()) return false;
+    const ts = require('module.tickSchedule');
+    if (remoteRefreshInFlight(roomName)) return ts.isJob(Game.time, 'remote');
+    return ts.isRemoteFor(roomName, Game.time);
+}
+
 function refreshRemoteRoomTargets(room) {
-    if (!require('module.tickSchedule').isJob(Game.time, 'remote')) return;
     if (!periodicJobs.tickOpen()) return;
     if (!ROOM_REMOTE_TARGETS[room.name]) ROOM_REMOTE_TARGETS[room.name] = [];
 
@@ -1599,17 +1627,21 @@ function remoteCreepQueue(room) {
     const refreshDue = !spawnState.lastRemoteRefresh[room.name]
         || spawnState.lastRemoteRefresh[room.name] + CREEP_LIFE_TIME < Game.time;
     let didRefresh = false;
-    const refreshInFlight = !!(refreshHeap[room.name] && refreshHeap[room.name].candidates);
-    if (since > 1 && (forceRefresh || refreshInFlight
-        || (refreshDue && remoteMining.refreshStaggerDue(room.name, forceRefresh)))) {
-        if (periodicJobs.tickOpen() && require('module.tickSchedule').isJob(Game.time, 'remote')) {
+    if (refreshDue && remoteMining.refreshStaggerDue(room.name, forceRefresh)) {
+        markRemoteRefreshDue(room.name);
+    }
+    if (since > 1 && remoteRefreshShouldRun(room.name, forceRefresh)) {
+        if (remoteRefreshTickOk(room.name)) {
+            const lastBefore = spawnState.lastRemoteRefresh[room.name];
             const tRf = Game.cpu.getUsed();
             refreshRemoteRoomTargets(room);
             didRefresh = true;
             if (typeof noteHot === 'function') noteHot('rq.rf', room.name, Game.cpu.getUsed() - tRf);
-            if (homeIntel && !(refreshHeap[room.name] && refreshHeap[room.name].candidates)) {
-                homeIntel.refreshRemotes = undefined;
-            }
+            const heap = refreshHeap[room.name];
+            const completed = spawnState.lastRemoteRefresh[room.name] === Game.time
+                && spawnState.lastRemoteRefresh[room.name] !== lastBefore;
+            if (completed && heap) heap.due = false;
+            if (homeIntel && completed) homeIntel.refreshRemotes = undefined;
         }
     }
 
@@ -1730,6 +1762,10 @@ module.exports = {
     assignedRemoteNeedsPatrol, handleInvaderCore,
     skShouldQueueGuard, staffSkRoom, skCivilianPaper,
     refreshRemoteRoomTargets,
+    markRemoteRefreshDue,
+    remoteRefreshShouldRun,
+    remoteRefreshTickOk,
+    remoteRefreshInFlight,
     refreshWorkStats,
     resetRefreshWorkStats,
     resetRefreshHeap,

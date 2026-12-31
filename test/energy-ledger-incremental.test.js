@@ -96,6 +96,8 @@ function makeRoom(name, idx) {
         droppedEnergy: [],
         tombstones: [],
         ruins: [],
+        _tombstones: [],
+        _ruins: [],
         _mockEvents: [],
         _sourceId: sourceId,
         find() { tickFinds++; tickRooms.add(this.name); cpuUsed += 0.2; return []; },
@@ -253,26 +255,32 @@ delete global.GRAFANA_PHASE;
 // Close stopped by the slice budget after one room: the unclosed room is
 // re-queued (cursor rewound) and sampled on the next slot, never dropped.
 ledger.reset();
+const extraSlot = ledger.schedule().slots[1];
+const followSlot = ledger.schedule().slots[2];
+assert(extraSlot && followSlot, 'schedule has extra ledger slots for re-queue');
+const origin = 100;
+const closeTick = origin + extraSlot.after;
+const followCloseTick = origin + followSlot.after;
 let deferred = null;
-for (let tick = 100; tick < 140; tick++) {
+for (let tick = origin; tick < origin + 40; tick++) {
     beginTick(tick);
     let groupNames = null;
-    if (tick === 101) {
+    if (tick === closeTick) {
         groupNames = heap.slotGroup.map((g) => g.name);
         assert.strictEqual(groupNames.length, 2, 'before tick captured two rooms');
     }
-    forceOver = tick === 101;
+    forceOver = tick === closeTick;
     ledger.run();
     forceOver = false;
-    if (tick === 101) {
-        const closed = groupNames.filter((n) => heap.rooms[n] && heap.rooms[n].seen === 101);
+    if (tick === closeTick) {
+        const closed = groupNames.filter((n) => heap.rooms[n] && heap.rooms[n].seen === closeTick);
         assert.strictEqual(closed.length, 1, 'slice over: exactly one room closed');
         deferred = groupNames.find((n) => closed.indexOf(n) === -1);
         assert(!heap.rooms[deferred], 'deferred room must not be recorded from a partial close');
         assert(heap.requeued >= 1, 'unclosed room was not re-queued');
     }
-    if (tick === 103) {
-        assert(heap.rooms[deferred] && heap.rooms[deferred].seen === 103,
+    if (tick === followCloseTick) {
+        assert(heap.rooms[deferred] && heap.rooms[deferred].seen === followCloseTick,
             'deferred room ' + deferred + ' not sampled on the next slot');
     }
 }

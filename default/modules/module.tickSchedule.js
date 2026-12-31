@@ -7,19 +7,31 @@
  *
  * Layout per PERIOD (20) ticks, defaults:
  *   ledger snap 6 -> close 7 (slot 0, the legacy pair)
- *   terminal ledger 8, remote refresh 9, planner 10, grafana 13 (reserved)
- *   further ledger collection slots: consecutive (before, after) pairs on
- *   free phases, never on a reserved phase.
+ *   at most one extra consecutive ledger pair on leftover ticks
+ *   terminal ledger starts on 8; an in-progress rebuild may resume on a
+ *   tick that is not a ledger, grafana or planner phase
+ *   planner owns four phases (10, 2, 14, 18); plannerPeriod 5/10/20 uses
+ *   four, two or one of them
+ *   leftover free phases are remote-refresh ticks; each colony hashes onto
+ *   one so refreshes do not funnel onto a single tick
+ *   grafana 13 (reserved)
  *
- * Every job owns a distinct tick. Grafana is shifted away from the ledger
- * snap/close phases and from the other jobs, including under overrides
- * (GRAFANA_PHASE / ENERGY_GRAFANA_PHASE, ENERGY_LEDGER_SNAP_PHASE,
+ * Every canonical job owns a distinct tick. Grafana is shifted away from
+ * the ledger snap/close phases and from the other jobs, including under
+ * overrides (GRAFANA_PHASE / ENERGY_GRAFANA_PHASE, ENERGY_LEDGER_SNAP_PHASE,
  * ENERGY_TERMINAL_PHASE, ENERGY_REMOTE_PHASE, ENERGY_PLANNER_PHASE).
  * The close phase is always snap + 1 so a ledger pair is consecutive.
  */
 
 const PERIOD = 20;
-const DEFAULTS = {snap: 6, terminal: 8, remote: 9, planner: 10, grafana: 13};
+const MAX_LEDGER_SLOTS = 3;
+const EXTRA_LEDGER_SEEDS = [11, 16, 3, 0];
+const DEFAULTS = {
+    snap: 6,
+    terminal: 8,
+    planner: [10, 2, 14, 18],
+    grafana: 13,
+};
 
 function phaseOf(t) {
     const x = Math.round(Number(t) || 0);
@@ -33,7 +45,27 @@ function pick(v, gv, dflt) {
     return phaseOf(x);
 }
 
+function overrideKey(overrides) {
+    const o = overrides || {};
+    const g = typeof global !== 'undefined' ? global : {};
+    return [
+        o.snapPhase, o.terminalPhase, o.remotePhase, o.plannerPhase, o.grafanaPhase,
+        g.ENERGY_LEDGER_SNAP_PHASE, g.ENERGY_TERMINAL_PHASE, g.ENERGY_REMOTE_PHASE,
+        g.ENERGY_PLANNER_PHASE, g.GRAFANA_PHASE, g.ENERGY_GRAFANA_PHASE,
+    ].join(',');
+}
+
+let cachedKey = null;
+let cachedSched = null;
+
+function _resetForTest() {
+    cachedKey = null;
+    cachedSched = null;
+}
+
 function resolve(overrides) {
+    const key = overrideKey(overrides);
+    if (cachedSched && cachedKey === key) return cachedSched;
     const o = overrides || {};
     const g = typeof global !== 'undefined' ? global : {};
     const snapPhase = pick(o.snapPhase, g.ENERGY_LEDGER_SNAP_PHASE, DEFAULTS.snap);
@@ -47,29 +79,52 @@ function resolve(overrides) {
         return p;
     };
     const terminalPhase = shiftAway(pick(o.terminalPhase, g.ENERGY_TERMINAL_PHASE, DEFAULTS.terminal));
-    const remotePhase = shiftAway(pick(o.remotePhase, g.ENERGY_REMOTE_PHASE, DEFAULTS.remote));
-    const plannerPhase = shiftAway(pick(o.plannerPhase, g.ENERGY_PLANNER_PHASE, DEFAULTS.planner));
+    const plannerSeed = o.plannerPhase != null || g.ENERGY_PLANNER_PHASE != null
+        ? pick(o.plannerPhase, g.ENERGY_PLANNER_PHASE, DEFAULTS.planner[0])
+        : DEFAULTS.planner[0];
+    const plannerPhases = [shiftAway(plannerSeed)];
+    for (let i = 1; i < DEFAULTS.planner.length; i++) {
+        const seed = DEFAULTS.planner[i] === plannerSeed
+            ? (DEFAULTS.planner[i] + 1) % PERIOD
+            : DEFAULTS.planner[i];
+        plannerPhases.push(shiftAway(seed));
+    }
     const grafanaPhase = shiftAway(pick(o.grafanaPhase,
         g.GRAFANA_PHASE != null ? g.GRAFANA_PHASE : g.ENERGY_GRAFANA_PHASE, DEFAULTS.grafana));
-    const reservedPhases = [terminalPhase, remotePhase, plannerPhase, grafanaPhase];
-    const reserved = new Set(reservedPhases);
-    // Slot 0 is the ledger pair; the rest are filled in phase order.
     const slots = [{before: snapPhase, after: closePhase}];
-    const used = new Set([snapPhase, closePhase]);
-    for (let p = 0; p < PERIOD; p++) {
-        if (used.has(p) || reserved.has(p)) continue;
+    // Extra pairs sit on leftover consecutive ticks, seeded away from
+    // gameplay ticks 0/1/4/8/9/15 that other jobs and tests treat as open.
+    for (let i = 0; i < EXTRA_LEDGER_SEEDS.length && slots.length < MAX_LEDGER_SLOTS; i++) {
+        const p = EXTRA_LEDGER_SEEDS[i];
         const q = p + 1;
-        if (q >= PERIOD || reserved.has(q) || used.has(q)) continue;
+        if (q >= PERIOD) continue;
+        if (occupied.has(p) || occupied.has(q)) continue;
         slots.push({before: p, after: q});
-        used.add(p);
-        used.add(q);
+        occupied.add(p);
+        occupied.add(q);
     }
-    return {
+    const remotePref = o.remotePhase != null || g.ENERGY_REMOTE_PHASE != null
+        ? pick(o.remotePhase, g.ENERGY_REMOTE_PHASE, 9)
+        : 9;
+    const remotePhases = [];
+    if (!occupied.has(remotePref)) remotePhases.push(remotePref);
+    for (let p = 0; p < PERIOD; p++) {
+        if (occupied.has(p) || p === remotePref) continue;
+        remotePhases.push(p);
+    }
+    const remotePhase = remotePhases.length ? remotePhases[0] : shiftAway(remotePref);
+    const reservedPhases = [terminalPhase, remotePhase, plannerPhases[0], grafanaPhase];
+    const result = {
         period: PERIOD,
         snapPhase, closePhase, grafanaPhase,
-        terminalPhase, remotePhase, plannerPhase,
+        terminalPhase, remotePhase, plannerPhase: plannerPhases[0],
+        plannerPhases, remotePhases,
         reservedPhases, slots,
+        maxLedgerSlots: MAX_LEDGER_SLOTS,
     };
+    cachedKey = key;
+    cachedSched = result;
+    return result;
 }
 
 /** Ledger slot role on tick t for a resolved schedule, or null. */
@@ -91,19 +146,75 @@ function isGrafana(t, overrides) {
     return phaseOf(t) === resolve(overrides).grafanaPhase;
 }
 
+function listHas(list, phase) {
+    for (let i = 0; i < list.length; i++) {
+        if (list[i] === phase) return true;
+    }
+    return false;
+}
+
+/** True when this tick is a planner tick for the given plannerPeriod (5/10/20). */
+function isPlanner(t, period, overrides) {
+    if (!period) return false;
+    const s = resolve(overrides);
+    const phase = phaseOf(t);
+    const list = s.plannerPhases;
+    if (period <= 5) return listHas(list, phase);
+    if (period <= 10) return phase === list[0] || phase === list[2];
+    return phase === list[0];
+}
+
+function roomHash(roomName) {
+    const s = roomName || '';
+    let h = 0;
+    for (let i = 0; i < s.length; i++) h = (h + s.charCodeAt(i) * (i + 1)) | 0;
+    return h;
+}
+
+/** Colony-owned remote-refresh tick among the leftover free phases. */
+function isRemoteFor(roomName, t, overrides) {
+    const s = resolve(overrides);
+    const phases = s.remotePhases;
+    if (!phases.length) return phaseOf(t) === s.remotePhase;
+    const idx = ((roomHash(roomName) % phases.length) + phases.length) % phases.length;
+    return phaseOf(t) === phases[idx];
+}
+
+/**
+ * In-progress terminal rebuilds resume here: not a ledger slot, grafana
+ * tick or planner tick. New rebuilds still start on terminalPhase.
+ */
+function canResume(t, overrides) {
+    const s = resolve(overrides);
+    if (slotFor(s, t)) return false;
+    const phase = phaseOf(t);
+    if (phase === s.grafanaPhase) return false;
+    return !listHas(s.plannerPhases, phase);
+}
+
 /** job: 'terminal' | 'remote' | 'planner' | 'grafana'. */
 function isJob(t, job, overrides) {
     const s = resolve(overrides);
-    const phase = s[job + 'Phase'];
-    return typeof phase === 'number' && phaseOf(t) === phase;
+    const phase = phaseOf(t);
+    if (job === 'terminal') return phase === s.terminalPhase;
+    if (job === 'remote') return listHas(s.remotePhases, phase);
+    if (job === 'planner') return listHas(s.plannerPhases, phase);
+    if (job === 'grafana') return phase === s.grafanaPhase;
+    const named = s[job + 'Phase'];
+    return typeof named === 'number' && phase === named;
 }
 
 module.exports = {
     PERIOD,
+    MAX_LEDGER_SLOTS,
     phaseOf,
     resolve,
     slotFor,
     ledgerSlot,
     isGrafana,
+    isPlanner,
+    isRemoteFor,
+    canResume,
     isJob,
+    _resetForTest,
 };
