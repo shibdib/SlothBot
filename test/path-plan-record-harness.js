@@ -134,6 +134,10 @@ global.pfSearch = function () {
     };
 };
 
+// Real pathUtils (no top-level requires), so new exports are never missing
+// from the mock. Only the counting/behavior overrides below replace it.
+const realPathUtils = require(path.join(__dirname, '..', 'default', 'modules', 'pathFinder', 'pathUtils.js'));
+
 const stubs = {
     'tools.profiler': {registerFN: (fn) => fn},
     pathState: {
@@ -144,6 +148,7 @@ const stubs = {
         pathFlagOn: () => false,
     },
     pathUtils: {
+        ...realPathUtils,
         normalizePos(p) {
             if (!p) return null;
             const pos = p.pos ? p.pos : p;

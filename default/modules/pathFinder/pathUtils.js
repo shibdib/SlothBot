@@ -975,7 +975,8 @@ function pathIsSameRoomDetour(creep) {
 }
 
 // Search budgets for obstacle-room moves. A one-room exit hop never needs maze
-// ops. Economy movers get ECON_MAZE_MAXOPS and only escalate on a retry.
+// ops, so it stays at HOP_MAXOPS even when INTEL flags obstacles. Economy
+// movers get ECON_MAZE_MAXOPS and only escalate on a retry.
 const HOP_MAXOPS = 2000;
 const ECON_MAZE_MAXOPS = 3000;
 

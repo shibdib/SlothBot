@@ -591,7 +591,9 @@ const idleFor = loadIdleFor();
         constructionSite: 'site1',
         task: 'build',
     });
-    for (let i = 0; i < 20; i++) step(h, hopTarget(), {range: 22});
+    // A cross-room exit hop is capped at HOP_MAXOPS and is never a maze search.
+    // A same-room economy search in the obstacle room is the real maze miss.
+    for (let i = 0; i < 60; i++) step(h, new RoomPosition(40, 40, HOME), {range: 1});
     assert(!h.memory.energyDestination, 'three maze misses drop energyDestination');
     assert(!h.memory.constructionSite, 'three maze misses drop constructionSite');
     assert(h.memory.destination === 'E37S16', 'three maze misses keep the room destination');

@@ -8,8 +8,18 @@ const path = require('path');
 const PATH_DIR = path.join(__dirname, '..', 'default', 'modules', 'pathFinder');
 const searchedMaxOps = [];
 
+// Full standard Screeps constants (no-op when already preloaded with -r).
+require('./screeps-globals.js');
+
 // Any export this test does not care about: destructuring works, calls return undefined.
 const anyStub = new Proxy({}, {get: () => () => undefined});
+
+// Explicit overrides win; every other export is a no-op function.
+function withDefaults(overrides) {
+    return new Proxy(overrides, {
+        get: (target, prop) => (prop in target ? target[prop] : () => undefined),
+    });
+}
 
 const STUBS = {
     'tools.profiler': anyStub,
@@ -20,7 +30,7 @@ const STUBS = {
         notePath() {},
         pathFlagOn() { return false; },
     },
-    pathRoute: Object.assign({}, anyStub, {
+    pathRoute: withDefaults({
         findRoute: () => ['W1N1', 'W2N1', 'W3N1'],
         exitHopTarget: (originRoom) => ({
             pos: new RoomPosition(49, 25, originRoom),
@@ -72,14 +82,6 @@ class FakeRoomPosition {
 
 global.RoomPosition = FakeRoomPosition;
 global.Creep = class Creep {};
-global.MOVE = 'move';
-global.CARRY = 'carry';
-global.WORK = 'work';
-global.ATTACK = 'attack';
-global.RANGED_ATTACK = 'ranged_attack';
-global.HEAL = 'heal';
-global.CLAIM = 'claim';
-global.RESOURCE_ENERGY = 'energy';
 global.COMBAT_ROLES = [];
 global.FRIENDLIES = [];
 global.INTEL = {W1N1: {obstacles: true}};
