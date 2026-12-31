@@ -112,6 +112,13 @@ function nextTick() {
     GAME.cpu.used = 0;
 }
 
+// Simulates a global reset of the cpuWatch heap. `delete sandbox.prop` does not remove a
+// property the module set through the vm context global, so overwrite it on both sides.
+function resetHeap() {
+    vm.runInContext('globalThis._cpuWatchHeap = undefined', sandbox);
+    sandbox._cpuWatchHeap = undefined;
+}
+
 function idleTicks(W, n) {
     for (let i = 0; i < n; i++) {
         nextTick();
@@ -485,7 +492,7 @@ function testCompletedRecord(W) {
         '(e) moderate spike kept under cooldown, got ' + JSON.stringify(top));
 
     // A global reset drops the heap. The spike ring lives in Memory and survives it.
-    delete sandbox._cpuWatchHeap;
+    resetHeap();
     assert(W.spikeRing().length >= 2, '(e) spike ring survives a heap reset');
     assert(W.completedSince(0).length === 0, '(e) completed ring resets with the heap');
     sandbox.Memory.cpuWatch.lastNotify = 0;
@@ -594,7 +601,7 @@ function testCompletedWindow(W) {
     assert(typeof W.noteHotPhase === 'function', '(f) cpuWatch noteHotPhase helper exists');
     if (!G._test || typeof G._test.completedOut !== 'function' || typeof W.noteHotPhase !== 'function') return;
 
-    delete sandbox._cpuWatchHeap;
+    resetHeap();
     sandbox._grafanaCompletedT = 0;
     if (sandbox.Memory.cpuWatch) sandbox.Memory.cpuWatch.spikes = [];
     G.resetWin();
@@ -660,7 +667,7 @@ function testCompletedWindow(W) {
 
     G.resetWin();
     assert(W.spikeRing().length === 5, '(f) spike history survives grafana publication/reset');
-    delete sandbox._cpuWatchHeap;
+    resetHeap();
     assert(W.spikeRing().length === 5, '(f) spike history survives a heap reset');
 
     nextTick();
