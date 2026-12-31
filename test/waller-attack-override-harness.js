@@ -73,9 +73,22 @@ function loadWaller(game) {
             this.x = x;
             this.y = y;
             this.roomName = roomName;
-            this.checkForObstacleStructure = () => false;
+            this.checkForObstacleStructure = () => !!(game._obstacles && game._obstacles[x + ',' + y]);
             this.checkForCreep = () => null;
             this.checkForRampart = () => extraRampart && extraRampart[x + ',' + y] || null;
+            this.getDirectionTo = (t) => {
+                const p = t && t.pos ? t.pos : t;
+                const dx = Math.sign((p && p.x) - this.x);
+                const dy = Math.sign((p && p.y) - this.y);
+                if (dy < 0 && dx === 0) return 1;
+                if (dy < 0 && dx > 0) return 2;
+                if (dy === 0 && dx > 0) return 3;
+                if (dy > 0 && dx > 0) return 4;
+                if (dy > 0 && dx === 0) return 5;
+                if (dy > 0 && dx < 0) return 6;
+                if (dy === 0 && dx < 0) return 7;
+                return 8;
+            };
             this.isEqualTo = (t) => {
                 const p = t && t.pos ? t.pos : t;
                 return !!(p && this.x === p.x && this.y === p.y);
@@ -216,10 +229,43 @@ function testStorageRampartAboveSafeStillOverride() {
     check(!list.some((r) => r.id === 'r-far'), 'a far low rampart is not listed');
 }
 
+function testRepairStepClosesOneTileThroughBunker() {
+    const obstacles = {
+        '25,25': 1, '26,24': 1, '27,24': 1, '24,26': 1,
+        '25,27': 1, '26,27': 1, '23,27': 1, '23,28': 1, '25,28': 1,
+    };
+    const game = {time: 106, _obstacles: obstacles};
+    const Waller = loadWaller(game);
+    const target = {id: 'storage-ramp', pos: pos(26, 24)};
+    const kiter = {
+        pos: pos(28, 22),
+        getActiveBodyparts: (p) => p === 'ranged_attack' ? 10 : 0,
+    };
+    const creep = {
+        id: 'waller',
+        pos: pos(24, 28),
+        room: makeRoom({
+            name: 'W0N1',
+            hostileCreeps: [kiter],
+            getTerrain: () => ({get: () => 0}),
+        }),
+    };
+    const step = Waller.pickRepairStep(creep, target);
+    check(!!step, 'pickRepairStep finds an adjacent tile when range is 4');
+    check(step && Math.max(Math.abs(step.x - 24), Math.abs(step.y - 28)) === 1,
+        'the step is adjacent to the waller, not a far-side bunker stand');
+    check(step && Math.max(Math.abs(step.x - 26), Math.abs(step.y - 24)) <= 3,
+        'one step puts the waller in repair range 3 of the storage rampart');
+    check(step && Math.max(Math.abs(step.x - 28), Math.abs(step.y - 22)) > 3,
+        'the step is outside the kiter\'s range 3');
+}
+
 function testContinueWallDoesNotPathOntoTarget() {
     const src = fs.readFileSync(WALLER, 'utf8');
     check(/pickRepairStand\(this\.creep, target\)/.test(src),
         'continueWall paths to a cover stand, not the storage tile');
+    check(/pickRepairStep\(this\.creep, target\)/.test(src),
+        'continueWall steps one tile into range 3 before PathFinder across the bunker');
     check(/this\.creep\.pos\.getRangeTo\(target\) <= 3/.test(src),
         'continueWall repairs once already in range 3 and stops repathing');
 }
@@ -245,6 +291,7 @@ testSafeModeEmpty();
 testPressureMemory();
 testStorageRampartStandIsOffTheTile();
 testStorageRampartAboveSafeStillOverride();
+testRepairStepClosesOneTileThroughBunker();
 testContinueWallDoesNotPathOntoTarget();
 testJobManagerCallsOverrideFirst();
 

@@ -100,6 +100,48 @@ function standStillGood(creep, stand, hostiles) {
     return true;
 }
 
+function tileWalkableForWaller(pos, creep) {
+    if (!pos) return false;
+    if (pos.x < 1 || pos.x > 48 || pos.y < 1 || pos.y > 48) return false;
+    if (pos.checkForObstacleStructure && pos.checkForObstacleStructure()) return false;
+    const occ = pos.checkForCreep && pos.checkForCreep();
+    if (occ && occ.id !== creep.id) return false;
+    return true;
+}
+
+/**
+ * One adjacent step that enters repair range 3 (or gets closer). Packed
+ * bunker extensions make a PathFinder stand on the far side of storage
+ * unreachable, so the waller repaths forever 4 tiles away. Step locally.
+ */
+function pickRepairStep(creep, target) {
+    if (!creep || !creep.pos || !target || !target.pos) return null;
+    if (creep.pos.isEqualTo(target.pos)) return null;
+    const hostiles = (creep.room && creep.room.hostileCreeps) || [];
+    const here = creep.pos.getRangeTo(target);
+    if (here <= 3) return null;
+    const roomName = creep.pos.roomName || (creep.room && creep.room.name);
+    let best = null;
+    let bestScore = -Infinity;
+    for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) {
+            if (!dx && !dy) continue;
+            const pos = new RoomPosition(creep.pos.x + dx, creep.pos.y + dy, roomName);
+            if (!tileWalkableForWaller(pos, creep)) continue;
+            const range = pos.getRangeTo(target);
+            if (range >= here) continue;
+            let score = (here - range) * 10;
+            if (range <= 3) score += 50;
+            if (!tileIsHostileHot(pos.x, pos.y, hostiles)) score += 20;
+            if (score > bestScore) {
+                bestScore = score;
+                best = pos;
+            }
+        }
+    }
+    return best;
+}
+
 function pickRepairStand(creep, target) {
     if (!creep || !creep.pos || !creep.room || !target || !target.pos) return null;
     const room = creep.room;
@@ -464,8 +506,9 @@ class RoleWaller {
         if ((this.room.memory.sk || (INTEL[this.room.name] && INTEL[this.room.name].sk)) && this.creep.skSafety()) return true;
 
         // Boosting. Hungry RCL8 rooms stop waiting on labs after a short wait.
+        // A rampart under fire is this tick's job; labs wait.
         if (this.wallerBoostWaitExpired()) this.creep.clearBoostLabs();
-        else if (this.creep.tryToBoost()) return true;
+        else if (!attackedRamparts(this.room).length && this.creep.tryToBoost()) return true;
 
         const usedCapacity = this.creep.store.getUsedCapacity();
         // If full clear memory
@@ -656,7 +699,7 @@ class RoleWaller {
         }
 
         publicStatusSay(this.creep, ICONS.castle);
-        if (this.creep.pos.getRangeTo(target) <= 3) {
+        if (this.creep.pos.getRangeTo(target) <= 3 && !this.creep.pos.isEqualTo(target.pos)) {
             const result = this.creep.repair(target);
             if (this.creep.clearShibMove) this.creep.clearShibMove();
             if (result === OK) {
@@ -680,6 +723,15 @@ class RoleWaller {
                 delete this.creep.memory.wallMaintenance;
                 return false;
             }
+        }
+        // One adjacent step into range 3. A PathFinder stand on the far side
+        // of storage is unreachable through packed extensions (dojo: 141
+        // repaths, waller never left (24,28)).
+        const step = pickRepairStep(this.creep, target);
+        if (step) {
+            if (this.creep.move) this.creep.move(this.creep.pos.getDirectionTo(step));
+            else this.creep.shibMove(step, {range: 0});
+            return true;
         }
         // Storage occupies the rampart tile. Path onto a walkable cover tile
         // in range 3 and stay; never repath at the obstacle forever.
@@ -888,4 +940,5 @@ RoleWaller.rampartRepairState = getRampartRepairState;
 RoleWaller.getWallerTargetIds = getWallerTargetIds;
 RoleWaller.attackedRamparts = attackedRamparts;
 RoleWaller.pickRepairStand = pickRepairStand;
+RoleWaller.pickRepairStep = pickRepairStep;
 module.exports = RoleWaller;

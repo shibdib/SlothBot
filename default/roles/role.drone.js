@@ -110,9 +110,10 @@ class RoleDrone {
                 return this.creep.goToHub();
             }
             if (rebuildWaitForGuard(this.creep.memory.destination)) {
-                // Keep dest, but do not camp the hub: that packed the spawn
-                // apron and delayed the escort (t370 vs t208).
-                if (this.creep.parkOffBunkerTraffic) this.creep.parkOffBunkerTraffic(true);
+                // Keep dest. Walk off the spawn apron toward the dest exit
+                // of this room — parkOffBunkerTraffic no-op'd on the 8-tiles
+                // and goToHub packed the apron (escort t370 vs t208).
+                waitOffSpawnForEscort(this.creep);
                 return true;
             }
             const destination = new RoomPosition(25, 25, this.creep.memory.destination);
@@ -120,8 +121,9 @@ class RoleDrone {
             return true;
         }
         if (this.creep.memory.destination === this.room.name && rebuildDronesShouldFlee(this.room.name)) {
-            this.creep.memory.destination = undefined;
-            return this.creep.goToHub();
+            // Keep dest and stay in the rebuild room. Walking home jams the
+            // escort spawn; local rebuildFlee already steps off the harasser.
+            return false;
         }
 
         // Handle case of carry something besides energy
@@ -856,6 +858,27 @@ function isRebuildBootstrap(creep, room) {
 const REBUILD_HOSTILE_RANGE = 8;
 const REBUILD_FLEE_RANGE = 8;
 const REBUILD_FLEE_MAX_OPS = 400;
+
+function waitOffSpawnForEscort(creep) {
+    const room = creep.room;
+    const dest = creep.memory && creep.memory.destination;
+    const spawn = room && room.spawns && room.spawns[0];
+    const onApron = spawn && creep.pos && creep.pos.getRangeTo(spawn) <= 2;
+    if (onApron || (creep.pos && (creep.pos.x <= 2 || creep.pos.x >= 47 || creep.pos.y <= 2 || creep.pos.y >= 47))) {
+        let x = 25;
+        let y = 8;
+        if (typeof Game !== 'undefined' && Game.map && Game.map.findExit && dest && room) {
+            const dir = Game.map.findExit(room.name, dest);
+            if (dir === TOP || dir === 1) { x = 25; y = 8; }
+            else if (dir === RIGHT || dir === 3) { x = 41; y = 25; }
+            else if (dir === BOTTOM || dir === 5) { x = 25; y = 41; }
+            else if (dir === LEFT || dir === 7) { x = 8; y = 25; }
+        }
+        if (creep.shibMove) creep.shibMove(new RoomPosition(x, y, room.name), {range: 4});
+        return;
+    }
+    if (creep.parkOffBunkerTraffic) creep.parkOffBunkerTraffic(true);
+}
 
 let rebuildHostileTick = -1;
 const rebuildHostileByRoom = {};

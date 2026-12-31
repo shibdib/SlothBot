@@ -312,7 +312,9 @@ function rebuildGuardPlan(roomName) {
     const n = (intel && intel.numberOfHostiles) || 0;
     const hostile = (intel && intel.hostilePower) || 0;
     const boosted = !!(intel && intel.hostileBoosted);
-    if (!boosted && threat <= 3 && n <= 1 && hostile < 500) {
+    // A single unboosted player is threat 3 (or 4 if intel rounded up).
+    // waitFor-2 jammed at home and never arrived in W0N2.
+    if (!boosted && n <= 1 && hostile < 500) {
         return {waitFor: 1, canWin: true, boosted: false};
     }
     if (threat) {

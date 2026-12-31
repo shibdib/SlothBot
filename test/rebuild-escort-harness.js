@@ -46,13 +46,15 @@ function testQueueAndWait() {
     const start = sg.indexOf('function rebuildGuardPlan');
     const end = sg.indexOf('\nfunction ', start + 10);
     const fn = sg.slice(start, end > start ? end : start + 900);
-    assert.ok(/threat <= 3/.test(fn), 'a single player harasser (threat 3) is a solo, not a waitFor-2 jam');
+    assert.ok(/n <= 1 && hostile < 500/.test(fn), 'a single unboosted harasser is a solo, not a waitFor-2 jam');
     assert.ok(/waitFor: 1/.test(fn), 'rebuildGuardPlan still returns a solo longbow');
     const drone = fs.readFileSync(path.join(ROOT, 'default/roles/role.drone.js'), 'utf8');
     assert.ok(/rebuildWaitForGuard\(this\.creep\.memory\.destination\)/.test(drone),
         'rebuild drones wait for the escort before walking in');
-    assert.ok(/if \(rebuildWaitForGuard\(this\.creep\.memory\.destination\)\) \{[\s\S]*parkOffBunkerTraffic[\s\S]*return true;/.test(drone),
-        'waiting drones keep destination and park off the spawn apron, not the hub');
+    assert.ok(/waitOffSpawnForEscort\(this\.creep\)/.test(drone),
+        'waiting drones walk off the spawn apron toward the dest exit, not the hub');
+    assert.ok(!/destination === this\.room\.name && rebuildDronesShouldFlee[\s\S]{0,200}goToHub/.test(drone),
+        'in-room rebuild drones do not walk home and jam the escort spawn');
     assert.ok(/REBUILD_HOSTILE_RANGE = 8/.test(drone),
         'rebuild drones flee at range 8, outside ranged shot');
     assert.ok(/if \(rebuildWaitForGuard\(key\)\) clearOpQueueRole\('drone', key\)/.test(sg),
