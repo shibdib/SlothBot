@@ -1463,6 +1463,10 @@ if (typeof global !== 'undefined') {
     global.fineSampler = fineSampler;
     global.noteSpawnStall = noteSpawnStall;
     global.dumpSpawnStalls = dumpSpawnStalls;
+    // Opt-in heap probe flag (see roleHeapProbe). Off by default; set
+    // global.CPU_HEAP_PROBE = true (for example from the console) to enable it.
+    // A flag already defined by the project's global config is left alone.
+    if (typeof global.CPU_HEAP_PROBE === 'undefined') global.CPU_HEAP_PROBE = false;
 }
 
 // Sampled intent census (telemetry only). Every INTENT_CENSUS_EVERY ticks the

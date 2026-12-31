@@ -95,6 +95,7 @@ let probeUsed = 0;
 let probeHeap = 1048576;
 Game.cpu.getUsed = () => probeUsed;
 Game.cpu.getHeapStatistics = () => ({used_heap_size: probeHeap});
+assert.strictEqual(global.CPU_HEAP_PROBE, false, 'heap probe flag is declared and defaults to off');
 global.CPU_HEAP_PROBE = true;
 Game.time += 1;
 for (let i = 0; i < 10; i++) {
