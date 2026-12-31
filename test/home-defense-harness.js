@@ -5,6 +5,7 @@
 'use strict';
 
 const assert = require('assert');
+const fs = require('fs');
 const path = require('path');
 
 const hd = require(path.join(__dirname, '../default/modules/module.homeDefense.js'));
@@ -282,8 +283,141 @@ function testClaimSafeMode() {
     assert.strictEqual(hd.claimSafeModeDecision(Object.assign({}, open, broken, {walled: false})).activate, true);
 
     const reached = hd.controllerGuardState(80000, 0, 1);
-    assert.strictEqual(reached.breached, true);
-    assert.strictEqual(reached.walled, false);
+    assert.strictEqual(reached.walled, true, 'a private controller rampart stops CLAIM at range 1');
+    assert.strictEqual(reached.breached, false);
+
+    const paper = hd.controllerGuardState(0, 0, 1);
+    assert.strictEqual(paper.breached, true, 'no controller rampart at range 1 is a breach');
+
+    const defended = Object.assign({}, open, {canKillFirst: true});
+    assert.strictEqual(hd.claimSafeModeDecision(defended).activate, false);
+    assert.strictEqual(hd.claimSafeModeDecision(defended).reason, 'defended');
+}
+
+function testSafeModePolicy() {
+    const e36 = hd.safeModeNeeded({
+        canDefend: true,
+        spawnDead: false,
+        beingHit: false,
+        worstRatio: 1,
+        imminentTicks: Infinity,
+    });
+    assert.strictEqual(e36.needed, false, 'E36S11-style self-defending raid does not spend a charge');
+    assert.strictEqual(e36.reason, 'self_defending');
+
+    const e2 = hd.safeModeNeeded({
+        canDefend: true,
+        spawnDead: false,
+        beingHit: false,
+        worstRatio: 1,
+        imminentTicks: Infinity,
+        claimImminent: false,
+    });
+    assert.strictEqual(e2.needed, false, 'E2N28-style tower-handled raid does not spend a charge');
+
+    const noSpawn = hd.safeModeNeeded({
+        canDefend: true,
+        spawnDead: true,
+        beingHit: false,
+        worstRatio: 1,
+        imminentTicks: Infinity,
+    });
+    assert.strictEqual(noSpawn.needed, false, 'a missing spawn with no one at the core is not a charge');
+
+    const towerDying = hd.safeModeNeeded({
+        canDefend: false,
+        spawnDead: false,
+        beingHit: true,
+        worstRatio: 100 / 3000,
+        imminentTicks: 8,
+    });
+    assert.strictEqual(towerDying.needed, true);
+    assert.strictEqual(towerDying.reason, 'imminent_loss');
+    assert.strictEqual(towerDying.urgency, 200);
+
+    const lastCharge = hd.safeModeEligible({
+        safeModeAvailable: 1,
+        lastCharge: true,
+        urgency: 120,
+        safeModeCooldown: 0,
+        upgradeBlocked: 0,
+        ticksToDowngrade: 200000,
+        downgradeFloor: 95000,
+    });
+    assert.strictEqual(lastCharge.ok, false);
+    assert.strictEqual(lastCharge.reason, 'reserving_charge');
+
+    const lastMust = hd.safeModeEligible({
+        safeModeAvailable: 1,
+        lastCharge: true,
+        urgency: 200,
+        safeModeCooldown: 0,
+        upgradeBlocked: 0,
+        ticksToDowngrade: 200000,
+        downgradeFloor: 95000,
+    });
+    assert.strictEqual(lastMust.ok, true, 'the last charge fires before a critical is lost');
+
+    const noCharges = hd.safeModeEligible({safeModeAvailable: 0, lastCharge: true, urgency: 200});
+    assert.strictEqual(noCharges.ok, false);
+    assert.strictEqual(noCharges.reason, 'no_charges');
+
+    const blocked = hd.safeModeEligible({
+        safeModeAvailable: 3, upgradeBlocked: 100, lastCharge: false, urgency: 200,
+    });
+    assert.strictEqual(blocked.ok, false);
+    assert.strictEqual(blocked.reason, 'upgrade_blocked');
+
+    const cooling = hd.safeModeEligible({
+        safeModeAvailable: 3, safeModeCooldown: 4000, lastCharge: false, urgency: 200,
+    });
+    assert.strictEqual(cooling.ok, false);
+    assert.strictEqual(cooling.reason, 'cooldown');
+
+    const core = hd.scoreSafeModeVitality({
+        level: 8, storedEnergy: 400000, storage: true, terminal: true, factory: true, colonyRole: 'core',
+    });
+    const frontier = hd.scoreSafeModeVitality({
+        level: 8, storedEnergy: 0, storage: true, terminal: true, colonyRole: 'frontier',
+    });
+    assert.ok(core > frontier, 'core wealth outranks an empty frontier');
+
+    const winner = hd.pickSafeModeWinner([
+        {name: 'E2N28', eligible: true, bid: 80},
+        {name: 'E3N29', eligible: false, bid: 900},
+        {name: 'E1N1', eligible: true, bid: 80},
+    ]);
+    assert.strictEqual(winner.name, 'E1N1', 'ineligible rooms do not block; ties break by room name');
+
+    const claim = hd.safeModeNeeded({
+        canDefend: true,
+        claimImminent: true,
+        canKillFirst: false,
+        beingHit: false,
+        worstRatio: 1,
+    });
+    assert.strictEqual(claim.needed, true);
+    assert.strictEqual(claim.reason, 'claim_creep');
+
+    const claimHeld = hd.safeModeNeeded({
+        canDefend: true,
+        claimImminent: true,
+        canKillFirst: true,
+        beingHit: false,
+        worstRatio: 1,
+    });
+    assert.strictEqual(claimHeld.needed, false, 'towers that kill the claimer first keep the charge');
+
+    assert.strictEqual(hd.ticksToLoss(3000, 400), 8);
+    assert.strictEqual(hd.ticksToLoss(3000, 0), Infinity);
+
+    const defense = fs.readFileSync(path.join(__dirname, '../default/modules/module.defense.js'), 'utf8');
+    assert.ok(/function claimSafeModeIntent/.test(defense), 'claim intent is computed, not a bypass activate');
+    assert.ok(!/activateSafeMode\(room, \{reasons: \['claim_creep'\]/.test(defense),
+        'claim-creep no longer calls activateSafeMode on its own');
+    assert.ok(/pickSafeModeWinner/.test(defense), 'empire arbitration uses pickSafeModeWinner');
+    assert.ok(/getClaimHostiles/.test(defense), 'claimers enter the same threatening set');
+    assert.ok(/if \(result !== OK\) return/.test(defense), 'safeModeInfo is written only after a successful activate');
 }
 
 function testHomeSpawnPlan() {
@@ -657,6 +791,7 @@ function main() {
     testNeighborRambo();
     testExitCamp();
     testClaimSafeMode();
+    testSafeModePolicy();
     testHomeSpawnPlan();
     testRemoteResponse();
     testOutsideInvaderIsNotAPicket();
