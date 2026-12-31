@@ -259,8 +259,14 @@ function makeCreep(room, opts) {
     assert.ok(/const homeBow = inRoomHomeDefense\(creep, room\)/.test(queueSrc),
         'spawn recovery does not drop in-room homeDefense');
     const bodySrc = fs.readFileSync(path.join(ROOT, 'default/modules/bodies/bodyMilitary.js'), 'utf8');
-    assert.ok(/operation === 'homeDefense'/.test(bodySrc) && /work: 5/.test(bodySrc),
-        'in-room homeDefense is a compact WORK+ranged body that can cut packed extensions');
+    assert.ok(/operation === 'homeDefense'/.test(bodySrc) && /work: 5/.test(bodySrc)
+        && /!\(homeWait > 1\)/.test(bodySrc),
+        'solo in-room homeDefense is a compact WORK+ranged body; waitFor>1 keeps the full longbow');
+    const combatSrc = fs.readFileSync(COMBAT_FILE, 'utf8');
+    assert.ok(/cutPackedToward/.test(combatSrc),
+        'fightRanged cuts a packed closer extension instead of pathing the spawn apron');
+    assert.ok(!/if \(!moved\) stepOrCutToward/.test(combatSrc),
+        'fightRanged does not extra-move after shibMove (player-attack multi-move)');
 }
 
 {
@@ -289,6 +295,66 @@ function makeCreep(room, opts) {
     assert.ok(bow._cut && bow._cut.id === 'e-north',
         'WORK cuts the north own extension when every neighbor is packed');
     assert.ok(!bow._dir, 'pinned bow does not issue a blocked move');
+    assert.ok(!bow._moved, 'packed cut skips PathFinder so the bow does not walk the apron');
+}
+
+{
+    // Spawn apron (25,24): north is packed, other neighbors are same range or
+    // worse. shibMove still "succeeds" on an incomplete pocket path
+    // (5679c0a3: lbw 25,24 t75 → 26,25 t175 → 25,26 t200).
+    const room = makeRoom();
+    const packed = new Set(['24,23', '25,23', '26,23']);
+    RoomPosition.prototype.checkForObstacleStructure = function () {
+        return packed.has(this.x + ',' + this.y);
+    };
+    const northExt = {id: 'e-apron', structureType: STRUCTURE_EXTENSION, my: true, pos: new RoomPosition(25, 23, ROOM_NAME)};
+    room.extensions = [northExt];
+    room.structures = [northExt];
+    const bow = makeCreep(room, {
+        id: 'lbwApron', x: 25, y: 24,
+        body: body(WORK, WORK, RANGED_ATTACK, MOVE),
+        memory: {role: 'longbow', colony: ROOM_NAME, operation: 'homeDefense', destination: ROOM_NAME},
+    });
+    bow._shibOk = true;
+    room.myCreeps.push(bow);
+    const kiter = makeCreep(room, {
+        id: 'kiteApron', x: 25, y: 8, my: false, owner: ENEMY,
+        body: body(RANGED_ATTACK, MOVE),
+    });
+    room.hostileCreeps.push(kiter);
+    assert.ok(new RoomPosition(24, 24, ROOM_NAME).getRangeTo(kiter) >= bow.pos.getRangeTo(kiter),
+        'west apron tile does not close on the kiter');
+    assert.strictEqual(bow.fightRanged(kiter), true, 'fightRanged acts from the spawn apron');
+    assert.ok(bow._cut && bow._cut.id === 'e-apron',
+        'WORK cuts the north packed extension instead of walking the apron');
+    assert.ok(!bow._moved, 'apron cut does not hand the tick to an incomplete PathFinder walk');
+    assert.ok(!bow._dir, 'apron cut does not extra-move');
+}
+
+{
+    // defense-player-attack: shibMove returns false (incomplete) but a
+    // walkable closer tile exists. A follow-up creep.move() was the
+    // multi-move assert.
+    const room = makeRoom();
+    RoomPosition.prototype.checkForObstacleStructure = function () { return false; };
+    const bow = makeCreep(room, {
+        id: 'lsqOpen', x: 25, y: 25,
+        body: body(RANGED_ATTACK, RANGED_ATTACK, HEAL, MOVE),
+        memory: {role: 'longbowSquad', destination: ROOM_NAME, operation: 'homeDefense'},
+    });
+    bow._shibOk = false;
+    room.myCreeps.push(bow);
+    const attacker = makeCreep(room, {
+        id: 'plyAttacker', x: 24, y: 3, my: false, owner: ENEMY,
+        body: body(ATTACK, RANGED_ATTACK, MOVE),
+    });
+    room.hostileCreeps.push(attacker);
+    assert.ok(new RoomPosition(25, 24, ROOM_NAME).getRangeTo(attacker) < bow.pos.getRangeTo(attacker),
+        'north of spawn is a walkable closer tile');
+    assert.strictEqual(bow.fightRanged(attacker), true, 'fightRanged still acts when PathFinder is incomplete');
+    assert.ok(bow._moved, 'walkable closer tile leaves movement to shibMove');
+    assert.ok(!bow._dir, 'fightRanged does not extra-move after a false shibMove');
+    assert.ok(!bow._cut, 'open field does not dismantle');
 }
 
 console.log('unsealed-kiter-engage-harness: ok');

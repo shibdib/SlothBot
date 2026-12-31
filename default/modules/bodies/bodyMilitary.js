@@ -171,12 +171,16 @@ function buildLongbowFamily(gen) {
         return {rangedAttack: 1};
     }
 
-    // In-room unsealed kite: a 50-part body is 150 ticks. Packed extensions
-    // seal leftover bows and the spawn apron, so this body has to hatch
-    // fast and WORK-cut a hole north. 5W5RA5M1H = 16 parts, 48 ticks.
+    // Solo in-room unsealed kite: a 50-part body is 150 ticks. Packed
+    // extensions seal leftover bows and the spawn apron, so this body has
+    // to hatch fast and WORK-cut a hole north. 5W5RA5M1H = 16 parts, 48 ticks.
+    // waitFor>1 (player-attack duo/quad) keeps the full longbow — shrinking
+    // those bodies plus a fightRanged extra-move failed that scenario 0/4.
     const homeDest = gen.creepInfo && gen.creepInfo.destination;
+    const homeWait = gen.creepInfo && gen.creepInfo.misc && gen.creepInfo.misc.waitFor;
     if (gen.creepInfo && gen.creepInfo.operation === 'homeDefense'
-        && gen.room && homeDest === gen.room.name) {
+        && gen.room && homeDest === gen.room.name
+        && !(homeWait > 1)) {
         return {work: 5, rangedAttack: 5, move: 5, heal: 1};
     }
 

@@ -1068,10 +1068,14 @@ Creep.prototype.fightRanged = function (target) {
         else this.rangedAttack(target);
         if (!reckless && range < targetRange) stepAwayFromTarget(this, target);
     } else {
-        const moved = this.shibMove(target, {range: targetRange});
-        // Packed bunker furniture returns false and never issues creep.move()
-        // (unsealed-kiter leftover bows: 128 false shibMoves, 0 moves).
-        if (!moved) stepOrCutToward(this, target);
+        // Packed bunker furniture has no walkable closer tile. PathFinder then
+        // walks the 6-tile spawn apron (unsealed-kiter lbw 25,24 → 26,25 → 25,26)
+        // or returns false; a follow-up creep.move() is the player-attack
+        // multi-move / path-incomplete regression. Cut the packed step instead
+        // of pathing around the pocket; otherwise leave movement to shibMove.
+        if (!cutPackedToward(this, target)) {
+            this.shibMove(target, {range: targetRange});
+        }
         this.attackInRange();
     }
     return true;
@@ -1100,17 +1104,17 @@ function ownExtensionAt(room, x, y) {
 }
 
 /**
- * One adjacent walkable step that closes on target, or dismantle the own
- * extension occupying that step. PathFinder through a packed 60-extension
- * blob is incomplete; leftover and pad-spawned bows never issued move().
+ * Dismantle the own extension on the last step into range when every closer
+ * neighbor is packed. Returns false when a walkable closer tile exists so
+ * PathFinder can take it — never creep.move() here (that double-issued with
+ * shibMove on defense-player-attack).
  */
-function stepOrCutToward(creep, target) {
+function cutPackedToward(creep, target) {
     if (!creep || !creep.pos || !target || !target.pos) return false;
+    if (!creep.hasActiveBodyparts(WORK)) return false;
     const here = creep.pos.getRangeTo(target);
     if (!(here > 3)) return false;
     const roomName = creep.pos.roomName || (creep.room && creep.room.name);
-    let bestWalk = null;
-    let bestWalkRange = here;
     let bestCut = null;
     let bestCutRange = here;
     for (let dx = -1; dx <= 1; dx++) {
@@ -1132,17 +1136,10 @@ function stepOrCutToward(creep, target) {
             }
             const occ = pos.checkForCreep && pos.checkForCreep();
             if (occ && occ.id !== creep.id) continue;
-            if (range < bestWalkRange) {
-                bestWalkRange = range;
-                bestWalk = pos;
-            }
+            return false;
         }
     }
-    if (bestWalk) {
-        if (creep.move) creep.move(creep.pos.getDirectionTo(bestWalk));
-        return true;
-    }
-    if (bestCut && creep.hasActiveBodyparts(WORK)) {
+    if (bestCut) {
         creep.dismantle(bestCut);
         return true;
     }
