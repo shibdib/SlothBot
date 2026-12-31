@@ -93,9 +93,10 @@ function roomWhy(row, fair) {
     else if (up === 0 && row.rcl >= 8 && row.energyState > 1) pushWhy(hard, soft, 'noUpgrader', 1);
     if (row.lastSp >= SPAWN_IDLE && (row.q > 0 || (row.rcl > 0 && row.rcl < 8))) pushWhy(hard, soft, 'spawnIdle', 2);
     else if (row.lastSp >= SPAWN_WATCH && row.q > 0) pushWhy(hard, soft, 'spawnIdle', 1);
-    // One flat sample is normal while bodies turn over. Only a run of STALL_GRACE samples with no progress is hard.
-    if (row.hadPrev && row.rcl > 0 && row.rcl < 8 && row.d <= 0) {
-        pushWhy(hard, soft, 'rclStall', (row.stallStreak || 0) >= STALL_GRACE ? 2 : 1);
+    // Flat samples are normal while bodies turn over. rclStall is not reported at all
+    // until STALL_GRACE consecutive samples show no progress; then it is hard.
+    if (row.hadPrev && row.rcl > 0 && row.rcl < 8 && row.d <= 0 && (row.stallStreak || 0) >= STALL_GRACE) {
+        pushWhy(hard, soft, 'rclStall', 2);
     }
     if (row.rampKnown) {
         if (row.rcl >= 6 && row.rampMin < 5) pushWhy(hard, soft, 'lowRamp', 2);
@@ -1293,6 +1294,9 @@ module.exports = {
     fit,
     segmentId,
     progressDelta,
+    prevOf,
+    rememberProgress,
+    STALL_GRACE,
     roomWhy,
     remoteWhy,
     empireFromMemory,
