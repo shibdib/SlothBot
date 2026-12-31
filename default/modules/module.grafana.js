@@ -286,9 +286,21 @@ function spendBag(win, roomName) {
     return bag;
 }
 
+// While an unpublished draft is collecting, the window it reads is frozen: new samples
+// accumulate in a pending window that becomes the live one at publication, so nothing
+// noted between collection and publication is lost or counted twice.
+function sampleWin() {
+    const d = global._grafanaDraft;
+    if (d && !d.published) {
+        if (!global._grafanaNext) global._grafanaNext = emptyWin();
+        return global._grafanaNext;
+    }
+    return getWin();
+}
+
 function sample() {
     if (!enabled()) return;
-    const win = getWin();
+    const win = sampleWin();
     if (win.lastSample === Game.time) return;
 
     let pd = null;
@@ -1546,6 +1558,8 @@ function stepCollectMetered() {
     // relocated pair when a GRAFANA_PHASE override lands on the default phases.
     if (require('module.energyLedger').isSamplingTick(Game.time)) return false;
     if (!(cycleBudgetLeft() > 0)) return false;
+    // Do not start a step the cycle ceiling cannot absorb.
+    if (cycleBudgetLeft() < require('module.grafanaConstants').COLLECT_STEP_RESERVE) return false;
     const t0 = Game.cpu.getUsed();
     const ran = stepCollect();
     cycleCpu().spent += Game.cpu.getUsed() - t0;
@@ -2276,6 +2290,12 @@ function draftReady() {
     return !!(d && !d.published && Game.time - d.born <= maxAge && d.roles && d.roomCursor >= owned.length && d.tail && d.tail.step >= 6 && d.stats && d.json && d.monitorStats);
 }
 
+// Publication promotes the window that sampled while the draft collected.
+function rollWin() {
+    global._grafanaWin = global._grafanaNext || emptyWin();
+    global._grafanaNext = null;
+}
+
 function writeNow() {
     const tickLimit = (Game.cpu && Game.cpu.tickLimit) || 500;
     const used = Game.cpu.getUsed();
@@ -2344,7 +2364,7 @@ function writeNow() {
     last.skipped = '';
     draft.published = true;
     snapshotPrev(stats);
-    resetWin();
+    rollWin();
     return true;
 }
 

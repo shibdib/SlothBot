@@ -169,8 +169,9 @@ function strongholdBlocked() {
     }
 }
 
-// Runs from the incremental tail, never on the publication tick. It does not
-// walk Game.creeps: assigned counts come from the shared creep pass.
+// Runs from the incremental tail, never on the publication tick (the write tick only
+// assembles the finished draft and calls no collector). It does not walk Game.creeps:
+// assigned counts come from the shared creep pass.
 function collectCombat(assigned) {
     const byType = Object.create(null);
     const targets = Object.create(null);

@@ -358,6 +358,8 @@ function setupGrafanaGame(time, roomNames) {
     global._grafanaDraft = null;
     global._grafanaPrev = null;
     global._grafanaCycleCpu = null;
+    delete global._grafanaWin;
+    delete global._grafanaNext;
     const segWrites = [];
     const segData = {30: '', 31: '', 32: ''};
     global.RawMemory = {segments: new Proxy(segData, {
@@ -669,6 +671,54 @@ function testLargeEmpirePublishesAcrossCycles() {
     global._grafanaCycleCpu = null;
 }
 
+// Samples noted while the draft collects live in a pending window; publication promotes it
+// instead of discarding it, and starts a fresh window when nothing is pending.
+function testWindowSurvivesCollectionToPublication() {
+    setupGrafanaGame(20, ['W1N1']);
+    Memory._grafana = {transferLog: [{id: 't1'}]};
+    grafana.stepCollect();
+    assert(global._grafanaDraft && global._grafanaDraft.published === false,
+        'draft is unpublished before the write tick');
+    const pending = {marker: 'sampled while collecting'};
+    global._grafanaNext = pending;
+    Game.time = 33;
+    grafana.run();
+    assert(global._grafanaDraft.published === true, 'write tick published the draft');
+    assert(global._grafanaWin === pending, 'publication promotes the pending window instead of discarding it');
+    assert(global._grafanaNext === null, 'pending window slot is cleared after promotion');
+
+    setupGrafanaGame(20, ['W1N1']);
+    Memory._grafana = {transferLog: [{id: 't1'}]};
+    grafana.stepCollect();
+    Game.time = 33;
+    grafana.run();
+    assert(global._grafanaWin && global._grafanaWin !== pending, 'publication without pending samples starts a fresh window');
+    delete global._grafanaWin;
+    delete global._grafanaNext;
+    global._grafanaDraft = null;
+}
+
+// A ledger snapshot cannot close once the bucket is low on its close tick: it is dropped.
+function testLedgerDropsSnapshotOnLowBucket() {
+    ledger.reset();
+    global.MY_ROOMS = ['W1N1'];
+    const heap = ledger._heap();
+    setGame(26);
+    global.Game.rooms.W1N1 = fakeRoom('W1N1');
+    ledger.run();
+    assert(heap.prev && heap.prev.tick === 26, 'ledger snapshot taken before the low bucket');
+    const samplesBefore = heap.samples;
+    setGame(27);
+    global.Game.cpu.bucket = 1000;
+    global.Game.rooms.W1N1 = fakeRoom('W1N1');
+    ledger.run();
+    assert(heap.prev === null, 'low bucket drops the snapshot that can no longer close');
+    assert(heap.samples === samplesBefore && heap.skipped >= 1, 'low bucket records a skip and no sample');
+    ledger.reset();
+}
+
+testWindowSurvivesCollectionToPublication();
+testLedgerDropsSnapshotOnLowBucket();
 testGrafanaStepCollectCap();
 testGrafanaIncrementalStringify();
 testCollectDefenseUsesTypedLists();

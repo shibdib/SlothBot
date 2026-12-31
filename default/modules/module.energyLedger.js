@@ -758,7 +758,14 @@ function run() {
     try {
         if (typeof Game === 'undefined') return false;
         const cpu = Game.cpu;
-        if (cpu && cpu.bucket != null && cpu.bucket < MIN_BUCKET) return false;
+        if (cpu && cpu.bucket != null && cpu.bucket < MIN_BUCKET) {
+            // A snapshot whose close tick is skipped can never close; drop it and count it.
+            if (heap.prev) {
+                heap.prev = null;
+                heap.skipped++;
+            }
+            return false;
+        }
         const phase = Game.time % PERIOD;
         const active = activePhases();
         if (phase !== active.snap && phase !== active.close) return false;
