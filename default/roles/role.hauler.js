@@ -370,7 +370,13 @@ class RoleHauler {
             creep.shibMove(source, {range: 1});
             return true;
         }
-        creep.withdraw(source, RESOURCE_ENERGY);
+        // Take only what the pad can still accept, so the load is not left
+        // stranded in the hauler when the pad is nearly full.
+        const amount = Math.min(
+            creep.store.getFreeCapacity(RESOURCE_ENERGY),
+            source.store[RESOURCE_ENERGY] || 0,
+            pad.store.getFreeCapacity(RESOURCE_ENERGY));
+        creep.withdraw(source, RESOURCE_ENERGY, amount);
         return true;
     }
 

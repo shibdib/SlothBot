@@ -494,7 +494,8 @@ class RoleUpgrader {
         // boundary it is holding at.
         if (templePolicy.isTempleRoom(this.room)) {
             return templePolicy.templeHoldsUpgrade(this.room,
-                this.creep.getActiveBodyparts(WORK), this.creep.store[RESOURCE_ENERGY] || 0);
+                this.creep.getActiveBodyparts(WORK), this.creep.store[RESOURCE_ENERGY] || 0,
+                this.creep.id);
         }
         const held = !!funnelSpendHeld(this.room) || this.rebuildSpendHeld();
         if (!held) {

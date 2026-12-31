@@ -1007,7 +1007,9 @@ function buildUpgrader(gen) {
         work = plan.work;
         carry = plan.carry;
         move = plan.move;
-        if ((hasLink || hasContainer) && roomCanTowWeight(gen.room, work + carry)) move = 0;
+        // A controller pad means 0 MOVE and a tow, whether or not a tow truck
+        // is free this tick. Never add MOVE so the body can walk in.
+        if (hasLink || hasContainer) move = 0;
         return {work, carry, move, halfMove};
     }
 

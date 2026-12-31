@@ -8,6 +8,10 @@ const assert = require('assert');
 const ROLE_PATH = path.join(__dirname, '..', 'default', 'roles', 'role.hauler.js');
 const ROLE_SRC = fs.readFileSync(ROLE_PATH, 'utf8');
 
+// The real temple module reads these globals at call time.
+global.RESOURCE_ENERGY = 'energy';
+global.resolveControllerContainer = (room) => room._container || null;
+
 function loadHauler() {
     const stubs = {
         'tools.profiler': {registerClass() {}},
@@ -46,10 +50,14 @@ function runTick(opts) {
         energyCapacityAvailable: 0,
         controller: {my: true},
         myCreeps: [],
-        storage: {pos: hubPos},
+        storage: o.storageEnergy != null
+            ? {pos: hubPos, store: {energy: o.storageEnergy}}
+            : {pos: hubPos},
+        memory: o.temple ? {temple: true} : {},
+        _container: o.pad || null,
     };
     const carried = o.carried || 0;
-    const calls = {locate: 0, withdraw: 0, idle: [], moves: []};
+    const calls = {locate: 0, withdraw: 0, idle: [], moves: [], tWithdraw: [], tTransfer: []};
     const creep = {
         name: 'h1',
         memory: {role: 'hauler', colony: 'W1N1'},
@@ -62,7 +70,7 @@ function runTick(opts) {
             roomName: 'W1N1',
             getRangeTo: () => 10,
             isExit: () => false,
-            isNearTo: () => false,
+            isNearTo: () => !!o.near,
         },
         store: {
             energy: carried,
@@ -78,6 +86,14 @@ function runTick(opts) {
             calls.withdraw++;
         },
         haulerDelivery: () => false,
+        withdraw: (src, res, amt) => {
+            calls.tWithdraw.push({src, res, amt});
+            return 0;
+        },
+        transfer: (dest, res) => {
+            calls.tTransfer.push({dest, res});
+            return 0;
+        },
         opportunisticFill: () => {},
         idleFor: (n) => {
             calls.idle.push(n);
@@ -115,7 +131,37 @@ function testHarnessRoomIsNotTemple() {
         'harness room has no temple flag, so the generic hauler path is exercised');
 }
 
+function makePad(energy, free) {
+    return {id: 'pad1', store: {energy: energy, getFreeCapacity: () => free}};
+}
+
+function testTempleHaulerDrawsFromStorageAndFillsPad() {
+    // Empty, next to storage, pad has 500 free: withdraw capped by the pad, no generic search.
+    const pad = makePad(0, 500);
+    let calls = runTick({temple: true, pad, storageEnergy: 5000, near: true, carried: 0});
+    assert.strictEqual(calls.locate, 0, 'temple hauler does not search for remote energy');
+    assert.strictEqual(calls.tWithdraw.length, 1, 'temple hauler withdraws from storage');
+    assert.strictEqual(calls.tWithdraw[0].amt, 50, 'withdraw is capped by the hauler free capacity');
+    assert.deepStrictEqual(calls.idle, [], 'temple hauler with work to do does not idle');
+
+    // Pad nearly full: take only what the pad accepts.
+    calls = runTick({temple: true, pad: makePad(1980, 20), storageEnergy: 5000, near: true, carried: 0});
+    assert.strictEqual(calls.tWithdraw[0].amt, 20, 'withdraw is capped by the pad free capacity');
+
+    // Empty and away from storage: walk to it.
+    calls = runTick({temple: true, pad, storageEnergy: 5000, near: false, carried: 0});
+    assert.strictEqual(calls.moves.length, 1, 'temple hauler walks to storage when not adjacent');
+    assert.strictEqual(calls.tWithdraw.length, 0, 'temple hauler does not withdraw out of range');
+
+    // Loaded and next to the pad: transfer into the pad.
+    calls = runTick({temple: true, pad, storageEnergy: 5000, near: true, carried: 40});
+    assert.strictEqual(calls.tTransfer.length, 1, 'loaded temple hauler fills the controller pad');
+    assert.strictEqual(calls.tTransfer[0].dest, pad, 'transfer goes to the controller pad');
+    assert.strictEqual(calls.tWithdraw.length, 0, 'loaded temple hauler does not withdraw');
+}
+
 testHarnessRoomIsNotTemple();
+testTempleHaulerDrawsFromStorageAndFillsPad();
 testEmptyNoEnergyIdlesInPlace();
 testEmptyWithEnergyWithdraws();
 testLoadedNoDestinationStillWalksToHub();

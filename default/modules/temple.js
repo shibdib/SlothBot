@@ -70,21 +70,48 @@ function templeDowngradeDue(room) {
 }
 
 /**
+ * Per-tick room ledger of upgrade spend already allowed, keyed by creep, so a
+ * repeat check by the same creep in one tick is not counted twice.
+ */
+function templeSpendLedger(room) {
+    let ledger = room._templeSpend;
+    if (!ledger || ledger.tick !== Game.time) {
+        ledger = room._templeSpend = {tick: Game.time, by: Object.create(null)};
+    }
+    return ledger;
+}
+
+/**
  * True when upgrading now would push the controller past its level boundary
  * while the temple is at or above its hold level. An upgrade spends
  * min(work, carried energy), so the cap is a progress headroom check and the
  * controller never crosses into the next level. A low downgrade timer
  * releases the hold while more than 1 point of headroom remains.
  */
-function templeHoldsUpgrade(room, work, energy) {
+function templeHoldsUpgrade(room, work, energy, who) {
     if (!isTempleRoom(room)) return false;
     const ctrl = room.controller;
     if (!(ctrl.level >= templeRclTarget(room))) return false;
     if (typeof ctrl.progress !== 'number' || typeof ctrl.progressTotal !== 'number') return false;
-    const headroom = ctrl.progressTotal - ctrl.progress;
+    // Spend already allowed this tick to the other upgraders counts against
+    // the headroom, so several bodies cannot cross the held level together.
+    const ledger = templeSpendLedger(room);
+    const key = String(who);
+    let reserved = 0;
+    for (const id in ledger.by) {
+        if (id !== key) reserved += ledger.by[id];
+    }
+    const headroom = ctrl.progressTotal - ctrl.progress - reserved;
     const spend = Math.min(work || 0, energy || 0);
-    if (spend < headroom) return false;
-    if (templeDowngradeDue(room) && headroom > 1) return false;
+    ledger.by[key] = 0;
+    if (spend < headroom) {
+        ledger.by[key] = spend;
+        return false;
+    }
+    if (templeDowngradeDue(room) && headroom > 1) {
+        ledger.by[key] = spend;
+        return false;
+    }
     return true;
 }
 

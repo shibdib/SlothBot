@@ -90,6 +90,8 @@ const stubs = {
     },
     'bodyHelpers': {
         liveControllerLink: function (room) { return room._link || null; },
+        liveControllerContainer: function (room) { return room._container || null; },
+        roomCanTowWeight: function () { return false; },
         roomExpectsUpgradePad: function () { return false; }
     },
     'planUtils': {
@@ -396,6 +398,41 @@ test('isTempleRoom requires the temple flag and an owned controller', function (
     const unowned = makeRoom('W13N1', {controller: {pos: makePos(25, 25, 'W13N1'), level: 5, my: false}});
     unowned.memory.temple = true;
     assert('flagged unowned room is not a temple', stubs.temple.isTempleRoom(unowned) === false);
+});
+
+test('temple two upgraders in one tick cannot together cross the held level', function () {
+    Game.time = 3000;
+    const ctrl = makeController(makePos(25, 25, 'W15N1'));
+    ctrl.level = 6; ctrl.progress = 80; ctrl.progressTotal = 100;
+    const room = makeRoom('W15N1', {controller: ctrl});
+    room.memory.temple = true;
+    const body = [];
+    for (let i = 0; i < 15; i++) body.push({type: 'work', hits: 100});
+    body.push({type: 'carry', hits: 100});
+    const c1 = makeCreep('upgTwoA', {pos: makePos(24, 26, 'W15N1'), room: room, body: body, energy: 50});
+    const c2 = makeCreep('upgTwoB', {pos: makePos(26, 26, 'W15N1'), room: room, body: body, energy: 50});
+    const r1 = makeRole(c1, room, null, null);
+    const r2 = makeRole(c2, room, null, null);
+    assert('first upgrader fits the headroom', r1.spendHeldNow() === false);
+    assert('second upgrader is held by the reservation', r2.spendHeldNow() === true);
+    assert('repeat check by the first upgrader is not double counted', r1.spendHeldNow() === false);
+    Game.time = 3001;
+    assert('reservation resets next tick', r2.spendHeldNow() === false);
+});
+
+test('temple upgrader with a controller container has 0 MOVE without a tow truck', function () {
+    Game.time = 3100;
+    const bodyEconomic = require('../default/modules/bodies/bodyEconomic.js');
+    const ctrl = makeController(makePos(25, 25, 'W16N1'));
+    const withPad = makeRoom('W16N1', {controller: ctrl, container: makeContainer(makePos(24, 25, 'W16N1'), 0, 'contT')});
+    withPad.memory.temple = true;
+    const padBody = bodyEconomic.build('upgrader', {room: withPad, energyAmount: 3500, creepInfo: {}});
+    assert('temple pad upgrader keeps its WORK block', padBody.work === 20, JSON.stringify(padBody));
+    assert('temple pad upgrader has 0 MOVE with no tow truck', padBody.move === 0, JSON.stringify(padBody));
+    const noPad = makeRoom('W17N1', {controller: makeController(makePos(25, 25, 'W17N1'))});
+    noPad.memory.temple = true;
+    const walkBody = bodyEconomic.build('upgrader', {room: noPad, energyAmount: 3500, creepInfo: {}});
+    assert('temple upgrader with no pad still walks', walkBody.move > 0, JSON.stringify(walkBody));
 });
 
 console.log(passes + ' passed, ' + failures + ' failed');
