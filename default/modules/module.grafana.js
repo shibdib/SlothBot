@@ -868,12 +868,17 @@ function collectRoles() {
     const empire = Object.create(null);
     const rooms = Object.create(null);
     const assigned = Object.create(null);
+    const claimCreeps = [];
     let n = 0;
     for (const name in Game.creeps) {
         n++;
-        const mem = Game.creeps[name] && Game.creeps[name].memory;
+        const creep = Game.creeps[name];
+        const mem = creep && creep.memory;
         if (!mem) continue;
         if (mem.destination) assigned[mem.destination] = (assigned[mem.destination] || 0) + 1;
+        if (mem.role === 'claimer' || mem.role === 'claimAttacker') {
+            if (mem.destination) claimCreeps.push({destination: mem.destination, roomName: creep.room ? creep.room.name : null});
+        }
         if (!mem.role) continue;
         const role = mem.role;
         empire[role] = (empire[role] || 0) + 1;
@@ -883,7 +888,7 @@ function collectRoles() {
         if (!bag) bag = rooms[colony] = Object.create(null);
         bag[role] = (bag[role] || 0) + 1;
     }
-    return {empire, rooms, assigned, n};
+    return {empire, rooms, assigned, n, claimCreeps};
 }
 
 function stepCollectRoles(d, slice) {
@@ -893,15 +898,25 @@ function stepCollectRoles(d, slice) {
             empire: Object.create(null),
             rooms: Object.create(null),
             assigned: Object.create(null),
+            claimByName: Object.create(null),
             n: 0,
             skip: 0,
         };
     }
     const scan = d.roleScan;
+    if (!scan.claimByName) scan.claimByName = Object.create(null);
     let seen = 0;
     for (const name in Game.creeps) {
         seen++;
         if (seen <= scan.skip) continue;
+        const claimCreep = Game.creeps[name];
+        const claimMem = claimCreep && claimCreep.memory;
+        if (claimMem && (claimMem.role === 'claimer' || claimMem.role === 'claimAttacker') && claimMem.destination) {
+            scan.claimByName[name] = {
+                destination: claimMem.destination,
+                roomName: claimCreep.room ? claimCreep.room.name : null,
+            };
+        }
         if (slice && (seen & 31) === 0 && slice.over()) {
             scan.skip = seen - 1;
             return false;
@@ -1568,12 +1583,116 @@ function stringifyStats(stats) {
     return json;
 }
 
+function transferFingerprint() {
+    const g = Memory._grafana || {};
+    const src = g.transferLog || g.transfers || global._grafanaTransferLog || global._transferLog || null;
+    if (src) return JSON.stringify(src);
+    return JSON.stringify({out: g.tradeOut || null, in: g.tradeIn || null});
+}
+
+function stepCollectTail(d, slice) {
+    if (!d.tail) d.tail = {step: 0};
+    const tail = d.tail;
+    if (!d.claimCreeps) {
+        let list = (d.roles && d.roles.claimCreeps) || null;
+        if (!list && d.roleScan && d.roleScan.claimByName) {
+            list = [];
+            for (const k in d.roleScan.claimByName) list.push(d.roleScan.claimByName[k]);
+        }
+        d.claimCreeps = list || [];
+        tail.claimCreeps = d.claimCreeps;
+    }
+    while (tail.step < 6) {
+        if (slice && slice.over()) return false;
+        if (tail.step === 0) {
+            try {
+                const saved = typeof Memory !== 'undefined' && Memory._remoteBudget;
+                const extra = saved && (saved.estEpc || saved.skip);
+                if (extra) {
+                    const names = Object.keys(saved.estEpc || {}).concat(Object.keys(saved.skip || {}));
+                    for (let i = 0; i < names.length && d.remoteCount < MAX_REMOTES; i++) {
+                        const rName = names[i];
+                        if (!rName || d.seenRemote[rName] || d.rooms[rName]) continue;
+                        d.seenRemote[rName] = 1;
+                        d.remoteCount++;
+                        d.remotes[rName] = collectRemote(rName);
+                        d.remoteJson[rName] = JSON.stringify(d.remotes[rName]);
+                    }
+                }
+            } catch (e) { /* optional */ }
+            processTrades();
+            tail.transferFingerprint = transferFingerprint();
+            tail.combat = collectCombat(d.roles ? d.roles.assigned : null, d.claimCreeps);
+            tail.denial = foldDenial(tail.combat.targets);
+            tail.claimRoom = claimInProgress();
+            tail.claimEta = claimEtaFor(tail.claimRoom, d.claimCreeps);
+            tail.step++;
+        } else if (tail.step === 1) {
+            const gStore = Memory._grafana || {};
+            tail.deals = bankerTotals();
+            tail.orders = marketOrders();
+            tail.myOrders = collectMyOrders();
+            tail.cachedPrices = collectCachedPrices();
+            tail.dealsToday = collectDealsToday(gStore);
+            tail.energyPrice = cachedEnergyPrice();
+            tail.tradeOut = emitTradeSide(gStore.tradeOut);
+            tail.tradeIn = emitTradeSide(gStore.tradeIn);
+            tail.allies = collectAllies(gStore);
+            tail.requestsOut = collectRequestsOut(gStore);
+            tail.requestsIn = collectRequestsIn(gStore);
+            tail.step++;
+        } else if (tail.step === 2) {
+            const win = getWin();
+            try { tail.readiness = getEmpireReadiness() || {}; } catch (e) { tail.readiness = {}; }
+            tail.byModule = collectByModule(win);
+            tail.heapStats = heapStatsOut();
+            tail.roleStats = roleStatsOut(win);
+            tail.pathing = pathingOut(win);
+            ingestCompleted(win);
+            tail.completed = completedOut(win);
+            tail.energyGovOn = 0;
+            tail.energyGovLiquid = 0;
+            tail.energyRecoveryRooms = 0;
+            try {
+                const govMod = require('module.energyGovernor');
+                const govView = govMod.view();
+                tail.energyGovOn = govView.on ? 1 : 0;
+                tail.energyGovLiquid = Math.round(govView.pool || 0);
+                tail.energyRecoveryRooms = govMod.recoveryCount();
+            } catch (e) { /* governor optional */ }
+            tail.boostsReady = collectBoostsReady();
+            tail.boostGaps = collectBoostGaps();
+            tail.step++;
+        } else if (tail.step === 3) {
+            tail.pixelLastHour = pixelLastHour();
+            tail.spawnSkips = spawnSkipsOut();
+            try { const ledgerOut = require('module.energyLedger').graphite(); if (ledgerOut) tail.ledger = ledgerOut; } catch (e) { /* optional */ }
+            try { tail.remoteDrop = require('module.remoteLedger').stats(); } catch (e) { /* optional */ }
+            try { tail.segmentsStats = require('module.segmentManager').stats(); } catch (e) { /* optional */ }
+            try { tail.plansStats = require('planStore').stats(); } catch (e) { /* optional */ }
+            try { tail.snapsStats = require('snapStore').stats(); } catch (e) { /* optional */ }
+            try { tail.labsStats = require('module.labController').stats(); } catch (e) { /* optional */ }
+            tail.step++;
+        } else if (tail.step === 4) {
+            d.stats = collect(slice);
+            tail.step++;
+        } else if (tail.step === 5) {
+            let json = stringifyStats(d.stats);
+            if (!slice || !slice.over()) json = shrink(d.stats, json, 25000);
+            if (json.length > MAX_SEGMENT) json = shrink(d.stats, json);
+            d.json = json;
+            tail.step++;
+        }
+    }
+    return true;
+}
+
 function stepCollect() {
     if (!enabled()) return false;
     if (global.ticksSinceLastGlobalReset && global.ticksSinceLastGlobalReset() < 10) return false;
     const slot = Game.time % interval();
     if (slot === 6 || slot === 7) return false;
-    const slice = sliceBudget.begin('grafana', COLLECT_CPU_CAP);
+    const slice = sliceBudget.begin('grafana', require('module.grafanaConstants').STEP_COLLECT_CPU_CAP || 1.5);
     slice.enter('roles');
     const d = getDraft();
     const owned = global.MY_ROOMS || [];
@@ -1630,6 +1749,8 @@ function stepCollect() {
             d.remoteJson[rName] = JSON.stringify(d.remotes[rName]);
         }
     }
+    slice.enter('tail');
+    stepCollectTail(d, slice);
     slice.end();
     return true;
 }
@@ -1638,6 +1759,7 @@ function collect(slice) {
     remoteHaulMap = null;
     const d = global._grafanaDraft;
     const useDraft = d && d.cycle === collectCycle() && d.roles;
+    const tail = useDraft && d.tail ? d.tail : null;
     const rooms = useDraft ? d.rooms : Object.create(null);
     const remotes = useDraft ? d.remotes : Object.create(null);
     const owned = global.MY_ROOMS || [];
@@ -1660,6 +1782,11 @@ function collect(slice) {
 
     const win = getWin();
     const roles = useDraft ? d.roles : collectRoles();
+    let claimCreeps = (d && d.claimCreeps) || (roles && roles.claimCreeps) || null;
+    if (!claimCreeps && d && d.roleScan && d.roleScan.claimByName) {
+        claimCreeps = [];
+        for (const k in d.roleScan.claimByName) claimCreeps.push(d.roleScan.claimByName[k]);
+    }
     const creeps = roles.n;
     const empireMinerals = useDraft ? d.empireMinerals : Object.create(null);
     const prev = global._grafanaPrev;
@@ -1669,7 +1796,7 @@ function collect(slice) {
         hostiles: {invader: 0, player: 0, keeper: 0, roomsWithPlayers: 0},
     };
 
-    processTrades();
+    if (!tail) processTrades();
 
     if (slice) slice.enter('room');
     for (let i = useDraft ? owned.length : 0; i < owned.length; i++) {
@@ -1727,33 +1854,37 @@ function collect(slice) {
     }
 
     let readiness = {};
-    try {
-        readiness = getEmpireReadiness() || {};
-    } catch (e) {
-        readiness = {};
+    if (tail && tail.readiness) {
+        readiness = tail.readiness;
+    } else {
+        try {
+            readiness = getEmpireReadiness() || {};
+        } catch (e) {
+            readiness = {};
+        }
     }
-    const combat = collectCombat(roles.assigned);
-    const denial = foldDenial(combat.targets);
+    const combat = tail && tail.combat ? tail.combat : collectCombat(roles.assigned, claimCreeps);
+    const denial = tail && tail.denial ? tail.denial : foldDenial(combat.targets);
     const cpu = Game.cpu;
     const gcl = Game.gcl;
     const gpl = Game.gpl;
     const banker = Memory._banker || {};
     const watch = Memory.cpuWatch || {};
-    const deals = bankerTotals();
-    const orders = marketOrders();
+    const deals = tail && tail.deals ? tail.deals : bankerTotals();
+    const orders = tail && tail.orders ? tail.orders : marketOrders();
     const pixelKey = typeof PIXEL !== 'undefined' ? PIXEL : 'pixel';
     const militaryCreeps = (global.world && global.world.militaryCreeps && global.world.militaryCreeps.length) || 0;
 
     const claimRoom = claimInProgress();
     const gStore = Memory._grafana || {};
-    const myOrders = collectMyOrders();
-    const cachedPrices = collectCachedPrices();
-    const dealsToday = collectDealsToday(gStore);
+    const myOrders = tail && tail.myOrders ? tail.myOrders : collectMyOrders();
+    const cachedPrices = tail && tail.cachedPrices ? tail.cachedPrices : collectCachedPrices();
+    const dealsToday = tail && tail.dealsToday ? tail.dealsToday : collectDealsToday(gStore);
     const dt = prev && prev.tick ? Game.time - prev.tick : 0;
     const gclRate = round1(rateOverWindow(num(gcl.progress), prev && prev.gclP, !!(prev && prev.gclL != null && prev.gclL !== num(gcl.level)), dt));
     const gplRate = round1(rateOverWindow(num(gpl && gpl.progress), prev && prev.gplP, !!(prev && prev.gplL != null && prev.gplL !== num(gpl && gpl.level)), dt));
 
-    const byModule = collectByModule(win);
+    const byModule = tail && tail.byModule ? tail.byModule : collectByModule(win);
     const cpuOut = {
         used: round1(watch.lastCpu != null ? watch.lastCpu : cpu.getUsed()),
         limit: num(cpu.limit),
@@ -1767,17 +1898,17 @@ function collect(slice) {
     };
     const heapMb = heapUsedMb();
     if (heapMb != null) cpuOut.heap = heapMb;
-    Object.assign(cpuOut, heapStatsOut(), roleStatsOut(win));
+    Object.assign(cpuOut, tail && tail.heapStats ? tail.heapStats : heapStatsOut(), tail && tail.roleStats ? tail.roleStats : roleStatsOut(win));
     cpuOut.overLimitTicks = num(win.overLimitTicks);
     const intentCensus = watch.intentCensus;
     if (intentCensus) {
         cpuOut.intents = num(intentCensus.total);
         cpuOut.intentDupes = num(intentCensus.dupTotal);
     }
-    const pathing = pathingOut(win);
+    const pathing = tail && tail.pathing ? tail.pathing : pathingOut(win);
     if (pathing) cpuOut.pathing = pathing;
-    ingestCompleted(win);
-    const completed = completedOut(win);
+    if (!tail) ingestCompleted(win);
+    const completed = tail && tail.completed ? tail.completed : completedOut(win);
     if (completed) cpuOut.completed = completed;
     try {
         const budget = require('remoteBudget').stats();
@@ -1813,7 +1944,7 @@ function collect(slice) {
         energyBuyCredits: deals.energyBuyCredits,
         energySellCredits: deals.energySellCredits,
     };
-    const energyPrice = cachedEnergyPrice();
+    const energyPrice = tail && tail.energyPrice != null ? tail.energyPrice : cachedEnergyPrice();
     if (energyPrice != null) market.energyPrice = energyPrice;
     if (countKeys(myOrders.buy) || countKeys(myOrders.sell)) {
         market.book = {};
@@ -1826,13 +1957,19 @@ function collect(slice) {
     let energyGovOn = 0;
     let energyGovLiquid = 0;
     let energyRecoveryRooms = 0;
-    try {
-        const govMod = require('module.energyGovernor');
-        const govView = govMod.view();
-        energyGovOn = govView.on ? 1 : 0;
-        energyGovLiquid = Math.round(govView.pool || 0);
-        energyRecoveryRooms = govMod.recoveryCount();
-    } catch (e) { /* governor optional on the stats tick */
+    if (tail && tail.energyGovOn != null) {
+        energyGovOn = tail.energyGovOn;
+        energyGovLiquid = tail.energyGovLiquid || 0;
+        energyRecoveryRooms = tail.energyRecoveryRooms || 0;
+    } else {
+        try {
+            const govMod = require('module.energyGovernor');
+            const govView = govMod.view();
+            energyGovOn = govView.on ? 1 : 0;
+            energyGovLiquid = Math.round(govView.pool || 0);
+            energyRecoveryRooms = govMod.recoveryCount();
+        } catch (e) { /* governor optional on the stats tick */
+        }
     }
 
     let remotesParked = 0;
@@ -1894,7 +2031,7 @@ function collect(slice) {
         remoteHostileRooms,
         expansion: {
             claimTarget: claimRoom ? 1 : 0,
-            claimEta: claimEtaFor(claimRoom),
+            claimEta: tail && tail.claimEta != null ? tail.claimEta : claimEtaFor(claimRoom, claimCreeps),
             candidates: claimCandidateCount(),
         },
         terminal: {
@@ -1914,9 +2051,9 @@ function collect(slice) {
     empire.consoleErrorsTotal = gauge.consoleErrorsTotal;
     empire.plannerYields = num(global._plannerYieldTotal);
     Object.assign(empire, memoryGauge());
-    const boostsReady = collectBoostsReady();
+    const boostsReady = tail && tail.boostsReady ? tail.boostsReady : collectBoostsReady();
     if (countKeys(boostsReady)) empire.boostsReady = boostsReady;
-    const gaps = collectBoostGaps();
+    const gaps = tail && tail.boostGaps ? tail.boostGaps : collectBoostGaps();
     empire.boostsMissing = gaps.missing;
     empire.boostsShort = gaps.short;
     if (countKeys(roles.empire)) empire.roles = roles.empire;
@@ -1956,42 +2093,51 @@ function collect(slice) {
         },
         events: eventBlock(win, empireAlerts),
         trade: {
-            out: emitTradeSide(gStore.tradeOut),
-            in: emitTradeSide(gStore.tradeIn),
+            out: tail && tail.tradeOut ? tail.tradeOut : emitTradeSide(gStore.tradeOut),
+            in: tail && tail.tradeIn ? tail.tradeIn : emitTradeSide(gStore.tradeIn),
             energyCost: gStore.energyCost || {},
         },
-        allies: collectAllies(gStore),
+        allies: tail && tail.allies ? tail.allies : collectAllies(gStore),
         requests: {
-            out: collectRequestsOut(gStore),
-            in: collectRequestsIn(gStore),
+            out: tail && tail.requestsOut ? tail.requestsOut : collectRequestsOut(gStore),
+            in: tail && tail.requestsIn ? tail.requestsIn : collectRequestsIn(gStore),
         },
-        pixelGen: {lastHour: pixelLastHour()},
-        spawnSkips: spawnSkipsOut(),
+        pixelGen: {lastHour: tail && tail.pixelLastHour != null ? tail.pixelLastHour : pixelLastHour()},
+        spawnSkips: tail && tail.spawnSkips ? tail.spawnSkips : spawnSkipsOut(),
     };
-    try {
-        const ledgerOut = require('module.energyLedger').graphite();
-        if (ledgerOut) stats.ledger = ledgerOut;
-    } catch (e) { /* ledger optional on the stats tick */
-    }
-    try {
-        stats.remoteDrop = require('module.remoteLedger').stats();
-    } catch (e) { /* stage b optional on the stats tick */
-    }
-    try {
-        stats.segments = require('module.segmentManager').stats();
-    } catch (e) { /* broker optional on the stats tick */
-    }
-    try {
-        stats.plans = require('planStore').stats();
-    } catch (e) { /* plan store optional on the stats tick */
-    }
-    try {
-        stats.snaps = require('snapStore').stats();
-    } catch (e) { /* snapshot store optional on the stats tick */
-    }
-    try {
-        stats.labs = require('module.labController').stats();
-    } catch (e) { /* lab stats optional on the stats tick */
+    if (tail) {
+        if (tail.ledger) stats.ledger = tail.ledger;
+        if (tail.remoteDrop) stats.remoteDrop = tail.remoteDrop;
+        if (tail.segmentsStats) stats.segments = tail.segmentsStats;
+        if (tail.plansStats) stats.plans = tail.plansStats;
+        if (tail.snapsStats) stats.snaps = tail.snapsStats;
+        if (tail.labsStats) stats.labs = tail.labsStats;
+    } else {
+        try {
+            const ledgerOut = require('module.energyLedger').graphite();
+            if (ledgerOut) stats.ledger = ledgerOut;
+        } catch (e) { /* ledger optional on the stats tick */
+        }
+        try {
+            stats.remoteDrop = require('module.remoteLedger').stats();
+        } catch (e) { /* stage b optional on the stats tick */
+        }
+        try {
+            stats.segments = require('module.segmentManager').stats();
+        } catch (e) { /* broker optional on the stats tick */
+        }
+        try {
+            stats.plans = require('planStore').stats();
+        } catch (e) { /* plan store optional on the stats tick */
+        }
+        try {
+            stats.snaps = require('snapStore').stats();
+        } catch (e) { /* snapshot store optional on the stats tick */
+        }
+        try {
+            stats.labs = require('module.labController').stats();
+        } catch (e) { /* lab stats optional on the stats tick */
+        }
     }
     return diet(stats);
 }
@@ -2062,11 +2208,11 @@ function publishMonitor(stats) {
     }
 }
 
-/** True once stepCollect has finished the draft for this cycle (all owned rooms and their remotes). */
+/** True once stepCollect has finished the draft for this cycle (all owned rooms, remotes and prebuilt tail fragments). */
 function draftReady() {
     const d = global._grafanaDraft;
     const owned = global.MY_ROOMS || [];
-    return !!(d && d.cycle === collectCycle() && d.roles && d.roomCursor >= owned.length);
+    return !!(d && d.cycle === collectCycle() && d.roles && d.roomCursor >= owned.length && d.tail && d.tail.step >= 6 && d.stats && d.json);
 }
 
 function writeNow() {
@@ -2096,24 +2242,15 @@ function writeNow() {
         publishMonitor(null);
         return false;
     }
-    const slice = sliceBudget.begin('grafana', COLLECT_CPU_CAP);
+    const slice = sliceBudget.begin('grafana', require('module.grafanaConstants').WRITE_ASSEMBLE_CPU_CAP || 3);
     const t0 = slice.start;
-    let stats;
-    let json;
+    const draft = global._grafanaDraft;
+    const stats = draft.stats;
+    const json = draft.json;
     try {
-        stats = collect(slice);
         // Before shrink mutates stats. Segment 30 JSON is unchanged.
         publishMonitor(stats);
         slice.enter('write.assemble');
-        json = stringifyStats(stats);
-        // 90k RawMemory.segments assign is one unsplittable unit. Diet the
-        // blob toward ~25k so the copy cannot blow the collect cap alone.
-        if (!slice.over()) {
-            json = shrink(stats, json, 25000);
-        }
-        if (json.length > MAX_SEGMENT) {
-            json = shrink(stats, json);
-        }
     } catch (e) {
         slice.end();
         last.skipped = 'collect';
@@ -2122,7 +2259,11 @@ function writeNow() {
         if (!stats) publishMonitor(null);
         return false;
     }
-    writeTransferLog();
+    const transferFingerprint = draft.tail && draft.tail.transferFingerprint;
+    if (transferFingerprint !== global._grafanaTransferFingerprintLast) {
+        writeTransferLog();
+        global._grafanaTransferFingerprintLast = transferFingerprint;
+    }
     if (json.length > MAX_SEGMENT) {
         slice.end();
         last.skipped = 'size';

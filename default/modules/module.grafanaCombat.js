@@ -38,15 +38,24 @@ function claimInProgress() {
     return (Memory.claimTarget && Memory.claimTarget.room) || '';
 }
 
-function claimEtaFor(roomName) {
+function claimEtaFor(roomName, sharedClaimCreeps) {
     if (!roomName) return 0;
-    for (const n in Game.creeps) {
-        const c = Game.creeps[n];
-        const mem = c && c.memory;
-        if (!mem || (mem.role !== 'claimer' && mem.role !== 'claimAttacker')) continue;
-        if (mem.destination !== roomName) continue;
-        if (c.room && c.room.name === roomName) return 1;
-        if (c.room) return Math.max(1, Game.map.getRoomLinearDistance(c.room.name, roomName) * 50);
+    if (sharedClaimCreeps) {
+        for (let i = 0; i < sharedClaimCreeps.length; i++) {
+            const c = sharedClaimCreeps[i];
+            if (!c || c.destination !== roomName) continue;
+            if (c.roomName === roomName) return 1;
+            if (c.roomName) return Math.max(1, Game.map.getRoomLinearDistance(c.roomName, roomName) * 50);
+        }
+    } else {
+        for (const n in Game.creeps) {
+            const c = Game.creeps[n];
+            const mem = c && c.memory;
+            if (!mem || (mem.role !== 'claimer' && mem.role !== 'claimAttacker')) continue;
+            if (mem.destination !== roomName) continue;
+            if (c.room && c.room.name === roomName) return 1;
+            if (c.room) return Math.max(1, Game.map.getRoomLinearDistance(c.room.name, roomName) * 50);
+        }
     }
     const owned = global.MY_ROOMS || [];
     let min = 99;
@@ -161,7 +170,7 @@ function countPowerAtRisk() {
     }
 }
 
-function collectCombat(assigned) {
+function collectCombat(assigned, claimCreeps) {
     const byType = Object.create(null);
     const targets = Object.create(null);
     const targetCount = {n: 0, seen: Object.create(null)};
@@ -174,6 +183,7 @@ function collectCombat(assigned) {
         auxOps,
         byType,
         targets,
+        claimEta: claimEtaFor(claimInProgress(), claimCreeps),
         campaignPhase: camp && camp.phase ? (PHASE_CODE[camp.phase] || 0) : 0,
         campaignRooms: camp && camp.rooms && camp.rooms.length ? camp.rooms.length : 0,
         strongholdOps: byType.stronghold || 0,

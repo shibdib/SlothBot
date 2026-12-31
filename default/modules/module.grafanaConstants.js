@@ -13,6 +13,12 @@ const PHASE_CODE = {strip: 1, siege: 2, occupy: 3, claim: 4, hold: 5};
 const MAX_SEGMENT = 99000;
 const HEADROOM = 15;
 const COLLECT_CPU_CAP = 8;
+// Incremental grafana collection budget per non-write tick. The write tick
+// (phase 13) only assembles prebuilt fragments, so it uses the smaller
+// write cap below and never re-runs domain collectors.
+const STEP_COLLECT_CPU_CAP = 1.5;
+const WRITE_ASSEMBLE_CPU_CAP = 3;
+const COLLECT_CYCLE_CPU_BUDGET = 12;
 const MAX_REMOTES = 40;
 const MAX_TARGETS = 24;
 const TRANSFER_LOG_MAX = 200;
@@ -51,7 +57,8 @@ const DIAG_FIELDS = ['rawEnergy', 'stockEnergy', 'rawPct', 'stockPct'];
 const EMPIRE_ENERGY_FIELDS = ['income', 'expense', 'spare', 'stockEnergy', 'rawEnergy'];
 
 module.exports = {
-    ROLE_CODE, OP_CODE, PHASE_CODE, MAX_SEGMENT, HEADROOM, COLLECT_CPU_CAP, MAX_REMOTES, MAX_TARGETS,
+    ROLE_CODE, OP_CODE, PHASE_CODE, MAX_SEGMENT, HEADROOM, COLLECT_CPU_CAP, STEP_COLLECT_CPU_CAP,
+    WRITE_ASSEMBLE_CPU_CAP, COLLECT_CYCLE_CPU_BUDGET, MAX_REMOTES, MAX_TARGETS,
     TRANSFER_LOG_MAX, TRANSFER_LOG_BYTES, BOOK_CAP, BOOST_SHORT, CRITICAL_T3, HEAP_MB,
     SPAWN_IDLE_TICKS, PIXEL_HOUR, DOWNGRADE_WARN, SAFE_MODE_DURATION, EV_ATTACK, EV_DESTROYED,
     PHASE_SKIP, PHASE_RENAME, MODULE_NAMES, COLONY_CPU, KEY_UNSAFE, GRAFANA_DISABLE_TICKS,

@@ -282,10 +282,178 @@ function last_skipped_is(reason) {
     return !!(st && st.skipped === reason);
 }
 
+function setupGrafanaGame(time, roomNames) {
+    setGame(time);
+    global.GRAFANA_STATS = true;
+    global.MY_ROOMS = roomNames.slice();
+    Game.gcl = {level: 1, progress: 10, progressTotal: 1000};
+    Game.gpl = {level: 1, progress: 0, progressTotal: 1000};
+    Game.market = {credits: 123, orders: []};
+    Game.resources = {};
+    Game.map = {getRoomLinearDistance: function (a, b) { return a === b ? 0 : 1; }};
+    Game.rooms = {};
+    roomNames.forEach(function (name) {
+        const r = fakeRoom(name);
+        r.energyAvailable = 100;
+        r.energyCapacityAvailable = 300;
+        r.labs = [];
+        r.factory = null;
+        r.nuker = null;
+        r.powerSpawn = null;
+        r.terminal = null;
+        r.storage = null;
+        r.structures = [];
+        r.ramparts = [];
+        r.constructedWalls = [];
+        r.towers = [];
+        r.controller = {my: true, level: 2, progress: 10, progressTotal: 1000, safeMode: 0, ticksToDowngrade: 10000};
+        Game.rooms[name] = r;
+    });
+    Game.creeps = {
+        c1: {memory: {role: 'claimer', destination: 'W3N1', colony: roomNames[0]}, room: {name: roomNames[0]}},
+        c2: {memory: {role: 'harvester', colony: roomNames[0]}, room: {name: roomNames[0]}},
+    };
+    global.ROOM_REMOTE_TARGETS = {};
+    global.INTEL = {};
+    global.MY_USERNAME = 'me';
+    global._grafanaDraft = null;
+    global._grafanaPrev = null;
+    const segWrites = [];
+    const segData = {30: '', 31: '', 32: ''};
+    global.RawMemory = {segments: new Proxy(segData, {
+        set: function (t, p, v) { segWrites.push(String(p)); t[p] = v; return true; },
+        get: function (t, p) { return p in t ? t[p] : ''; },
+    })};
+    return {segWrites: segWrites, segData: segData};
+}
+
+function testWriteTickAssemblesPrebuiltDraft() {
+    const ctx = setupGrafanaGame(20, ['W1N1', 'W2N1']);
+    Memory._grafana = {transferLog: [{id: 't1', amount: 5}]};
+    global._grafanaTransferFingerprintLast = undefined;
+    grafana.stepCollect();
+    const d = global._grafanaDraft;
+    assert(d && d.tail && d.tail.step >= 6, 'stepCollect completes tail fragments');
+    assert(d && d.json && d.json.indexOf('W1N1') !== -1, 'prebuilt json contains rooms');
+    assert(d && d.stats && d.stats.rooms && d.stats.rooms.W1N1, 'draft stats contains W1N1');
+    assert(d && d.stats && d.stats.rooms && d.stats.rooms.W2N1, 'draft stats contains W2N1');
+    assert(d && d.stats && d.stats.empire && d.stats.empire.rooms === 2, 'empire rooms preserved');
+    assert(d && d.stats && d.stats.combat && d.stats.market && d.stats.cpu && d.stats.events && d.stats.trade && d.stats.allies && d.stats.requests, 'non-room fields preserved');
+    assert(d && d.stats && d.stats.spawnSkips, 'spawnSkips preserved');
+    Game.time = 33;
+    let scans = 0;
+    Game.creeps = new Proxy(Game.creeps, {ownKeys: function (t) { scans++; return Reflect.ownKeys(t); }});
+    const before30 = ctx.segWrites.filter(function (x) { return x === '30'; }).length;
+    grafana.run();
+    assert(scans === 0, 'write tick does zero Game.creeps scans, scans=' + scans);
+    assert(ctx.segWrites.filter(function (x) { return x === '30'; }).length === before30 + 1, 'write tick writes segment 30 once');
+    assert(ctx.segData[30] === d.json, 'segment 30 is prebuilt draft json');
+    const parsed = JSON.parse(ctx.segData[30]);
+    assert(parsed.rooms && parsed.rooms.W1N1 && parsed.empire, 'segment 30 json parses with rooms and empire');
+    global._grafanaDraft = null;
+    Game.creeps = {};
+}
+
+function testStepCollectDistributesRooms() {
+    const names = [];
+    for (let i = 0; i < 16; i++) names.push('W' + i + 'N1');
+    setupGrafanaGame(20, names);
+    Game.cpu.getUsed = function () { return Object.keys((global._grafanaDraft && global._grafanaDraft.rooms) || {}).length * 3; };
+    global._grafanaDraft = null;
+    Game.time = 20;
+    grafana.stepCollect();
+    const n1 = Object.keys((global._grafanaDraft && global._grafanaDraft.rooms) || {}).length;
+    assert(n1 >= 1, 'first stepCollect makes room progress, n=' + n1);
+    assert(n1 < 16, 'first stepCollect distributes rooms across ticks, n=' + n1);
+    const cap = grafanaConstants.STEP_COLLECT_CPU_CAP || grafanaConstants.COLLECT_CPU_CAP;
+    assert(cap <= 1.5, 'step collect cap <=1.5, cap=' + cap);
+    assert(n1 * 3 <= cap + 3, 'step collect stays near cap, n=' + n1 + ' cap=' + cap);
+    let done = false;
+    for (let t = 21; t < 40; t++) {
+        Game.time = t;
+        grafana.stepCollect();
+        if (Object.keys(global._grafanaDraft.rooms || {}).length >= 16) { done = true; break; }
+    }
+    assert(done, 'per-room collection completes within the cycle window');
+    Game.cpu.getUsed = function () { return 0; };
+    global._grafanaDraft = null;
+}
+
+function testTransferLogNotRewrittenWhenUnchanged() {
+    const ctx = setupGrafanaGame(20, ['W1N1']);
+    Memory._grafana = {transferLog: [{id: 't1'}]};
+    global._grafanaTransferFingerprintLast = undefined;
+    grafana.stepCollect();
+    Game.time = 33;
+    grafana.run();
+    const afterFirst31 = ctx.segWrites.filter(function (x) { return x === '31'; }).length;
+    assert(afterFirst31 === 1, 'first write writes transfer log segment 31 once, n=' + afterFirst31);
+    Game.time = 40;
+    grafana.stepCollect();
+    Game.time = 53;
+    grafana.run();
+    const afterSecond31 = ctx.segWrites.filter(function (x) { return x === '31'; }).length;
+    assert(afterSecond31 === afterFirst31, 'unchanged transfer log is not rewritten, n=' + afterSecond31);
+    assert(ctx.segWrites.filter(function (x) { return x === '30'; }).length === 2, 'segment 30 written in both cycles');
+    Memory._grafana.transferLog = [{id: 't1'}, {id: 't2'}];
+    Game.time = 60;
+    grafana.stepCollect();
+    Game.time = 73;
+    grafana.run();
+    const afterThird31 = ctx.segWrites.filter(function (x) { return x === '31'; }).length;
+    assert(afterThird31 === afterSecond31 + 1, 'changed transfer log is rewritten, n=' + afterThird31);
+    delete global._grafanaTransferFingerprintLast;
+    global._grafanaDraft = null;
+}
+
+function testWriteTickRefusesStaleDraft() {
+    const ctx = setupGrafanaGame(20, ['W1N1']);
+    Memory._grafana = {transferLog: [{id: 't1'}]};
+    grafana.stepCollect();
+    Game.time = 33;
+    grafana.run();
+    const before30 = ctx.segWrites.filter(function (x) { return x === '30'; }).length;
+    assert(before30 === 1, 'fresh draft writes segment 30');
+    let scans = 0;
+    Game.creeps = new Proxy(Game.creeps, {ownKeys: function (t) { scans++; return Reflect.ownKeys(t); }});
+    Game.time = 53;
+    grafana.run();
+    assert(scans === 0, 'stale write tick does zero Game.creeps scans');
+    assert(ctx.segWrites.filter(function (x) { return x === '30'; }).length === before30, 'stale draft is not assembled on write tick');
+    assert(last_skipped_is('draft'), 'stale draft skips with reason draft');
+    global._grafanaDraft = null;
+    Game.creeps = {};
+}
+
+function testClaimEtaUsesSharedPass() {
+    const combat = require(path.join(ROOT, 'module.grafanaCombat.js'));
+    setGame(20);
+    Game.map = {getRoomLinearDistance: function (a, b) { return a === b ? 0 : 2; }};
+    global.MY_ROOMS = ['W1N1'];
+    let scans = 0;
+    Game.creeps = new Proxy({c1: {memory: {role: 'claimer', destination: 'W9N9'}, room: {name: 'W1N1'}}}, {
+        ownKeys: function (t) { scans++; return Reflect.ownKeys(t); },
+    });
+    const eta = combat.claimEtaFor('W3N1', [{destination: 'W3N1', roomName: 'W2N1'}]);
+    assert(eta === 100, 'claimEtaFor uses shared list distance, eta=' + eta);
+    assert(scans === 0, 'claimEtaFor with shared list does not scan Game.creeps');
+    const eta2 = combat.claimEtaFor('W2N1', [{destination: 'W2N1', roomName: 'W2N1'}]);
+    assert(eta2 === 1, 'claimEtaFor shared list in-room eta is 1');
+    const eta3 = combat.claimEtaFor('W3N1', []);
+    assert(eta3 === 100, 'claimEtaFor empty shared list falls back to owned rooms, eta=' + eta3);
+    assert(scans === 0, 'claimEtaFor fallback with shared list does not scan Game.creeps');
+    Game.creeps = {};
+}
+
 testGrafanaStepCollectCap();
 testGrafanaIncrementalStringify();
 testCollectDefenseUsesTypedLists();
 testWriteTickDoesNotRecollect();
+testWriteTickAssemblesPrebuiltDraft();
+testStepCollectDistributesRooms();
+testTransferLogNotRewrittenWhenUnchanged();
+testWriteTickRefusesStaleDraft();
+testClaimEtaUsesSharedPass();
 testStatsWriteDue();
 testShouldRunAgrees();
 testSegmentRequests();
