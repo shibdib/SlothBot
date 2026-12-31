@@ -262,8 +262,13 @@ Module._load = origLoad;
 
 // The stub layers overrides over the real pathUtils, so every export
 // (including mazeOpsCapForSearch) reaches pathMove.js.
-assert(typeof stubs.pathUtils.mazeOpsCapForSearch === 'function',
+assert(typeof stubs.pathUtils.mazeOpsCapForSearch === 'function'
+    && stubs.pathUtils.mazeOpsCapForSearch === realPathUtils.mazeOpsCapForSearch,
     'pathUtils stub exposes real mazeOpsCapForSearch');
+assertEqual(realPathUtils.mazeOpsCapForSearch(true, true, false, 12000), 3000,
+    'economy main search in an obstacles room is capped at 3000');
+assertEqual(realPathUtils.mazeOpsCapForSearch(true, true, true, 12000), 0,
+    'economy hop search in an obstacles room is not raised');
 
 function makeCreep(name, roomName, x, y) {
     const c = Object.create(Creep.prototype);

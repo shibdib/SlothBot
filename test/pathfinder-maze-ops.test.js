@@ -83,4 +83,10 @@ assert.strictEqual(pathUtils.mazeOpsCapForSearch(false, false, false, MAZE_MAXOP
 // The economy cap never follows the full maze budget.
 assert.strictEqual(pathUtils.mazeOpsCapForSearch(true, true, false, 99999), 3000);
 
+// Harnesses layer call-counting overrides over the real module with a spread;
+// the cap helper must survive that layering so pathMove.js can destructure it.
+const layered = Object.assign({}, pathUtils, {getMoveWeight: () => {}});
+assert.strictEqual(layered.mazeOpsCapForSearch, pathUtils.mazeOpsCapForSearch,
+    'spread-layered pathUtils must keep mazeOpsCapForSearch');
+
 console.log('pathfinder-maze-ops: ok');

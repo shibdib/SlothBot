@@ -110,15 +110,6 @@ global.Game = {
 };
 global.INTEL = {};
 global._cpuWatchHooks = true;
-global.OK = 0;
-global.ERR_TIRED = -11;
-global.ERR_BUSY = -4;
-global.MOVE = 'move';
-global.CLAIM = 'claim';
-global.ATTACK = 'attack';
-global.WORK = 'work';
-global.RANGED_ATTACK = 'ranged_attack';
-global.TERRAIN_MASK_WALL = 1;
 global.RoomPosition = class RoomPosition {
     constructor(x, y, roomName) {
         this.x = x;
@@ -144,6 +135,13 @@ Module._load = function (request) {
 };
 
 const {shibMove} = require(path.join(__dirname, '..', 'default', 'modules', 'pathFinder', 'pathMove.js'));
+
+// The stub layers overrides over the real pathUtils, so every export
+// (including mazeOpsCapForSearch) reaches pathMove.js.
+assert.strictEqual(typeof stubs.pathUtils.mazeOpsCapForSearch, 'function',
+    'pathUtils stub exposes real mazeOpsCapForSearch');
+assert.strictEqual(stubs.pathUtils.mazeOpsCapForSearch, realPathUtils.mazeOpsCapForSearch,
+    'pathUtils stub uses the real mazeOpsCapForSearch');
 
 function makeCreep() {
     const creep = new global.Creep();

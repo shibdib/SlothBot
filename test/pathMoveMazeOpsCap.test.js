@@ -153,20 +153,34 @@ function searchMaxOpsFor(dest) {
     return searchedMaxOps.slice();
 }
 
-// Hop search: the destination is two rooms away, so the creep searches to the exit tile.
-const hopOps = searchMaxOpsFor(new FakeRoomPosition(25, 25, 'W3N1'));
-assert.ok(hopCalls > 0, 'cross-room move must use the exit hop');
-assert.ok(hopOps.length > 0, 'expected at least one PathFinder search for the hop');
-for (const maxOps of hopOps) {
-    assert.ok(maxOps <= 3000, `economy hauler hop search used maxOps ${maxOps}, expected <= 3000`);
+// pathMove.js loads the real pathUtils; the scope-aware cap helper must be present.
+const realPathUtils = require(path.join(PATH_DIR, 'pathUtils.js'));
+assert.strictEqual(typeof realPathUtils.mazeOpsCapForSearch, 'function',
+    'real pathUtils must export mazeOpsCapForSearch');
+
+function checkHopSearch() {
+    // The destination is two rooms away, so the creep searches to the exit tile.
+    const ops = searchMaxOpsFor(new FakeRoomPosition(25, 25, 'W3N1'));
+    assert.ok(hopCalls > 0, 'cross-room move must use the exit hop');
+    assert.ok(ops.length > 0, 'expected at least one PathFinder search for the hop');
+    for (const maxOps of ops) {
+        assert.ok(maxOps <= 3000, `economy hauler hop search used maxOps ${maxOps}, expected <= 3000`);
+    }
+    return ops;
 }
 
-// Main search: a same-room destination in the obstacles room, no exit hop.
-const mainOps = searchMaxOpsFor(new FakeRoomPosition(40, 40, 'W1N1'));
-assert.strictEqual(hopCalls, 0, 'same-room move must not use the exit hop');
-assert.ok(mainOps.length > 0, 'expected at least one PathFinder search for the main search');
-for (const maxOps of mainOps) {
-    assert.ok(maxOps <= 3000, `economy hauler main search used maxOps ${maxOps}, expected <= 3000`);
+function checkMainSearch() {
+    // A same-room destination in the obstacles room, no exit hop.
+    const ops = searchMaxOpsFor(new FakeRoomPosition(40, 40, 'W1N1'));
+    assert.strictEqual(hopCalls, 0, 'same-room move must not use the exit hop');
+    assert.ok(ops.length > 0, 'expected at least one PathFinder search for the main search');
+    for (const maxOps of ops) {
+        assert.ok(maxOps <= 3000, `economy hauler main search used maxOps ${maxOps}, expected <= 3000`);
+    }
+    return ops;
 }
+
+const hopOps = checkHopSearch();
+const mainOps = checkMainSearch();
 
 console.log('pathMoveMazeOpsCap: ok', {hop: hopOps, main: mainOps});
