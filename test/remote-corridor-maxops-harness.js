@@ -1,7 +1,7 @@
 'use strict';
 /*
- * Remote corridor PathFinder uses a cheap same-room budget, paved rooms skip
- * a new search, and an incomplete stub with nothing left to pave is not retried.
+ * Remote corridor PathFinder uses a cheap first budget, retries incomplete
+ * corridors once at 8000 ops, and does not treat an incomplete stub as done.
  * Run: node -r ./test/screeps-resolve.js -r ./test/screeps-globals.js test/remote-corridor-maxops-harness.js
  */
 require('./screeps-globals');
@@ -23,9 +23,9 @@ assert(Array.isArray(RESOURCES_ALL) && RESOURCES_ALL.length > 50, 'full Screeps 
 
 const src = fs.readFileSync(MODULE_PATH, 'utf8');
 assert(/REMOTE_CORRIDOR_MAXOPS\s*=\s*2500/.test(src), 'remote corridor maxOps is 2500');
-assert(src.indexOf('maxOps: 8000') === -1 || src.indexOf('maxOps: REMOTE_CORRIDOR_MAXOPS') !== -1,
-    'searchRemoteRoadPath uses REMOTE_CORRIDOR_MAXOPS');
-assert(src.indexOf('intel.roadsBuilt') !== -1, 'needs-work uses INTEL.roadsBuilt for paved remotes');
+assert(/REMOTE_CORRIDOR_RETRY_MAXOPS\s*=\s*8000/.test(src), 'incomplete retry maxOps is 8000');
+assert(src.indexOf("getRemoteRoadPlan(room, colony, context)") !== -1,
+    'needs-work uses getRemoteRoadPlan (not a cold roadsBuilt skip)');
 
 class RoomPosition {
     constructor(x, y, roomName) {
@@ -116,12 +116,22 @@ function loadGeom() {
             },
             search(origin, goal, opts) {
                 searches.push(opts && opts.maxOps);
-                return {path: [], ops: opts && opts.maxOps || 0, incomplete: true};
+                const from = origin.pos || origin;
+                return {
+                    path: [{x: from.x, y: from.y, roomName: from.roomName}],
+                    ops: opts && opts.maxOps || 0,
+                    incomplete: true,
+                };
             },
         },
         pfSearch: (origin, goal, opts) => {
             searches.push(opts && opts.maxOps);
-            return {path: [], ops: opts && opts.maxOps || 0, incomplete: true};
+            const from = origin.pos || origin;
+            return {
+                path: [{x: from.x, y: from.y, roomName: from.roomName}],
+                ops: opts && opts.maxOps || 0,
+                incomplete: true,
+            };
         },
         INTEL: {E1N1: {roadsBuilt: true, owner: undefined}},
         log: {d() {}, a() {}, e() {}},
@@ -151,13 +161,16 @@ function loadGeom() {
     return {api: mod.exports, sandbox};
 }
 
-const {api, sandbox} = loadGeom();
+const {api} = loadGeom();
 assert(api.REMOTE_CORRIDOR_MAXOPS === 2500, 'exported corridor maxOps is 2500');
+assert(api.REMOTE_CORRIDOR_RETRY_MAXOPS === 8000, 'exported retry maxOps is 8000');
 assert(typeof api.shouldRetryFailedPaths === 'function', 'shouldRetryFailedPaths is exported');
-assert(api.shouldRetryFailedPaths({pathFailures: 2, tilesDone: true, missing: [], computedTick: 100}) === false,
-    'a paved incomplete stub is not retried');
-assert(api.shouldRetryFailedPaths({pathFailures: 2, tilesDone: false, missing: [{}], computedTick: 100}) === true,
-    'a gap still retries after FAILED_PATH_RETRY');
+assert(api.shouldRetryFailedPaths({pathFailures: 2, tilesDone: true, missing: [], computedTick: 100}) === true,
+    'owned failed paths still retry even when remaining tiles are paved');
+assert(api.shouldRetryIncompleteRemote({pathIncomplete: true, highOpsTried: false, computedTick: 100}) === true,
+    'an incomplete cheap search retries after FAILED_PATH_RETRY');
+assert(api.shouldRetryIncompleteRemote({pathIncomplete: true, highOpsTried: true, computedTick: 100}) === false,
+    'incomplete is retried at 8000 only once');
 
 const room = {
     name: 'E1N1',
@@ -176,13 +189,26 @@ const room = {
     find: () => [],
     lookForAt: () => [],
 };
+
+const {api: api2, sandbox} = loadGeom();
 sandbox.Game.rooms.E1N1 = room;
 sandbox.ROOM_REMOTE_TARGETS.W1N1 = [{room: 'E1N1'}];
-
+sandbox.Game.time = 10;
 searches.length = 0;
-const needs = api.remoteRoomNeedsRoadWork(room, 'W1N1', {});
-assert(needs === false, 'a paved remote with INTEL.roadsBuilt does not need road work');
-assert(searches.length === 0, 'paved remote needs-work does not PathFind, searches=' + searches.length);
+api2.remoteRoomNeedsRoadWork(room, 'W1N1', {});
+assert(searches.length > 0, 'cold cache PathFinds even when INTEL.roadsBuilt');
+assert(searches.every((ops) => ops === 2500), 'cold search uses the cheap budget, got ' + searches.join(','));
+
+const plan = api2.getRemoteRoadPlan(room, 'W1N1', {});
+assert(plan.pathIncomplete === true, 'cheap miss is marked incomplete');
+assert(plan.complete !== true, 'an incomplete corridor is not marked complete');
+assert(plan.highOpsTried !== true, 'first search is not the high-ops retry');
+
+sandbox.Game.time = 10 + 50;
+searches.length = 0;
+api2.getRemoteRoadPlan(room, 'W1N1', {});
+assert(searches.length > 0 && searches.every((ops) => ops === 8000),
+    'incomplete retry uses 8000 ops, got ' + searches.join(','));
 
 if (failed) {
     console.error('remote-corridor-maxops-harness: ' + failed + ' failed');
