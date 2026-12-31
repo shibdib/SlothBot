@@ -531,7 +531,9 @@ module.exports.loop = function () {
                         global._grafanaSampleCpu = {tick: Game.time, cpu: Game.cpu.getUsed() - gs0};
                         if (grafana.shouldRun()) {
                             cpuWatch.mark('graf');
+                            const gw0 = Game.cpu.getUsed();
                             grafana.run();
+                            cpuWatch.noteWriteCpu(Game.cpu.getUsed() - gw0);
                         }
                     }
                 } catch (e) {

@@ -87,6 +87,7 @@ class World {
             require('module.remoteLedger').run();
         } catch (e) { /* stage b is optional */
         }
+        cpuWatch.mark('rledger');
 
         // Terminal/renewal/nuke/factory energy sinks live on the heap. Snapshot last
         // tick's bag for this tick's spare calc, then start a fresh bag.

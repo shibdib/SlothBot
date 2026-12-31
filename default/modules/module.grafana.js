@@ -217,6 +217,12 @@ function emptyWin() {
         roleTicks: 0,
         overLimitTicks: 0,
         pathing: emptyPathing(),
+        completedN: 0,
+        cpuSeries: [],
+        cpuMax: 0,
+        cpuMaxT: null,
+        modMax: Object.create(null),
+        tagStat: Object.create(null),
     };
 }
 
@@ -245,6 +251,14 @@ function getWin() {
         w.cpuN = 0;
     }
     if (!w.pathing) w.pathing = emptyPathing();
+    if (!w.cpuSeries) {
+        w.completedN = 0;
+        w.cpuSeries = [];
+        w.cpuMax = 0;
+        w.cpuMaxT = null;
+        w.modMax = Object.create(null);
+        w.tagStat = Object.create(null);
+    }
     if (!w.roles) w.roles = Object.create(null);
     if (w.roleTicks == null) w.roleTicks = 0;
     if (w.overLimitTicks == null) w.overLimitTicks = 0;
@@ -418,6 +432,7 @@ function sample() {
     } catch (e) { /* boot */
     }
 
+    ingestCompleted(win);
     const watch = Memory.cpuWatch;
     const prevCpu = watch && watch.lastCpu;
     if (prevCpu > 0 && isFinite(prevCpu)) {
@@ -456,6 +471,67 @@ function sample() {
         } catch (e) { /* sample is best-effort */
         }
     }
+}
+
+const CPU_SERIES_CAP = 200;
+const COMPLETED_LABEL_CAP = 12;
+
+// Completed-tick records from module.cpuWatch, keyed by their stamped tick. The cursor lives
+// on global, so it survives the window reset and every tick is counted once.
+function ingestCompleted(win) {
+    const recs = cpuWatchMod.completedSince(global._grafanaCompletedT || 0);
+    for (let i = 0; i < recs.length; i++) {
+        const r = recs[i];
+        global._grafanaCompletedT = r.t;
+        win.completedN++;
+        win.cpuSeries.push(r.cpu);
+        if (win.cpuSeries.length > CPU_SERIES_CAP) win.cpuSeries.shift();
+        if (win.cpuMaxT == null || r.cpu > win.cpuMax) {
+            win.cpuMax = r.cpu;
+            win.cpuMaxT = r.t;
+        }
+        for (const m in r.mods) {
+            const cur = win.modMax[m];
+            if (!cur || r.mods[m] > cur.max) win.modMax[m] = {max: r.mods[m], t: r.t};
+        }
+        for (const k in r.tags) {
+            const row = win.tagStat[k] || (win.tagStat[k] = {n: 0, total: 0, max: 0, active: 0});
+            row.n += r.tags[k].n;
+            row.total += r.tags[k].s;
+            row.active++;
+            if (r.tags[k].s > row.max) row.max = r.tags[k].s;
+        }
+    }
+}
+
+// Compact window view: average, p95, max with its tick, top modules and jobs (capped).
+function completedOut(win) {
+    const series = win.cpuSeries;
+    const n = series ? series.length : 0;
+    if (!n) return null;
+    let sum = 0;
+    for (let i = 0; i < n; i++) sum += series[i];
+    const sorted = series.slice().sort((a, b) => a - b);
+    const out = {
+        ticks: win.completedN,
+        avg: round1(sum / n),
+        p95: round1(sorted[Math.min(n - 1, Math.floor(n * 0.95))]),
+        max: round1(win.cpuMax),
+        maxT: win.cpuMaxT,
+        mods: {},
+        jobs: {},
+    };
+    const mods = Object.keys(win.modMax).sort((a, b) => win.modMax[b].max - win.modMax[a].max);
+    for (let i = 0; i < mods.length && i < COMPLETED_LABEL_CAP; i++) {
+        const row = win.modMax[mods[i]];
+        out.mods[mods[i]] = {max: round1(row.max), t: row.t};
+    }
+    const jobs = Object.keys(win.tagStat).sort((a, b) => win.tagStat[b].total - win.tagStat[a].total);
+    for (let i = 0; i < jobs.length && i < COMPLETED_LABEL_CAP; i++) {
+        const row = win.tagStat[jobs[i]];
+        out.jobs[jobs[i]] = {n: row.n, max: round1(row.max), avg: round1(row.total / row.active)};
+    }
+    return out;
 }
 
 function foldEvents(room, win) {
@@ -1670,6 +1746,8 @@ function collect(slice) {
     }
     const pathing = pathingOut(win);
     if (pathing) cpuOut.pathing = pathing;
+    const completed = completedOut(win);
+    if (completed) cpuOut.completed = completed;
     try {
         const budget = require('remoteBudget').stats();
         cpuOut.remoteBudget = round1(budget.budget);

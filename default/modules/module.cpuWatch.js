@@ -39,6 +39,12 @@ const HOT_HOUR_AVG_LIMIT = 12;
 const HOT_HOUR_SPIKE_MIN = 12;
 const HOT_HOUR_SPIKE_EXTRA = 8;
 const HOT_ACCUM_MIN = 0.15;
+// Completed-tick records feed grafana (one per endTick). The spike ring keeps the worst
+// ticks in Memory, outside the notify cooldown and the hourly accumulator.
+const COMPLETED_RING = 24;
+const SPIKE_RING = 30;
+const SPIKE_TOTAL_CPU = 40;
+const SPIKE_PART_CPU = 15;
 // Ticks at or above this share of the CPU limit keep a formatted snapshot for
 // a possible timeout report. Quieter ticks skip the string formatting entirely.
 const WARM_TICK_RATIO = 0.5;
@@ -151,10 +157,33 @@ function noteSliceOver(row) {
     reportLine('[SL] t' + row.tick + ' ' + row.job + '.' + row.unit + ' ' + row.cpu);
 }
 
+// Per-tick tag totals for the completed-tick record. Summed across rooms by tag.
+// Sub-steps (noteSubStep) are not tags and never reach this bag, so nothing is counted twice.
+function addTickTag(key, spent) {
+    const h = heap();
+    if (h.tagTick !== Game.time) {
+        h.tagTick = Game.time;
+        h.tags = Object.create(null);
+    }
+    let row = h.tags[key];
+    if (!row) row = h.tags[key] = {s: 0, n: 0};
+    row.s += spent;
+    row.n++;
+}
+
+// Grafana run() cost on the write tick. It is billed to this tick's completed record,
+// which grafana ingests in the window after the write.
+function noteWriteCpu(spent) {
+    if (!(spent > 0)) return;
+    const h = heap();
+    h.carryWrite = (h.carryWrite || 0) + spent;
+}
+
 function noteHot(tag, room, spent) {
     if (!(spent >= HOT_ACCUM_MIN)) return;
     resetHookStats();
     const key = tag || 'hot';
+    addTickTag(key, spent);
     const h = getCpuHour();
     addBag(h.hot, key, spent);
     if (room) {
@@ -1391,6 +1420,93 @@ function clearSnapshot(watch) {
     if (watch.prevRooms !== undefined) delete watch.prevRooms;
 }
 
+function addModPhases(mods, phases) {
+    if (!phases || !phases.length) return;
+    let prev = 0;
+    for (let i = 0; i < phases.length; i++) {
+        const p = phases[i];
+        const delta = p.spent != null ? p.spent : p.cpu - prev;
+        prev = p.cpu;
+        if (!(delta > 0)) continue;
+        // 'colony' rows are nested inside the 'colonies' mark, so they are skipped here.
+        if (p.name === 'start' || p.name === 'end' || p.name === 'world' || p.name === 'colony') continue;
+        mods[p.name] = (mods[p.name] || 0) + delta;
+    }
+}
+
+// One record per completed tick, stamped with Game.time. Module totals come from the
+// phase list; tag totals come from noteHot (already summed across rooms).
+function completedRecord(used, phases) {
+    const h = heap();
+    const mods = Object.create(null);
+    addModPhases(mods, phases);
+    const tags = Object.create(null);
+    if (h.tagTick === Game.time && h.tags) {
+        for (const k in h.tags) tags[k] = {s: h.tags[k].s, n: h.tags[k].n};
+    }
+    if (h.carryWrite > 0) {
+        const row = tags['grafana.write'] || (tags['grafana.write'] = {s: 0, n: 0});
+        row.s += h.carryWrite;
+        row.n++;
+        h.carryWrite = 0;
+    }
+    return {t: Game.time, cpu: used, mods: mods, tags: tags};
+}
+
+function worstPart(rec) {
+    let name = '';
+    let cpu = 0;
+    for (const k in rec.mods) {
+        if (rec.mods[k] > cpu) {
+            cpu = rec.mods[k];
+            name = k;
+        }
+    }
+    for (const k in rec.tags) {
+        if (rec.tags[k].s > cpu) {
+            cpu = rec.tags[k].s;
+            name = k;
+        }
+    }
+    return {name: name, cpu: cpu};
+}
+
+function spikeRing() {
+    const watch = watchMem();
+    if (!watch.spikes) watch.spikes = [];
+    return watch.spikes;
+}
+
+// Kept in Memory so it survives a global reset. Independent of classify(), canNotify()
+// and the hourly accumulator, so a moderate spike is not lost to the notify cooldown.
+function noteSpikeRing(rec, limit) {
+    const worst = worstPart(rec);
+    if (!(rec.cpu >= limit + SPIKE_TOTAL_CPU) && !(worst.cpu >= SPIKE_PART_CPU)) return;
+    const ring = spikeRing();
+    if (ring.length && ring[ring.length - 1].t === rec.t) return;
+    ring.push({t: rec.t, c: Math.round(rec.cpu), top: worst.name, v: Math.round(worst.cpu)});
+    while (ring.length > SPIKE_RING) ring.shift();
+    reportLine(`[SX] t${rec.t} ${cpuCompact(rec.cpu)}/${limit} ${worst.name}:${Math.round(worst.cpu)}`);
+}
+
+function publishCompleted(rec, limit) {
+    const h = heap();
+    if (!h.completed) h.completed = [];
+    h.completed.push(rec);
+    while (h.completed.length > COMPLETED_RING) h.completed.shift();
+    noteSpikeRing(rec, limit);
+}
+
+// Completed-tick records newer than t, oldest first. Grafana keeps its own cursor.
+function completedSince(t) {
+    const list = heap().completed || [];
+    const out = [];
+    for (let i = 0; i < list.length; i++) {
+        if (list[i].t > t) out.push(list[i]);
+    }
+    return out;
+}
+
 function endTick() {
     const h = heap();
     if (h.ended === Game.time) return;
@@ -1411,6 +1527,7 @@ function endTick() {
     }
 
     const kind = classify(used, limit, tickLimit);
+    publishCompleted(completedRecord(used, h.phases), limit);
     if (heapProbeOn()) h.heapEnd = heapUsed();
     // The sub-step summary is cheap and a timeout on the next tick reports it, so keep it every tick.
     const sub = subSummary();
@@ -1717,6 +1834,9 @@ module.exports = {
     armFineSample,
     noteSpawnStall,
     dumpSpawnStalls,
+    noteWriteCpu,
+    completedSince,
+    spikeRing,
     roleHeapProbe,
     installRoleProbe,
 };

@@ -447,6 +447,51 @@ function testOverheadSanity(W) {
     W.endTick();
 }
 
+// Completed-tick record (grafana's input): stamped with Game.time, cross-room tag sums,
+// nested sub-steps kept out of tags, the grafana write carried into its tick, and a spike
+// ring that ignores the notify cooldown and survives a heap reset.
+function testCompletedRecord(W) {
+    idleTicks(W, 3);
+    nextTick();
+    W.startTick();
+    W.noteHot('rq.rf', 'E1N1', 40);
+    W.noteHot('rq.rf', 'E2N2', 36);
+    W.noteSubStep('rq.rf.sub', 'E1N1', 30);
+    GAME.cpu.used = 42;
+    W.mark('planner');
+    GAME.cpu.used = 60;
+    W.noteWriteCpu(20);
+    W.endTick();
+
+    const rec = W.completedSince(GAME.time - 1).pop();
+    assert(rec && rec.t === GAME.time, '(e) record stamped with Game.time');
+    assert(rec && rec.cpu === 60, '(e) completed cpu is the endTick reading, got ' + (rec && rec.cpu));
+    assert(rec && rec.tags['rq.rf'] && rec.tags['rq.rf'].s === 76 && rec.tags['rq.rf'].n === 2,
+        '(e) two rooms summed per tag, got ' + JSON.stringify(rec && rec.tags));
+    assert(rec && rec.tags['rq.rf.sub'] === undefined, '(e) sub-step is not a tag');
+    assert(rec && rec.mods.planner === 42, '(e) module phase kept, got ' + (rec && rec.mods.planner));
+    assert(rec && rec.tags['grafana.write'] && rec.tags['grafana.write'].s === 20,
+        '(e) grafana write carried into its tick');
+
+    // The notify cooldown is active. A moderate single-job spike must still be kept.
+    nextTick();
+    W.startTick();
+    sandbox.Memory.cpuWatch.lastNotify = GAME.time;
+    W.noteHot('pf', 'E1N1', 20);
+    GAME.cpu.used = 25;
+    W.endTick();
+    const top = W.spikeRing()[W.spikeRing().length - 1];
+    assert(top && top.t === GAME.time && top.top === 'pf' && top.v === 20,
+        '(e) moderate spike kept under cooldown, got ' + JSON.stringify(top));
+
+    // A global reset drops the heap. The spike ring lives in Memory and survives it.
+    delete sandbox._cpuWatchHeap;
+    assert(W.spikeRing().length >= 2, '(e) spike ring survives a heap reset');
+    assert(W.completedSince(0).length === 0, '(e) completed ring resets with the heap');
+    sandbox.Memory.cpuWatch.lastNotify = 0;
+    GAME.cpu.used = 5;
+}
+
 function main() {
     const W = loadModule(FILES.watch);
     const origNoteHot = sandbox.noteHot;
@@ -467,6 +512,7 @@ function main() {
     testTimeoutLine(W, H, U);
     testRoutingAndThresholds(W, H, Harv, U);
     testOverheadSanity(W);
+    testCompletedRecord(W);
 
     console.log('cpu-watch-substep-harness: ' + passed + ' passed, ' + failed + ' failed');
     process.exitCode = failed ? 1 : 0;
