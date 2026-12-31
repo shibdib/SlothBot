@@ -1,10 +1,13 @@
 /*
  * Shared periodic-job schedule.
  *
- * Grafana and the energy ledger keep their own phases. Every other periodic
- * job (remote refresh, terminal ledger, planner, market-book fetch) consults
- * this module so it never lands on those ticks — including when GRAFANA_PHASE
- * is overridden, and including resumed chunks of an in-progress job.
+ * Grafana and the energy ledger keep their own phases. The ledger samples on
+ * 6/7 by default and relocates to its fallback pair when GRAFANA_PHASE is
+ * overridden onto either of them; this module reads the ledger's active pair
+ * so the reserved set follows that relocation. Every other periodic job
+ * (remote refresh, terminal ledger, planner, market-book fetch) consults this
+ * module so it never lands on those ticks — including when GRAFANA_PHASE is
+ * overridden, and including resumed chunks of an in-progress job.
  *
  * This is a collision veto, not a cadence change: callers keep their existing
  * periods and skip a reserved tick instead of doing the work there.
@@ -13,6 +16,7 @@
 'use strict';
 
 const PERIOD = 20;
+// Default energy-ledger phases. The live pair comes from ledgerPhases().
 const ENERGY_SNAP = 6;
 const ENERGY_CLOSE = 7;
 const GRAFANA_DEFAULT = 13;
@@ -58,7 +62,7 @@ function reservedPhase(phase, interval) {
     return phase === grafanaPhase(n);
 }
 
-/** True when this tick is free of Grafana and both energy-ledger phases. */
+/** True when this tick is free of Grafana and both active energy-ledger phases. */
 function tickOpen(time, interval) {
     return !reservedPhase(phaseOf(time, interval), interval);
 }

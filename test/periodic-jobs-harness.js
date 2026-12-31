@@ -56,21 +56,64 @@ function testGrafanaOverride() {
     }
 }
 
+function closedPhases() {
+    const closed = [];
+    for (let t = 0; t < 20; t++) if (!jobs.tickOpen(t)) closed.push(t);
+    return closed;
+}
+
 function testOverrideOntoEnergyTick() {
+    // Grafana overridden onto the energy snapshot tick: the ledger relocates
+    // to its fallback pair 16/17 so the two never share a tick.
     global.GRAFANA_PHASE = 6;
     jobs._resetForTest();
-    try {
-        check(!jobs.tickOpen(6), 'grafana+energy snapshot still reserved');
-        check(!jobs.tickOpen(7), 'energy close still reserved');
-        check(jobs.tickOpen(13), 'old grafana slot is free');
-        const closed = [];
-        for (let t = 0; t < 20; t++) if (!jobs.tickOpen(t)) closed.push(t);
-        check(closed.indexOf(6) !== -1 && closed.indexOf(7) !== -1,
-            'collision of grafana onto 6 still leaves 6 and 7 closed');
-    } finally {
-        delete global.GRAFANA_PHASE;
+    check(!jobs.tickOpen(6), 'grafana on 6 keeps 6 reserved');
+    check(jobs.tickOpen(7), 'energy close 7 is free once the ledger relocates');
+    check(!jobs.tickOpen(16) && !jobs.tickOpen(17), 'relocated ledger pair 16/17 reserved');
+    check(jobs.tickOpen(13), 'old grafana slot is free');
+    check(jobs.isEnergyLedgerTick(16) && jobs.isEnergyLedgerTick(17), 'ledger samples on 16/17');
+    check(!jobs.isEnergyLedgerTick(6), 'ledger no longer samples on grafana tick 6');
+    check(jobs.isGrafanaTick(6), 'grafana publishes on 6');
+    check(JSON.stringify(closedPhases()) === JSON.stringify([6, 16, 17]),
+        'GRAFANA_PHASE=6 closes exactly [6,16,17], got ' + JSON.stringify(closedPhases()));
+    delete global.GRAFANA_PHASE;
+    jobs._resetForTest();
+
+    // Symmetric case: Grafana onto the energy close tick.
+    global.GRAFANA_PHASE = 7;
+    jobs._resetForTest();
+    check(!jobs.tickOpen(7), 'grafana on 7 keeps 7 reserved');
+    check(jobs.tickOpen(6), 'energy snapshot 6 is free once the ledger relocates');
+    check(!jobs.tickOpen(16) && !jobs.tickOpen(17), 'relocated ledger pair 16/17 reserved (7)');
+    check(jobs.tickOpen(13), 'old grafana slot is free (7)');
+    check(jobs.isEnergyLedgerTick(16) && jobs.isEnergyLedgerTick(17), 'ledger samples on 16/17 (7)');
+    check(!jobs.isEnergyLedgerTick(7), 'ledger no longer samples on grafana tick 7');
+    check(JSON.stringify(closedPhases()) === JSON.stringify([7, 16, 17]),
+        'GRAFANA_PHASE=7 closes exactly [7,16,17], got ' + JSON.stringify(closedPhases()));
+    delete global.GRAFANA_PHASE;
+    jobs._resetForTest();
+}
+
+function testLedgerNeverOverlapsGrafana() {
+    // Every override, including the fallback pair 16/17 itself, keeps the
+    // ledger's two phases distinct from each other and from Grafana.
+    for (let p = 0; p < 20; p++) {
+        global.GRAFANA_PHASE = p;
         jobs._resetForTest();
+        const ledger = jobs.ledgerPhases(20);
+        check(ledger.length === 2 && ledger[0] !== ledger[1],
+            'ledger has two distinct phases under GRAFANA_PHASE=' + p);
+        check(ledger.indexOf(jobs.grafanaPhase(20)) === -1,
+            'ledger never shares the grafana tick under GRAFANA_PHASE=' + p);
+        for (let t = 0; t < 20; t++) {
+            check(!(jobs.isGrafanaTick(t) && jobs.isEnergyLedgerTick(t)),
+                'grafana and ledger overlap at t=' + t + ' under GRAFANA_PHASE=' + p);
+        }
+        check(closedPhases().length === 3,
+            'exactly three reserved phases under GRAFANA_PHASE=' + p);
     }
+    delete global.GRAFANA_PHASE;
+    jobs._resetForTest();
 }
 
 function testLedgerMarketMutex() {
@@ -111,6 +154,7 @@ testReservedDefaults();
 testAgreesWithStatsPhase();
 testGrafanaOverride();
 testOverrideOntoEnergyTick();
+testLedgerNeverOverlapsGrafana();
 testLedgerMarketMutex();
 testEmpireSyncAvoidsGrafana();
 
