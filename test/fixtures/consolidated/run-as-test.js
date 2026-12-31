@@ -15,6 +15,14 @@ const testDir = path.resolve(__dirname, '..', '..');
 // sandbox get the complete constants list too.
 require(path.join(testDir, 'screeps-globals.js'));
 
+// Fail fast if the preload did not install the full standard constants, both
+// on the global object and in vm contexts the child harness creates.
+const assert = require('assert');
+assert.strictEqual(global.MOVE, 'move', 'full Screeps constants are preloaded (MOVE)');
+assert.strictEqual(global.RIGHT, 3, 'full Screeps constants are preloaded (RIGHT)');
+assert.strictEqual(vm.runInNewContext('MOVE + ":" + ERR_TIRED', {}), 'move:-11',
+    'vm contexts receive the full Screeps constants');
+
 // Module stubs: a fixture that stubs a bot module such as 'pathUtils' must
 // layer its overrides over the real module ({...realPathUtils, <overrides>},
 // with realPathUtils required by relative path from the fixture) so exports

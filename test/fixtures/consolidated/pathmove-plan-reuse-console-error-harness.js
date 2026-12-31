@@ -203,9 +203,8 @@ function mockRequire(name) {
 const sandbox = {
     module: {exports: {}}, exports: {}, require: mockRequire, console,
     Game, Memory: {}, INTEL: {}, RoomPosition, Creep,
-    OK: 0, ERR_TIRED: -11, ERR_BUSY: -4, ERR_NOT_IN_RANGE: -9,
-    MOVE: 'move', CLAIM: 'claim', WORK: 'work', CARRY: 'carry', ATTACK: 'attack', RANGED_ATTACK: 'ranged_attack',
-    TERRAIN_MASK_WALL: 1, TERRAIN_MASK_SWAMP: 2,
+    // Screeps constants are filled in by the screeps-globals preload
+    // (it patches vm.createContext) when the context is created below.
     MY_USERNAME: 'me', COMBAT_ROLES: [], FRIENDLIES: [], FRIENDLIES_SET: new Set(), ICONS: {},
     log: {d: () => {}, a: () => {}}, roomLink: (r) => r,
     pfSearch, setTimeout, clearTimeout
@@ -213,6 +212,8 @@ const sandbox = {
 sandbox.global = sandbox;
 sandbox.globalThis = sandbox;
 vm.createContext(sandbox);
+checkTrue('sandbox has the full Screeps constants',
+    sandbox.MOVE === 'move' && sandbox.ERR_NOT_IN_RANGE === -9 && sandbox.TERRAIN_MASK_SWAMP === 2 && sandbox.RIGHT === 3);
 const code = fs.readFileSync(path.join(__dirname, '../default/modules/pathFinder/pathMove.js'), 'utf8');
 vm.runInContext(code, sandbox, {filename: 'pathMove.js'});
 const mod = sandbox.module.exports;

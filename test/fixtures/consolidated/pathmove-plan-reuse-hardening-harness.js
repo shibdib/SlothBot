@@ -82,19 +82,8 @@ function loadEnv() {
         Error,
         TypeError,
         parseInt,
-        OK: 0,
-        ERR_TIRED: -11,
-        ERR_BUSY: -4,
-        RIGHT: 3,
-        LEFT: 7,
-        TOP: 1,
-        BOTTOM: 5,
-        MOVE: 'move',
-        CLAIM: 'claim',
-        ATTACK: 'attack',
-        RANGED_ATTACK: 'ranged_attack',
-        WORK: 'work',
-        TERRAIN_MASK_WALL: 1,
+        // Screeps constants (OK, MOVE, RIGHT, ...) are filled in by the
+        // screeps-globals preload when this sandbox is evaluated.
         MY_USERNAME: 'me',
         MY_ROOMS: [],
         COMBAT_ROLES: [],
@@ -244,6 +233,9 @@ function loadEnv() {
     };
 
     vm.runInNewContext(fs.readFileSync(PATH_MOVE_FILE, 'utf8'), sandbox, {filename: PATH_MOVE_FILE});
+    assert.strictEqual(sandbox.MOVE, 'move', 'sandbox has the full Screeps constants (MOVE)');
+    assert.strictEqual(sandbox.RIGHT, 3, 'sandbox has the full Screeps constants (RIGHT)');
+    assert.strictEqual(sandbox.ERR_TIRED, -11, 'sandbox has the full Screeps constants (ERR_TIRED)');
     return {mod: sandbox.module.exports, sandbox, counts, shibStore};
 }
 

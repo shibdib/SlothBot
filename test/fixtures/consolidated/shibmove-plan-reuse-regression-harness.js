@@ -3,6 +3,8 @@ const Module = require('module');
 
 // Full standard Screeps constants (no hand-written partial list).
 require(path.join(__dirname, 'screeps-globals.js'));
+require('assert').strictEqual(global.MOVE, 'move', 'full Screeps constants are preloaded (MOVE)');
+require('assert').strictEqual(global.RIGHT, 3, 'full Screeps constants are preloaded (RIGHT)');
 
 // Real pathUtils (no top-level requires), so new exports are never missing
 // from the mock. Only the counting/behavior overrides below replace it.

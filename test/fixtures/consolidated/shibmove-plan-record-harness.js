@@ -156,15 +156,8 @@ function loadPathMove(counters) {
         RoomPosition,
         Creep,
         log: {d() {}, a() {}},
-        OK: 0,
-        ERR_TIRED: -11,
-        ERR_BUSY: -4,
-        MOVE: 'move',
-        CLAIM: 'claim',
-        ATTACK: 'attack',
-        WORK: 'work',
-        RANGED_ATTACK: 'ranged_attack',
-        TERRAIN_MASK_WALL: 1,
+        // Screeps constants are filled in by the screeps-globals preload
+        // (it patches vm.createContext) when the context is created below.
         pfSearch: () => {
             counters.search++;
             return {path: [{x: 26, y: 25}], incomplete: false, ops: 1, cost: 1};
@@ -176,6 +169,8 @@ function loadPathMove(counters) {
     };
     sandbox.global = sandbox;
     vm.createContext(sandbox);
+    check(sandbox.MOVE === 'move' && sandbox.ERR_TIRED === -11 && sandbox.RIGHT === 3,
+        'sandbox has the full Screeps constants');
     vm.runInContext(SRC, sandbox, {filename: SRC_PATH});
     return {sandbox, api: sandbox.module.exports};
 }

@@ -11,6 +11,8 @@ const Module = require('module');
 require(path.join(__dirname, 'screeps-globals.js'));
 assert.strictEqual(global.MOVE, 'move', 'full Screeps constants are preloaded (MOVE)');
 assert.strictEqual(global.CARRY, 'carry', 'full Screeps constants are preloaded (CARRY)');
+assert.strictEqual(global.RIGHT, 3, 'full Screeps constants are preloaded (RIGHT)');
+assert.strictEqual(global.ERR_TIRED, -11, 'full Screeps constants are preloaded (ERR_TIRED)');
 
 const counts = {findRoute: 0, weight: 0, pfSearch: 0};
 
