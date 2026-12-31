@@ -4,7 +4,14 @@
  * Target room assignment for military and auxiliary ops.
  */
 
-const {getPriority, scoreOriginDistance, siegeOpLevel, isSiegeCounted} = require('hcUtils');
+const {
+    getPriority,
+    scoreOriginDistance,
+    siegeOpLevel,
+    isSiegeCounted,
+    strongholdAttacksEnabled,
+    strongholdLaunchReason,
+} = require('hcUtils');
 const {decayLevel} = require('hcCombatAdapt');
 const {notifySiegeLaunch} = require('module.notifications');
 const {SIEGE_REQUIRED_BOOSTS, SIEGE_OPTIONAL_BOOSTS} = require('bodySiegeBoosts');
@@ -13,19 +20,15 @@ const siegePause = require('siegePause');
 const STRONGHOLD_BLOCK_LOG = Object.create(null);
 let strongholdBlocked = 0;
 
-function strongholdAttacksEnabled() {
-    return typeof global !== 'undefined' && global.STRONGHOLD_ATTACKS_ENABLED === true;
-}
-
 function strongholdBlockedCount() {
     return strongholdBlocked;
 }
 
-function noteStrongholdBlocked(room) {
+function noteStrongholdBlocked(room, reason) {
     strongholdBlocked++;
     if (!(STRONGHOLD_BLOCK_LOG[room] > Game.time)) {
         STRONGHOLD_BLOCK_LOG[room] = Game.time + 1500;
-        log.d(`Stronghold op in ${room} not launched: stronghold attacks disabled until dojo-tested.`, 'HIGH COMMAND: ');
+        log.d(`Stronghold op in ${room} not launched: ${reason}.`, 'HIGH COMMAND: ');
     }
 }
 
@@ -90,7 +93,10 @@ function applyRoomDenialState(entry, roomName, intel, opts) {
 }
 
 function setTarget(room, operation, level = 1, military = true, flags) {
-    if (operation === 'stronghold' && !strongholdAttacksEnabled()) { noteStrongholdBlocked(room); return; }
+    if (operation === 'stronghold') {
+        const reason = strongholdLaunchReason(INTEL[room]);
+        if (reason) { noteStrongholdBlocked(room, reason); return; }
+    }
     if (operation === 'roomDenial' && !siegePause.siegesEnabled()) { siegePause.notePaused(room, 'new roomDenial'); return; }
     let cache = Memory.targetRooms || {};
     if (!military) cache = Memory.auxiliaryTargets || {};

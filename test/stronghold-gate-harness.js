@@ -11,21 +11,18 @@ const vm = require('vm');
 
 const ROOT = path.resolve(__dirname, '..');
 const HC_TARGETS = path.join(ROOT, 'default/modules/highCommand/hcTargets.js');
+const HC_UTILS = path.join(ROOT, 'default/modules/highCommand/hcUtils.js');
 
 global.Game = {time: 40000};
 global.Memory = {};
-global.INTEL = {};
+global.INTEL = {E36S15: {name: 'E36S15', towers: 2}};
 global.log = {a() {}, d() {}, e() {}};
 global.roomLink = (r) => r;
+global.MY_ROOMS = [];
+global.PRIORITIES = {priority: 1, secondary: 5};
+global.MAX_LEVEL = 8;
 
 const stubs = {
-    hcUtils: {
-        getPriority: () => 1,
-        scoreOriginDistance: () => 3,
-        siegeOpLevel: () => 1,
-        isSiegeCounted: () => false,
-        strongholdLaunchReason: () => null,
-    },
     hcCombatAdapt: {decayLevel: (level, at) => ({level: level, at: at})},
     'module.notifications': {notifySiegeLaunch() {}, notifySiegeEvent() {}},
     bodySiegeBoosts: {SIEGE_REQUIRED_BOOSTS: [], SIEGE_OPTIONAL_BOOSTS: []},
@@ -57,6 +54,8 @@ function check(cond, msg) {
     }
 }
 
+// Real hcUtils, so hcTargets gets the same launch gate as production.
+stubs.hcUtils = load(HC_UTILS);
 const targets = load(HC_TARGETS);
 
 // Flag unset: stronghold attacks are disabled.
@@ -81,6 +80,27 @@ check(!!Memory.targetRooms && !!Memory.targetRooms.E36S15,
     'stronghold op is created when enabled');
 check(targets.strongholdBlockedCount() === 1,
     'blocked counter is unchanged when enabled, got ' + targets.strongholdBlockedCount());
+
+// Tower cap and RCL floors apply through the real launch gate.
+const gate = stubs.hcUtils.strongholdLaunchReason;
+check(typeof gate === 'function', 'real hcUtils exports strongholdLaunchReason');
+check(gate({towers: 1}) === null, 'one tower is launchable at RCL 8');
+check(gate({towers: 3}) === null, 'three towers are launchable at RCL 8');
+check(gate({towers: 4}) !== null, 'four towers are held by the tower cap');
+global.MAX_LEVEL = 7;
+check(gate({towers: 2}) !== null, 'two towers are blocked below RCL 8');
+global.MAX_LEVEL = 8;
+
+// Regression: a four-tower stronghold must not launch even with the flag on.
+global.INTEL.E40S40 = {name: 'E40S40', towers: 4};
+const heldBefore = targets.strongholdBlockedCount();
+targets.setTarget('E40S40', 'stronghold', 1);
+check(!Memory.targetRooms || !Memory.targetRooms.E40S40,
+    'four-tower stronghold op is not created when enabled');
+check(targets.strongholdBlockedCount() === heldBefore + 1,
+    'four-tower block is counted through the shared gate');
+check(debugLogs.some((m) => m.indexOf('E40S40') !== -1 && m.indexOf('more than 3 towers') !== -1),
+    'four-tower block logs the gate reason');
 
 // Mining gates: a deploying L0 core is not a stronghold and does not shut the room.
 const remoteSrc = fs.readFileSync(path.join(ROOT, 'default/modules/spawning/remoteMining.js'), 'utf8');
