@@ -43,9 +43,16 @@ function testQueueAndWait() {
     const sg = fs.readFileSync(path.join(ROOT, 'default/modules/spawning/spawnGlobal.js'), 'utf8');
     assert.ok(/Math\.min\(priority \+ 1, rebuildPriority\) - 0\.5/.test(sg),
         'rebuild escort queues 0.5 ahead of the drones');
-    const start = sg.indexOf('function rebuildGuardPlan');
-    const end = sg.indexOf('\nfunction ', start + 10);
-    const fn = sg.slice(start, end > start ? end : start + 900);
+    const start = sg.indexOf("case 'rebuild'");
+    const next = sg.indexOf("case '", start + 10);
+    const rebuildCase = sg.slice(start, next > start ? next : start + 2500);
+    assert.ok((rebuildCase.match(/rebuildGuardPlan\(key\)/g) || []).length >= 2,
+        'safe and unsafe rebuild paths both use rebuildGuardPlan (solo for a small harasser)');
+    assert.ok(!/queueRebuildSquad\(key, priority, plan\)/.test(rebuildCase),
+        'unsafe rebuild escort uses the same -0.5 priority as the safe path, not raw priority');
+    const gnStart = sg.indexOf('function rebuildGuardPlan');
+    const gnEnd = sg.indexOf('\nfunction ', gnStart + 10);
+    const fn = sg.slice(gnStart, gnEnd > gnStart ? gnEnd : gnStart + 900);
     assert.ok(/n <= 1 && hostile < 500/.test(fn), 'a single unboosted harasser is a solo, not a waitFor-2 jam');
     assert.ok(/waitFor: 1/.test(fn), 'rebuildGuardPlan still returns a solo longbow');
     const drone = fs.readFileSync(path.join(ROOT, 'default/roles/role.drone.js'), 'utf8');
@@ -59,6 +66,26 @@ function testQueueAndWait() {
         'rebuild drones flee at range 8, outside ranged shot');
     assert.ok(/if \(rebuildWaitForGuard\(key\)\) clearOpQueueRole\('drone', key\)/.test(sg),
         'do not spawn more drones while the rebuild is waiting for an escort');
+    const build = fs.readFileSync(path.join(ROOT, 'default/modules/spawning/spawnBuild.js'), 'utf8');
+    assert.ok(/i\.operation === 'borderPatrol' \|\| i\.operation === 'rebuild'/.test(build),
+        'a queued rebuild escort skips the 5-tick spawn throttle');
+}
+
+function testEscortSortRank() {
+    const sq = fs.readFileSync(path.join(ROOT, 'default/modules/spawning/spawnQueue.js'), 'utf8');
+    assert.ok(/function rebuildEscortOutranksHarvest/.test(sq),
+        'spawnQueue names the rebuild-vs-harvest rank');
+    assert.ok(/if \(rebuildEscortOutranksHarvest\(item\)\) return \(PRIORITIES\.stationaryHarvester \|\| 1\) - 0\.5/.test(sq),
+        'rebuild escort returns 0.5 before destOp *6 and the Math.max(1) floor');
+    const rank = extractFn(sq, 'rebuildEscortOutranksHarvest');
+    assert.strictEqual(rank({operation: 'rebuild', role: 'longbow'}), true,
+        'a solo rebuild longbow outranks harvest');
+    assert.strictEqual(rank({operation: 'rebuild', role: 'longbowSquad'}), true,
+        'a rebuild longbowSquad also outranks harvest');
+    assert.strictEqual(rank({operation: 'homeDefense', role: 'longbow'}), false,
+        'in-room homeDefense is not this rank helper');
+    assert.strictEqual(rank({role: 'stationaryHarvester', priority: 1}), false,
+        'a harvester is not a rebuild escort');
 }
 
 function testWaitView() {
@@ -69,5 +96,6 @@ function testWaitView() {
 
 testAssignmentProbe();
 testQueueAndWait();
+testEscortSortRank();
 testWaitView();
 console.log('rebuild-escort-harness: ok');

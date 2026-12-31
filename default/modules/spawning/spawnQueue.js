@@ -451,6 +451,11 @@ function inRoomHomeDefense(item, room) {
     return !!(item && item.operation === 'homeDefense' && room && item.destination === room.name);
 }
 
+function rebuildEscortOutranksHarvest(item) {
+    if (!item || item.operation !== 'rebuild') return false;
+    return item.role === 'longbow' || item.role === 'longbowSquad';
+}
+
 function computeSortPriority(item, room) {
     // A held siege was multiplied by 6 whenever the room was below energy
     // state 2, so wallers, shuttles, and remotes took every spawn. 1.4 is
@@ -460,6 +465,9 @@ function computeSortPriority(item, room) {
     // which ties a 50-part longbow with 0-MOVE harvesters; two of those ate
     // the pad and the queued body never hatched (unsealed-kiter, 200 ticks).
     if (inRoomHomeDefense(item, room)) return PRIORITIES.stationaryHarvester - 0.5;
+    // destOp *6 / hauler+0.5 floor parked a 0.5-priority rebuild escort behind
+    // harvest (t370 vs t208). Math.max(1, ...) then ties harvest. Skip both.
+    if (rebuildEscortOutranksHarvest(item)) return (PRIORITIES.stationaryHarvester || 1) - 0.5;
     let sortPriority = item.priority;
     if (roomInSpawnRecovery(room) && !item.operation && item.role === 'shuttle'
         && sortPriority < PRIORITIES.hauler) {
@@ -816,6 +824,7 @@ module.exports = {
     computeSortPriority,
     inRoomHomeDefense,
     siegeOutranksEconomy,
+    rebuildEscortOutranksHarvest,
     queueCreep,
     clearRoomRoleQueue,
     clearOpQueueRole,

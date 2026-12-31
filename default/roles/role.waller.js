@@ -142,6 +142,61 @@ function pickRepairStep(creep, target) {
     return best;
 }
 
+function isOwnExtension(s) {
+    if (!s) return false;
+    const type = s.structureType || s.type;
+    if (type !== STRUCTURE_EXTENSION && type !== 'extension') return false;
+    return s.my !== false;
+}
+
+function ownExtensionAt(room, x, y) {
+    if (!room) return null;
+    const lists = [room.extensions, room.structures];
+    for (let l = 0; l < lists.length; l++) {
+        const list = lists[l];
+        if (!list || !list.length) continue;
+        for (let i = 0; i < list.length; i++) {
+            const s = list[i];
+            if (!s || !s.pos || s.pos.x !== x || s.pos.y !== y) continue;
+            if (isOwnExtension(s)) return s;
+        }
+    }
+    return null;
+}
+
+/**
+ * Packed 60-extension furniture seals every walkable tile in repair range 3
+ * of storage (dojo civilian-fire: waller at 24,28, storage 26,24, y=27 packed).
+ * pickRepairStep then returns null and PathFinder repaths at the apron forever.
+ * The last step into range is our own extension — dismantle that one.
+ */
+function pickRepairCut(creep, target) {
+    if (!creep || !creep.pos || !target || !target.pos) return null;
+    const here = creep.pos.getRangeTo(target);
+    if (here <= 3) return null;
+    const room = creep.room;
+    const roomName = creep.pos.roomName || (room && room.name);
+    let best = null;
+    let bestRange = here;
+    for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) {
+            if (!dx && !dy) continue;
+            const x = creep.pos.x + dx;
+            const y = creep.pos.y + dy;
+            const pos = new RoomPosition(x, y, roomName);
+            const range = pos.getRangeTo(target);
+            if (range >= here) continue;
+            const ext = ownExtensionAt(room, x, y);
+            if (!ext) continue;
+            if (range < bestRange) {
+                bestRange = range;
+                best = {pos, structure: ext};
+            }
+        }
+    }
+    return best;
+}
+
 function pickRepairStand(creep, target) {
     if (!creep || !creep.pos || !creep.room || !target || !target.pos) return null;
     const room = creep.room;
@@ -733,6 +788,19 @@ class RoleWaller {
             else this.creep.shibMove(step, {range: 0});
             return true;
         }
+        // Own extension on the last tile into range 3. Dismantle it instead
+        // of PathFinder-ing at a sealed spawn-apron stand (0 repairs / 150 ticks).
+        if (this.creep.memory.attackOverride) {
+            const cut = pickRepairCut(this.creep, target);
+            if (cut && cut.structure) {
+                if (this.creep.pos.getRangeTo(cut.structure) <= 1) {
+                    this.creep.dismantle(cut.structure);
+                    return true;
+                }
+                this.creep.shibMove(cut.structure, {range: 1});
+                return true;
+            }
+        }
         // Storage occupies the rampart tile. Path onto a walkable cover tile
         // in range 3 and stay; never repath at the obstacle forever.
         const stand = pickRepairStand(this.creep, target);
@@ -941,4 +1009,5 @@ RoleWaller.getWallerTargetIds = getWallerTargetIds;
 RoleWaller.attackedRamparts = attackedRamparts;
 RoleWaller.pickRepairStand = pickRepairStand;
 RoleWaller.pickRepairStep = pickRepairStep;
+RoleWaller.pickRepairCut = pickRepairCut;
 module.exports = RoleWaller;

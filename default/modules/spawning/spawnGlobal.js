@@ -685,15 +685,19 @@ function globalCreepQueue() {
                     }
                 } else {
                     clearOpQueueRole('drone', key);
-                    const plan = planRebuildForce(key);
+                    // Same plan as the safe path: a single unboosted harasser
+                    // is a waitFor-1 solo. planRebuildForce waitFor-2 boosted
+                    // jammed on DENIAL readiness and never arrived in W0N2.
+                    const plan = rebuildGuardPlan(key);
                     if (plan.canWin) {
                         if (operation.cannotHold) delete operation.cannotHold;
                         operation.waitFor = plan.waitFor;
                         clearOpQueueRole('longbowSquad', key, 'rebuild');
                         clearOpQueueRole('longbow', key, 'rebuild');
-                        queueRebuildSquad(key, priority, plan);
+                        queueRebuildSquad(key, Math.min(priority + 1, rebuildPriority) - 0.5, plan);
+                        const size = plan.waitFor === 1 ? 'solo' : (plan.waitFor === 4 ? 'quad' : 'duo');
                         logRebuildHold(operation,
-                            `Rebuild in ${roomLink(key)} held — sending ${plan.waitFor === 4 ? 'quad' : 'duo'} to secure.`);
+                            `Rebuild in ${roomLink(key)} held — sending ${size} to secure.`);
                     } else {
                         clearOpQueueRole('longbowSquad', key, 'rebuild');
                         clearOpQueueRole('longbow', key, 'rebuild');
