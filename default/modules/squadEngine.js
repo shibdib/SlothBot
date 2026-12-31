@@ -323,16 +323,23 @@ function stepPhase(sq, facts, time) {
             next = 'travel';
             why = 'route';
         }
-    } else if (f.inDest && f.square && !f.onEdge) {
+    } else if (f.anyInsideDest && f.anyOutsideDest) {
+        // Leader already in dest used to match dest reform first. Reform
+        // plus lockFormedSquare holds dest y=49; Screeps transfers that
+        // hold back to the source exit. Enter until the squad is off
+        // the door.
+        next = 'exit-cross';
+        why = 'door-hold';
+    } else if (f.inDest && f.onEdge) {
+        next = 'exit-cross';
+        why = 'inland';
+    } else if (f.inDest && f.square) {
         // Any 2×2 is formed, whichever body sits on which corner.
         next = 'engage';
         why = 'in-dest';
-    } else if (f.inDest && (f.onEdge || !f.square)) {
+    } else if (f.inDest) {
         next = 'reform';
         why = 'inland';
-    } else if (f.anyInsideDest && f.anyOutsideDest) {
-        next = 'exit-cross';
-        why = 'door-hold';
     } else if (f.inDest && (f.edgeDepth || 0) >= 3 && !f.onEdge) {
         if (prev === 'reform' && (f.squareTicks || 0) < LATCH_TICKS && age < REFORM_TICKS) {
             next = 'reform';
@@ -4909,6 +4916,19 @@ function plan(input) {
 
     const leaveDir = (function () {
         if (cross && cross.dir) return cross.dir;
+        // Leader already in dest has no hop. forbidExitHold still needs
+        // the dest-ward exit so the rear pair is not yanked inland off
+        // the door they are crossing.
+        if (facts.anyInsideDest && facts.anyOutsideDest) {
+            if (hop && hop.dir) return hop.dir;
+            for (let i = 0; i < members.length; i++) {
+                const m = members[i];
+                if (!m || !o.dest || m.room === o.dest) continue;
+                const toward = exitToward(m.room, o.dest);
+                if (toward && toward.dir) return toward.dir;
+            }
+            return 0;
+        }
         if (phase.phase === 'reform' || phase.phase === 'regroup' || phase.phase === 'engage') return 0;
         return hop ? hop.dir : 0;
     })();
@@ -5345,11 +5365,22 @@ function plan(input) {
         : ((samePos || packStuck) ? (sq.stall || 0) + 1 : 0);
     if (square && o.committed && o.colony && here === o.colony && phase.phase !== 'regroup') reformSave = null;
     // The table is the last phase write. plan() must not leave pullback as
-    // an exit-cross, or held transit as engage/retreat.
+    // an exit-cross, a split dest as dest reform, or held transit as
+    // engage/retreat.
     if (facts.pullback || facts.intentPull) {
         if (phase.phase === 'exit-cross') {
             phase.phase = 'retreat';
             phase.why = 'pullback';
+        }
+    } else if (facts.anyInsideDest && facts.anyOutsideDest) {
+        if (phase.phase !== 'exit-cross') {
+            phase.phase = 'exit-cross';
+            phase.why = 'door-hold';
+        }
+    } else if (facts.inDest && facts.onEdge) {
+        if (phase.phase !== 'exit-cross') {
+            phase.phase = 'exit-cross';
+            phase.why = 'inland';
         }
     } else if (facts.transit) {
         if (phase.phase === 'retreat' || phase.phase === 'regroup'

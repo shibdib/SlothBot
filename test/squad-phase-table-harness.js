@@ -71,9 +71,10 @@ const door = engine.stepPhase(
     Object.assign({}, base, {transit: true, onEdge: true, edgeDepth: 0, square: true}),
     11
 );
-assert.ok(door.phase === 'exit-cross' || door.phase === 'reform',
+assert.strictEqual(door.phase, 'exit-cross',
     'held transit on the dest edge is enter, got ' + door.phase);
 assert.notStrictEqual(door.phase, 'engage', 'held transit does not engage on the dest edge');
+assert.notStrictEqual(door.phase, 'reform', 'held transit on the dest edge is not dest reform');
 
 assert.strictEqual(engine.choosePhase({inDest: true, transit: true}), 'enter',
     'choosePhase uses the same table: held transit is enter');
@@ -127,5 +128,144 @@ assert.notStrictEqual(pulled.why, 'retreat-exit',
     'pullback why is not a retreat exit, got ' + pulled.why);
 assert.ok(!engine.intentDisagrees('pullback', pulled.phase, pulled.why, 0),
     'pullback and the table agree, phase ' + pulled.phase + ' why ' + pulled.why);
+
+// Split dest: leader in dest, rear on the source exit. Dest reform used
+// to steal this from door-hold, then lockFormedSquare held dest y=49
+// and Screeps bounced the pair back to W0N3 y=0 (stage4 oscillate).
+const splitFacts = {
+    committed: true, inDest: true, square: false, onEdge: true, split: true,
+    anyInsideDest: true, anyOutsideDest: true, nearExit: true,
+    squareTicks: 0, edgeDepth: 0, latch: false, retreating: false,
+};
+['travel', 'exit-cross', 'engage', 'reform'].forEach(function (from) {
+    const row = engine.stepPhase(
+        {phase: from, since: 1, shape: 'pack', why: 'route'},
+        splitFacts,
+        1008
+    );
+    assert.strictEqual(row.phase, 'exit-cross',
+        'split dest from ' + from + ' is enter, got ' + row.phase + ' ' + row.why);
+    assert.strictEqual(row.why, 'door-hold',
+        'split dest why is door-hold, got ' + row.why + ' from ' + from);
+});
+const destEdgeFacts = Object.assign({}, base, {onEdge: true, edgeDepth: 0, square: true});
+const destEdge = engine.stepPhase(
+    {phase: 'travel', since: 1, shape: 'pack', why: 'route'},
+    destEdgeFacts,
+    12
+);
+assert.strictEqual(destEdge.phase, 'exit-cross',
+    'dest y=49 2×2 is still enter, got ' + destEdge.phase + ' ' + destEdge.why);
+const destInland = engine.stepPhase(
+    {phase: 'travel', since: 1, shape: 'pack', why: 'route'},
+    Object.assign({}, base, {onEdge: false, edgeDepth: 3, square: true}),
+    13
+);
+assert.strictEqual(destInland.phase, 'engage',
+    'formed dest 46-47 still engages, got ' + destInland.phase);
+
+const DX = [0, 0, 1, 1, 1, 0, -1, -1, -1];
+const DY = [0, -1, -1, 0, 1, 1, 1, 0, -1];
+function cloneMembers(members) {
+    return members.map(function (m) {
+        const out = {name: m.name, x: m.x, y: m.y, room: m.room};
+        if (m.leader) out.leader = true;
+        return out;
+    });
+}
+function landing(m, intent) {
+    const dir = intent && intent.dir || 0;
+    return {x: m.x + (dir ? DX[dir] : 0), y: m.y + (dir ? DY[dir] : 0)};
+}
+function applyStep(members, intents) {
+    for (let i = 0; i < members.length; i++) {
+        const at = landing(members[i], intents[members[i].name]);
+        if (at.x < 0 || at.y < 0 || at.x > 49 || at.y > 49) continue;
+        members[i].x = at.x;
+        members[i].y = at.y;
+    }
+}
+function applyScreepsTransfer(members) {
+    for (let i = 0; i < members.length; i++) {
+        const m = members[i];
+        if (m.room === 'W0N4' && m.y >= 49) {
+            m.room = 'W0N3';
+            m.y = 0;
+        } else if (m.room === 'W0N3' && m.y <= 0) {
+            m.room = 'W0N4';
+            m.y = 49;
+        }
+    }
+}
+function snapshot(members) {
+    return members.map(function (m) {
+        return m.name + '@' + m.room + ':' + m.x + ',' + m.y;
+    }).join(' ');
+}
+
+const split = [
+    {name: 'F0', x: 25, y: 48, room: 'W0N4', leader: true},
+    {name: 'F1', x: 26, y: 48, room: 'W0N4'},
+    {name: 'R0', x: 26, y: 0, room: 'W0N3'},
+    {name: 'R1', x: 25, y: 0, room: 'W0N3'},
+];
+function planSplit(members, time, sq, extra) {
+    return engine.plan(Object.assign({
+        members: members,
+        time: time,
+        sq: sq,
+        committed: true,
+        dest: 'W0N4',
+        goalRoom: 'W0N4',
+        colony: 'W0N1',
+        goal: {x: 24, y: 40, range: 3},
+        costAt: engine.openCost(null),
+        facing: 0,
+    }, extra || {}));
+}
+[false, true].forEach(function (heldTransit) {
+    const group = cloneMembers(split);
+    let sq = {phase: 'travel', since: 1, shape: 'pack', why: 'route'};
+    let sawDest = false;
+    for (let t = 0; t < 8; t++) {
+        const planned = planSplit(group, 1010 + t, sq, heldTransit ? {transit: true} : {});
+        sq = planned.sq;
+        const tag = (heldTransit ? 'transit ' : '') + 't' + t;
+        const stillSplit = group.some(function (m) { return m.room !== 'W0N4'; })
+            && group.some(function (m) { return m.room === 'W0N4'; });
+        const destEdge = group.some(function (m) {
+            return m.room === 'W0N4' && (m.y === 0 || m.y === 49);
+        });
+        if (stillSplit || destEdge) {
+            assert.strictEqual(planned.phase, 'exit-cross',
+                tag + ' split/dest-edge is enter, got ' + planned.phase
+                + ' ' + planned.why + ' ' + snapshot(group));
+        }
+        for (let i = 0; i < group.length; i++) {
+            const m = group[i];
+            const step = planned.intents[m.name];
+            const dir = step && step.dir || 0;
+            const at = landing(m, step);
+            if (m.room === 'W0N3' && m.y === 0) {
+                assert.notStrictEqual(dir, 5,
+                    tag + ' ' + m.name + ' must not step south off the dest door, '
+                    + JSON.stringify(step));
+            }
+            if (m.room === 'W0N4' && m.y === 49) {
+                assert.ok(dir === 1 && at.y < 49,
+                    tag + ' ' + m.name + ' dest y=49 must roll inland, not hold, '
+                    + JSON.stringify(step));
+            }
+        }
+        applyStep(group, planned.intents);
+        applyScreepsTransfer(group);
+        if (group.every(function (m) { return m.room === 'W0N4'; })) sawDest = true;
+    }
+    assert.ok(sawDest, (heldTransit ? 'transit ' : '') + 'rear pair enters dest, ' + snapshot(group));
+    assert.ok(group.every(function (m) { return m.room === 'W0N4'; }),
+        (heldTransit ? 'transit ' : '') + 'nobody bounced back to W0N3, ' + snapshot(group));
+    assert.ok(group.every(function (m) { return m.y < 49; }),
+        (heldTransit ? 'transit ' : '') + 'dest y=49 did not re-hold, ' + snapshot(group));
+});
 
 console.log('squad-phase-table-harness: PASS');
