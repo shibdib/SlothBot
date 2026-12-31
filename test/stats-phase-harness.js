@@ -254,9 +254,38 @@ function testCollectDefenseUsesTypedLists() {
     assert(def.wallMin === 50, 'wall min comes from room.constructedWalls');
 }
 
+// (f) the publication tick only assembles a finished draft: no Game.creeps scan, no draft started.
+function testWriteTickDoesNotRecollect() {
+    setGame(33);
+    global.GRAFANA_STATS = true;
+    global.MY_ROOMS = ['W1N1'];
+    Game.rooms = {W1N1: fakeRoom('W1N1')};
+    let scans = 0;
+    Game.creeps = new Proxy({}, {
+        ownKeys(target) {
+            scans++;
+            return Reflect.ownKeys(target);
+        },
+    });
+    global.RawMemory = {segments: new Proxy({}, {get: (t, p) => (p in t ? t[p] : '')})};
+    global._grafanaDraft = null;
+    grafana.run();
+    assert(scans === 0, 'write tick does not scan Game.creeps, scans=' + scans);
+    assert(global._grafanaDraft === null, 'write tick does not start or rebuild a draft');
+    assert(last_skipped_is('draft'), 'write tick skips when the draft is not finished');
+    global._grafanaDraft = null;
+    Game.creeps = {};
+}
+
+function last_skipped_is(reason) {
+    const st = grafana.status ? grafana.status() : null;
+    return !!(st && st.skipped === reason);
+}
+
 testGrafanaStepCollectCap();
 testGrafanaIncrementalStringify();
 testCollectDefenseUsesTypedLists();
+testWriteTickDoesNotRecollect();
 testStatsWriteDue();
 testShouldRunAgrees();
 testSegmentRequests();

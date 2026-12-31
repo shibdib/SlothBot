@@ -1637,7 +1637,7 @@ function stepCollect() {
 function collect(slice) {
     remoteHaulMap = null;
     const d = global._grafanaDraft;
-    const useDraft = d && d.cycle === collectCycle() && d.roles && d.roomCursor > 0;
+    const useDraft = d && d.cycle === collectCycle() && d.roles;
     const rooms = useDraft ? d.rooms : Object.create(null);
     const remotes = useDraft ? d.remotes : Object.create(null);
     const owned = global.MY_ROOMS || [];
@@ -2062,6 +2062,13 @@ function publishMonitor(stats) {
     }
 }
 
+/** True once stepCollect has finished the draft for this cycle (all owned rooms and their remotes). */
+function draftReady() {
+    const d = global._grafanaDraft;
+    const owned = global.MY_ROOMS || [];
+    return !!(d && d.cycle === collectCycle() && d.roles && d.roomCursor >= owned.length);
+}
+
 function writeNow() {
     const tickLimit = (Game.cpu && Game.cpu.tickLimit) || 500;
     const used = Game.cpu.getUsed();
@@ -2084,6 +2091,11 @@ function writeNow() {
         return false;
     }
 
+    if (!draftReady()) {
+        last.skipped = 'draft';
+        publishMonitor(null);
+        return false;
+    }
     const slice = sliceBudget.begin('grafana', COLLECT_CPU_CAP);
     const t0 = slice.start;
     let stats;
@@ -2133,8 +2145,11 @@ function run() {
     registerProfiler();
     if (!enabled()) return false;
     if (global.ticksSinceLastGlobalReset && global.ticksSinceLastGlobalReset() < 10) return false;
-    stepCollect();
-    if (!shouldRun()) return false;
+    // Publication tick only assembles. Incremental collection runs on every other tick.
+    if (!shouldRun()) {
+        stepCollect();
+        return false;
+    }
     return writeNow();
 }
 
