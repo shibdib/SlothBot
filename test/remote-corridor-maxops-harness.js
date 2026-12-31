@@ -1,7 +1,8 @@
 'use strict';
 /*
  * Remote corridor PathFinder uses a cheap first budget, retries incomplete
- * corridors once at 8000 ops, and does not treat an incomplete stub as done.
+ * corridors once at 8000 ops, and does not stamp roadsBuilt on a cut-short
+ * path. Destroyed tiles on a complete plan still clear the flag and show work.
  * Run: node -r ./test/screeps-resolve.js -r ./test/screeps-globals.js test/remote-corridor-maxops-harness.js
  */
 require('./screeps-globals');
@@ -39,6 +40,9 @@ class RoomPosition {
 }
 
 const searches = [];
+let searchIncomplete = true;
+const intelHolder = {intel: null};
+const roadSat = {fn: () => true};
 const stubs = {
     planTemplates: {
         bunkerTemplate: [],
@@ -61,12 +65,22 @@ const stubs = {
         getHub: (room) => room.hub,
     },
     planUtils: {
-        setRoadsBuiltFlag() {},
-        getRoadsBuiltFlag: () => true,
+        setRoadsBuiltFlag(room, value) {
+            const INTEL = intelHolder.intel;
+            if (!INTEL || !room || !room.name) return;
+            if (!INTEL[room.name]) INTEL[room.name] = {};
+            if (value === true) INTEL[room.name].roadsBuilt = true;
+            else delete INTEL[room.name].roadsBuilt;
+        },
+        getRoadsBuiltFlag: (room) => {
+            const INTEL = intelHolder.intel;
+            const name = room && room.name;
+            return !!(INTEL && name && INTEL[name] && INTEL[name].roadsBuilt);
+        },
         resolveSourceContainer: () => null,
         roomHasUnbuiltSourcePad: () => false,
         getPosKey: (p) => p.x + 'x' + p.y,
-        isRoadSatisfied: () => true,
+        isRoadSatisfied: (pos) => roadSat.fn(pos),
         isRoadPlaceable: () => true,
         isRemoteRoadRoomEligible: () => true,
         roomConstructionSiteBudget: () => 0,
@@ -120,7 +134,7 @@ function loadGeom() {
                 return {
                     path: [{x: from.x, y: from.y, roomName: from.roomName}],
                     ops: opts && opts.maxOps || 0,
-                    incomplete: true,
+                    incomplete: searchIncomplete,
                 };
             },
         },
@@ -130,7 +144,7 @@ function loadGeom() {
             return {
                 path: [{x: from.x, y: from.y, roomName: from.roomName}],
                 ops: opts && opts.maxOps || 0,
-                incomplete: true,
+                incomplete: searchIncomplete,
             };
         },
         INTEL: {E1N1: {roadsBuilt: true, owner: undefined}},
@@ -156,6 +170,7 @@ function loadGeom() {
         FIND_STRUCTURES: 'structures',
     };
     sandbox.global = sandbox;
+    intelHolder.intel = sandbox.INTEL;
     vm.createContext(sandbox);
     vm.runInContext(fs.readFileSync(MODULE_PATH, 'utf8'), sandbox, {filename: MODULE_PATH});
     return {api: mod.exports, sandbox};
@@ -203,12 +218,77 @@ const plan = api2.getRemoteRoadPlan(room, 'W1N1', {});
 assert(plan.pathIncomplete === true, 'cheap miss is marked incomplete');
 assert(plan.complete !== true, 'an incomplete corridor is not marked complete');
 assert(plan.highOpsTried !== true, 'first search is not the high-ops retry');
+assert(sandbox.INTEL.E1N1.roadsBuilt !== true,
+    'an incomplete corridor is not marked roadsBuilt, got ' + sandbox.INTEL.E1N1.roadsBuilt);
 
 sandbox.Game.time = 10 + 50;
 searches.length = 0;
 api2.getRemoteRoadPlan(room, 'W1N1', {});
 assert(searches.length > 0 && searches.every((ops) => ops === 8000),
     'incomplete retry uses 8000 ops, got ' + searches.join(','));
+assert(sandbox.INTEL.E1N1.roadsBuilt !== true, 'retry of an incomplete stub still does not stamp roadsBuilt');
+
+{
+    sandbox.INTEL.E1N1.roadsBuilt = true;
+    const destroyed = Object.create(null);
+    destroyed['10x10'] = true;
+    roadSat.fn = (pos) => !destroyed[pos.x + 'x' + pos.y];
+    const gapPlan = {
+        desired: ['10x10', '11x10'],
+        targets: [{x: 10, y: 10, roomName: 'E1N1'}],
+        pathsAttempted: 1,
+        pathFailures: 0,
+        pathIncomplete: false,
+    };
+    api2.refreshRemotePlanMissing(room, gapPlan);
+    assert(gapPlan.complete !== true, 'a destroyed planned tile is not a complete corridor');
+    assert(gapPlan.missing && gapPlan.missing.length === 1, 'destroyed tile is missing work, got ' +
+        (gapPlan.missing && gapPlan.missing.length));
+    assert(sandbox.INTEL.E1N1.roadsBuilt !== true, 'destroyed tile clears roadsBuilt');
+    roadSat.fn = () => true;
+}
+
+{
+    sandbox.INTEL.E1N1.roadsBuilt = true;
+    roadSat.fn = () => true;
+    const stubPlan = {
+        desired: ['25x25'],
+        targets: [{x: 25, y: 25, roomName: 'E1N1'}],
+        pathsAttempted: 1,
+        pathFailures: 0,
+        pathIncomplete: true,
+    };
+    api2.refreshRemotePlanMissing(room, stubPlan);
+    assert(stubPlan.complete !== true, 'paved incomplete stub is not complete');
+    assert(sandbox.INTEL.E1N1.roadsBuilt !== true, 'paved incomplete stub clears leftover roadsBuilt');
+}
+
+{
+    searchIncomplete = false;
+    roadSat.fn = () => true;
+    sandbox.INTEL.E1N1.roadsBuilt = undefined;
+    const {api: api3, sandbox: sb3} = loadGeom();
+    intelHolder.intel = sb3.INTEL;
+    sb3.Game.rooms.E1N1 = room;
+    sb3.ROOM_REMOTE_TARGETS.W1N1 = [{room: 'E1N1'}];
+    sb3.Game.time = 4000;
+    const complete = api3.getRemoteRoadPlan(room, 'W1N1', {});
+    assert(complete.pathIncomplete !== true, 'complete search is not pathIncomplete');
+    assert(complete.complete === true, 'a complete path with every tile paved is complete');
+    assert(sb3.INTEL.E1N1.roadsBuilt === true, 'a complete path stamps roadsBuilt');
+
+    const keys = [];
+    for (const key of complete.desired) keys.push(key);
+    assert(keys.length > 0, 'complete plan has desired tiles');
+    const gone = keys[0];
+    roadSat.fn = (pos) => (pos.x + 'x' + pos.y) !== gone;
+    sb3.Game.time = 4001;
+    const needs = api3.remoteRoomNeedsRoadWork(room, 'W1N1', {});
+    assert(needs === true, 'destroyed planned road still needs work');
+    assert(sb3.INTEL.E1N1.roadsBuilt !== true, 'destroyed planned road clears roadsBuilt');
+    roadSat.fn = () => true;
+    searchIncomplete = true;
+}
 
 if (failed) {
     console.error('remote-corridor-maxops-harness: ' + failed + ' failed');

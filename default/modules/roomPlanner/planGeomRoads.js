@@ -3297,18 +3297,17 @@ function refreshRemotePlanMissing(room, plan) {
     // An incomplete PathFinder stub is not a finished corridor even if every
     // tile it reached is paved. A later high-ops retry may still add tiles.
     plan.complete = !!(remotePlanValid(plan) && tilesDone && !plan.pathIncomplete);
-    // A real gap drops roadsBuilt. A path miss with nothing left to pave does
-    // not, or one failed search takes half-move away from a finished corridor.
-    // Stamp the flag here too: a paved room with no builder in it otherwise
-    // never recorded roadsBuilt, so the next hauler stayed full MOVE.
+    // Stamp roadsBuilt only for a finished corridor. An incomplete PathFinder
+    // stub can pave every tile it reached and still miss the rest of the
+    // room; leaving the flag set hides those gaps (and later destroyed tiles)
+    // from builders. A pathFailure with every reachable tile paved still
+    // keeps the flag so haulers do not drop to full MOVE.
     const intel = INTEL[room.name];
-    if (!tilesDone) {
-        if (intel && intel.roadsBuilt) {
-            setRoadsBuiltFlag(room, undefined);
-            clearColonyRoadWorkCache();
-        }
-    } else if (plan.complete && countRoadConstructionSites(room) === 0 && intel && !intel.roadsBuilt) {
-        setRoadsBuiltFlag(room, true);
+    if (plan.complete && countRoadConstructionSites(room) === 0) {
+        if (intel && !intel.roadsBuilt) setRoadsBuiltFlag(room, true);
+    } else if ((!tilesDone || plan.pathIncomplete) && intel && intel.roadsBuilt) {
+        setRoadsBuiltFlag(room, undefined);
+        clearColonyRoadWorkCache();
     }
     // Stamp the refresh so other callers this tick (several remoteBuilders
     // reading the same cached plan) reuse `missing` instead of re-walking every
