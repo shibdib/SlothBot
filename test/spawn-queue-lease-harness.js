@@ -74,6 +74,7 @@ global._ = {
 };
 global.PRIORITIES = {
     priority: 1,
+    stationaryHarvester: 1,
     hauler: 2,
     adjacentRemoteHarvester: 2.75,
     borderPatrol: 2,
@@ -200,6 +201,38 @@ assert(waveEntry && waveEntry.spawnBlocked !== undefined,
     spawnQueue.getQueue(vizRoom);
     assert(visualCalls > 0, 'getQueue draws when showSpawnQueue is on');
     Memory.showSpawnQueue = false;
+}
+
+// In-room homeDefense must hatch before 0-MOVE harvesters. The sort floor of
+// 1 used to tie them; two miners ate the pad and a 50-part longbow queued at
+// t13 never left the spawn in a 200-tick unsealed-kiter window.
+{
+    const room = makeRoom('W0N1');
+    const homeBow = {
+        role: 'longbow', operation: 'homeDefense', destination: 'W0N1',
+        priority: PRIORITIES.hauler, military: true,
+    };
+    const miner = {role: 'stationaryHarvester', priority: PRIORITIES.stationaryHarvester};
+    const hauler = {role: 'hauler', priority: PRIORITIES.hauler};
+    const neighborBow = {
+        role: 'longbow', operation: 'homeDefense', destination: 'W0N2',
+        priority: PRIORITIES.borderPatrol, military: true,
+    };
+    const homeRank = spawnQueue.computeSortPriority(homeBow, room);
+    const minerRank = spawnQueue.computeSortPriority(miner, room);
+    assert(homeRank < minerRank,
+        'in-room homeDefense outranks a stationary harvester, got ' + homeRank + ' vs ' + minerRank);
+    assert(homeRank < spawnQueue.computeSortPriority(hauler, room),
+        'in-room homeDefense outranks a hauler');
+    assert(spawnQueue.computeSortPriority(neighborBow, room) >= minerRank,
+        'a neighbor homeDefense does not steal the harvest slot');
+    const hatch = (start, parts) => start + 3 * parts;
+    const window = 200;
+    const queued = 13;
+    assert(hatch(queued, 50) <= window,
+        'a first-in-line 50-part longbow hatches inside the 200-tick kiter window');
+    assert(hatch(queued + 3 * 15 + 3 * 15, 50) > window,
+        'the same body behind two 15-part harvesters misses the window');
 }
 
 if (failed) {

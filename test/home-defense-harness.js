@@ -935,10 +935,20 @@ function testTaskIdleHomeDefenders() {
     const siege = {my: true, memory: {role: 'longbow', destination: 'W0N3', operation: 'roomDenial'}, room: {name: 'W0N1'}};
     const drone = {my: true, memory: {role: 'drone'}, room: {name: 'W0N1'}};
     const away = {my: true, memory: {role: 'longbow'}, room: {name: 'W0N2'}};
+    const pinnedBlob = new Set();
+    for (let x = 21; x <= 23; x++) for (let y = 21; y <= 23; y++) pinnedBlob.add(x + ',' + y);
+    const pinnedIdle = {
+        my: true,
+        memory: {role: 'longbow', colony: 'W0N1'},
+        room: {name: 'W0N1'},
+        pos: packedPos(22, 22, pinnedBlob),
+    };
     const n = hd.taskIdleHomeDefenders({name: 'W0N1'}, {
-        idle, squad, already, remote, siege, drone, away,
+        idle, squad, already, remote, siege, drone, away, pinnedIdle,
     });
     assert.strictEqual(n, 2, 'only leftover idle longbows in the home room are tasked');
+    assert.strictEqual(pinnedIdle.memory.operation, undefined,
+        'a pinned leftover is not tasked — dest/op would fill getCreepCount and skip the spawn');
     assert.strictEqual(idle.memory.operation, 'homeDefense');
     assert.strictEqual(idle.memory.destination, 'W0N1');
     assert.strictEqual(idle.memory.military, true);
@@ -1047,6 +1057,8 @@ function testPinnedLongbowIsNotRangedCoverage() {
     const spawnSrc = fs.readFileSync(path.join(__dirname, '../default/modules/spawning/spawnEssential.js'), 'utf8');
     assert.ok(/countLiveHomeDefenders\(room, \{ranged: true\}\)/.test(spawnSrc),
         'ranged homeDefense remaining uses live longbows, not melee');
+    assert.ok(/stationaryHarvester - 0\.5/.test(spawnSrc),
+        'in-room homeDefense is queued ahead of harvest so the solo leaves the pad');
 }
 
 function main() {

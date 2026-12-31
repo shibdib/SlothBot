@@ -214,7 +214,9 @@ function clearHomeDefenseQueues(roomName) {
 
 function queueHomeRangedSquad(room, waitFor, inRoom, remaining) {
     clearRoomRoleQueue(room.name, 'defender');
-    const priority = inRoom ? PRIORITIES.hauler : PRIORITIES.borderPatrol;
+    // In-room must beat stationaryHarvester (1). hauler (2) lost the pad to
+    // two 0-MOVE miners; a 50-part longbow is 150 ticks and never hatched.
+    const priority = inRoom ? PRIORITIES.stationaryHarvester - 0.5 : PRIORITIES.borderPatrol;
     const need = remaining == null ? waitFor : remaining;
     if (!(need > 0)) return;
     // In-room home defense is unboosted so the body leaves the spawn now.

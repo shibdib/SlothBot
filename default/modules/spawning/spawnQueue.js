@@ -447,11 +447,19 @@ function siegeOutranksEconomy(item) {
     return !!(hold && hold.dest && hold.dest === item.destination);
 }
 
+function inRoomHomeDefense(item, room) {
+    return !!(item && item.operation === 'homeDefense' && room && item.destination === room.name);
+}
+
 function computeSortPriority(item, room) {
     // A held siege was multiplied by 6 whenever the room was below energy
     // state 2, so wallers, shuttles, and remotes took every spawn. 1.4 is
     // ahead of a shuttle (1.5), lab tech and hauler (2), wallers, and remotes.
     if (siegeOutranksEconomy(item)) return 1.4;
+    // Hostiles in this room outrank local harvest. The floor below is 1,
+    // which ties a 50-part longbow with 0-MOVE harvesters; two of those ate
+    // the pad and the queued body never hatched (unsealed-kiter, 200 ticks).
+    if (inRoomHomeDefense(item, room)) return PRIORITIES.stationaryHarvester - 0.5;
     let sortPriority = item.priority;
     if (roomInSpawnRecovery(room) && !item.operation && item.role === 'shuttle'
         && sortPriority < PRIORITIES.hauler) {
@@ -802,6 +810,7 @@ module.exports = {
     queueCacheKey,
     queueCreepIfNeeded,
     computeSortPriority,
+    inRoomHomeDefense,
     siegeOutranksEconomy,
     queueCreep,
     clearRoomRoleQueue,

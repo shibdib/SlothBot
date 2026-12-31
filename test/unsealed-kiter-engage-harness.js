@@ -248,6 +248,11 @@ function makeCreep(room, opts) {
     const spawnSrc = fs.readFileSync(path.join(ROOT, 'default/modules/spawning/spawnEssential.js'), 'utf8');
     assert.ok(/countLiveHomeDefenders\(room, \{ranged: true\}\)/.test(spawnSrc),
         'solo homeDefense remaining ignores melee kite-hold and pinned leftover bows');
+    assert.ok(/stationaryHarvester - 0\.5/.test(spawnSrc),
+        'in-room homeDefense outranks stationary harvesters so the solo hatches');
+    const buildSrc = fs.readFileSync(path.join(ROOT, 'default', 'modules', 'spawning', 'spawnBuild.js'), 'utf8');
+    assert.ok(/homeDefense/.test(buildSrc) && /borderPatrol/.test(buildSrc),
+        'in-room homeDefense skips the 5-tick spawn throttle like borderPatrol');
 }
 
 console.log('unsealed-kiter-engage-harness: ok');

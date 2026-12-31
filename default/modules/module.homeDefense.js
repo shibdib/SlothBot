@@ -1146,8 +1146,9 @@ function countLiveHomeDefenders(room, opts) {
 /**
  * Leftover idle longbows in this room have no dest/op, so RoleLongbow never
  * reaches guardRoom. Counting them as live coverage then skips the queue,
- * and they sit while a kiter walks the room. Pin them to homeDefense here
- * instead of spawning another wave.
+ * and they sit while a kiter walks the room. Task walkable leftovers onto
+ * homeDefense. Pinned leftovers cannot path — dest/op would fill getCreepCount
+ * and the replacement solo would never leave the pad.
  */
 function taskIdleHomeDefenders(room, creeps) {
     if (!room) return 0;
@@ -1160,6 +1161,7 @@ function taskIdleHomeDefenders(room, creeps) {
         if (!c || c.my === false || !c.memory) continue;
         if (!HOME_RANGED_ROLES[c.memory.role]) continue;
         if (!(c.room && c.room.name === name)) continue;
+        if (defenderIsPinned(c)) continue;
         const dest = c.memory.destination;
         const op = c.memory.operation;
         if (dest && dest !== name) continue;
