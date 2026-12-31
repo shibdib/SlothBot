@@ -326,6 +326,16 @@ class RoleExplorer {
             return;
         }
 
+        // Nothing to explore from here. Outside an owned home, head back to
+        // this explorer's own home (the room that spawned it, not just the
+        // first owned room) so the normal flow resumes there instead of
+        // idling in a dead end.
+        const home = this.creep.memory.overlord;
+        if (!isOwnedHome(this.room.name) && isOwnedHome(home)
+            && this.assignDestination(home, currentTime)) {
+            return;
+        }
+
         this.creep.idleFor(3 + (creepHash(this.creep) % 8));
     }
 
