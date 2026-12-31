@@ -58,6 +58,16 @@ assert.ok(roleSrc.indexOf('routeExitTile') < 0
 assert.ok(engineSrc.indexOf('stragglerCatchupIntent') >= 0
     && engineSrc.indexOf('FILE_MASK') >= 0,
     'engine catch-up paths a far straggler with FILE_MASK search');
+assert.ok(/bringIn[\s\S]{0,1200}stragglerCatchupIntent/.test(engineSrc),
+    'bringIn uses engine catch-up pathing, not a compass hop');
+assert.ok(engineSrc.indexOf('catchupRouteHop') >= 0
+    && engineSrc.indexOf('Game.map.findRoute') >= 0,
+    'catch-up next room uses a cached findRoute');
+assert.ok(engineSrc.indexOf('pathStepBlocked') >= 0
+    && engineSrc.indexOf('needSearch') >= 0,
+    'a live detour is followed until the slot or a blocked step');
+assert.ok(engineSrc.indexOf('pruneStraggle') >= 0,
+    'dead-creep straggle paths are pruned');
 assert.ok(pathSquadSrc.indexOf('Nothing in default/ calls shibSquadMovement by name') >= 0,
     'pathSquad comment matches the call sites');
 
@@ -139,7 +149,9 @@ Role.prototype.handleSolo.call(remnantRole);
 assert.ok(!remnant._fled, 'a committed waitFor>1 remnant does not fleeHome');
 assert.ok(remnantRole._remnant === remnant, 'handleSolo asks remnantHome for that remnant');
 assert.ok(!remnantRole._reused, 'a remnantHome body is not parked as an extra');
-assert.ok(!remnantRole._led, 'a remnant without a leader flag does not handleLeader');
+assert.ok(remnantRole._led, 'an ungrouped remnantHome body is promoted so the engine runs retreat');
+assert.ok(remnant.memory.leader && remnant.memory.grouped,
+    'the remnant becomes the engine owner');
 
 const patrolLeader = {
     name: 'L',

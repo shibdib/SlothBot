@@ -1326,9 +1326,19 @@ class RoleLongbowSquad {
                 return;
             }
             if (this.remnantHome(creep)) return;
-            // Controller owns remnants. A second fleeHome here was a
-            // multi-move against the engine on a live wave mate.
-            if (creep.memory.misc && creep.memory.misc.remnantHome) return;
+            // remnantHome outside home writes retreat and returns false.
+            // An ungrouped remnant had no engine owner. Promote so run()
+            // issues the walk. Grouped followers wait for their leader.
+            if (creep.memory.misc && creep.memory.misc.remnantHome) {
+                if (!creep.memory.grouped) {
+                    creep.memory.leader = true;
+                    creep.memory.grouped = true;
+                    creep.memory.groupLeader = undefined;
+                    creep.memory.squadMembers = [];
+                    this.handleLeader();
+                }
+                return;
+            }
             if (creep.memory.grouped) return;
             this.offerReuse(creep);
             return;

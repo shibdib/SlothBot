@@ -19,5 +19,9 @@ assert.ok(engineSrc.indexOf('stragglerCatchupIntent') >= 0,
 assert.ok(engineSrc.indexOf('inRoomCost(costAt, true, slot), FILE_MASK') >= 0
     || /searchPath\([\s\S]*FILE_MASK/.test(engineSrc),
     'straggler catch-up uses a one-body FILE_MASK search');
+assert.ok(/bringIn[\s\S]{0,1200}stragglerCatchupIntent/.test(engineSrc),
+    'split-squad bringIn uses the same catch-up pathing as deriveCatchup');
+assert.ok(engineSrc.indexOf('Game.map.findRoute') >= 0,
+    'catch-up next room uses findRoute, not only compass');
 
 console.log('catchup-route-harness: PASS');
