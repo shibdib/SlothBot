@@ -1300,7 +1300,7 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
 
     // Single scale by distance. Previous code did (distance+4)*distance which pushed
     // multi-room CLAIM searches into 40k–60k maxOps and multi-CPU repaths.
-    const {ECON_MAZE_MAXOPS, mazeOpsCapForSearch} = require('pathUtils');
+    const {ECON_MAZE_MAXOPS} = require('pathUtils');
     const hopSearch = !!(options.hopSearch || options.hopGoals);
     const economyMoverForOps = !hopSearch && !options.tunnel && !options.flee && isEconomyPathMover(creep);
     if (roomDistance && !hopSearch) {
@@ -1321,12 +1321,10 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
     // Scope matters, not just the origin room: a hop search (hopSearch /
     // hopGoals, already capped by applyLongDistanceHop) never traverses a
     // maze, so an obstacles flag must not raise it above the hop cap.
-    const mazeCap = mazeOpsCapForSearch(
-        roomNeedsMazeOps(origin.roomName) || roomNeedsMazeOps(target.roomName),
-        economyMoverForOps,
-        hopSearch,
-        MAZE_MAXOPS);
-    if (mazeCap) options.maxOps = Math.max(options.maxOps || 0, mazeCap);
+    if (!hopSearch && (roomNeedsMazeOps(origin.roomName) || roomNeedsMazeOps(target.roomName))) {
+        const mazeCap = economyMoverForOps ? ECON_MAZE_MAXOPS : MAZE_MAXOPS;
+        options.maxOps = Math.max(options.maxOps || 0, mazeCap);
+    }
     if (!(creep.memory && creep.memory._mazeOpsRetry)) {
         if (hopSearch && options.maxOps > 2500) options.maxOps = 2500;
         else if (economyMoverForOps && options.maxOps > ECON_MAZE_MAXOPS) options.maxOps = ECON_MAZE_MAXOPS;
