@@ -900,6 +900,8 @@ module.exports = {
     foreignTaken,
     PERIOD,
     WINDOW,
+    SNAP_PHASE,
+    LEDGER_PHASE,
     _heap: function () {
         return heap;
     },

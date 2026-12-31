@@ -2243,9 +2243,12 @@ function writeNow() {
         return false;
     }
 
+    // The publication tick only assembles a finished draft. When it is not ready
+    // nothing is collected here, not even the monitor fallback (publishMonitor(null)
+    // rebuilds its summary live and scans Game.creeps). Segment 32 keeps its last
+    // stamped payload until the next finished draft.
     if (!draftReady()) {
         last.skipped = 'draft';
-        publishMonitor(null);
         return false;
     }
     const slice = sliceBudget.begin('grafana', require('module.grafanaConstants').WRITE_ASSEMBLE_CPU_CAP);

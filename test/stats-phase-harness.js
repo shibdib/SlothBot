@@ -273,8 +273,10 @@ function testWriteTickDoesNotRecollect() {
     global.MY_ROOMS = ['W1N1'];
     Game.rooms = {W1N1: fakeRoom('W1N1')};
     let scans = 0;
+    let firstStack = '';
     Game.creeps = new Proxy({}, {
         ownKeys(target) {
+            if (!scans) firstStack = new Error().stack;
             scans++;
             return Reflect.ownKeys(target);
         },
@@ -282,7 +284,7 @@ function testWriteTickDoesNotRecollect() {
     global.RawMemory = {segments: new Proxy({}, {get: (t, p) => (p in t ? t[p] : '')})};
     global._grafanaDraft = null;
     grafana.run();
-    assert(scans === 0, 'write tick does not scan Game.creeps, scans=' + scans);
+    assert(scans === 0, 'write tick does not scan Game.creeps, scans=' + scans + '\n' + firstStack);
     assert(global._grafanaDraft === null, 'write tick does not start or rebuild a draft');
     assert(last_skipped_is('draft'), 'write tick skips when the draft is not finished');
     global._grafanaDraft = null;
@@ -290,8 +292,19 @@ function testWriteTickDoesNotRecollect() {
 }
 
 function last_skipped_is(reason) {
-    const st = grafana.status ? grafana.status() : null;
-    return !!(st && st.skipped === reason);
+    assert(typeof grafana.status === 'function', 'grafana.status is exported');
+    return grafana.status().skipped === reason;
+}
+
+// Energy ledger samples on its own ticks; incremental grafana collection never runs there.
+function testStepCollectSkipsLedgerSlots() {
+    for (const phase of [ledger.SNAP_PHASE, ledger.LEDGER_PHASE]) {
+        setupGrafanaGame(40 + phase, ['W1N1']);
+        assert(Game.time % ledger.PERIOD === phase, 'test tick sits on ledger phase ' + phase);
+        assert(grafana.stepCollect() === false, 'stepCollect is idle on ledger phase ' + phase);
+        assert(global._grafanaDraft === null, 'stepCollect starts no draft on ledger phase ' + phase);
+    }
+    global._grafanaDraft = null;
 }
 
 function setupGrafanaGame(time, roomNames) {
@@ -466,6 +479,7 @@ testStepCollectDistributesRooms();
 testTransferLogNotRewrittenWhenUnchanged();
 testWriteTickRefusesStaleDraft();
 testClaimEtaUsesSharedPass();
+testStepCollectSkipsLedgerSlots();
 testStatsWriteDue();
 testShouldRunAgrees();
 testSegmentRequests();
