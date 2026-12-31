@@ -58,6 +58,8 @@ function check(cond, msg) {
 // Real hcUtils, so hcTargets gets the same launch gate as production.
 stubs.hcUtils = load(HC_UTILS);
 const targets = load(HC_TARGETS);
+check(targets.strongholdAttacksEnabled === stubs.hcUtils.strongholdAttacksEnabled,
+    'hcTargets re-exports the hcUtils strongholdAttacksEnabled (single source)');
 
 // Flag unset: stronghold attacks are disabled.
 check(targets.strongholdAttacksEnabled() === false, 'strongholdAttacksEnabled is false when flag unset');
@@ -90,6 +92,9 @@ check(gate({towers: 3}) === null, 'three towers are launchable at RCL 8');
 check(gate({towers: 4}) !== null, 'four towers are held by the tower cap');
 global.MAX_LEVEL = 7;
 check(gate({towers: 2}) !== null, 'two towers are blocked below RCL 8');
+check(gate({towers: 1}) === null, 'one tower is still launchable at RCL 7');
+global.MAX_LEVEL = 5;
+check(gate({towers: 1}) !== null, 'one tower is blocked below RCL 6');
 global.MAX_LEVEL = 8;
 
 // Regression: a four-tower stronghold must not launch even with the flag on.

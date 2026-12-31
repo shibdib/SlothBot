@@ -120,6 +120,8 @@ function main() {
 
     // setTarget through the real hcTargets.
     const t8 = loadTargets(world, sharedGlobal, 8, hc8);
+    assert.strictEqual(t8.strongholdAttacksEnabled, hc8.strongholdAttacksEnabled,
+        'hcTargets re-exports the hcUtils flag check (single source)');
     t8.setTarget('W3N3', 'stronghold', 1, true);
     assert.ok(world.Memory.targetRooms && world.Memory.targetRooms.W3N3, '1-tower stronghold launches at RCL 8');
     assert.strictEqual(world.Memory.targetRooms.W3N3.type, 'stronghold');

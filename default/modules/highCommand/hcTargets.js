@@ -243,6 +243,7 @@ module.exports = {
     recordSiegeWave,
     operationRan,
     stampOperationCooldown,
+    // Re-exported from hcUtils, the single source for the flag check.
     strongholdAttacksEnabled,
     strongholdBlockedCount,
 };
