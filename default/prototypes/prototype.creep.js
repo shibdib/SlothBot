@@ -1959,7 +1959,20 @@ Creep.prototype.haulerDelivery = function () {
         }
     } else if (carriedEnergy > 0 && this.room.controller && this.room.controller.my && this.room.controller.level >= 3) {
         const floor = towerFillFloor(this.room);
-        const tower = closestTowerUnder(this.pos, this.room, floor);
+        // Per-room, per-tick negative cache: if no tower was under the floor
+        // for an earlier hauler this tick, skip the closest-tower search for
+        // later haulers. A positive result is never cached as a tower object,
+        // because the closest tower depends on creep position.
+        let tower = null;
+        const towerRoom = this.room;
+        const towerCacheHit = towerRoom._towerUnderFloorTick === Game.time
+            && towerRoom._towerUnderFloorFloor === floor;
+        if (!towerCacheHit || towerRoom._towerUnderFloor) {
+            tower = closestTowerUnder(this.pos, towerRoom, floor);
+            towerRoom._towerUnderFloorTick = Game.time;
+            towerRoom._towerUnderFloorFloor = floor;
+            towerRoom._towerUnderFloor = !!tower;
+        }
         if (tower && this.memory.storageDestination !== tower.id) {
             const current = this.memory.storageDestination && Game.getObjectById(this.memory.storageDestination);
             const stickTower = current && current.structureType === STRUCTURE_TOWER
@@ -1979,6 +1992,10 @@ Creep.prototype.haulerDelivery = function () {
                 let result = this.transfer(storageItem, resourceType);
                 if (result === OK) {
                     noteNukerEnergyDeposit(storageItem, resourceType, moved);
+                    // A transfer without an amount moves min(carried, free), so
+                    // afterwards the hauler is empty of this resource or the
+                    // target is full. Clear the destination and path so fill
+                    // priority is replanned on the next call.
                     delete this.memory.storageDestination;
                     clearShibMove(this);
                     return true;
@@ -1987,6 +2004,7 @@ Creep.prototype.haulerDelivery = function () {
                     return true;
                 } else if (result === ERR_FULL) {
                     delete this.memory.storageDestination;
+                    clearShibMove(this);
                     noteStaleFill(this, storageItem);
                 }
             }
