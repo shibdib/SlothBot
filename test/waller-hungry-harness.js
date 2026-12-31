@@ -120,7 +120,11 @@ function makeWaller(room, memory) {
     const w = Object.create(RoleWaller.prototype);
     w.room = room;
     w.creep = {
-        memory, room, pos: {x: 0, y: 0},
+        memory, room, pos: {
+            x: 0, y: 0,
+            getRangeTo() { return 0; },
+            isEqualTo() { return true; },
+        },
         say() {}, repair() { return OK; }, holdRangedWork() {}, clearShibMove() {}, shibMove() {},
     };
     w.barriersNeedingRepair = () => room.ramparts;

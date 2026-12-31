@@ -38,18 +38,78 @@ function hostileBarrierReach(hostile) {
     let melee = false;
     let ranged = false;
     if (hostile.getActiveBodyparts) {
-        if (hostile.getActiveBodyparts(ATTACK) || hostile.getActiveBodyparts(WORK)) melee = true;
-        if (hostile.getActiveBodyparts(RANGED_ATTACK)) ranged = true;
-        return {melee, ranged};
+        melee = !!(hostile.getActiveBodyparts(ATTACK) || hostile.getActiveBodyparts(WORK)
+            || hostile.getActiveBodyparts('attack') || hostile.getActiveBodyparts('work'));
+        ranged = !!(hostile.getActiveBodyparts(RANGED_ATTACK)
+            || hostile.getActiveBodyparts('ranged_attack'));
     }
-    const body = hostile.body || [];
-    for (let i = 0; i < body.length; i++) {
-        const p = body[i];
-        if (!p || !(p.hits > 0)) continue;
-        if (p.type === ATTACK || p.type === WORK) melee = true;
-        else if (p.type === RANGED_ATTACK) ranged = true;
+    if (!melee && !ranged) {
+        const body = hostile.body || [];
+        for (let i = 0; i < body.length; i++) {
+            const p = body[i];
+            if (!p || !(p.hits > 0)) continue;
+            const t = p.type;
+            if (t === ATTACK || t === WORK || t === 'attack' || t === 'work') melee = true;
+            else if (t === RANGED_ATTACK || t === 'ranged_attack') ranged = true;
+        }
     }
     return {melee, ranged};
+}
+
+function tileIsHostileHot(x, y, hostiles) {
+    const list = hostiles || [];
+    for (let i = 0; i < list.length; i++) {
+        const h = list[i];
+        if (!h || !h.pos) continue;
+        const r = Math.max(Math.abs(x - h.pos.x), Math.abs(y - h.pos.y));
+        const parts = hostileBarrierReach(h);
+        if (parts.ranged && r <= 3) return true;
+        if (parts.melee && r <= 1) return true;
+    }
+    return false;
+}
+
+/**
+ * Walkable tile within repair range 3 of target. Never the target's own tile
+ * (storage occupies a rampart). Prefer rampart cover and a tile the hostile
+ * cannot currently shoot.
+ */
+function pickRepairStand(creep, target) {
+    if (!creep || !creep.pos || !creep.room || !target || !target.pos) return null;
+    const room = creep.room;
+    const tx = target.pos.x;
+    const ty = target.pos.y;
+    const hostiles = room.hostileCreeps || [];
+    const terrain = room.getTerrain ? room.getTerrain()
+        : (typeof Game !== 'undefined' && Game.map && Game.map.getRoomTerrain
+            ? Game.map.getRoomTerrain(room.name) : null);
+    const wall = typeof TERRAIN_MASK_WALL !== 'undefined' ? TERRAIN_MASK_WALL : 1;
+    let best = null;
+    let bestScore = -Infinity;
+    for (let dx = -3; dx <= 3; dx++) {
+        for (let dy = -3; dy <= 3; dy++) {
+            if (Math.max(Math.abs(dx), Math.abs(dy)) > 3) continue;
+            if (dx === 0 && dy === 0) continue;
+            const x = tx + dx;
+            const y = ty + dy;
+            if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+            if (terrain && terrain.get(x, y) === wall) continue;
+            const pos = new RoomPosition(x, y, room.name);
+            if (pos.checkForObstacleStructure && pos.checkForObstacleStructure()) continue;
+            const occ = pos.checkForCreep && pos.checkForCreep();
+            if (occ && occ.id !== creep.id) continue;
+            let score = 0;
+            if (pos.checkForRampart && pos.checkForRampart()) score += 100;
+            if (!tileIsHostileHot(x, y, hostiles)) score += 50;
+            score -= Math.max(Math.abs(dx), Math.abs(dy));
+            if (creep.pos.x === x && creep.pos.y === y) score += 5;
+            if (score > bestScore) {
+                bestScore = score;
+                best = pos;
+            }
+        }
+    }
+    return best;
 }
 
 /**
@@ -539,30 +599,44 @@ class RoleWaller {
         }
 
         publicStatusSay(this.creep, ICONS.castle);
-        const result = this.creep.repair(target);
-        if (result === OK) {
-            if (target.hits >= this.creep.memory.targetWallHits) {
-                this.creep.clearShibMove();
+        if (this.creep.pos.getRangeTo(target) <= 3) {
+            const result = this.creep.repair(target);
+            if (this.creep.clearShibMove) this.creep.clearShibMove();
+            if (result === OK) {
+                if (target.hits >= this.creep.memory.targetWallHits) {
+                    delete this.creep.memory.currentTarget;
+                    delete this.creep.memory.targetWallHits;
+                    delete this.creep.memory.task;
+                    delete this.creep.memory.wallMaintenance;
+                    return false;
+                }
+                if (!this.creep.hasRangedYieldFor || !this.creep.hasRangedYieldFor(target, 3)) {
+                    this.creep.holdRangedWork(target, 3);
+                }
+                return true;
+            }
+            if (result !== ERR_NOT_IN_RANGE) {
                 delete this.creep.memory.currentTarget;
                 delete this.creep.memory.targetWallHits;
                 delete this.creep.memory.task;
                 delete this.creep.memory.wallMaintenance;
                 return false;
             }
-            if (!this.creep.hasRangedYieldFor || !this.creep.hasRangedYieldFor(target, 3)) {
-                this.creep.holdRangedWork(target, 3);
+        }
+        // Storage occupies the rampart tile. Path onto a walkable cover tile
+        // in range 3 and stay; never repath at the obstacle forever.
+        const stand = pickRepairStand(this.creep, target);
+        if (stand) {
+            if (this.creep.pos.isEqualTo(stand)) {
+                this.creep.repair(target);
+                if (this.creep.clearShibMove) this.creep.clearShibMove();
+                return true;
             }
+            this.creep.shibMove(stand, {range: 0});
             return true;
         }
-        if (result === ERR_NOT_IN_RANGE) {
-            this.creep.shibMove(target, {range: 3});
-            return true;
-        }
-        delete this.creep.memory.currentTarget;
-        delete this.creep.memory.targetWallHits;
-        delete this.creep.memory.task;
-        delete this.creep.memory.wallMaintenance;
-        return false;
+        this.creep.shibMove(target, {range: 3});
+        return true;
     }
 
     energyCollection() {
@@ -755,4 +829,5 @@ RoleWaller.lowestRampartHits = lowestRampartHits;
 RoleWaller.rampartRepairState = getRampartRepairState;
 RoleWaller.getWallerTargetIds = getWallerTargetIds;
 RoleWaller.attackedRamparts = attackedRamparts;
+RoleWaller.pickRepairStand = pickRepairStand;
 module.exports = RoleWaller;

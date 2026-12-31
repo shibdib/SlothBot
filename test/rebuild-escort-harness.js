@@ -43,6 +43,11 @@ function testQueueAndWait() {
     const sg = fs.readFileSync(path.join(ROOT, 'default/modules/spawning/spawnGlobal.js'), 'utf8');
     assert.ok(/Math\.min\(priority \+ 1, rebuildPriority\) - 0\.5/.test(sg),
         'rebuild escort queues 0.5 ahead of the drones');
+    const start = sg.indexOf('function rebuildGuardPlan');
+    const end = sg.indexOf('\nfunction ', start + 10);
+    const fn = sg.slice(start, end > start ? end : start + 900);
+    assert.ok(/threat <= 3/.test(fn), 'a single player harasser (threat 3) is a solo, not a waitFor-2 jam');
+    assert.ok(/waitFor: 1/.test(fn), 'rebuildGuardPlan still returns a solo longbow');
     const drone = fs.readFileSync(path.join(ROOT, 'default/roles/role.drone.js'), 'utf8');
     assert.ok(/rebuildWaitForGuard\(roomName\)/.test(drone),
         'rebuild drones wait for the escort before walking in');

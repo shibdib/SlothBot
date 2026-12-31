@@ -304,12 +304,18 @@ function rebuildLacksDefense(roomName) {
 }
 
 // Guard sized to the invader threat: planRebuildForce when there is a threat
-// it can win, otherwise an unboosted duo.
+// it can win, otherwise an unboosted duo. A single unboosted player
+// (threatLevel 3) is still a cheap solo — a waitFor-2 squad jams at home.
 function rebuildGuardPlan(roomName) {
     const intel = typeof INTEL !== 'undefined' ? INTEL[roomName] : null;
-    // Trivial harasser: one cheap longbow escorts the drones instead of a duo.
-    if ((intel && intel.threatLevel || 0) <= 1) return {waitFor: 1, canWin: true, boosted: false};
-    if (intel && intel.threatLevel) {
+    const threat = (intel && intel.threatLevel) || 0;
+    const n = (intel && intel.numberOfHostiles) || 0;
+    const hostile = (intel && intel.hostilePower) || 0;
+    const boosted = !!(intel && intel.hostileBoosted);
+    if (!boosted && threat <= 3 && n <= 1 && hostile < 500) {
+        return {waitFor: 1, canWin: true, boosted: false};
+    }
+    if (threat) {
         const plan = planRebuildForce(roomName);
         if (plan.canWin) return plan;
     }

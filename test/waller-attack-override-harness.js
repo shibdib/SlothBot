@@ -32,6 +32,7 @@ function pos(x, y) {
 }
 
 function loadWaller(game) {
+    const extraRampart = game._rampartAt || {};
     const sandbox = {
         console,
         module: {exports: {}},
@@ -63,6 +64,15 @@ function loadWaller(game) {
         ATTACK: 'attack',
         RANGED_ATTACK: 'ranged_attack',
         WORK: 'work',
+        TERRAIN_MASK_WALL: 1,
+        RoomPosition: function (x, y, roomName) {
+            this.x = x;
+            this.y = y;
+            this.roomName = roomName;
+            this.checkForObstacleStructure = () => false;
+            this.checkForCreep = () => null;
+            this.checkForRampart = () => extraRampart && extraRampart[x + ',' + y] || null;
+        },
     };
     vm.runInNewContext(fs.readFileSync(WALLER, 'utf8'), sandbox, {filename: WALLER});
     return sandbox.module.exports;
@@ -140,6 +150,41 @@ function testPressureMemory() {
         'a rampart already recording pressure hits is included');
 }
 
+function testStorageRampartStandIsOffTheTile() {
+    const game = {time: 104, _rampartAt: {'25,24': {id: 'cover'}}};
+    const Waller = loadWaller(game);
+    const target = {id: 'storage-ramp', pos: pos(26, 24)};
+    const kiter = {
+        pos: pos(28, 22),
+        getActiveBodyparts: (p) => p === 'ranged_attack' ? 10 : 0,
+    };
+    const creep = {
+        id: 'waller',
+        pos: pos(24, 28),
+        room: makeRoom({
+            name: 'W0N1',
+            hostileCreeps: [kiter],
+            getTerrain: () => ({get: () => 0}),
+        }),
+    };
+    creep.room.ramparts = [{id: 'cover', pos: pos(25, 24)}];
+    const stand = Waller.pickRepairStand(creep, target);
+    check(!!stand, 'pickRepairStand finds a tile in range 3');
+    check(stand && !(stand.x === 26 && stand.y === 24), 'stand is not the occupied storage tile');
+    check(stand && Math.max(Math.abs(stand.x - 26), Math.abs(stand.y - 24)) <= 3,
+        'stand is within repair range 3 of the storage rampart');
+    check(stand && stand.x === 25 && stand.y === 24,
+        'stand prefers the neighboring rampart cover over the storage tile');
+}
+
+function testContinueWallDoesNotPathOntoTarget() {
+    const src = fs.readFileSync(WALLER, 'utf8');
+    check(/pickRepairStand\(this\.creep, target\)/.test(src),
+        'continueWall paths to a cover stand, not the storage tile');
+    check(/this\.creep\.pos\.getRangeTo\(target\) <= 3/.test(src),
+        'continueWall repairs once already in range 3 and stops repathing');
+}
+
 function testJobManagerCallsOverrideFirst() {
     const src = fs.readFileSync(WALLER, 'utf8');
     const job = src.indexOf('jobManager() {');
@@ -153,6 +198,8 @@ testRangedHitsRampart();
 testMeleeIgnoresRange3();
 testSafeModeEmpty();
 testPressureMemory();
+testStorageRampartStandIsOffTheTile();
+testContinueWallDoesNotPathOntoTarget();
 testJobManagerCallsOverrideFirst();
 
 if (failed) {
