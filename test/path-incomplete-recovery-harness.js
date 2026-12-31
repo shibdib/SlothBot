@@ -674,6 +674,31 @@ const idleFor = loadIdleFor();
     global._pfSkipWork = Object.create(null);
 }
 
+// An economy long search in plain rooms that already runs at MAZE_MAXOPS
+// (distance scaling) has no escalation left. Its miss is recorded and backed
+// off: exactly one search, then no PathFinder.search while the hold lasts.
+{
+    delete global.INTEL[HOME];
+    global._pfFail = Object.create(null);
+    global._pfSkipWork = Object.create(null);
+    completeAboveOps = 0;
+    searches = 0;
+    lastMaxOps = 0;
+    const farTarget = () => new RoomPosition(25, 25, 'E37S8');
+    const l = makeCreep('hau-longmiss', 25, 25, {role: 'hauler', colony: HOME});
+    step(l, farTarget(), {range: 22, noHop: true});
+    assert(searches === 1, 'long economy search runs once on the first tick, got ' + searches);
+    assert(lastMaxOps === 12000, 'long economy search starts at MAZE_MAXOPS, got ' + lastMaxOps);
+    assert(global._pfFail[l.name] && global._pfFail[l.name].n === 1,
+        'incomplete search that started at MAZE_MAXOPS is recorded as a miss');
+    assert(!l.memory._mazeOpsRetry, 'no escalation is armed when the search already ran at MAZE_MAXOPS');
+    for (let i = 0; i < 3; i++) step(l, farTarget(), {range: 22, noHop: true});
+    assert(searches === 1, 'long economy miss backs off instead of searching every tick, got ' + searches);
+    assert(l.idleCalls.length === 0, 'long economy miss backoff does not idle the creep');
+    global._pfFail = Object.create(null);
+    global._pfSkipWork = Object.create(null);
+}
+
 if (failed) {
     console.error(failed + ' failed');
     process.exit(1);

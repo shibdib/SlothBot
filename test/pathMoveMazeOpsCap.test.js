@@ -208,6 +208,27 @@ function checkCombatHopSearch() {
     return ops;
 }
 
+function checkPlainRoomHopSearch() {
+    // Rooms without obstacles: neither mover is capped, so a hop keeps the
+    // distance-scaled budget (DEFAULT_MAXOPS * (distance + 2), distance 2 here).
+    const expected = STUBS.pathState.DEFAULT_MAXOPS * (2 + 2);
+    const combat = searchMaxOpsFor(new FakeRoomPosition(25, 25, 'W3N1'), {role: 'attacker', military: true}, 'W4N1');
+    assert.ok(hopCalls > 0, 'cross-room combat move in plain rooms must use the exit hop');
+    assert.ok(combat.length > 0, 'expected a PathFinder search for the plain-room combat hop');
+    for (const maxOps of combat) {
+        assert.strictEqual(maxOps, expected,
+            `plain-room combat hop used maxOps ${maxOps}, expected distance-scaled ${expected}`);
+    }
+    const economy = searchMaxOpsFor(new FakeRoomPosition(25, 25, 'W3N1'), {role: 'hauler'}, 'W4N1');
+    assert.ok(hopCalls > 0, 'cross-room economy move in plain rooms must use the exit hop');
+    assert.ok(economy.length > 0, 'expected a PathFinder search for the plain-room economy hop');
+    for (const maxOps of economy) {
+        assert.strictEqual(maxOps, expected,
+            `plain-room economy hop used maxOps ${maxOps}, expected uncapped ${expected}`);
+    }
+    return {combat, economy};
+}
+
 function checkEscalatedEconomyHopSearch() {
     // One bounded escalation, driven the way live runs it: shibMove clears
     // _mazeOpsRetry for a creep with no path state for the destination, so the
@@ -277,8 +298,9 @@ const hopOps = checkHopSearch();
 const mainOps = checkMainSearch();
 const combatOps = checkCombatMainSearch();
 const combatHopOps = checkCombatHopSearch();
+const plainHopOps = checkPlainRoomHopSearch();
 const escalatedHopOps = checkEscalatedEconomyHopSearch();
 const plainOps = checkNonObstacleEconomySearch();
 const scopeOps = checkMultiRoomMainSearchScope();
 
-console.log('pathMoveMazeOpsCap: ok', {hop: hopOps, main: mainOps, combat: combatOps, combatHop: combatHopOps, escalatedHop: escalatedHopOps, plain: plainOps, scope: scopeOps});
+console.log('pathMoveMazeOpsCap: ok', {hop: hopOps, main: mainOps, combat: combatOps, combatHop: combatHopOps, plainHop: plainHopOps, escalatedHop: escalatedHopOps, plain: plainOps, scope: scopeOps});

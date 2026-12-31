@@ -26,6 +26,10 @@ const pathUtils = require('../default/modules/pathFinder/pathUtils');
 
 assert.strictEqual(pathUtils.HOP_MAXOPS, 2000);
 assert.strictEqual(pathUtils.ECON_MAZE_MAXOPS, 3000);
+// Budgets escalate hop < economy maze cap < full maze budget, so one retry
+// always raises an economy search.
+assert.ok(pathUtils.HOP_MAXOPS < pathUtils.ECON_MAZE_MAXOPS);
+assert.ok(pathUtils.ECON_MAZE_MAXOPS < 12000);
 assert.strictEqual(pathUtils.roomNeedsMazeOps('E1S1'), true);
 assert.strictEqual(pathUtils.roomNeedsMazeOps('E2S1'), false);
 

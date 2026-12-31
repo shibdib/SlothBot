@@ -22,6 +22,11 @@
  * (for example mazeOpsCapForSearch) with a fake of a different signature;
  * keep the real implementation unless the test is about that function.
  *
+ * Budget scope: tests of shibPath search budgets must cover both mover kinds.
+ * Combat movers keep distance scaling and the full maze budget on hop and main
+ * searches; only economy movers are capped (hop in an obstacle room at
+ * HOP_MAXOPS, main search at ECON_MAZE_MAXOPS).
+ *
  * Escalation state: shibMove clears memory._mazeOpsRetry for a creep that has
  * no path state for its destination, so a test of an escalated search must run
  * the first (missing) tick and the retry tick on the same creep. Seeding the

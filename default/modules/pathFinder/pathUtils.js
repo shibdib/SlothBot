@@ -977,7 +977,8 @@ function pathIsSameRoomDetour(creep) {
 // Search budgets for obstacle-room moves. An economy mover's exit hop starts at
 // HOP_MAXOPS. A hop can still cross a maze, so one _mazeOpsRetry raises it to
 // MAZE_MAXOPS. Economy main searches in an obstacle room start at
-// ECON_MAZE_MAXOPS with the same single retry. Combat movers keep their budget.
+// ECON_MAZE_MAXOPS with the same single retry. Combat movers keep their budget,
+// including distance scaling on hop searches.
 // Rooms without obstacles are never capped by these constants. The retry flag
 // is cleared when the destination changes, so escalation only follows a miss
 // on the same search.
