@@ -274,14 +274,14 @@ class World {
         // 10 once this tick is past 90% of the account limit, 20 when it is
         // already over the limit or the bucket is under 5000.
         const layoutRun = typeof Memory !== 'undefined' && Memory.constructionCheck;
-        if (!layoutRun && !periodicJobs.tickOpen()) return;
-        if (!bootstrap) {
+        if (!bootstrap && !layoutRun) {
+            if (!require('module.tickSchedule').isJob(Game.time, 'planner')) return;
             const used = Game.cpu.getUsed();
             const limit = Game.cpu.limit || 20;
             const bucket = Game.cpu.bucket != null ? Game.cpu.bucket : 10000;
             const period = scheduler.plannerPeriod(used, limit, bucket, false);
-            if (!period || Game.time % period !== 0) return;
-        }
+            if (!period) return;
+        } else if (!layoutRun && !periodicJobs.tickOpen()) return;
         cpuWatch.noteHotPhase('planner', null, () => planner.buildRoom());
     }
 

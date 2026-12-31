@@ -187,6 +187,9 @@ function lastSpawnMap() {
 function shouldRun() {
     if (!enabled()) return false;
     if (Game.time % interval() !== memoryPersist.statsPhase(interval())) return false;
+    // Shared schedule: publish only on the resolved grafana tick, never on a
+    // ledger, terminal-ledger, remote-refresh or planner tick.
+    if (!require('module.tickSchedule').isGrafana(Game.time)) return false;
     if (global.ticksSinceLastGlobalReset && global.ticksSinceLastGlobalReset() < 10) return false;
     return true;
 }

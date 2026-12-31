@@ -231,19 +231,32 @@ function harvest(room, n) {
     }
     for (let i = 0; i < 20; i++) remotes.push(mkRoom('E' + (60 + i) + 'S6', {remote: true}));
     world(26, 10000, owned, remotes);
-    ledger.run();
-    for (let i = 0; i < owned.length; i++) {
-        owned[i].storage.store.energy += 1000;
-        owned[i].events = [harvest(owned[i], 10)];
+    const all = owned.concat(remotes);
+    const reads = () => all.reduce((n, r) => n + r.logReads, 0);
+    // At most ROOMS_PER_TICK rooms per pair: enough pairs to sample each room once.
+    const pairs = Math.ceil(all.length / ledger.ROOMS_PER_TICK);
+    let maxReads = 0;
+    for (let k = 0; k < pairs; k++) {
+        Game.time = 20 * k + 26;
+        ledger.run();
+        for (let i = 0; i < owned.length; i++) {
+            owned[i].storage.store.energy += 1000;
+            owned[i].events = [harvest(owned[i], 10)];
+        }
+        for (let i = 0; i < remotes.length; i++) {
+            remotes[i].events = [
+                harvest(remotes[i], 5 * i),
+                {event: EVENT_BUILD, objectId: 'b', data: {energySpent: 20}},
+            ];
+        }
+        const r0 = reads();
+        Game.time = 20 * k + 27;
+        ledger.run();
+        maxReads = Math.max(maxReads, reads() - r0);
     }
-    for (let i = 0; i < remotes.length; i++) {
-        remotes[i].events = [
-            harvest(remotes[i], 5 * i),
-            {event: EVENT_BUILD, objectId: 'b', data: {energySpent: 20}},
-        ];
-    }
-    Game.time = 27;
-    ledger.run();
+    check('size rooms per close tick', maxReads <= ledger.ROOMS_PER_TICK, true);
+    check('size every room sampled once', reads(), all.length);
+    check('size rooms recorded', Object.keys(ledger._heap().rooms).length, all.length);
     const s = ledger.summary();
     const size = s ? JSON.stringify(s).length : -1;
     check('size under cap', size > 0 && size <= 1200, true);

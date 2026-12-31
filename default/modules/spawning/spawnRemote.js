@@ -562,6 +562,7 @@ function assignedLookup(colonyName) {
 }
 
 function refreshRemoteRoomTargets(room) {
+    if (!require('module.tickSchedule').isJob(Game.time, 'remote')) return;
     if (!periodicJobs.tickOpen()) return;
     if (!ROOM_REMOTE_TARGETS[room.name]) ROOM_REMOTE_TARGETS[room.name] = [];
 
@@ -1601,7 +1602,7 @@ function remoteCreepQueue(room) {
     const refreshInFlight = !!(refreshHeap[room.name] && refreshHeap[room.name].candidates);
     if (since > 1 && (forceRefresh || refreshInFlight
         || (refreshDue && remoteMining.refreshStaggerDue(room.name, forceRefresh)))) {
-        if (periodicJobs.tickOpen()) {
+        if (periodicJobs.tickOpen() && require('module.tickSchedule').isJob(Game.time, 'remote')) {
             const tRf = Game.cpu.getUsed();
             refreshRemoteRoomTargets(room);
             didRefresh = true;

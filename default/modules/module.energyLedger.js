@@ -4,11 +4,21 @@
  * Per tracked room (owned rooms plus visible assigned remotes):
  *   stock(now) - stock(prev tick) = income - spend, residual ~ 0
  *
- * Sampling: only on Game.time % 20 === 6 (snapshot stock) and
- * Game.time % 20 === 7 (snapshot again, read the event log of the tick
- * between, accumulate). Both ticks sit off the stats tick (13) and off the
- * % 5 / % 10 / % 20 === 0 gameplay cadences. Skipped entirely when the bucket
- * is under 3000.
+ * Sampling: per-room consecutive pairs on the shared tick schedule
+ * (module.tickSchedule). A room's before-snapshot runs on a slot's before
+ * phase and its after-snapshot on the very next tick, so the event log
+ * folded at close is exactly the tick between them and stock delta matches
+ * the original global 6 -> 7 accounting for equivalent pairs.
+ * At most ROOMS_PER_TICK rooms are snapshotted or closed per tick, and the
+ * ledger uses ceil(tracked / ROOMS_PER_TICK) slots per 20-tick cycle (slot 0
+ * is the legacy 6 -> 7 pair), so every room is still sampled once per cycle.
+ * The close tick closes exactly the rooms captured on its before tick
+ * (heap.slotGroup); rooms the slice budget did not reach are re-queued
+ * (cursor rewound), never dropped. A slot only starts while the cycle stays
+ * under CYCLE_CPU_CAP; when rooms do not fit, the reduced cadence is logged.
+ * No collection runs on the grafana phase (default 13) or on the
+ * terminal/remote/planner phases, under overrides too.
+ * Skipped entirely when the bucket is under 3000.
  *
  * Stock = energy in storage, terminal, containers, links, spawns, extensions,
  * towers, labs, nuker, power spawn, factory, plus creep stores in the room,
@@ -42,12 +52,97 @@
 
 const ENERGY = 'energy';
 const PERIOD = 20;
-// Close tick of the sample pair. The snapshot runs on LEDGER_PHASE - 1.
-// 7 is not a multiple of 5 and is not the stats phase (13).
-const LEDGER_PHASE = 7;
-const SNAP_PHASE = LEDGER_PHASE - 1;
-const SNAP_CPU_CAP = 4;
+// The one phase authority. The legacy pair (snap 6, close 7) is slot 0;
+// grafana (13) and the terminal/remote/planner phases are reserved and
+// never run ledger work.
+const tickSchedule = require('module.tickSchedule');
+// Per-tick slice cap: the ledger never plans more than 2 CPU on a tick.
+const SNAP_CPU_CAP = 2;
+// Per-cycle cap: a slot (2 ticks at most SNAP_CPU_CAP each) only starts
+// while it cannot push the 20-tick cycle over this.
+const CYCLE_CPU_CAP = 10;
+const CADENCE_LOG_TICKS = 1000;
+// Hard room cap per tick for both the snapshot and the close tick.
+const ROOMS_PER_TICK = 2;
+const CPU_PER_ROOM = 0.25;
 const sliceBudget = require('module.sliceBudget');
+// Below this much unspent slice budget, optional room.find calls are skipped.
+const FIND_HEADROOM_CPU = 1.5;
+// FIND_* is a first-touch cost that cannot be split; skip it once the slice
+// has already spent this much. Tests with getUsed=0 still FIND.
+const FIND_SPENT_MAX = 0.5;
+let slice = null;
+
+function hasHeadroom() {
+    if (!slice) return true;
+    return !slice.over() && slice.spent() <= FIND_SPENT_MAX &&
+        slice.cap - slice.spent() >= FIND_HEADROOM_CPU;
+}
+
+// Cached accessor first; room.find only when this pair includes ground finds.
+function findList(room, cached, type, includeFind) {
+    if (Array.isArray(cached)) return cached;
+    if (!room.find || !includeFind) return [];
+    return room.find(type) || [];
+}
+
+// Raw room.find only, when this pair includes ground finds. Used for dropped
+// energy: room.droppedEnergy hides piles near keepers and its entries do not
+// carry resourceType, so it cannot stand in for the full stock.
+function findRaw(room, type, includeFind) {
+    if (!room.find || !includeFind) return [];
+    return room.find(type) || [];
+}
+
+// Same per-tick memo fields as module.energyTracker.roomEventLog, so the
+// tracker and the ledger share one getEventLog() read per room per tick.
+function roomEventLog(room) {
+    if (room._eventLogTick === Game.time && room._eventLog) return room._eventLog;
+    const events = room.getEventLog();
+    room._eventLogTick = Game.time;
+    room._eventLog = events;
+    return events;
+}
+/** Delegates to module.tickSchedule, the only phase authority. */
+function resolveTickSchedule(overrides) {
+    return tickSchedule.resolve(overrides);
+}
+function getSchedule() {
+    return tickSchedule.resolve();
+}
+function schedule() {
+    return getSchedule();
+}
+/**
+ * cpu-scale A/B estimate. Before: every tracked room on the snap and close
+ * ticks (2 ticks per cycle). After: at most ROOMS_PER_TICK rooms per tick on
+ * ceil(tracked / ROOMS_PER_TICK) slots (2 ticks each), capped by the
+ * schedule's slot count and CYCLE_CPU_CAP.
+ */
+function cpuReport() {
+    const s = getSchedule();
+    const tracked = typeof Game !== 'undefined' && Game.rooms ? trackedRooms().length : 0;
+    const slotsUsed = Math.max(1, slotsNeeded(s, tracked));
+    const cpuPerTick = ROOMS_PER_TICK * CPU_PER_ROOM;
+    const cpuPerCycle = Math.min(CYCLE_CPU_CAP, cpuPerTick * 2 * slotsUsed);
+    const beforeTick = tracked * CPU_PER_ROOM;
+    return {
+        period: s.period,
+        roomsPerTick: ROOMS_PER_TICK,
+        cpuPerTick,
+        cpuPerCycle,
+        cycleCap: CYCLE_CPU_CAP,
+        slotsUsed,
+        roomsPerCycle: Math.min(tracked, slotsUsed * ROOMS_PER_TICK),
+        before: {roomsPerTick: tracked, cpuPerTick: beforeTick, cpuPerCycle: beforeTick * 2},
+        after: {roomsPerTick: ROOMS_PER_TICK, cpuPerTick, cpuPerCycle},
+        grafanaPhase: s.grafanaPhase,
+        snapPhase: s.snapPhase,
+        closePhase: s.closePhase,
+        slots: s.slots,
+        reservedPhases: s.reservedPhases,
+    };
+}
 const WINDOW = 50;
 const MIN_BUCKET = 3000;
 const SIZE_LIMIT = 1200;
@@ -82,15 +177,35 @@ const NATIVE = {storage: true, terminal: true};
 
 const heap = {
     prev: null,
-    // Terminal send fees by sender room, accumulated since the last snapshot.
+    // Terminal send fees by sender room, accumulated since that room's
+    // before-snapshot (captured and cleared per room, see captureBefore).
     sendFee: Object.create(null),
     rooms: Object.create(null),
+    pending: Object.create(null),
+    // Rooms captured on the current pair's before tick: [{name, at}].
+    slotGroup: [],
+    cursor: 0,
+    cycle: -1,
+    cycleCpu: 0,
+    cycleDone: Object.create(null),
+    cadence: null,
+    cadenceLogged: -Infinity,
+    requeued: 0,
+    totals: null,
     samples: 0,
     skipped: 0,
     errors: 0,
     lastError: null,
     lastCpu: 0,
 };
+function emptyTotals() {
+    const inc = {};
+    const sp = {};
+    for (let i = 0; i < INC_KEYS.length; i++) inc[INC_KEYS[i]] = 0;
+    for (let i = 0; i < SP_KEYS.length; i++) sp[SP_KEYS[i]] = 0;
+    return {inc, sp, d: 0};
+}
+heap.totals = emptyTotals();
 
 function noteError(e) {
     heap.errors++;
@@ -101,6 +216,16 @@ function reset() {
     heap.prev = null;
     heap.sendFee = Object.create(null);
     heap.rooms = Object.create(null);
+    heap.pending = Object.create(null);
+    heap.slotGroup = [];
+    heap.cursor = 0;
+    heap.cycle = -1;
+    heap.cycleCpu = 0;
+    heap.cycleDone = Object.create(null);
+    heap.cadence = null;
+    heap.cadenceLogged = -Infinity;
+    heap.requeued = 0;
+    heap.totals = emptyTotals();
     heap.samples = 0;
     heap.skipped = 0;
     heap.errors = 0;
@@ -173,20 +298,47 @@ function collect(room) {
     return out;
 }
 
-function creepStockByRoom() {
-    const map = Object.create(null);
+/**
+ * One pass over Game.creeps per tick, shared by the snapshot and close paths.
+ * stock: room name -> carried energy.
+ * snap: creep name -> {r, e, b} (room, carried energy, boosted part count).
+ * list: [{name, room, e}] for border flows.
+ */
+let creepIndexTick = -1;
+let creepIndexCreeps = null;
+let creepIndexMemo = null;
+
+function creepIndex() {
+    // Read the Game.creeps getter exactly once per call.
     const creeps = Game.creeps;
+    if (creepIndexTick === Game.time && creepIndexCreeps === creeps && creepIndexMemo) return creepIndexMemo;
+    const stock = Object.create(null);
+    const snap = Object.create(null);
+    const list = [];
     for (const name in creeps) {
         const c = creeps[name];
-        const store = c && c.store;
-        if (!store || !c.pos) continue;
-        const e = store[ENERGY] || 0;
-        if (e) map[c.pos.roomName] = (map[c.pos.roomName] || 0) + e;
+        if (!c || !c.pos) continue;
+        const room = c.pos.roomName;
+        const e = (c.store && c.store[ENERGY]) || 0;
+        if (e) stock[room] = (stock[room] || 0) + e;
+        let b = 0;
+        const body = c.body;
+        if (body) {
+            for (let i = 0; i < body.length; i++) {
+                if (body[i] && body[i].boost) b++;
+            }
+        }
+        snap[name] = {r: room, e, b};
+        list.push({name, room, e});
     }
-    return map;
+    creepIndexTick = Game.time;
+    creepIndexCreeps = creeps;
+    creepIndexMemo = {stock, snap, list};
+    return creepIndexMemo;
 }
 
-function snapRoom(room, creepEnergy, wantLists, slice) {
+function snapRoom(room, creepEnergy, wantLists, includeFind) {
+    const doFind = includeFind != null ? !!includeFind : hasHeadroom();
     if (slice) slice.enter('snap.structs');
     const st = collect(room);
     let total = creepEnergy || 0;
@@ -208,33 +360,24 @@ function snapRoom(room, creepEnergy, wantLists, slice) {
 
     let ground = 0;
     const decay = Object.create(null); // pile id -> one tick of decay
-    // FIND_DROPPED is a 10–20 CPU first-touch and cannot be split. Skip it
-    // unless the slice still has ~3 CPU of headroom; residual absorbs the miss.
-    // Tests with getUsed=0 still FIND (spent=0, remaining=cap).
-    const remaining = slice ? slice.cap - slice.spent() : Infinity;
-    const skipFind = slice && (slice.over() || slice.spent() > 0.5 || remaining < 3);
-    if (!skipFind && room.find) {
-        if (slice) slice.enter('snap.dropped');
-        const res = room.find(FIND_DROPPED_RESOURCES) || [];
-        for (let i = 0; i < res.length; i++) {
-            if (res[i].resourceType !== ENERGY) continue;
-            const amt = res[i].amount || 0;
-            ground += amt;
-            if (amt > 0 && res[i].id != null) decay[res[i].id] = Math.ceil(amt / 1000);
-        }
+    // Pair-sticky: both sides of a sample use the same includeFind. Skipping
+    // FIND on only the close tick (or only the snap) makes stock delta lie.
+    // room.droppedEnergy is not used: it hides piles near keepers.
+    if (slice) slice.enter('snap.dropped');
+    const dropped = findRaw(room, FIND_DROPPED_RESOURCES, doFind);
+    for (let i = 0; i < dropped.length; i++) {
+        if (dropped[i].resourceType !== ENERGY) continue;
+        const amt = dropped[i].amount || 0;
+        ground += amt;
+        if (amt > 0 && dropped[i].id != null) decay[dropped[i].id] = Math.ceil(amt / 1000);
     }
     total += ground;
-    let tombs = [];
-    if (!skipFind && room.find && !(slice && slice.over())) {
-        if (slice) slice.enter('snap.tombs');
-        tombs = room.find(FIND_TOMBSTONES) || [];
-        for (let i = 0; i < tombs.length; i++) total += energyOf(tombs[i]);
-        if (!(slice && slice.over())) {
-            if (slice) slice.enter('snap.ruins');
-            const ruins = room.find(FIND_RUINS) || [];
-            for (let i = 0; i < ruins.length; i++) total += energyOf(ruins[i]);
-        }
-    }
+    if (slice) slice.enter('snap.tombs');
+    const tombs = findList(room, room.tombstones, FIND_TOMBSTONES, doFind);
+    for (let i = 0; i < tombs.length; i++) total += energyOf(tombs[i]);
+    if (slice) slice.enter('snap.ruins');
+    const ruins = findList(room, room.ruins, FIND_RUINS, doFind);
+    for (let i = 0; i < ruins.length; i++) total += energyOf(ruins[i]);
 
     const cont = {};
     const conts = st.containers || [];
@@ -374,24 +517,6 @@ function borderFlows(prevCreeps, nowList) {
     return {xin, xout};
 }
 
-// Compact per-creep snapshot: room, carried energy, boosted part count.
-function creepSnapshot() {
-    const out = Object.create(null);
-    const creeps = Game.creeps;
-    for (const name in creeps) {
-        const c = creeps[name];
-        if (!c || !c.pos) continue;
-        let b = 0;
-        const body = c.body;
-        if (body) {
-            for (let i = 0; i < body.length; i++) {
-                if (body[i] && body[i].boost) b++;
-            }
-        }
-        out[name] = {r: c.pos.roomName, e: (c.store && c.store[ENERGY]) || 0, b};
-    }
-    return out;
-}
 
 /** Container gain on the tombstone's tile since the snapshot. Each container counts once per room. */
 function tileGain(tomb, conts, prevCont, used) {
@@ -477,13 +602,13 @@ function roomFlow(room, before, cur, mkt, border, prev, fees) {
     const fSpend = Object.create(null);
     const fWd = Object.create(null);
     const fTr = Object.create(null);
+    const sourceIds = idSet(Array.isArray(room.sources) ? room.sources : (room.find(FIND_SOURCES) || []));
     const towerIds = idSet(lists.towers);
     const linkIds = idSet(lists.links);
-    const sourceIds = idSet(Array.isArray(room.sources) ? room.sources : (room.find(FIND_SOURCES) || []));
     const tcost = towerCost();
     const loss = linkLoss();
 
-    const events = room.getEventLog() || [];
+    const events = roomEventLog(room) || [];
     for (let i = 0; i < events.length; i++) {
         const e = events[i];
         const d = e && e.data;
@@ -611,17 +736,63 @@ function record(name, owned, flow) {
     if (!r) r = heap.rooms[name] = newRoomState();
     r.owned = owned;
     r.seen = Game.time;
+    if (!heap.totals) heap.totals = emptyTotals();
     const old = r.ring[r.idx];
-    if (old) applySample(r.sum, old, -1);
+    if (old) {
+        applySample(r.sum, old, -1);
+        applySample(heap.totals, old, -1);
+    }
     r.ring[r.idx] = flow;
     applySample(r.sum, flow, 1);
+    applySample(heap.totals, flow, 1);
     r.idx = (r.idx + 1) % WINDOW;
     if (r.n < WINDOW) r.n++;
+    refreshRoomCache(r);
+}
+
+// Incremental per-room aggregates for graphite()/summary(): no ring rescan.
+// The only place these caches are derived (record and seedRoom).
+function refreshRoomCache(r) {
+    let ri = 0;
+    let rs = 0;
+    for (let i = 0; i < INC_KEYS.length; i++) ri += r.sum.inc[INC_KEYS[i]];
+    for (let i = 0; i < SP_KEYS.length; i++) rs += r.sum.sp[SP_KEYS[i]];
+    r.net = ri - rs;
+    r.res = r.sum.d - r.net;
+    r.flagged = !!r.owned && Math.abs(r.res) > (ri + rs) * 0.01;
+    r.remoteNet = r.sum.inc.hv - r.sum.sp.bld - r.sum.sp.rpr;
+}
+
+/**
+ * Install a room with given window sums over n samples, keeping heap.totals
+ * and the per-room caches consistent (replaces any existing room state).
+ */
+function seedRoom(name, owned, sum, n) {
+    if (!heap.totals) heap.totals = emptyTotals();
+    const prior = heap.rooms[name];
+    if (prior) applySample(heap.totals, prior.sum, -1);
+    const r = newRoomState();
+    const src = sum || {};
+    for (let i = 0; i < INC_KEYS.length; i++) r.sum.inc[INC_KEYS[i]] = (src.inc && src.inc[INC_KEYS[i]]) || 0;
+    for (let i = 0; i < SP_KEYS.length; i++) r.sum.sp[SP_KEYS[i]] = (src.sp && src.sp[SP_KEYS[i]]) || 0;
+    r.sum.d = src.d || 0;
+    r.owned = !!owned;
+    r.seen = Game.time;
+    r.n = Math.min(WINDOW, Math.max(1, Math.round(n) || 1));
+    applySample(heap.totals, r.sum, 1);
+    refreshRoomCache(r);
+    heap.rooms[name] = r;
+    return r;
 }
 
 function prune() {
+    if (!heap.totals) heap.totals = emptyTotals();
     for (const name in heap.rooms) {
-        if (Game.time - heap.rooms[name].seen > STALE_TICKS) delete heap.rooms[name];
+        if (Game.time - heap.rooms[name].seen > STALE_TICKS) {
+            applySample(heap.totals, heap.rooms[name].sum, -1);
+            delete heap.rooms[name];
+            delete heap.pending[name];
+        }
     }
 }
 
@@ -634,86 +805,201 @@ function noteSendFee(roomName, fee) {
     heap.sendFee[roomName] = (heap.sendFee[roomName] || 0) + fee;
 }
 
-function takeSnapshots() {
-    heap.sendFee = Object.create(null);
-    const slice = sliceBudget.begin('energy', SNAP_CPU_CAP);
-    slice.enter('creeps');
-    const creepMap = creepStockByRoom();
-    const tracked = trackedRooms();
-    const rooms = Object.create(null);
-    const tombs = Object.create(null);
-    const cont = Object.create(null);
+function captureForeign(room, name) {
+    const hostiles = room.hostileCreeps || (room.find ? room.find(FIND_HOSTILE_CREEPS) : []) || [];
     const foreign = Object.create(null);
-    for (let i = 0; i < tracked.length; i++) {
-        if (slice.over()) break;
-        const t = tracked[i];
+    for (let k = 0; k < hostiles.length; k++) {
+        const h = hostiles[k];
+        if (h && h.id != null) foreign[h.id] = {r: name, e: energyOf(h)};
+    }
+    return foreign;
+}
+
+/** Ledger slots needed this cycle so every tracked room is sampled once. */
+function slotsNeeded(sched, tracked) {
+    return Math.min(sched.slots.length, Math.ceil(tracked / ROOMS_PER_TICK));
+}
+
+function rollCycle() {
+    const c = Math.floor(Game.time / PERIOD);
+    if (heap.cycle === c) return;
+    heap.cycle = c;
+    heap.cycleCpu = 0;
+    heap.cycleDone = Object.create(null);
+}
+
+/** Tracked rooms do not all fit in one cycle: say so explicitly (throttled). */
+function noteCadence(tracked, perCycle, why) {
+    heap.cadence = {tick: Game.time, tracked, perCycle, why};
+    if (Game.time - heap.cadenceLogged < CADENCE_LOG_TICKS) return;
+    heap.cadenceLogged = Game.time;
+    const every = Math.ceil(tracked / Math.max(1, perCycle));
+    const msg = 'energyLedger: reduced cadence (' + why + '): ' + tracked + ' rooms, ' + perCycle +
+        ' per ' + PERIOD + '-tick cycle, each room about every ' + every + ' cycles';
+    if (typeof log !== 'undefined' && log && typeof log.w === 'function') log.w(msg);
+    else console.log(msg);
+}
+
+/** Put captured-but-unclosed rooms back at the front of the rotation. */
+function requeue(list) {
+    if (!list || !list.length) return;
+    let at = Infinity;
+    for (let i = 0; i < list.length; i++) {
+        if (list[i].at < at) at = list[i].at;
+        delete heap.cycleDone[list[i].name];
+    }
+    if (isFinite(at)) heap.cursor = at;
+    heap.requeued += list.length;
+}
+
+function dropStalePair() {
+    requeue(heap.slotGroup);
+    heap.slotGroup = [];
+    heap.pending = Object.create(null);
+    heap.prev = null;
+    heap.skipped++;
+}
+
+function nextGroup(tracked) {
+    const group = [];
+    if (!tracked.length) return group;
+    let attempts = 0;
+    // At most ROOMS_PER_TICK rooms per pair, in rotation, skipping rooms
+    // already sampled this cycle. captureBefore can stop earlier on the
+    // slice CPU cap and re-queue what it did not reach.
+    while (attempts < tracked.length && group.length < ROOMS_PER_TICK) {
+        const t = tracked[heap.cursor % tracked.length];
+        heap.cursor++;
+        attempts++;
+        if (heap.pending[t.name] || heap.cycleDone[t.name]) continue;
+        // Cursor value before this room, so a deferred room can be re-queued.
+        t.at = heap.cursor - 1;
+        group.push(t);
+    }
+    return group;
+}
+
+/**
+ * Before-snapshot for one bounded group of rooms. Runs only on a before
+ * phase of the shared schedule; the matching after-snapshot runs on the
+ * very next tick, so the pair is consecutive for every room in the group
+ * and the event log folded at close is exactly the tick between them.
+ * Rooms not reached this cycle stay in the rotation (cursor) and are
+ * deferred, never sampled from a stale or partial snapshot.
+ */
+function captureBefore(group, slotIndex) {
+    heap.slotGroup = [];
+    const creepSnap = creepIndex();
+    // One includeFind for the whole pair, after the shared creep walk.
+    // Close reuses it so dropped/tomb/ruin stock cannot go one-sided.
+    const includeFind = hasHeadroom();
+    // Marker for the pair: the close tick only runs after this snapshot tick.
+    heap.prev = {tick: Game.time, slot: slotIndex, includeFind};
+    for (let i = 0; i < group.length; i++) {
+        const t = group[i];
+        // Budget spent: defer the rest to a later slot, never sample partially.
+        if (i > 0 && slice.over()) {
+            heap.cursor = t.at;
+            break;
+        }
         try {
-            const snap = snapRoom(t.room, creepMap[t.name] || 0, false, slice);
-            const hostiles = t.room.hostileCreeps
-                || (t.room.find && t.room.find(FIND_HOSTILE_CREEPS))
-                || [];
-            for (let k = 0; k < hostiles.length; k++) {
-                const h = hostiles[k];
-                if (h && h.id != null) foreign[h.id] = {r: t.name, e: energyOf(h)};
-            }
+            const snap = snapRoom(t.room, creepSnap.stock[t.name] || 0, false, includeFind);
             const ids = [];
             for (let k = 0; k < snap.tombs.length; k++) {
                 if (snap.tombs[k] && snap.tombs[k].id != null) ids.push(snap.tombs[k].id);
             }
-            tombs[t.name] = ids;
-            cont[t.name] = snap.cont;
-            // Do not keep game objects or duplicate data in the heap.
-            delete snap.tombs;
-            delete snap.cont;
-            rooms[t.name] = snap;
+            // Do not keep game objects in the heap: ids + scalars only.
+            heap.pending[t.name] = {
+                tick: Game.time,
+                owned: t.owned,
+                includeFind,
+                before: {
+                    total: snap.total, lab: snap.lab, nuk: snap.nuk, pwr: snap.pwr,
+                    fac: snap.fac, bat: snap.bat, spawning: snap.spawning,
+                    decay: snap.decay, cont: snap.cont, tombsIds: ids,
+                },
+                creeps: creepSnap.snap,
+                foreign: captureForeign(t.room, t.name),
+            };
+            // Fees before this snapshot are already in the before stock.
+            delete heap.sendFee[t.name];
+            heap.slotGroup.push({name: t.name, at: t.at});
         } catch (e) {
             noteError(e);
         }
     }
-    heap.prev = {tick: Game.time, rooms, creeps: creepSnapshot(), tombs, cont, foreign};
-    slice.end();
     return true;
 }
 
-function closeSample() {
+/**
+ * After-snapshot for exactly the rooms captured on the previous tick
+ * (heap.slotGroup). Rooms the hard cap or the slice budget did not reach
+ * are re-queued by rewinding the cursor, so they are sampled on a later
+ * slot instead of being dropped.
+ */
+function closeGroup() {
     const prev = heap.prev;
+    const group = heap.slotGroup || [];
     heap.prev = null;
-    const fees = heap.sendFee;
-    heap.sendFee = Object.create(null);
+    heap.slotGroup = [];
     if (!prev || prev.tick !== Game.time - 1) {
+        // No snapshot on the previous tick: nothing consecutive to close.
+        requeue(group);
+        heap.pending = Object.create(null);
+        heap.sendFee = Object.create(null);
         heap.skipped++;
         return false;
     }
-    const slice = sliceBudget.begin('energy', SNAP_CPU_CAP);
-    slice.enter('creeps');
-    const creepMap = creepStockByRoom();
-    const tracked = trackedRooms();
+    const includeFind = prev.includeFind != null ? !!prev.includeFind : hasHeadroom();
+    const idx = creepIndex();
     const mkt = marketFlows();
-    const nowList = [];
-    for (const cname in Game.creeps) {
-        const c = Game.creeps[cname];
-        if (!c || !c.pos) continue;
-        nowList.push({name: cname, room: c.pos.roomName, e: (c.store && c.store[ENERGY]) || 0});
-    }
-    const border = borderFlows(prev.creeps, nowList);
+    let border = null;
+    let borderCreeps = null;
     let any = false;
     const remoteRows = [];
-    for (let i = 0; i < tracked.length; i++) {
-        if (slice.over()) break;
-        const t = tracked[i];
-        const before = prev.rooms[t.name];
-        if (!before) continue;
+    const unclosed = [];
+    let processed = 0;
+    for (let i = 0; i < group.length; i++) {
+        const name = group[i].name;
+        const p = heap.pending[name];
+        if (!p || p.tick !== Game.time - 1) continue;
+        // Hard room cap first, then the slice budget. Unreached rooms are re-queued.
+        if (processed >= ROOMS_PER_TICK || (processed > 0 && slice && slice.over())) {
+            unclosed.push(group[i]);
+            continue;
+        }
+        const room = Game.rooms[name];
+        if (!room) {
+            delete heap.pending[name];
+            continue;
+        }
+        processed++;
+        heap.cycleDone[name] = 1;
         try {
-            slice.enter('close');
-            const cur = snapRoom(t.room, creepMap[t.name] || 0, true, slice);
-            const flow = roomFlow(t.room, before, cur, mkt, border, prev, fees);
-            record(t.name, t.owned, flow);
-            if (!t.owned) remoteRows.push({name: t.name, flow});
+            if (!border || borderCreeps !== p.creeps) {
+                border = borderFlows(p.creeps, idx.list);
+                borderCreeps = p.creeps;
+            }
+            const cur = snapRoom(room, idx.stock[name] || 0, true, includeFind);
+            const contMap = {};
+            contMap[name] = p.before.cont;
+            const tombMap = {};
+            tombMap[name] = p.before.tombsIds;
+            const prev = {creeps: p.creeps, cont: contMap, tombs: tombMap, foreign: p.foreign};
+            const flow = roomFlow(room, p.before, cur, mkt, border, prev, heap.sendFee);
+            record(name, p.owned, flow);
+            if (!p.owned) remoteRows.push({name, flow});
             any = true;
         } catch (e) {
             noteError(e);
         }
+        delete heap.pending[name];
+        delete heap.sendFee[name];
     }
+    // Unreached rooms: their event log for this pair is gone, so they are
+    // re-sampled from a fresh pair on a later slot (cursor rewound).
+    requeue(unclosed);
+    heap.pending = Object.create(null);
     // Long-window remote value for stage b (module.remoteLedger).
     try {
         require('module.remoteLedger').noteSamples(remoteRows);
@@ -721,8 +1007,9 @@ function closeSample() {
         noteError(e);
     }
     prune();
+    // Fees noted since the snapshot are settled (or discarded) with this pair.
+    heap.sendFee = Object.create(null);
     if (any) heap.samples++;
-    slice.end();
     return any;
 }
 
@@ -731,14 +1018,50 @@ function run() {
         if (typeof Game === 'undefined') return false;
         const cpu = Game.cpu;
         if (cpu && cpu.bucket != null && cpu.bucket < MIN_BUCKET) return false;
-        const phase = Game.time % PERIOD;
-        if (phase !== SNAP_PHASE && phase !== LEDGER_PHASE) return false;
+        const sched = getSchedule();
+        // Grafana tick: no ledger collection and no resumed chunks here.
+        if (tickSchedule.phaseOf(Game.time) === sched.grafanaPhase) return false;
+        // Collection slots of the shared schedule only. Reserved phases
+        // (terminal ledger, remote refresh, planner, grafana) stay idle.
+        const hit = tickSchedule.slotFor(sched, Game.time);
+        if (!hit) return false;
+        rollCycle();
+        let group = null;
+        if (hit.role === 'before') {
+            // A pair whose close tick was missed: re-queue its rooms.
+            if (heap.prev) dropStalePair();
+            const tracked = trackedRooms();
+            const slotCap = sched.slots.length * ROOMS_PER_TICK;
+            if (hit.index === 0 && tracked.length > slotCap) noteCadence(tracked.length, slotCap, 'slots');
+            if (hit.index >= slotsNeeded(sched, tracked.length)) return false;
+            if (heap.cycleCpu + 2 * SNAP_CPU_CAP > CYCLE_CPU_CAP) {
+                const done = Object.keys(heap.cycleDone).length;
+                if (done < tracked.length) noteCadence(tracked.length, done, 'cycle cpu');
+                return false;
+            }
+            group = nextGroup(tracked);
+            if (!group.length) return false;
+        } else if (!heap.prev) {
+            return false;
+        }
         const t0 = cpu && cpu.getUsed ? cpu.getUsed() : 0;
-        const did = phase === SNAP_PHASE ? takeSnapshots() : closeSample();
-        if (cpu && cpu.getUsed) heap.lastCpu = cpu.getUsed() - t0;
+        slice = sliceBudget.begin('energy', SNAP_CPU_CAP);
+        let did;
+        try {
+            did = group ? captureBefore(group, hit.index) : closeGroup();
+        } finally {
+            slice.end();
+            slice = null;
+        }
+        if (cpu && cpu.getUsed) {
+            heap.lastCpu = cpu.getUsed() - t0;
+            heap.cycleCpu += heap.lastCpu;
+        }
         return did;
     } catch (e) {
         noteError(e);
+        heap.pending = Object.create(null);
+        heap.slotGroup = [];
         heap.prev = null;
         return false;
     }
@@ -775,38 +1098,34 @@ function pctOf(res, thr) {
 }
 
 /**
- * Window sums over every tracked room. Shared by summary() and graphite() so
- * res, resPct and the flagged rooms always agree. nets holds each room's
+ * Window sums over every tracked room, from the incremental totals and
+ * per-room caches maintained by record(). Shared by summary() and
+ * graphite() so res, resPct and the flagged rooms always agree, without
+ * rescanning every room's ring buffer. nets holds each room's
  * (sum of inc terms) - (sum of sp terms).
  */
 function aggregate() {
-    const t = {n: 0, d: 0, incAll: 0, spAll: 0, incT: {}, spT: {}, flagRows: [], rmRows: [], nets: []};
+    if (!heap.totals) heap.totals = emptyTotals();
+    const t = {n: 0, d: heap.totals.d, incAll: 0, spAll: 0, incT: {}, spT: {}, flagRows: [], rmRows: [], nets: []};
+    for (let i = 0; i < INC_KEYS.length; i++) {
+        const v = heap.totals.inc[INC_KEYS[i]] || 0;
+        t.incT[INC_KEYS[i]] = v;
+        t.incAll += v;
+    }
+    for (let i = 0; i < SP_KEYS.length; i++) {
+        const v = heap.totals.sp[SP_KEYS[i]] || 0;
+        t.spT[SP_KEYS[i]] = v;
+        t.spAll += v;
+    }
     for (const name in heap.rooms) {
         const r = heap.rooms[name];
         if (!r.n) continue;
         if (r.n > t.n) t.n = r.n;
-        let ri = 0;
-        let rs = 0;
-        for (let i = 0; i < INC_KEYS.length; i++) {
-            const v = r.sum.inc[INC_KEYS[i]];
-            t.incT[INC_KEYS[i]] = (t.incT[INC_KEYS[i]] || 0) + v;
-            ri += v;
-        }
-        for (let i = 0; i < SP_KEYS.length; i++) {
-            const v = r.sum.sp[SP_KEYS[i]];
-            t.spT[SP_KEYS[i]] = (t.spT[SP_KEYS[i]] || 0) + v;
-            rs += v;
-        }
-        t.incAll += ri;
-        t.spAll += rs;
-        t.d += r.sum.d;
-        t.nets.push({name, owned: r.owned, net: ri - rs});
-        const res = r.sum.d - (ri - rs);
+        t.nets.push({name, owned: r.owned, net: r.net});
         if (r.owned) {
-            if (Math.abs(res) > (ri + rs) * 0.01) t.flagRows.push({name, a: Math.abs(res)});
-        } else {
-            const net = r.sum.inc.hv - r.sum.sp.bld - r.sum.sp.rpr;
-            if (net) t.rmRows.push({name, net});
+            if (r.flagged) t.flagRows.push({name, a: Math.abs(r.res)});
+        } else if (r.remoteNet) {
+            t.rmRows.push({name, net: r.remoteNet});
         }
     }
     return t;
@@ -898,8 +1217,15 @@ module.exports = {
     noteSendFee,
     borderFlows,
     foreignTaken,
+    schedule,
+    resolveTickSchedule,
+    cpuReport,
+    ROOMS_PER_TICK,
+    SNAP_CPU_CAP,
+    CYCLE_CPU_CAP,
     PERIOD,
     WINDOW,
+    _seedRoom: seedRoom,
     _heap: function () {
         return heap;
     },
