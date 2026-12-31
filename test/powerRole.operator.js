@@ -1,3 +1,3 @@
 'use strict';
 // Runner mapping by basename for default/roles/powerRole.operator.js.
-require('./operateObserver.test.js');
+require('./operateObserverRange.test.js');
