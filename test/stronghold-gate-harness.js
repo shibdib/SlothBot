@@ -24,6 +24,7 @@ const stubs = {
         scoreOriginDistance: () => 3,
         siegeOpLevel: () => 1,
         isSiegeCounted: () => false,
+        strongholdLaunchReason: () => null,
     },
     hcCombatAdapt: {decayLevel: (level, at) => ({level: level, at: at})},
     'module.notifications': {notifySiegeLaunch() {}, notifySiegeEvent() {}},
