@@ -658,7 +658,12 @@ function homeSpawnPlan(view) {
     }
     const summary = summarizeHostiles(v.hostiles);
     if (!summary.n) {
-        if (v.hold) return defenderPlan(1, 'hold');
+        if (v.hold) {
+            // Cooldown is not a chase. An existing body is enough, and melee
+            // without a built seal still gets kited in the open.
+            if (v.live > 0 || !v.sealed) return emptyPlan('hold');
+            return defenderPlan(1, 'hold');
+        }
         return emptyPlan('quiet');
     }
     const tower = v.towerPower || 0;
@@ -1050,6 +1055,37 @@ function pickSafeModeWinner(bids) {
     return best;
 }
 
+const HOME_DEFENDER_ROLES = {defender: 1, longbow: 1, longbowSquad: 1};
+
+/**
+ * Live home defenders in or assigned to this room, across melee and ranged
+ * roles. Queue leftover idle longbows before spawning a new wave.
+ */
+function countLiveHomeDefenders(room) {
+    if (!room) return 0;
+    const name = room.name;
+    let n = 0;
+    const creeps = typeof Game !== 'undefined' && Game.creeps;
+    if (creeps) {
+        for (const id in creeps) {
+            const c = creeps[id];
+            if (!c || c.my === false || !c.memory) continue;
+            if (!HOME_DEFENDER_ROLES[c.memory.role]) continue;
+            const dest = c.memory.destination;
+            const op = c.memory.operation;
+            const here = c.room && c.room.name === name;
+            if (here || dest === name || (op === 'homeDefense' && dest === name)) n++;
+        }
+        return n;
+    }
+    const mine = room.myCreeps || [];
+    for (let i = 0; i < mine.length; i++) {
+        const c = mine[i];
+        if (c && c.memory && HOME_DEFENDER_ROLES[c.memory.role]) n++;
+    }
+    return n;
+}
+
 module.exports = {
     CLAIM_DANGER_RANGE,
     RAMPART_SAFE_HITS,
@@ -1073,6 +1109,7 @@ module.exports = {
     claimSafeModeDecision,
     controllerGuardState,
     stationForCreep,
+    countLiveHomeDefenders,
     ticksToLoss,
     safeModeEligible,
     safeModeNeeded,

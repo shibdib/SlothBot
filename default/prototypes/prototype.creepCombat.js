@@ -856,13 +856,22 @@ Creep.prototype.fightFromRampart = function (hostile = undefined) {
 
     const rampart = selectStickyFightingRampart(this, target);
     if (rampart && rampart.kiteHold) {
-        // Unsealed kite: shoot if already in range, never walk onto the kiter.
+        // Unsealed kite: shoot/heal in place, never walk onto the kiter.
+        if (this.hasActiveBodyparts(HEAL) && this.hits < this.hitsMax) this.heal(this);
+        else if (this.hasActiveBodyparts(HEAL)) this.healInRange();
         if (this.hasActiveBodyparts(RANGED_ATTACK) && this.pos.getRangeTo(target) <= 3) {
             const threats = this.pos.findInRange(FIND_HOSTILE_CREEPS, 3);
             if (threats.length >= 2 && !this.alliedInMassRange()) this.rangedMassAttack();
             else this.rangedAttack(target);
         }
-        if (this.hasActiveBodyparts(ATTACK) && this.pos.isNearTo(target)) this.attack(target);
+        if (this.hasActiveBodyparts(ATTACK)) {
+            const near = this.pos.findInRange(FIND_HOSTILE_CREEPS, 1);
+            const melee = (near && near[0]) || (this.pos.isNearTo(target) ? target : null);
+            if (melee) this.attack(melee);
+            else kiteHoldRetreat(this, target);
+        } else {
+            kiteHoldRetreat(this, target);
+        }
         return true;
     }
     if (!rampart) return false;
@@ -878,6 +887,46 @@ Creep.prototype.fightFromRampart = function (hostile = undefined) {
 
     return true;
 };
+
+function kiteHoldRetreat(creep, kiter) {
+    if (!creep.hasActiveBodyparts(MOVE) || creep.fatigue) return false;
+    if (creep.pos.checkForRampart && creep.pos.checkForRampart()) return false;
+    const room = creep.room;
+    let hx = 25;
+    let hy = 25;
+    const hub = (room.storage && room.storage.pos)
+        || (room.towers && room.towers[0] && room.towers[0].pos)
+        || (room.controller && room.controller.pos);
+    if (hub) {
+        hx = hub.x;
+        hy = hub.y;
+    }
+    if (!stepAwayFromTarget(creep, kiter)) {
+        const pos = creep.pos;
+        const kRange = kiter && kiter.pos ? pos.getRangeTo(kiter) : 99;
+        const terrain = Game.map.getRoomTerrain(pos.roomName);
+        let bestDir = 0;
+        let bestScore = -Infinity;
+        for (let d = TOP; d <= TOP_LEFT; d++) {
+            const next = pos.positionAtDirection(d);
+            if (!next || next.x < 1 || next.x > 48 || next.y < 1 || next.y > 48) continue;
+            if (terrain.get(next.x, next.y) === TERRAIN_MASK_WALL) continue;
+            if (next.checkForObstacleStructure && next.checkForObstacleStructure()) continue;
+            if (next.checkForCreep && next.checkForCreep()) continue;
+            const nk = kiter && kiter.pos ? next.getRangeTo(kiter) : 99;
+            if (nk < kRange) continue;
+            const toHub = Math.max(Math.abs(next.x - hx), Math.abs(next.y - hy));
+            const score = nk * 10 - toHub;
+            if (score > bestScore) {
+                bestScore = score;
+                bestDir = d;
+            }
+        }
+        if (!bestDir) return false;
+        return creep.move(bestDir) === OK;
+    }
+    return true;
+}
 
 function stepAwayFromTarget(creep, target) {
     if (!creep.hasActiveBodyparts(MOVE) || creep.fatigue || creep.pos.checkForRampart()) return false;

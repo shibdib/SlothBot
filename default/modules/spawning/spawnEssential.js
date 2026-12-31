@@ -199,7 +199,7 @@ function roomPerimeterSealed(room) {
     const spots = typeof ROOM_RAMPART_SPOTS !== 'undefined' && ROOM_RAMPART_SPOTS[room.name];
     let sealed = false;
     if (spots && spots.length) {
-        sealed = !require('planGeomRamparts').perimeterHasMissingBuilt(room);
+        sealed = !require('planGeomRamparts').perimeterHasMissingBarrier(room);
     }
     room._defenseSealedTick = Game.time;
     room._defenseSealed = sealed;
@@ -212,17 +212,21 @@ function clearHomeDefenseQueues(roomName) {
     clearOpQueueRole('longbow', roomName, 'homeDefense');
 }
 
-function queueHomeRangedSquad(room, waitFor, inRoom) {
+function queueHomeRangedSquad(room, waitFor, inRoom, remaining) {
     clearRoomRoleQueue(room.name, 'defender');
     const priority = inRoom ? PRIORITIES.hauler : PRIORITIES.borderPatrol;
+    const need = remaining == null ? waitFor : remaining;
+    if (!(need > 0)) return;
     // In-room home defense is unboosted so the body leaves the spawn now.
     // Labs would hold the queue until boosts that this room may not have.
-    if (!(waitFor > 1)) {
+    // Live leftover longbows already occupy the slot: fill remaining with
+    // solos rather than a waitFor-N wave that ignores them.
+    if (!(waitFor > 1) || need < waitFor) {
         clearOpQueueRole('longbowSquad', room.name, 'homeDefense');
         queueCreepIfNeeded({
             room, role: 'longbow',
             priority,
-            numberNeeded: 1,
+            numberNeeded: need,
             destination: room.name,
             operation: 'homeDefense',
         });
@@ -263,10 +267,12 @@ function queueRoomDefenders(room) {
         }
     }
     const sealed = roomPerimeterSealed(room);
+    const live = homeDefense.countLiveHomeDefenders(room);
     const plan = homeDefense.homeSpawnPlan({
         hostiles,
         towerPower,
         sealed,
+        live,
         // Safe-mode tail only. The 200-tick threat line is for towers and
         // wallers. A dead invader must not keep a defender queued.
         hold: (room.memory.defenseCooldown || 0) > Game.time,
@@ -296,7 +302,18 @@ function queueRoomDefenders(room) {
     }
     if (plan.queue === 'solo' || plan.queue === 'squad' || plan.queue === 'quad') {
         const waitFor = plan.waitFor || (plan.queue === 'quad' ? 4 : (plan.queue === 'solo' ? 1 : 2));
-        queueHomeRangedSquad(room, waitFor, true);
+        const remaining = waitFor - live;
+        if (remaining <= 0) {
+            clearRoomRoleQueue(room.name, 'defender');
+            clearOpQueueRole('longbowSquad', room.name, 'homeDefense');
+            return;
+        }
+        queueHomeRangedSquad(room, waitFor, true, remaining);
+        return;
+    }
+    const meleeNeed = (plan.count > 0 ? plan.count : 1) - live;
+    if (meleeNeed <= 0) {
+        clearHomeDefenseQueues(room.name);
         return;
     }
     const inRoom = plan.reason === 'player' || plan.reason === 'invader';
@@ -311,7 +328,7 @@ function queueRoomDefenders(room) {
         room, role: 'defender',
         priority: inRoom ? PRIORITIES.hauler
             : (plan.reason === 'hold' ? PRIORITIES.defender : PRIORITIES.borderPatrol),
-        numberNeeded: plan.count > 0 ? plan.count : 1,
+        numberNeeded: meleeNeed,
         misc: {melee: true},
     });
 }

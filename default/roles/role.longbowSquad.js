@@ -1316,6 +1316,11 @@ class RoleLongbowSquad {
 
     handleSolo() {
         const creep = this.creep;
+        if (creep.memory.operation === 'homeDefense') {
+            if (creep.guardRoom) creep.guardRoom();
+            else if (!creep.handleMilitaryCreep()) creep.fleeHome();
+            return;
+        }
         const waitFor = (creep.memory.misc && creep.memory.misc.waitFor) || 0;
         const committed = this.isSquadCommitted(creep);
 
@@ -2718,7 +2723,7 @@ class RoleLongbowSquad {
 
     cancelledDestAtHome(creep) {
         const dest = creep.memory.destination;
-        if (!dest || ['borderPatrol', 'guard', 'harass', 'rebuild'].includes(creep.memory.operation)) return false;
+        if (!dest || ['borderPatrol', 'guard', 'harass', 'rebuild', 'homeDefense'].includes(creep.memory.operation)) return false;
         const siegeOp = creep.memory.operation === 'roomDenial' || creep.memory.operation === 'stronghold';
         const home = (creep.memory.misc && creep.memory.misc.formColony) || creep.memory.colony;
         if (siegeOp ? this.destSiegeLive(dest) : (this.destOpLive(dest) || spawnState.contestDestLive(home, dest))) return false;
@@ -2869,6 +2874,9 @@ class RoleLongbowSquad {
     holdForWave(creep) {
         const waitFor = (creep.memory.misc && creep.memory.misc.waitFor) || 0;
         if (!(waitFor > 1) || this.isSquadCommitted(creep)) return false;
+        // Home defense fights with whatever is already spawned. Waiting for
+        // a 2/4-body wave leaves the kiter walking the room.
+        if (creep.memory.operation === 'homeDefense') return false;
         if (this.cancelledDestAtHome(creep)) {
             this.recycleLone(creep);
             return true;
@@ -5593,6 +5601,7 @@ class RoleLongbowSquad {
             case 'guard':
             case 'reactor':
             case 'rebuild':
+            case 'homeDefense':
                 this.creep.guardRoom();
                 break;
             case 'stronghold':

@@ -99,6 +99,7 @@ class RoleLongbow {
             case 'guard':
             case 'reactor':
             case 'rebuild':
+            case 'homeDefense':
                 this.creep.guardRoom();
                 break;
             case 'preTerm':

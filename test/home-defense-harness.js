@@ -465,10 +465,17 @@ function testHomeSpawnPlan() {
     assert.strictEqual(quiet.count, 0);
     assert.strictEqual(quiet.queue, 'none');
 
-    const hold = hd.homeSpawnPlan({hostiles: [], hold: true});
+    const hold = hd.homeSpawnPlan({hostiles: [], hold: true, sealed: true});
     assert.strictEqual(hold.count, 1);
     assert.strictEqual(hold.reason, 'hold');
     assert.strictEqual(hold.queue, 'defender');
+
+    const holdOpen = hd.homeSpawnPlan({hostiles: [], hold: true, sealed: false});
+    assert.strictEqual(holdOpen.count, 0, 'cooldown melee is not spawned without a built seal');
+    assert.strictEqual(holdOpen.reason, 'hold');
+
+    const holdLive = hd.homeSpawnPlan({hostiles: [], hold: true, sealed: true, live: 1});
+    assert.strictEqual(holdLive.count, 0, 'cooldown does not queue a second body when one is live');
 }
 
 function testDefenseComposition() {
@@ -898,6 +905,44 @@ function testKiteHoldAndSoloQueue() {
     const longbowSrc = fs.readFileSync(path.join(__dirname, '../default/roles/role.longbow.js'), 'utf8');
     assert.ok(/Idle leftover longbows still fight/.test(longbowSrc),
         'idle longbows without dest/op still call handleMilitaryCreep');
+    assert.ok(/case 'homeDefense'/.test(longbowSrc),
+        'spawned homeDefense longbows go through guardRoom');
+
+    const squadSrc = fs.readFileSync(path.join(__dirname, '../default/roles/role.longbowSquad.js'), 'utf8');
+    assert.ok(/case 'homeDefense'/.test(squadSrc),
+        'homeDefense longbowSquads go through guardRoom');
+    assert.ok(/'homeDefense'\]\.includes\(creep\.memory\.operation\)/.test(squadSrc)
+        || /'rebuild', 'homeDefense'/.test(squadSrc),
+        'homeDefense is not recycled as a cancelled dest at home');
+
+    assert.ok(/kiteHoldRetreat/.test(combatSrc) && /this\.heal\(this\)/.test(combatSrc),
+        'kite hold heals and retreats toward cover instead of standing in the open');
+
+    const spawnFull = spawnSrc;
+    assert.ok(/perimeterHasMissingBarrier/.test(spawnFull),
+        'sealed requires a built barrier, not a construction site');
+    assert.ok(/countLiveHomeDefenders/.test(spawnFull),
+        'queueing counts live defenders across melee and ranged roles');
+}
+
+function testLiveHomeDefenderCount() {
+    const prev = global.Game && global.Game.creeps;
+    global.Game = global.Game || {};
+    global.Game.creeps = {
+        idle: {my: true, memory: {role: 'longbow'}, room: {name: 'W0N1'}},
+        melee: {my: true, memory: {role: 'defender'}, room: {name: 'W0N1'}},
+        drone: {my: true, memory: {role: 'drone'}, room: {name: 'W0N1'}},
+        remote: {my: true, memory: {role: 'longbowSquad', destination: 'W0N2', operation: 'guard'}, room: {name: 'W0N2'}},
+        assigned: {my: true, memory: {role: 'longbow', destination: 'W0N1', operation: 'homeDefense'}, room: {name: 'W0N0'}},
+    };
+    try {
+        assert.strictEqual(hd.countLiveHomeDefenders({name: 'W0N1'}), 3,
+            'idle longbow + melee + assigned homeDefense count; remotes and drones do not');
+        assert.strictEqual(hd.countLiveHomeDefenders({name: 'W0N2'}), 1);
+    } finally {
+        if (prev) global.Game.creeps = prev;
+        else delete global.Game.creeps;
+    }
 }
 
 function main() {
@@ -918,6 +963,7 @@ function main() {
     testLiveUnarmedE48S24();
     testStationContextMatchesNaive();
     testKiteHoldAndSoloQueue();
+    testLiveHomeDefenderCount();
     console.log('home-defense-harness: ok');
 }
 
