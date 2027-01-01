@@ -952,6 +952,10 @@ function isOccupiedByEnemy(leader, pos) {
 }
 
 
+// Packed longbowSquad does not call this. squadEngine issues its one
+// move. Nothing in default/ calls shibSquadMovement by name. testSquad
+// walks with forceSolo shibMove; stronghold and denyRoom skip packed
+// movement via squadMove: true.
 Creep.prototype.shibSquadMovement = function (target, options = {}) {
     target = normalizePos(target);
     if (!target) return false;

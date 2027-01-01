@@ -51,6 +51,8 @@ class RoleTestSquad {
 
         if (isReady) {
             if (!creep.memory.initialFormUp) creep.memory.initialFormUp = true;
+            // testSquad is not longbowSquad: packed longbow uses squadEngine.
+            // This role keeps forceSolo shibMove / handleMilitaryCreep.
             if (creep.memory.operation) this.operationManagement(); else if (creep.memory.destination) this.destinationManagement();
             else creep.handleMilitaryCreep();
         } else {

@@ -288,7 +288,7 @@ Creep.prototype.denyRoom = function (options = {}) {
             return;
         }
 
-        // Packed quads move via shibSquadMovement — fightRanged would peel the leader.
+        // Packed quads move via squadEngine. fightRanged would peel the leader.
         if (options.squadMove) return;
 
         // Dest-exit: chip the wall. fightRanged kites at range 5–7 of a tower
