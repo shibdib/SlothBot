@@ -41,13 +41,10 @@ function getMap() {
     return map;
 }
 
-// Shared Screeps constants preload (test/screeps-globals.js): the gate and
-// the boost runner already preload this resolver, so loading the constants
-// here gives every harness the full official constants list. Older branches
-// without the file are unaffected.
-if (fs.existsSync(path.join(__dirname, 'screeps-globals.js'))) {
-    require('./screeps-globals.js');
-}
+// Shared Screeps constants and RoomPosition preload (test/screeps-globals.js).
+// Loading it here gives every harness the full official constants list and
+// the shared RoomPosition, so no harness needs a partial local copy.
+require('./screeps-globals.js');
 
 if (!Module._screepsResolveInstalled) {
     Module._screepsResolveInstalled = true;

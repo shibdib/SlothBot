@@ -145,6 +145,33 @@ if (typeof globalThis.RoomPosition === 'undefined') {
             const i = DIRS.findIndex((d) => d[0] === dx && d[1] === dy);
             return i < 0 ? 0 : i + 1;
         }
+        lookFor() {
+            return [];
+        }
+        findClosestByRange(targets) {
+            const list = typeof targets === 'number'
+                ? (Game.rooms[this.roomName] ? Game.rooms[this.roomName].find(targets) : [])
+                : targets;
+            if (!Array.isArray(list) || !list.length) return null;
+            let best = null, bestD = Infinity;
+            for (let i = 0; i < list.length; i++) {
+                const d = this.getRangeTo(list[i]);
+                if (d < bestD) { bestD = d; best = list[i]; }
+            }
+            return best;
+        }
+        terrainMask(mask) {
+            return (Game.map.getRoomTerrain(this.roomName).get(this.x, this.y) & mask) !== 0;
+        }
+        checkForWall() {
+            return this.terrainMask(constants.TERRAIN_MASK_WALL);
+        }
+        checkForSwamp() {
+            return !this.checkForWall() && this.terrainMask(constants.TERRAIN_MASK_SWAMP);
+        }
+        checkForPlain() {
+            return !this.checkForWall() && !this.checkForSwamp();
+        }
         toString() {
             return '[' + this.roomName + ' pos ' + this.x + ',' + this.y + ']';
         }
