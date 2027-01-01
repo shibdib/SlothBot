@@ -201,6 +201,38 @@ function patrolAlreadyThere(dest) {
     return {power, n};
 }
 
+function towerPowerAgainst(vis, positions) {
+    if (!vis || !vis.controller || !vis.controller.my || !positions || !positions.length) return 0;
+    const towers = vis.towers || [];
+    if (!towers.length) return 0;
+    const base = typeof TOWER_POWER_ATTACK !== 'undefined' ? TOWER_POWER_ATTACK : 600;
+    const optimal = typeof TOWER_OPTIMAL_RANGE !== 'undefined' ? TOWER_OPTIMAL_RANGE : 5;
+    const falloffRange = typeof TOWER_FALLOFF_RANGE !== 'undefined' ? TOWER_FALLOFF_RANGE : 20;
+    const falloff = typeof TOWER_FALLOFF !== 'undefined' ? TOWER_FALLOFF : 0.75;
+    const shotCost = typeof TOWER_ENERGY_COST !== 'undefined' ? TOWER_ENERGY_COST : 10;
+    const charged = towers.filter((tower) => tower && tower.pos && tower.store && tower.store.energy >= shotCost);
+    if (!charged.length) return 0;
+    // Towers focus one target at a time, so the wave is only as covered as
+    // its hardest-to-hit member.
+    let weakest = Infinity;
+    for (let j = 0; j < positions.length; j++) {
+        const p = positions[j];
+        let total = 0;
+        for (let i = 0; i < charged.length; i++) {
+            const tp = charged[i].pos;
+            const range = Math.max(Math.abs(p.x - tp.x), Math.abs(p.y - tp.y));
+            let amount = base;
+            if (range > optimal) {
+                const capped = Math.min(range, falloffRange);
+                amount -= amount * falloff * (capped - optimal) / (falloffRange - optimal);
+            }
+            total += Math.floor(amount);
+        }
+        if (total < weakest) weakest = total;
+    }
+    return weakest;
+}
+
 function remoteThreatView(room, dest, intel) {
     const vis = Game.rooms && Game.rooms[dest];
     const parts = {attack: 0, ranged: 0, heal: 0, work: 0};
@@ -210,7 +242,13 @@ function remoteThreatView(room, dest, intel) {
     let unarmedPlayer = false;
     let unarmedTtl = 0;
     let hostilePower = intel.hostilePower || 0;
+    let dps = 0;
+    let healPower = 0;
     let ttl = (intel.invaderTTL || 0) > Game.time ? intel.invaderTTL - Game.time : 0;
+    let edge = false;
+    let towerPower = 0;
+    const armedPositions = [];
+    const unarmedPositions = [];
     if (vis && vis.hostileCreeps) {
         let livePower = 0;
         let liveTtl = 0;
@@ -227,18 +265,31 @@ function remoteThreatView(room, dest, intel) {
                 // decides whether a defender can get there in time.
                 unarmedPlayer = true;
                 if ((c.ticksToLive || 0) > unarmedTtl) unarmedTtl = c.ticksToLive;
+                if (c.pos) {
+                    unarmedPositions.push({x: c.pos.x, y: c.pos.y});
+                    if (c.pos.x === 0 || c.pos.x === 49 || c.pos.y === 0 || c.pos.y === 49) edge = true;
+                }
                 continue;
             }
             if (!cls.armed) continue;
             homeDefense.tallyCombatParts(c.body, parts);
+            // Boost-aware damage and heal from this creep's own parts.
+            const threat = homeDefense.combatThreat({parts: c.body});
+            dps += threat.dps;
+            healPower += threat.healPower;
             const body = c.body || [];
             for (let p = 0; p < body.length; p++) {
                 if (body[p] && body[p].boost) boosted = true;
             }
             armed = true;
+            if (c.pos) {
+                armedPositions.push({x: c.pos.x, y: c.pos.y});
+                if (c.pos.x === 0 || c.pos.x === 49 || c.pos.y === 0 || c.pos.y === 49) edge = true;
+            }
             if (c.combatPower) livePower += c.combatPower;
             if ((c.ticksToLive || 0) > liveTtl) liveTtl = c.ticksToLive;
         }
+        towerPower = towerPowerAgainst(vis, armed ? armedPositions : unarmedPositions);
         if (armed) {
             if (livePower > 0) hostilePower = livePower;
             if (liveTtl > 0) ttl = liveTtl;
@@ -265,6 +316,19 @@ function remoteThreatView(room, dest, intel) {
             parts.work = stamped.work || 0;
         }
         if (intel.hostileBoosted) boosted = true;
+        edge = !!intel.edge;
+        // Stamp has no per-part boost, so a boosted stamp uses the boost
+        // of the lowest tier (x2) for every combat part as a conservative
+        // estimate. Boosting only attack understated boosted ranged/heal
+        // waves and sized them as a solo they could kill.
+        const stampedBoost = intel.hostileBoosted ? 2 : 1;
+        const stampedThreat = require('module.homeDefense').combatThreat({
+            attack: parts.attack, ranged: parts.ranged, heal: parts.heal, work: parts.work,
+            attackBoost: stampedBoost, rangedBoost: stampedBoost,
+            healBoost: stampedBoost, workBoost: stampedBoost,
+        });
+        dps = stampedThreat.dps;
+        healPower = stampedThreat.healPower;
     }
     const have = patrolAlreadyThere(dest);
     const distance = Game.map && Game.map.getRoomLinearDistance
@@ -275,6 +339,8 @@ function remoteThreatView(room, dest, intel) {
         threatLevel: armed ? (intel.threatLevel || 0) : 0,
         unarmedPlayer: unarmedPlayer && !armed,
         hostilePower,
+        hostileDps: dps,
+        hostileHeal: healPower,
         parts,
         boosted,
         player,
@@ -282,8 +348,11 @@ function remoteThreatView(room, dest, intel) {
         distance,
         existingPower: have.power,
         existingCreeps: have.n,
+        towerPower,
+        edge,
     };
 }
+
 
 function queueBorderPatrol(room, dest, escalate) {
     const intel = (typeof INTEL !== 'undefined' && INTEL[dest]) || {};
@@ -293,14 +362,26 @@ function queueBorderPatrol(room, dest, escalate) {
     view.escalate = !!escalate;
     const plan = require('module.homeDefense').remoteResponsePlan(view);
     if (plan.queue === 'none') {
+        // Nothing more will be queued while the towers hold, so a forming
+        // group must not keep waiting for members.
+        if (plan.reason === 'towers') {
+            const {forming, committed} = militaryBudget.opCounts(dest, 'borderPatrol');
+            const standDown = militaryBudget.borderDecision({suppressed: true, forming, committed});
+            militaryBudget.noteWave('borderPatrol', dest, {queue: standDown.queue, reason: plan.reason});
+            if (standDown.release) {
+                const pool = global.world && global.world.militaryCreeps;
+                militaryBudget.releaseForming(Array.isArray(pool) ? pool : Game.creeps, dest, standDown.waitFor);
+            }
+        }
         clearOpQueueRole('longbowSquad', dest, 'borderPatrol');
         clearOpQueueRole('longbow', dest, 'borderPatrol');
         return;
     }
     // Threat 2 used to queue up to four solos. They never pair, and each one
-    // flees the fight the group was spawned to win. One body that cannot cover
-    // the room, or a creep that already asked, is a duo. A duo that is short
-    // is a quad. The military gate still sends that duo; a solo flees a healer.
+    // flees the fight the group was spawned to win. The plan sizes by threat:
+    // one body when it can cover the room, else a duo, else a quad. A creep
+    // asking for help only permits a response. The military gate still sends
+    // the duo; a solo flees a healer.
     const needSquad = plan.queue !== 'solo';
     const wantQuad = plan.queue === 'quad';
     const counts = militaryBudget.opCounts(dest, 'borderPatrol');
@@ -312,7 +393,13 @@ function queueBorderPatrol(room, dest, escalate) {
         committed: counts.committed,
     });
     militaryBudget.noteWave('borderPatrol', dest, {queue: decision.queue, waitFor: decision.waitFor});
-    if (decision.queue === 'none') {
+    let released = 0;
+    if (decision.release) {
+        const pool = global.world && global.world.militaryCreeps;
+        released = militaryBudget.releaseForming(Array.isArray(pool) ? pool : Game.creeps, dest, decision.waitFor);
+    }
+    // A released creep is the solo, so queuing another would double-spawn it.
+    if (decision.queue === 'none' || (decision.queue === 'solo' && released > 0)) {
         clearOpQueueRole('longbowSquad', dest, 'borderPatrol');
         clearOpQueueRole('longbow', dest, 'borderPatrol');
         return;
