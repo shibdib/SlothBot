@@ -2909,7 +2909,11 @@ class RoleLongbowSquad {
         const abort = this.formingGiveUp(creep);
 
         if (colony && creep.room.name !== colony) {
-            if (abort) {
+            // Outside formColony an uncommitted member must travel there;
+            // it is not a wave hold. If travel has stalled (recycleAsk from
+            // walkTowardForming) or forming has given up, release it via
+            // the existing recycle path instead of parking outside.
+            if (abort || creep.memory.recycleAsk) {
                 if (this.creepBoostOpen(creep)) return true;
                 this.recycleForming(creep);
                 return true;
@@ -2944,14 +2948,42 @@ class RoleLongbowSquad {
     // existing recycle path instead of holding the wave open forever.
     walkTowardForming(creep, colony) {
         const misc = creep.memory.misc || (creep.memory.misc = {});
-        const dist = Game.map.getRoomLinearDistance(creep.room.name, colony);
-        if (misc.formWalkDist === undefined || dist < misc.formWalkDist) {
+        // Progress evidence is route hops to formColony when findRoute is
+        // available (detour rooms can keep linear distance flat), otherwise
+        // room linear distance. A numeric negative route means no path:
+        // travel can never make progress, so flag recycleAsk for the
+        // existing recycle path instead of holding the wave forever.
+        let dist = null;
+        let noRoute = false;
+        if (Game.map && Game.map.findRoute) {
+            const route = Game.map.findRoute(creep.room.name, colony);
+            if (typeof route === 'number') {
+                if (route < 0) noRoute = true;
+                else dist = route;
+            } else if (Array.isArray(route)) {
+                dist = route.length;
+            }
+        }
+        if (dist === null && Game.map && Game.map.getRoomLinearDistance) {
+            dist = Game.map.getRoomLinearDistance(creep.room.name, colony);
+        }
+        if (noRoute) {
+            creep.memory.recycleAsk = true;
+            if (misc.formWalkTick === undefined) misc.formWalkTick = Game.time;
+            misc.formWalkRoom = creep.room.name;
+            return true;
+        }
+        if (dist !== null && (misc.formWalkDist === undefined || dist < misc.formWalkDist)) {
             misc.formWalkDist = dist;
             misc.formWalkTick = Game.time;
+        } else if (misc.formWalkTick === undefined) {
+            misc.formWalkTick = Game.time;
+            if (dist !== null) misc.formWalkDist = dist;
         } else if (Game.time - misc.formWalkTick >= FORMING_STALL_TICKS) {
             creep.memory.recycleAsk = true;
             return true;
         }
+        misc.formWalkRoom = creep.room.name;
         creep.moveTo(new RoomPosition(25, 25, colony), {reusePath: 20});
         return true;
     }

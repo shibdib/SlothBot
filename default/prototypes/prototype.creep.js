@@ -4299,7 +4299,18 @@ Creep.prototype.waveStillIncoming = function (liveOnly) {
         const theirHome = (c.memory.misc && c.memory.misc.formColony) || c.memory.colony;
         // A member flagged for recycle has stopped making progress toward the form room.
         if (c.memory.recycleAsk) continue;
-        if (home && theirHome === home && c.room.name !== home) return true;
+        if (home && theirHome === home && c.room.name !== home) {
+            // Only count an out-of-room member while its travel progress is
+            // fresh. walkTowardForming stamps formWalkTick when route/room
+            // distance to formColony improves, and spawnIdleMilitary stamps
+            // it at claim time. No stamp, or a stamp older than the window,
+            // means this body is not travelling to formColony and must not
+            // hold the wave forever; formingGiveUp/recycleAsk can proceed.
+            const progressTick = c.memory.misc && c.memory.misc.formWalkTick;
+            if (progressTick === undefined || progressTick === null) continue;
+            if (Game.time - progressTick > 200) continue;
+            return true;
+        }
     }
 
     if (liveOnly) return false;
