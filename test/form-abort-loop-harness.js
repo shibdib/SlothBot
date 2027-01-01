@@ -62,7 +62,8 @@ function makeStub() {
 }
 let parkResult = true;
 let parked = [];
-const fakeIdle = {park: (c) => { if (!parkResult) return false; parked.push(c.name); c.memory.idleMil = Game.time; c.memory.destination = undefined; c.memory.operation = undefined; c.memory.misc = undefined; return true; }};
+let parkKeepsMisc = false;
+const fakeIdle = {park: (c) => { if (!parkResult) return false; parked.push(c.name); c.memory.idleMil = Game.time; c.memory.destination = undefined; c.memory.operation = undefined; if (!parkKeepsMisc) c.memory.misc = undefined; return true; }};
 
 function loadRole() {
     const abs = path.join(ROOT, 'default', 'roles', 'role.longbowSquad.js');
@@ -91,7 +92,7 @@ function body(boosted) {
 function mkCreep(name, opts) {
     const o = opts || {};
     const c = {
-        name, my: true, spawning: false, ticksToLive: o.ttl || 700, body: body(!!o.boosted),
+        id: name, name, my: true, spawning: false, ticksToLive: o.ttl || 700, body: body(!!o.boosted),
         room: {name: 'E37S16'}, pos: {x: 25, y: 31},
         memory: {
             role: 'longbowSquad', colony: 'E37S16', destination: 'E38S17', operation: 'borderPatrol', military: true,
@@ -271,6 +272,86 @@ function run(label, creep, ticks) {
     second.holdForWave(b);
     assert(d.memory.misc.formStart === start, 'replacement inherits the original start');
     assert(logged.length === 1 && parked.indexOf('lsq9302') >= 0, 'budget expires on the original schedule after the lead is gone');
+})();
+
+function expiredWave(names) {
+    parkResult = true;
+    logged = [];
+    parked = [];
+    return names.map((name) => {
+        const c = mkCreep(name, {ttl: 1400});
+        c.memory.misc.waitFor = 4;
+        c.memory.misc.formStart = Game.time - 700;
+        c.waveStillIncoming = () => true;
+        return c;
+    });
+}
+
+function sufficientRole(creep, present, live) {
+    const r = mkRole(creep, live);
+    r.sameWaveLiveInRoom = () => present;
+    r.waveAssembled = () => false;
+    r.waveBoostReport = () => ({complete: true, gaps: []});
+    r.firstWaveTierBlocked = () => false;
+    r.incomingExceedsSurvival = () => false;
+    return r;
+}
+
+// Scenario 7: budget expired, sufficient, and nobody is flagged leader.
+(function budgetExpiresNoLeader() {
+    const wave = expiredWave(['lsq9401', 'lsq9402', 'lsq9403']);
+    const r = sufficientRole(wave[1], wave, wave);
+    assert(r.holdForWave(wave[1]) === false, 'leaderless sufficient wave does not keep holding');
+    assert(wave.every((c) => c.memory.misc.sealed && c.memory.misc.committedSize === 3), 'leaderless sufficient wave commits');
+    assert(wave.filter((c) => c.memory.leader).length === 1, 'one present member is promoted to leader');
+})();
+
+// Scenario 8: budget expired, sufficient, and the leader is in another room.
+(function budgetExpiresLeaderAway() {
+    const wave = expiredWave(['lsq9501', 'lsq9502', 'lsq9503', 'lsq9504']);
+    const away = wave[0];
+    const present = wave.slice(1);
+    away.room = {name: 'E37S17'};
+    away.memory.leader = true;
+    away.memory.squadMembers = present.map((c) => c.id);
+    for (let i = 0; i < present.length; i++) present[i].memory.groupLeader = away.id;
+    const r = sufficientRole(present[0], present, wave);
+    assert(r.holdForWave(present[0]) === false, 'wave with an absent leader does not keep holding');
+    assert(present.every((c) => c.memory.misc.sealed), 'present members commit without the absent leader');
+    assert(present.filter((c) => c.memory.leader).length === 1, 'a present member takes the lead');
+    assert(away.memory.recycleAsk === Game.time && !away.memory.misc.sealed, 'the absent leader is released');
+    r.creep = away;
+    r.dropWaveWait(away);
+    assert(parked.indexOf(away.name) >= 0, 'the absent leader parks on its own tick');
+})();
+
+// Scenario 9: a body parked by an expired wave starts a fresh budget in its next one.
+(function parkedBodyGetsFreshBudget() {
+    const wave = expiredWave(['lsq9601', 'lsq9602']);
+    const a = wave[0];
+    parkKeepsMisc = true;
+    const old = mkRole(a, wave);
+    old.incomingExceedsSurvival = () => true;
+    old.holdForWave(a);
+    parkKeepsMisc = false;
+    assert(a.memory.idleMil && !a.memory.misc.formStart, 'parking an expired wave clears formStart');
+
+    Game.time += 50;
+    logged = [];
+    a.memory.idleMil = undefined;
+    a.memory.destination = 'E36S12';
+    a.memory.operation = 'borderPatrol';
+    const mate = mkCreep('lsq9603', {ttl: 1400});
+    mate.memory.destination = 'E36S12';
+    mate.memory.misc.waitFor = 4;
+    a.waveStillIncoming = mate.waveStillIncoming = () => true;
+    const next = mkRole(a, [a, mate]);
+    next.waveAssembled = () => false;
+    next.renewWave = () => false;
+    next.goToMusterPad = noop;
+    next.holdForWave(a);
+    assert(a.memory.misc.formStart === Game.time && mate.memory.misc.formStart === Game.time, 'the new wave gets a fresh budget');
+    assert(logged.length === 0, 'the new wave is not dissolved on its first tick');
 })();
 
 // Control: same wave, forming started recently. Still inside the budget, so

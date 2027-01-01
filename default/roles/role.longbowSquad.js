@@ -2561,6 +2561,7 @@ class RoleLongbowSquad {
             c.memory.misc.sealed = true;
             c.memory.misc.committedSize = size || waitFor;
             c.memory.misc.boostWaitTick = undefined;
+            this.clearFormStart(c);
             c.memory.initialFormUp = true;
             if (c.memory._shibMove !== undefined) delete c.memory._shibMove;
             if (c.memory.idle !== undefined) delete c.memory.idle;
@@ -2611,6 +2612,30 @@ class RoleLongbowSquad {
     formingBudgetSpent(creep) {
         const start = creep.memory.misc && creep.memory.misc.formStart;
         return !!start && Game.time - start >= FORMING_BUDGET_TICKS;
+    }
+
+    // The stamp belongs to one wave. A body that leaves it (commit, park,
+    // recycle) must not carry the old start into its next wave.
+    clearFormStart(creep) {
+        if (creep && creep.memory && creep.memory.misc) creep.memory.misc.formStart = undefined;
+    }
+
+    // Budget spent: any member at the colony can close the wave. The present
+    // bodies are regrouped so one of them leads, and the absent ones are
+    // released. False when the present bodies cannot go on their own.
+    commitShortWave(creep) {
+        const present = this.sameWaveLiveInRoom(creep);
+        if (present.length < 2) return false;
+        this.forceWaveGroup(present);
+        const leader = present.find((c) => c.memory.leader);
+        if (!this.presentWaveSufficient(leader, present)) return false;
+        const colonyOf = (c) => (c.memory.misc && c.memory.misc.formColony) || c.memory.colony;
+        // Read before the commit: sealed bodies no longer match the wave.
+        const absent = this.sameWaveLive(leader)
+            .filter((c) => present.indexOf(c) < 0 && colonyOf(c) === colonyOf(leader));
+        for (let i = 0; i < absent.length; i++) this.dropWaveWait(absent[i], true);
+        this.commitSquad(leader, present.filter((c) => c !== leader), present.length);
+        return true;
     }
 
     // Can the bodies that are here go without the rest of the wave? Same gates
@@ -2775,6 +2800,7 @@ class RoleLongbowSquad {
         for (let i = 0; i < extras.length; i++) {
             const extra = extras[i];
             if (!extra) continue;
+            this.clearFormStart(extra);
             if (!idleMilitary.park(extra)) {
                 if (extra.ungroupFromSquad) extra.ungroupFromSquad();
                 if (extra.recycleCreep) extra.recycleCreep();
@@ -2810,6 +2836,7 @@ class RoleLongbowSquad {
 
     offerReuse(creep) {
         if (!creep) return false;
+        this.clearFormStart(creep);
         if (idleMilitary.park(creep)) return true;
         if (creep.recycleCreep) {
             this.noteContestRecycle(creep);
@@ -2828,6 +2855,7 @@ class RoleLongbowSquad {
             const c = list[i];
             if (!c || seen[c.name]) continue;
             seen[c.name] = true;
+            this.clearFormStart(c);
             if (idleMilitary.park(c)) parked = true;
             else if (c.recycleCreep) c.recycleCreep();
         }
@@ -2913,6 +2941,7 @@ class RoleLongbowSquad {
             if (creep.clearBoostLabs) creep.clearBoostLabs();
             if (!dissolveNow) return;
         }
+        this.clearFormStart(creep);
         if (idleMilitary.park(creep)) return;
         const mem = creep.memory;
         if (mem && mem.misc) {
@@ -2973,15 +3002,7 @@ class RoleLongbowSquad {
 
         if (abort) {
             if (this.creepBoostOpen(creep)) return true;
-            if (this.formingBudgetSpent(creep)) {
-                const present = this.sameWaveLiveInRoom(creep);
-                if (this.presentWaveSufficient(creep, present)) {
-                    // Followers do not commit.
-                    if (!creep.memory.leader) return true;
-                    this.commitSquad(creep, present.filter((c) => c !== creep), present.length);
-                    return false;
-                }
-            }
+            if (this.formingBudgetSpent(creep) && this.commitShortWave(creep)) return false;
             this.recycleForming(creep);
             return true;
         }
