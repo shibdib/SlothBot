@@ -69,6 +69,7 @@ let floodCutSeen = false;
 /**
  * Mid-flood checkpoint, read every FLOOD_CHECKPOINT_NODES expansions. A tripped
  * checkpoint cuts the walk; floodMeta keeps the partial job and resumes it later.
+ * planState never trips it under construction-direct.
  */
 function floodCheckpointTripped() {
     try {

@@ -378,6 +378,7 @@ function recalculateRampartsForRoom(room, layout, options = {}) {
     // Hot tick: the seal recompute (min-cut + leak plug + audit) can exceed the
     // tickLimit abort. Defer to a later tick; the dirty flag re-runs it.
     // The hard tickLimit gate applies to forced passes too; force only skips soft plan gates.
+    // cpuBudgetExhausted is always false under construction-direct.
     const state = require('planState');
     const forced = !!(options && options.force);
     if (state.cpuBudgetExhausted(state.CPU_RESERVE_MINCUT)

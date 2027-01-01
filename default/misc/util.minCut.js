@@ -348,6 +348,7 @@ function enterMinCutUnit(unit) {
     if (ps && typeof ps.enterPlannerUnit === 'function') ps.enterPlannerUnit(unit);
 }
 
+// Unfinished cuts, keyed by their inputs, so a yielded solve resumes at its saved phase.
 const cutJobs = Object.create(null);
 
 function minCutJobKey(roomname, tiles, bounds, opts) {

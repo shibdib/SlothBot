@@ -31,7 +31,7 @@ function beginPlannerCpu() {
     plannerCpuSpent();
     const sliceBudget = require('module.sliceBudget');
     plannerSlice = sliceBudget.begin('planner', PLANNER_TICK_BUDGET, {
-        ignore: false,
+        ignore: constructionLayoutRun(),
     });
 }
 
@@ -114,9 +114,9 @@ function cpuTickRemaining() {
 }
 
 /**
- * Construction-direct sets Memory.constructionCheck. It obeys the same CPU
- * budget as live ticks: determinism comes from resuming the same ordered work,
- * never from skipping the budget.
+ * Construction-direct sets Memory.constructionCheck. It is exempt from the
+ * live CPU budget so layouts and placement order stay deterministic. Live
+ * ticks never skip the budget.
  */
 function constructionLayoutRun() {
     return typeof Memory !== 'undefined' && !!Memory.constructionCheck;
@@ -124,6 +124,7 @@ function constructionLayoutRun() {
 
 /** True when the planner slice is spent or fewer than `reserve` CPU remain. */
 function cpuBudgetExhausted(reserve) {
+    if (constructionLayoutRun()) return false;
     if (plannerTickBudgetExhausted()) return true;
     const r = reserve != null ? reserve : CPU_RESERVE_BFS;
     return cpuTickRemaining() <= r || plannerCeilingExhausted(r);
@@ -153,6 +154,7 @@ function plannerCeilingExhausted(reserve) {
 }
 
 function plannerTickBudgetExhausted() {
+    if (constructionLayoutRun()) return false;
     if (plannerSlice) return plannerSlice.over();
     return plannerCpuSpent() >= PLANNER_TICK_BUDGET;
 }

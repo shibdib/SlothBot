@@ -1585,6 +1585,7 @@ function collectExitKeyPathGoals(room, allowFlood) {
             exits,
         });
         // A deferred walk is not an answer: cache nothing and retry later.
+        // exitKeyPaths has already noted the deferral.
         if (paths.deferred) return paths;
         room._exitKeyPathTick = Game.time;
         room._exitKeyPaths = paths;

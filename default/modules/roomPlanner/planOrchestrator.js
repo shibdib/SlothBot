@@ -556,6 +556,7 @@ function safeRun(label, fn, report, always, key) {
     const done = report && report._done;
     if (done && done[stepKey]) return false;
     // The tick budget applies to hub/bootstrap/critical phases too.
+    // planState exempts construction-direct runs.
     if (plannerTickBudgetExhausted()) {
         if (report && report.phases) report.phases.push({phase: label, ok: true, skipped: 'tick_budget'});
         if (report) report._yielded = true;
