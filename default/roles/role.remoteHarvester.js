@@ -861,15 +861,11 @@ function decayingRoadInRange(creep, range, ratio) {
         return out;
     };
     let found = null;
-    // findInRange is the single live lookup: one range-bounded native call
-    // avoids the lookForAtArea/per-tile allocations that caused PR #698's CPU
-    // rollback. The area lookup is only a bounded compatibility path for
-    // stubs without findInRange; neither path scans the full room.roads list.
-    if (typeof pos.findInRange === 'function') {
-        const findType = typeof FIND_STRUCTURES !== 'undefined' ? FIND_STRUCTURES : 1;
-        found = pos.findInRange(findType, r, {
-            filter: (s) => isRoad(s) && hitsBelowRatio(s, threshold),
-        });
+    // room.roads bounds the work to roads; the range check below drops the rest.
+    // The area lookup and then findInRange are only fallbacks for rooms
+    // without that list.
+    if (creep.room && Array.isArray(creep.room.roads)) {
+        found = creep.room.roads;
     } else if (typeof pos.lookForAtArea === 'function'
         || (creep.room && typeof creep.room.lookForAtArea === 'function')) {
         if (typeof pos.x !== 'number' || typeof pos.y !== 'number') return null;
@@ -881,17 +877,18 @@ function decayingRoadInRange(creep, range, ratio) {
         found = typeof pos.lookForAtArea === 'function'
             ? pos.lookForAtArea(lookType, top, left, bottom, right, true)
             : creep.room.lookForAtArea(lookType, top, left, bottom, right, true);
-    } else if (creep.room && Array.isArray(creep.room.roads)) {
-        // Last resort for stubbed rooms with no lookup API. Live rooms always
-        // take findInRange above; the per-road range guard below still drops
-        // anything outside the requested square.
-        found = creep.room.roads;
+    } else if (typeof pos.findInRange === 'function') {
+        const findType = typeof FIND_STRUCTURES !== 'undefined' ? FIND_STRUCTURES : 1;
+        found = pos.findInRange(findType, r, {
+            filter: (s) => isRoad(s) && hitsBelowRatio(s, threshold),
+        });
     }
     const candidates = normalize(found) || [];
     let best = null;
     let bestRatio = threshold;
     for (let i = 0; i < candidates.length; i++) {
-        const road = candidates[i];
+        // Area lookups wrap each hit as {x, y, structure}.
+        const road = candidates[i] && (candidates[i].structure || candidates[i]);
         if (!road || !isRoad(road)) continue;
         const roadPos = road.pos || road;
         if (!roadPos || typeof roadPos.x !== 'number' || typeof roadPos.y !== 'number'
