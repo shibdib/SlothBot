@@ -64,7 +64,15 @@ class RoleRemoteHarvester {
         const skGuarded = dest && skGuardRoom(this.creep.memory.colony, dest);
         // Corridor/travel: the pad is in dest. Resolving it here used to
         // findInRange(FIND_STRUCTURES) for every RH stacked in a hop room.
-        if (dest && this.creep.room.name !== dest) {
+        // Cheap id check first: a resolving containerID is already the live
+        // pad, so parked harvesters never need refreshContainerTarget()
+        // (global resolve / site lookup) on maintenance ticks or when a
+        // stale containerSite id is still stamped.
+        const cachedContainer = this.creep.memory.containerID
+            ? Game.getObjectById(this.creep.memory.containerID) : null;
+        if (cachedContainer) {
+            this.container = cachedContainer;
+        } else if (dest && this.creep.room.name !== dest) {
             this.container = Game.getObjectById(this.creep.memory.containerID)
                 || Game.getObjectById(this.creep.memory.containerSite);
         } else if (this.creep.memory.onContainer
@@ -217,8 +225,19 @@ class RoleRemoteHarvester {
         // A construction site has no hits. onContainer used to stay set and
         // this shortcut harvested for 49 ticks between build attempts.
         if (!this.container || !this.container.hits) {
-            setHarvestLock(this.creep, false, false);
-            return false;
+            // Cheap id re-check only: a pad finished since the constructor
+            // ran may already be stamped in containerID. Re-resolving here
+            // keeps a valid parked harvester on the stationary path on
+            // every tick (including %50 maintenance ticks) without the
+            // global resolve/site lookup refreshContainerTarget() does.
+            const cached = this.creep.memory.containerID
+                ? Game.getObjectById(this.creep.memory.containerID) : null;
+            if (cached && cached.hits) {
+                this.container = cached;
+            } else {
+                setHarvestLock(this.creep, false, false);
+                return false;
+            }
         }
         if (!this.creep.pos.isEqualTo(this.container.pos)) {
             setHarvestLock(this.creep, false, false);
@@ -874,11 +893,16 @@ function decayingRoadInRange(creep, range, ratio) {
     let bestRatio = threshold;
     for (let i = 0; i < candidates.length; i++) {
         const road = candidates[i];
-        if (!road || !isRoad(road) || !hitsBelowRatio(road, threshold)) continue;
+        if (!road || !isRoad(road)) continue;
         const roadPos = road.pos || road;
         if (!roadPos || typeof roadPos.x !== 'number' || typeof roadPos.y !== 'number'
             || typeof pos.x !== 'number' || typeof pos.y !== 'number') continue;
+        // Range first: only in-range roads have their hits examined, so a
+        // room full of structures/roads elsewhere costs no hits checks.
+        // room.roads above is exclusive when available; lookForAtArea and
+        // findInRange(FIND_STRUCTURES) are only fallbacks.
         if (Math.abs(roadPos.x - pos.x) > r || Math.abs(roadPos.y - pos.y) > r) continue;
+        if (!hitsBelowRatio(road, threshold)) continue;
         const rr = road.hits / road.hitsMax;
         if (rr < bestRatio) {
             best = road;
