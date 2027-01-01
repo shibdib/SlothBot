@@ -270,6 +270,12 @@ function shouldDeferDynamicSpecials(room) {
  * runs, and while the room has no storage or no terminal. Separate from
  * shouldDeferDynamicSpecials on purpose: that one also reshapes the extension
  * plan, and flipping it for a rebuild would re-plan the extension layer twice.
+ * This hold is unconditional while a rebuild runs. The bounded release (once
+ * extensions are done, including a fully built/sited validated packed plan
+ * when the RCL cap is unreachable, and the on-plan core stands) lives in
+ * planCore.specialsHeld via planDoc.rebuildPhaseHold, so specials still
+ * place and rebuild completion cannot wait forever on replacing the
+ * off-plan specials it forbids placing.
  */
 function specialsHeldForCore(room) {
     if (!room || !room.controller) return false;
@@ -3215,6 +3221,9 @@ function filterValidExtensionTiles(room, tiles) {
         if (reason === 'ok') return true;
         // Built / sited extensions are impassible, but they still belong in the
         // packed plan. Dropping them used to shrink the pack every place tick.
+        // Own extension sites are plan members alongside built extensions,
+        // subject to the clearance check, so a sync after siting does not
+        // drop them from layers.extensions.packed or retire them as backfill.
         if (reason === 'impassible' || reason === 'structure' || reason === 'site') {
             // During a fresh dynamic rebuild a planned tile may still hold a
             // retiring structure; it stays in the plan.

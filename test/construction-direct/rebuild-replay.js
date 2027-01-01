@@ -29,6 +29,54 @@ function count(world, type) {
     return world.snapshotObjects().filter((o) => o.structureType === type).length;
 }
 
+/**
+ * Load the bot's real RoomPosition prototype helpers (checkForImpassible and
+ * friends) onto the game's RoomPosition. The planner calls those helpers in
+ * classifyExtensionTile; the official engine RoomPosition does not provide
+ * them, and the bot's main entry is not loaded by loadPlanner.
+ */
+function loadBotRoomPositionHelpers(botDir, botRequire) {
+    const pattern = /RoomPosition\.prototype\.checkForImpassible\s*=/;
+    const defaultRoot = path.join(botDir, 'default');
+    const files = [];
+    (function walk(dir) {
+        if (!fs.existsSync(dir)) return;
+        const entries = fs.readdirSync(dir, {withFileTypes: true}).sort((a, b) => a.name < b.name ? -1 : 1);
+        for (const ent of entries) {
+            if (ent.name.startsWith('.') || ent.name === 'node_modules') continue;
+            const p = path.join(dir, ent.name);
+            if (ent.isDirectory()) { walk(p); continue; }
+            if (!ent.name.endsWith('.js')) continue;
+            if (pattern.test(fs.readFileSync(p, 'utf8'))) files.push(p);
+        }
+    })(defaultRoot);
+    if (files.length !== 1) {
+        throw new Error('expected one checkForImpassible definition under ' + defaultRoot + ', found: ' + (files.join(', ') || 'none'));
+    }
+    const base = path.basename(files[0], '.js');
+    botRequire(base);
+    if (typeof RoomPosition !== 'undefined' && RoomPosition.prototype
+        && typeof RoomPosition.prototype.checkForImpassible === 'function') {
+        return files[0];
+    }
+    const {loadRoomPositionPrototype} = require('../screeps-resolve');
+    loadRoomPositionPrototype();
+    const shared = require('../screeps-globals').RoomPosition;
+    if (!shared || typeof shared.prototype.checkForImpassible !== 'function') {
+        throw new Error('checkForImpassible not installed by ' + files[0]);
+    }
+    for (const name of Object.getOwnPropertyNames(shared.prototype)) {
+        if (name.startsWith('checkFor') && typeof shared.prototype[name] === 'function'
+            && typeof RoomPosition.prototype[name] !== 'function') {
+            RoomPosition.prototype[name] = shared.prototype[name];
+        }
+    }
+    if (typeof RoomPosition.prototype.checkForImpassible !== 'function') {
+        throw new Error('checkForImpassible not installed on the game RoomPosition by ' + files[0]);
+    }
+    return files[0];
+}
+
 function run(botDir, roomName, rcl, ticks, opts) {
     const fx = JSON.parse(fs.readFileSync(path.resolve(process.env.RB_FIXTURE_DIR || path.resolve(__dirname, '../fixtures/live-rooms'), roomName + '.json'), 'utf8'));
     const engine = load();
@@ -48,6 +96,7 @@ function run(botDir, roomName, rcl, ticks, opts) {
         if (fx.snapshots && fx.snapshots[f]) mem[f] = fx.snapshots[f].slice();
     }
     const {planner, botRequire} = loadPlanner(botDir);
+    loadBotRoomPositionHelpers(botDir, botRequire);
     const doc = botRequire('planDoc');
     Memory.constructionCheck = true;
     Memory.planner = true;

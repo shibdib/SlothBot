@@ -53,12 +53,36 @@ function loadRoomPositionPrototype() {
         throw new Error('loadRoomPositionPrototype needs the shared RoomPosition');
     }
     const pattern = /RoomPosition\.prototype\.checkForImpassible\s*=/;
-    const files = Array.from(getMap().values())
-        .filter((file) => pattern.test(fs.readFileSync(file, 'utf8')));
+    const files = [];
+    (function walk(dir) {
+        if (!fs.existsSync(dir)) return;
+        const entries = fs.readdirSync(dir, {withFileTypes: true}).sort((a, b) => a.name < b.name ? -1 : 1);
+        for (const ent of entries) {
+            if (ent.name.startsWith('.') || ent.name === 'node_modules') continue;
+            const p = path.join(dir, ent.name);
+            if (ent.isDirectory()) { walk(p); continue; }
+            if (!ent.name.endsWith('.js')) continue;
+            if (pattern.test(fs.readFileSync(p, 'utf8'))) files.push(p);
+        }
+    })(DEFAULT_ROOT);
     if (files.length !== 1) {
         throw new Error('expected one checkForImpassible definition, found: ' + (files.join(', ') || 'none'));
     }
     require(files[0]);
+    const sharedProto = screepsGlobals.RoomPosition.prototype;
+    const globalProto = globalThis.RoomPosition && globalThis.RoomPosition.prototype;
+    if (globalProto && globalProto !== sharedProto) {
+        for (const name of Object.getOwnPropertyNames(globalProto)) {
+            if (name.startsWith('checkFor') && typeof globalProto[name] === 'function'
+                && typeof sharedProto[name] !== 'function') {
+                sharedProto[name] = globalProto[name];
+            }
+        }
+    }
+    if (typeof sharedProto.checkForImpassible !== 'function') {
+        throw new Error('checkForImpassible definition in ' + files[0] + ' did not install on the shared RoomPosition');
+    }
+    return files[0];
 }
 
 if (!Module._screepsResolveInstalled) {

@@ -934,6 +934,11 @@ function hopGuardTiles(room, tiles, stampKeys) {
         const s = sites[i];
         if (s && s.pos && s.structureType === STRUCTURE_EXTENSION) builtKeys.add(s.pos.x + ',' + s.pos.y);
     }
+    const ownExts = room.extensions || [];
+    for (let i = 0; i < ownExts.length; i++) {
+        const s = ownExts[i];
+        if (s && s.pos) builtKeys.add(s.pos.x + ',' + s.pos.y);
+    }
     const out = [];
     for (let i = 0; i < tiles.length; i++) {
         const t = tiles[i];

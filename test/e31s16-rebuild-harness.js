@@ -11,6 +11,12 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const {spawnSync} = require('child_process');
+const {loadRoomPositionPrototype} = require('./screeps-resolve');
+const roomPositionPrototypeFile = loadRoomPositionPrototype();
+assert.ok(roomPositionPrototypeFile && fs.existsSync(roomPositionPrototypeFile),
+    'real checkForImpassible definition loaded: ' + roomPositionPrototypeFile);
+assert.strictEqual(typeof RoomPosition.prototype.checkForImpassible, 'function',
+    'shared RoomPosition.checkForImpassible installed from the bot prototype module');
 
 const ROOT = path.resolve(__dirname, '..');
 const REPLAY = path.join(__dirname, 'construction-direct', 'rebuild-replay.js');
@@ -52,5 +58,10 @@ for (const type of Object.keys(offPlan)) {
     assert.deepStrictEqual(offPlan[type], [], 'nothing off plan: ' + type);
 }
 assert.ok(res.finalSummary.layers.extensions >= 60, 'extension layer holds the validated plan');
+assert.strictEqual(res.labs.labsEnd, 10, 'labs end at cap');
+assert.strictEqual(res.labs.dropsBeforeSeal, 0, 'no lab dropped before the new seal was built');
+assert.ok(res.sealPlanned && res.sealPlanned.length, 'new seal was planned during the rebuild');
+assert.ok(res.finalSummary.onPlanCount && res.finalSummary.onPlanCount.extension >= 60,
+    'on-plan extensions counted: ' + JSON.stringify(res.finalSummary.onPlanCount));
 
 console.log('e31s16-rebuild-harness ok');

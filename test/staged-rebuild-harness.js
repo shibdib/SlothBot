@@ -31,7 +31,13 @@ global.log = {a() {}, d() {}, e() {}};
 // RoomPosition comes from the shared test/screeps-globals.js preload (via
 // screeps-resolve above). The planner also calls the bot's own position helpers,
 // so load the real ones rather than defining partial copies here.
-loadRoomPositionPrototype();
+const roomPositionPrototypeFile = loadRoomPositionPrototype();
+assert.ok(roomPositionPrototypeFile && fs.existsSync(roomPositionPrototypeFile),
+    'real checkForImpassible definition loaded: ' + roomPositionPrototypeFile);
+for (const method of ['checkForImpassible', 'checkForConstructionSites', 'checkForAllStructure', 'checkForWall']) {
+    assert.strictEqual(typeof RoomPosition.prototype[method], 'function',
+        'shared RoomPosition.' + method + ' installed from the bot prototype module');
+}
 
 const FIX = path.join(__dirname, 'fixtures/live-rooms');
 const load = (name) => JSON.parse(fs.readFileSync(path.join(FIX, name), 'utf8'));
@@ -547,3 +553,78 @@ console.log('staged-rebuild-harness ok');
     delete global.CONTROLLER_STRUCTURES;
     delete global.ROOM_RAMPART_SPOTS;
 }
+
+// F. hop guard from planned storage, sited extensions stay packed, bounded release
+{
+    installGame(E44, 12000);
+    const room = mockRoom(E44);
+    room.controller.level = 8;
+    const res = A.rebuildRoom(room, {mode: 'dynamic'});
+    assert.ok(res.ok, JSON.stringify(res));
+    const hub = res.hub;
+    const planExt = require('planExtensions');
+    const geomExt = require('planGeomExtensions');
+    const oldStorage = obj('storage', 2, 2, {store: {getUsedCapacity: () => 0}});
+    room.storage = oldStorage;
+    room.structures = [oldStorage];
+    room.extensions = [];
+    room.constructionSites = [];
+    room.towers = [];
+    room.spawns = [];
+    Game.rooms[room.name] = room;
+    assert.strictEqual(doc.rebuildOnPlan(room, 'storage', oldStorage.pos), false, 'old storage is off the new plan');
+    const plannedStorage = {x: hub.x + 1, y: hub.y};
+    assert.strictEqual(doc.rebuildOnPlan(room, 'storage', plannedStorage), true, 'planned storage tile is on plan');
+    const excluded = geomExt.buildLayoutExcluded(room);
+    const tiles = [];
+    for (let dy = -3; dy <= 3 && tiles.length < 3; dy++) {
+        for (let dx = -3; dx <= 3 && tiles.length < 3; dx++) {
+            const t = {x: hub.x + dx, y: hub.y + dy};
+            if (t.x < 1 || t.x > 48 || t.y < 1 || t.y > 48) continue;
+            if (t.x === plannedStorage.x && t.y === plannedStorage.y) continue;
+            if (t.x === hub.x - 1 && t.y === hub.y) continue;
+            if (t.x === hub.x && t.y === hub.y - 1) continue;
+            const pos = new RoomPosition(t.x, t.y, room.name);
+            if (geomExt.classifyExtensionTile(room, pos, excluded) !== 'ok') continue;
+            tiles.push(t);
+        }
+    }
+    assert.ok(tiles.length >= 2, 'test tiles near planned storage classify ok: ' + JSON.stringify(tiles));
+    const planResult = {mode: 'dynamic', extensions: tiles.slice(), corridors: [], access: null, added: []};
+    planExt.syncExtensionPlanToDoc(room, planResult);
+    let packed = doc.getLayerPacked(room, 'extensions') || [];
+    const packedKeys = new Set(packed.map(n => (n % 50) + ',' + Math.floor(n / 50)));
+    for (const t of tiles) {
+        assert.ok(packedKeys.has(t.x + ',' + t.y),
+            'hop guard measured from planned storage keeps near-hub tile ' + t.x + ',' + t.y);
+    }
+    const sited = tiles[0];
+    room.constructionSites = [{structureType: 'extension', pos: {x: sited.x, y: sited.y}, progress: 0, my: true}];
+    planExt.syncExtensionPlanToDoc(room, planResult);
+    packed = doc.getLayerPacked(room, 'extensions') || [];
+    assert.ok(packed.indexOf(sited.x + sited.y * 50) !== -1,
+        'sited extension stays in layers.extensions.packed across syncs');
+    global.CONTROLLER_STRUCTURES = {extension: {8: 60}, storage: {8: 1}, terminal: {8: 1}};
+    try {
+        const plan = doc.getPlan(room);
+        plan.layers.extensions.packed = tiles.map(t => t.x + t.y * 50);
+        room.extensions = tiles.slice(1).map(t => obj('extension', t.x, t.y));
+        room.constructionSites = [{structureType: 'extension', pos: {x: sited.x, y: sited.y}, progress: 0, my: true}];
+        assert.strictEqual(doc.rebuildExtensionsDone(room), true,
+            'bounded gate: every packed tile built or sited, none off-plan');
+        assert.strictEqual(doc.rebuildPhaseHold(room, 'storage'), 'terminal',
+            'storage still waits for the on-plan terminal');
+        room.terminal = obj('terminal', hub.x - 1, hub.y, {store: {getUsedCapacity: () => 0}});
+        assert.strictEqual(doc.rebuildPhaseHold(room, 'storage'), null,
+            'phase hold lifts once extensions are done and terminal stands (specials release point)');
+        assert.strictEqual(geomExt.specialsHeldForCore(room), true,
+            'unconditional specials hold still true during rebuild; bounded release is in planCore/planDoc');
+        room.extensions.push(obj('extension', 2, 40));
+        assert.strictEqual(doc.rebuildExtensionsDone(room), false, 'off-plan built extension blocks done');
+        room.extensions.pop();
+    } finally {
+        delete global.CONTROLLER_STRUCTURES;
+    }
+    delete Game.rooms[room.name];
+}
+console.log('staged-rebuild-harness section F ok');

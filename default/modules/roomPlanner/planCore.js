@@ -72,6 +72,7 @@ function specialsHeld(room) {
     if (!rebuildActive(room)) return true;
     if (!room.storage || !room.terminal) return true;
     if (rebuildOnPlan(room, STRUCTURE_STORAGE, room.storage.pos) === false) return true;
+    if (rebuildOnPlan(room, STRUCTURE_TERMINAL, room.terminal.pos) === false) return true;
     // The 'storage' phase hold lifts once extensions are done and the
     // on-plan terminal stands, which is the release point for specials.
     return rebuildPhaseHold(room, 'storage') !== null;

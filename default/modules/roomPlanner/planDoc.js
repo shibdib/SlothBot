@@ -841,6 +841,11 @@ function rebuildExtensionsDone(room) {
     for (let i = 0; i < exts.length; i++) {
         if (exts[i] && exts[i].pos) built.add(exts[i].pos.x + ',' + exts[i].pos.y);
     }
+    const allStructs = room.structures || [];
+    for (let i = 0; i < allStructs.length; i++) {
+        const s = allStructs[i];
+        if (s && s.pos && s.structureType === STRUCTURE_EXTENSION) built.add(s.pos.x + ',' + s.pos.y);
+    }
     const sited = new Set();
     const sites = room.constructionSites || [];
     for (let i = 0; i < sites.length; i++) {

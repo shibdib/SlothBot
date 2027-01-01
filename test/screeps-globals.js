@@ -146,7 +146,27 @@ if (typeof globalThis.RoomPosition === 'undefined') {
             const i = DIRS.findIndex((d) => d[0] === dx && d[1] === dy);
             return i < 0 ? 0 : i + 1;
         }
-        lookFor() {
+        lookFor(type) {
+            const room = (typeof Game !== 'undefined' && Game.rooms && Game.rooms[this.roomName]) || null;
+            if (!room) return [];
+            const at = (list) => (list || []).filter((o) => o && o.pos && o.pos.x === this.x && o.pos.y === this.y);
+            if (type === constants.LOOK_STRUCTURES) {
+                const structs = at(room.structures);
+                if (structs.length) return structs;
+                const extra = [];
+                const lists = [room.extensions, room.spawns, room.towers, room.labs,
+                    room.storage ? [room.storage] : null, room.terminal ? [room.terminal] : null, room.containers];
+                for (const list of lists) extra.push.apply(extra, at(list));
+                return extra;
+            }
+            if (type === constants.LOOK_CONSTRUCTION_SITES) return at(room.constructionSites);
+            if (type === constants.LOOK_CREEPS) return at(room.creeps);
+            if (type === constants.LOOK_TERRAIN) {
+                if (typeof Game === 'undefined' || !Game.map || !Game.map.getRoomTerrain) return [];
+                return [Game.map.getRoomTerrain(this.roomName).get(this.x, this.y)];
+            }
+            if (type === constants.LOOK_SOURCES) return at(room.sources);
+            if (type === constants.LOOK_MINERALS) return at(room.minerals);
             return [];
         }
         findClosestByRange(targets) {
@@ -172,6 +192,69 @@ if (typeof globalThis.RoomPosition === 'undefined') {
         }
         checkForPlain() {
             return !this.checkForWall() && !this.checkForSwamp();
+        }
+        checkForConstructionSites() {
+            const sites = this.lookFor(constants.LOOK_CONSTRUCTION_SITES);
+            return sites && sites.length ? sites[0] : null;
+        }
+        checkForAllStructure() {
+            const structs = this.lookFor(constants.LOOK_STRUCTURES);
+            return structs && structs.length ? structs[0] : null;
+        }
+        checkForContainer() {
+            const structs = this.lookFor(constants.LOOK_STRUCTURES);
+            return structs.some((s) => s.structureType === constants.STRUCTURE_CONTAINER);
+        }
+        checkForCreep() {
+            const creeps = this.lookFor(constants.LOOK_CREEPS);
+            return creeps && creeps.length ? creeps[0] : null;
+        }
+        checkForImpassible(ignoreCreep, ignoreConstructionSites) {
+            if (this.checkForWall()) return true;
+            const obstacles = constants.OBSTACLE_OBJECT_TYPES || [];
+            const structs = this.lookFor(constants.LOOK_STRUCTURES) || [];
+            for (let i = 0; i < structs.length; i++) {
+                const t = structs[i].structureType || structs[i].type;
+                if (t === 'creep' || t === 'powerCreep') {
+                    if (!ignoreCreep) return true;
+                    continue;
+                }
+                if (t === constants.STRUCTURE_ROAD || t === constants.STRUCTURE_RAMPART) continue;
+                if (obstacles.indexOf(t) !== -1) return true;
+                return true;
+            }
+            if (!ignoreConstructionSites) {
+                const sites = this.lookFor(constants.LOOK_CONSTRUCTION_SITES) || [];
+                for (let i = 0; i < sites.length; i++) {
+                    if (obstacles.indexOf(sites[i].structureType) !== -1) return true;
+                }
+            }
+            return false;
+        }
+        findInRange(targets, range) {
+            const list = typeof targets === 'number'
+                ? (Game.rooms[this.roomName] ? Game.rooms[this.roomName].find(targets) : [])
+                : targets;
+            if (!Array.isArray(list)) return [];
+            return list.filter((t) => this.getRangeTo(t) <= range);
+        }
+        findClosestByPath(targets) {
+            return this.findClosestByRange(targets);
+        }
+        createConstructionSite(structureType) {
+            const room = (typeof Game !== 'undefined' && Game.rooms && Game.rooms[this.roomName]) || null;
+            if (!room || !Array.isArray(room.constructionSites)) return constants.ERR_INVALID_TARGET;
+            if (this.checkForWall()) return constants.ERR_INVALID_TARGET;
+            const existing = this.lookFor(constants.LOOK_CONSTRUCTION_SITES);
+            if (existing && existing.length) return constants.ERR_INVALID_TARGET;
+            room.constructionSites.push({
+                structureType: structureType,
+                pos: {x: this.x, y: this.y, roomName: this.roomName},
+                progress: 0,
+                progressTotal: 1,
+                my: true,
+            });
+            return constants.OK;
         }
         toString() {
             return '[' + this.roomName + ' pos ' + this.x + ',' + this.y + ']';
