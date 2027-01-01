@@ -17,6 +17,7 @@ const {
 } = require('spawnFlow');
 const {planPowerAttackers, powerCalendarTicks, powerSeatCapacity, farBankTooSmall, powerPlanBoostMult, POWER_FRESH_RANGE, POWER_FAR_MIN_AMOUNT} = require('powerPlan');
 const {planTeams, stockLimit, cooldownLine, sectorKey, commodityPause, commodityLossView} = require('module.depositEconomics');
+const {allowNewDepositTypes} = require('module.season');
 
 const POWER_MAX_RANGE = 12;
 const POWER_MIN_AMOUNT = 1000;
@@ -453,11 +454,18 @@ function planCommodityTeams(cache, idx, freezeAdds) {
     }
     const bucket = (Game.cpu && Game.cpu.bucket) || 0;
     const roomCount = (typeof MY_ROOMS !== 'undefined' && MY_ROOMS.length) || 1;
+    // Season starts have zero stock of every deposit type, so the
+    // new-type stock check in planTeams would otherwise strand the
+    // first team forever. allowNewDepositTypes() is the guarded
+    // season check (IS_SEASON12 / season shard); planTeams still
+    // applies range, cooldown/loss, overstock, freeze and slot limits.
+    const allowNewTypes = allowNewDepositTypes();
     const decision = planTeams(deposits, existing, {
         bucket,
         roomCount,
         stocks,
         freezeAdds: !!freezeAdds,
+        allowNewTypes,
     });
     for (let i = 0; i < decision.drop.length; i++) {
         const room = decision.drop[i];
