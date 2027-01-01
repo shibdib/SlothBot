@@ -207,18 +207,26 @@ function buildContext(structures) {
         if (s) {
             s.room = room;
             if (!s.id) s.id = 'structure' + i;
-            context.Game.structures[s.id] = s;
+            // Like the engine, Game.structures holds only our own structures.
+            if (s.my) context.Game.structures[s.id] = s;
             if (s.pos && !s.pos.roomName) s.pos.roomName = room.name;
         }
     }
     const nativeFind = function (type, opts) {
         findCalls.push({type, opts});
-        if (type === STANDARD_CONSTANTS.FIND_STRUCTURES
-            || type === STANDARD_CONSTANTS.FIND_MY_STRUCTURES
-            || type === STANDARD_CONSTANTS.FIND_HOSTILE_STRUCTURES) {
-            return structures;
+        let found = [];
+        if (type === STANDARD_CONSTANTS.FIND_STRUCTURES) {
+            found = structures;
+        } else if (type === STANDARD_CONSTANTS.FIND_MY_STRUCTURES) {
+            found = structures.filter(s => s.my === true);
+        } else if (type === STANDARD_CONSTANTS.FIND_HOSTILE_STRUCTURES) {
+            // Unowned structures (roads, containers) have no `my` property.
+            found = structures.filter(s => s.my === false);
         }
-        return [];
+        const filter = opts && opts.filter;
+        if (!filter) return found;
+        if (typeof filter === 'function') return found.filter(filter);
+        return found.filter(s => Object.keys(filter).every(key => s[key] === filter[key]));
     };
     room.find = nativeFind;
     room.__nativeFind = nativeFind;
@@ -247,9 +255,10 @@ function buildContext(structures) {
 
 function tests() {
     const results = [];
-    const invaderCore = {structureType: 'invaderCore', level: 0, effects: []};
+    const invaderCore = {structureType: 'invaderCore', my: false, level: 0, effects: []};
     const powerBank = {
         structureType: 'powerBank',
+        my: false,
         power: 2000,
         hits: 100000,
         ticksToDecay: 4000,
@@ -275,8 +284,8 @@ function tests() {
     }]);
 
     results.push(['findStructuresOfType on skip-heavy room issues no FIND_STRUCTURES scan', () => {
-        const core = {structureType: 'invaderCore', level: 1, effects: [], id: 'core-find'};
-        const bank = {structureType: 'powerBank', power: 500, hits: 1, ticksToDecay: 10, id: 'bank-find', pos: {x: 1, y: 2, countOpenTerrainAround: () => 1}};
+        const core = {structureType: 'invaderCore', my: false, level: 1, effects: [], id: 'core-find'};
+        const bank = {structureType: 'powerBank', my: false, power: 500, hits: 1, ticksToDecay: 10, id: 'bank-find', pos: {x: 1, y: 2, countOpenTerrainAround: () => 1}};
         const {context, room, findCalls} = buildContext([core, bank]);
         assert.strictEqual(typeof context.findStructuresOfType, 'function');
         const found = context.findStructuresOfType(room, 'invaderCore');
@@ -289,7 +298,7 @@ function tests() {
     }]);
 
     results.push(['cacheRoomIntel on unowned SK/highway with _intelSkipHeavy issues no unfiltered FIND_STRUCTURES', () => {
-        const core = {structureType: 'invaderCore', level: 0, effects: [], id: 'core-cache'};
+        const core = {structureType: 'invaderCore', my: false, level: 0, effects: [], id: 'core-cache'};
         const {context, room, findCalls} = buildContext([core]);
         const roomIntel = {};
         context.INTEL[room.name] = roomIntel;
