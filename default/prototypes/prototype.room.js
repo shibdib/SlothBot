@@ -1439,7 +1439,10 @@ Room.prototype.cacheRoomIntel = function (force = false) {
             roomIntel.commodityUntil = commodityDeposit && commodityDeposit.ticksToDecay != null
                 ? Game.time + commodityDeposit.ticksToDecay
                 : undefined;
-            const portal = structuresOf(STRUCTURE_PORTAL)[0];
+            // Portals are unowned, so the skip-heavy hostile find never returns them.
+            const portal = (this._intelSkipHeavy
+                ? this.find(FIND_STRUCTURES, {filter: {structureType: STRUCTURE_PORTAL}})
+                : structuresOf(STRUCTURE_PORTAL))[0];
             if (!portal) roomIntel.portal = undefined;
             else if (portal.ticksToDecay != null) {
                 roomIntel.portal = JSON.stringify({
@@ -2550,12 +2553,6 @@ Room.prototype._fillStructuresByType = function _fillStructuresByType(byType) {
     let list;
     if (this._structures && this._structures_ts === Game.time) {
         list = this._structures;
-    } else if (this._intelSkipHeavy) {
-        // Skip-heavy (unowned SK/highway): never call roomStructuresFromGame
-        // or room.find(FIND_STRUCTURES) here. This list is hostile structures
-        // only, so do not publish it as the room's full _structures list.
-        const hostileFind = this.__nativeFind || this.find;
-        list = hostileFind.call(this, FIND_HOSTILE_STRUCTURES) || [];
     } else {
         list = global.roomStructuresFromGame ? global.roomStructuresFromGame(this) : [];
         this._structures = list;

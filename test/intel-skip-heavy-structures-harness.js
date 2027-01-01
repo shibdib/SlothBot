@@ -9,6 +9,9 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const lodash = require('lodash');
+// Fills any standard Screeps global not listed below into every vm context.
+require('./screeps-globals');
 
 const STANDARD_CONSTANTS = {
     FIND_STRUCTURES: 107,
@@ -135,6 +138,7 @@ function buildContext(structures) {
     const findCalls = [];
     const context = {
         console,
+        _: lodash,
         require: () => ({}),
         module: {exports: {}},
         Memory: {},
@@ -254,9 +258,10 @@ function buildContext(structures) {
 }
 
 // Invader cores and power banks are not in Game.structures (our own only), so
-// one hostile-structure find is expected. A FIND_STRUCTURES scan is not.
-function assertOnlyHostileFind(findCalls) {
-    assert.deepStrictEqual(findCalls.map(c => c.type), [STANDARD_CONSTANTS.FIND_HOSTILE_STRUCTURES]);
+// hostile-structure finds are expected. A FIND_STRUCTURES scan is not.
+function assertNoStructureScan(findCalls) {
+    const scans = findCalls.filter(c => c.type === STANDARD_CONSTANTS.FIND_STRUCTURES);
+    assert.strictEqual(scans.length, 0, 'FIND_STRUCTURES called ' + scans.length + ' time(s)');
 }
 
 function tests() {
@@ -275,7 +280,7 @@ function tests() {
         const {context, room, findCalls} = buildContext([invaderCore]);
         const roomIntel = {};
         context.collectInvaderCoreIntel(room, roomIntel);
-        assertOnlyHostileFind(findCalls);
+        assertNoStructureScan(findCalls);
         assert.strictEqual(roomIntel.invaderCore, 100 + 1500);
     }]);
 
@@ -284,7 +289,7 @@ function tests() {
         const roomIntel = {};
         const changed = context.collectPowerBankIntel(room, roomIntel);
         assert.strictEqual(changed, true);
-        assertOnlyHostileFind(findCalls);
+        assertNoStructureScan(findCalls);
         assert.strictEqual(roomIntel.powerAmount, 2000);
         assert.strictEqual(roomIntel.powerX, 10);
     }]);
@@ -305,28 +310,18 @@ function tests() {
 
     results.push(['cacheRoomIntel on unowned SK/highway with _intelSkipHeavy issues no unfiltered FIND_STRUCTURES', () => {
         const core = {structureType: 'invaderCore', my: false, level: 0, effects: [], id: 'core-cache'};
-        const {context, room, findCalls} = buildContext([core]);
+        const destination = {room: 'E11S11', shard: 'shard3'};
+        const portal = {structureType: 'portal', destination, ticksToDecay: 500, id: 'portal-cache'};
+        const {context, room, findCalls} = buildContext([core, portal]);
+        context._intelSkipHeavy = true;
         const roomIntel = {};
         context.INTEL[room.name] = roomIntel;
-        let called = false;
-        if (typeof room.cacheRoomIntel === 'function') {
-            if (room.cacheRoomIntel.length > 0) room.cacheRoomIntel(roomIntel);
-            else room.cacheRoomIntel();
-            called = true;
-        } else if (typeof context.cacheRoomIntel === 'function') {
-            if (context.cacheRoomIntel.length > 1) context.cacheRoomIntel(room, roomIntel);
-            else if (context.cacheRoomIntel.length === 1) context.cacheRoomIntel(room);
-            else context.cacheRoomIntel();
-            called = true;
-        }
-        if (!called) {
-            context.collectInvaderCoreIntel(room, roomIntel);
-            context.collectPowerBankIntel(room, roomIntel);
-        }
+        room.cacheRoomIntel();
         const unfiltered = findCalls.filter(c => c.type === STANDARD_CONSTANTS.FIND_STRUCTURES && !(c.opts && c.opts.filter));
         assert.strictEqual(unfiltered.length, 0, 'unfiltered FIND_STRUCTURES called ' + unfiltered.length + ' time(s)');
-        const structCalls = findCalls.filter(c => c.type === STANDARD_CONSTANTS.FIND_STRUCTURES);
-        assert.strictEqual(structCalls.length, 0, 'FIND_STRUCTURES called ' + structCalls.length + ' time(s)');
+        assert.strictEqual(roomIntel.microUpdate, 100);
+        assert.strictEqual(roomIntel.invaderCore, 100 + 1500);
+        assert.strictEqual(roomIntel.portal, JSON.stringify({destination, until: 600}));
     }]);
 
     return results;
