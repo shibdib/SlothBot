@@ -26,8 +26,6 @@ function cpuUsed() {
     return typeof Game !== 'undefined' && Game.cpu && Game.cpu.getUsed ? Game.cpu.getUsed() : 0;
 }
 
-let budgetTrippedTick = -1;
-
 /** True during the backoff window that follows a mid-flood cut. */
 function floodBackoffActive() {
     try {
@@ -39,20 +37,14 @@ function floodBackoffActive() {
 
 /** True while the tick CPU budget is spent. Fails open (no gate) if planState is absent. */
 function budgetTripped() {
-    const now = (typeof Game !== 'undefined' && Game.time) || 0;
-    // Checked before the per-tick cache so a cut mid-tick takes effect at once.
     if (floodBackoffActive()) return true;
-    // Only a tripped result is remembered: the slice can run out later in a tick.
-    if (budgetTrippedTick === now) return true;
-    let value = false;
+    // Read live every time: the answer belongs to the current slice, not the tick.
     try {
         const ps = require('planState');
-        value = ps.cpuBudgetExhausted(ps.CPU_RESERVE_BFS);
+        return ps.cpuBudgetExhausted(ps.CPU_RESERVE_BFS);
     } catch (e) {
-        value = false;
+        return false;
     }
-    if (value) budgetTrippedTick = now;
-    return value;
 }
 
 /** Budget check for resumable walks. No backoff: the next call continues. */
@@ -301,22 +293,50 @@ function goalIndex(groups) {
     return goal;
 }
 
+// Partial and finished floods, keyed by every input. A cut walk resumes where it
+// stopped, and a pass with several floods does not redo the ones already done.
+const floodJobs = new Map();
+const FLOOD_JOBS_MAX = 32;
+
+function floodJobKey(seeds, blocked, groups, loose) {
+    const from = seeds.map(s => (s ? s.x + ',' + s.y : '')).join(';');
+    const to = groups
+        ? groups.map(g => (g.tiles || []).map(t => t.key).join(';')).join('/')
+        : '*';
+    return (loose ? 1 : 0) + '|' + from + '|' + to + '|' + Array.from(blocked).join(';');
+}
+
 /**
  * 8-connected flood. Seeds on blocked tiles are skipped.
  * When `groups` is set, stop once every group has been touched: the first
  * hit is the closest tile, and the rest of the room is not walked.
- * @returns {{dist: Object, parent: Object, first: Array|null}}
+ * A result with `cut` set is partial; the same call later continues it.
+ * @returns {{dist: Object, parent: Object, first: Array|null, cut: boolean}}
  */
 function floodMeta(seeds, blocked, groups, loose) {
-    if (global._plannerStats) global._plannerStats.flood = (global._plannerStats.flood || 0) + 1;
-    const dist = Object.create(null);
-    const parent = Object.create(null);
+    const jobKey = floodJobKey(seeds, blocked, groups, loose);
+    let job = floodJobs.get(jobKey);
+    if (job && job.done) return job.done;
+    const fresh = !job;
+    if (fresh) {
+        if (global._plannerStats) global._plannerStats.flood = (global._plannerStats.flood || 0) + 1;
+        job = {
+            dist: Object.create(null),
+            parent: Object.create(null),
+            first: groups ? new Array(groups.length) : null,
+            left: groups ? groups.length : 0,
+            q: [],
+            qi: 0,
+            done: null,
+        };
+        if (floodJobs.size >= FLOOD_JOBS_MAX) floodJobs.delete(floodJobs.keys().next().value);
+        floodJobs.set(jobKey, job);
+    }
+    const {dist, parent, first, q} = job;
     const goal = goalIndex(groups);
-    const first = groups ? new Array(groups.length) : null;
-    let left = groups ? groups.length : 0;
+    let left = job.left;
     let work = 0;
     let cut = false;
-    const q = [];
     const stepOk = (x, y, dx, dy) => {
         if (!loose) return canStep(blocked, x, y, dx, dy);
         const nx = x + dx;
@@ -333,7 +353,7 @@ function floodMeta(seeds, blocked, groups, loose) {
             left--;
         }
     };
-    for (let i = 0; i < seeds.length; i++) {
+    for (let i = 0; fresh && i < seeds.length; i++) {
         const s = seeds[i];
         if (!s || blockedAt(blocked, s.x, s.y)) continue;
         const k = keyOf(s.x, s.y);
@@ -343,7 +363,7 @@ function floodMeta(seeds, blocked, groups, loose) {
         note(k, s.x, s.y);
         q.push(s.x, s.y);
     }
-    let qi = 0;
+    let qi = job.qi;
     while (qi < q.length && left > 0) {
         if (++work % FLOOD_CHECKPOINT_NODES === 0 && floodCheckpointTripped()) {
             cut = true;
@@ -393,8 +413,15 @@ function floodMeta(seeds, blocked, groups, loose) {
             }
         }
     }
-    if (cut) floodCutSeen = true;
-    return {dist, parent, first, cut};
+    const result = {dist, parent, first, cut};
+    if (cut) {
+        floodCutSeen = true;
+        job.left = left;
+        job.qi = qi;
+    } else {
+        job.done = result;
+    }
+    return result;
 }
 
 
