@@ -186,7 +186,8 @@ function reservedAccessKeys(room) {
     const spec = roomAccessSpec(room);
     const template = stampForAccessReserve(room);
     const plan = planAccess.cachedAccess(terrain, hub, template, spec);
-    // Never persist a deferred walk as "nothing reserved".
+    // Never persist a deferred walk as "nothing reserved". cachedAccess has
+    // already noted the deferral, so the orchestrator will rerun the phase.
     if (plan && plan.deferred) return empty;
     const reserved = (plan && plan.reserved) || empty;
     const tiles = [];

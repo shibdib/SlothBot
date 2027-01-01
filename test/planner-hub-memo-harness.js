@@ -49,10 +49,22 @@ const anchorsStub = {
     processTowerLayoutResetQueue() { return null; },
 };
 
+const resumeStore = new Map();
+let deferrals = 0;
+
 const STUBS = {
     planState: {
         tickTracker: tickTracker,
         beginPlannerCpu() {},
+        endPlannerCpu() {},
+        enterPlannerUnit() {},
+        plannerTickBudgetExhausted() { return false; },
+        constructionLayoutRun() { return false; },
+        noteDeferred() { deferrals++; },
+        deferralCount() { return deferrals; },
+        getResume(room, tag) { return resumeStore.get(room + ':' + tag); },
+        setResume(room, tag, value) { resumeStore.set(room + ':' + tag, value); },
+        clearResume(room, tag) { resumeStore.delete(room + ':' + tag); },
         plannerShouldStop() { return false; },
         noteExtensionWork() {},
         canAffordMinCut() { return false; },
@@ -153,6 +165,7 @@ function reset() {
     for (const k in global.Game.rooms) delete global.Game.rooms[k];
     global.Memory = {};
     global._hubSyncMemo = {};
+    resumeStore.clear();
     global.Game.time = 1000;
     tickTracker.lastTick = 0;
     tickTracker.lastRoom = null;
@@ -360,7 +373,33 @@ function testFingerprintCoversAnchorMemory() {
     });
 }
 
+function testResumeSkipsOnlyCompletedRoomPhases() {
+    reset();
+    const room = addRoom('W7N7', 5);
+    const ramparts = STUBS.planRamparts;
+    const originalPlace = ramparts.placeRamparts;
+    const originalEnsure = ramparts.ensureAllIncompletePerimeters;
+    let places = 0;
+    let globals = 0;
+    ramparts.placeRamparts = function () {
+        places++;
+        if (places === 1) STUBS.planState.noteDeferred();
+        return {placed: 0};
+    };
+    ramparts.ensureAllIncompletePerimeters = function () { globals++; };
+    visit(room);
+    visit(room);
+    assert.strictEqual(counts.ensure, 1, 'completed hub phase is not redone on resume');
+    assert.strictEqual(places, 2, 'the deferred phase runs again');
+    assert.strictEqual(globals, 2, 'global phases are not skipped by the room resume map');
+    visit(room);
+    assert.strictEqual(counts.ensure, 2, 'a finished pass forgets its completed phases');
+    ramparts.placeRamparts = originalPlace;
+    ramparts.ensureAllIncompletePerimeters = originalEnsure;
+}
+
 function main() {
+    testResumeSkipsOnlyCompletedRoomPhases();
     testFirstVisitSyncs();
     testUnchangedSkipsSync();
     testCooldownStillHonoured();

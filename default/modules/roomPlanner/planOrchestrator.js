@@ -703,6 +703,9 @@ const NOSPOT_MAX_TICKS = 50;
  * Tower layout reset is intentionally NOT here — V1 only runs it after throttle.
  */
 function runGlobalPhases(report) {
+    // Global phases are not room steps. Detach the room's saved step map so a
+    // resumed room pass cannot skip them.
+    report._done = undefined;
     if (plannerTickBudgetExhausted()) return;
     enterPlannerUnit('global.perimeter');
     safeRun(PHASE.GLOBAL_PERIMETER, () => {

@@ -1569,8 +1569,13 @@ function collectExitKeyPathGoals(room, allowFlood) {
         return out;
     }
     // Out of CPU: skip the flood and report nothing. Nothing is stored, so the
-    // next tick with budget computes and caches the real result.
-    if (plannerCpuLow()) return out;
+    // next tick with budget computes and caches the real result. Flag it so the
+    // orchestrator does not record this phase as complete.
+    if (plannerCpuLow()) {
+        require('planState').noteDeferred();
+        out.deferred = true;
+        return out;
+    }
     try {
         const paths = planAccess.exitKeyPaths(terrain, hub, {
             roomName: room.name,

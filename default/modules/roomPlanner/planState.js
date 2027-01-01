@@ -99,8 +99,8 @@ function noteMinCut() {
 // remains of tickLimit. The reserve covers one more heavy BFS or min-cut.
 const CPU_RESERVE_BFS = 60;
 const CPU_RESERVE_MINCUT = 160;
-// Flood passes (key-path checks, access floods) are retried from scratch on a
-// later tick, so they only need headroom for one BFS chunk.
+// Flood passes (key-path checks, access floods) resume from their saved queue on
+// a later tick, so they only need headroom for one BFS chunk.
 const CPU_RESERVE_FLOOD = 90;
 
 function cpuTickLimit() {
@@ -226,7 +226,7 @@ let floodBackoffUntil = -1;
 
 /**
  * Record a flood pass that stopped at a mid-flood CPU checkpoint and start the
- * backoff window. The discarded walk restarts on a later tick, after the window.
+ * backoff window. The saved walk resumes on a later tick, after the window.
  */
 function noteFloodCut() {
     if (typeof Game !== 'undefined' && Game.time != null) {

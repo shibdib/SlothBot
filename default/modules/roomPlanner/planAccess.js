@@ -68,7 +68,7 @@ let floodCutSeen = false;
 
 /**
  * Mid-flood checkpoint, read every FLOOD_CHECKPOINT_NODES expansions. A tripped
- * checkpoint cuts the walk; the partial result is discarded and retried later.
+ * checkpoint cuts the walk; floodMeta keeps the partial job and resumes it later.
  */
 function floodCheckpointTripped() {
     try {
@@ -298,6 +298,17 @@ function goalIndex(groups) {
 const floodJobs = new Map();
 const FLOOD_JOBS_MAX = 32;
 
+/** Drop the oldest finished flood first, so unfinished walks keep their progress. */
+function evictFloodJob() {
+    for (const [key, job] of floodJobs) {
+        if (job.done) {
+            floodJobs.delete(key);
+            return;
+        }
+    }
+    floodJobs.delete(floodJobs.keys().next().value);
+}
+
 function floodJobKey(seeds, blocked, groups, loose) {
     const from = seeds.map(s => (s ? s.x + ',' + s.y : '')).join(';');
     const to = groups
@@ -329,7 +340,7 @@ function floodMeta(seeds, blocked, groups, loose) {
             qi: 0,
             done: null,
         };
-        if (floodJobs.size >= FLOOD_JOBS_MAX) floodJobs.delete(floodJobs.keys().next().value);
+        if (floodJobs.size >= FLOOD_JOBS_MAX) evictFloodJob();
         floodJobs.set(jobKey, job);
     }
     const {dist, parent, first, q} = job;

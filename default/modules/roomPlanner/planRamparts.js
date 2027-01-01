@@ -667,7 +667,11 @@ function rampartBuilder(room, layout = undefined, count = false, options = {}) {
         // Undefined cache → compute. Cached [] is a real plan (terrain-sealed).
         if (!hasPerimeterSpots(room.name)) {
             // Hard CPU gate: cold init runs min-cut. Retry on a later tick.
-            if (require('planState').cpuBudgetExhausted(require('planState').CPU_RESERVE_MINCUT)) return false;
+            const state = require('planState');
+            if (state.cpuBudgetExhausted(state.CPU_RESERVE_MINCUT)) {
+                state.noteDeferred();
+                return false;
+            }
             return initializeRampartSpots(room, layout, count);
         }
         // Layout path: place a few sites; bridging already done at init/recalc.

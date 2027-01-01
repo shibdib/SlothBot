@@ -350,7 +350,7 @@ function enterMinCutUnit(unit) {
 
 const cutJobs = Object.create(null);
 
-function minCutJobKey(roomname, tiles, opts) {
+function minCutJobKey(roomname, tiles, bounds, opts) {
     const n = tiles && tiles.length || 0;
     let h = 0;
     for (let i = 0; i < n; i++) {
@@ -358,7 +358,8 @@ function minCutJobKey(roomname, tiles, opts) {
         if (!t) continue;
         h += (t.x + 1) * 131 + (t.y + 1) * 4099;
     }
-    return roomname + '|' + n + '|' + h + '|' + (opts && opts.sink ? 1 : 0);
+    const box = bounds.x1 + ',' + bounds.y1 + ',' + bounds.x2 + ',' + bounds.y2;
+    return roomname + '|' + n + '|' + h + '|' + box + '|' + (opts && opts.sink ? 1 : 0);
 }
 
 var util_mincut = {
@@ -700,7 +701,7 @@ var util_mincut = {
     }, opts) {
         opts = opts || {};
         const shouldYield = typeof opts.shouldYield === 'function' ? opts.shouldYield : null;
-        const fp = minCutJobKey(roomname, tiles, opts);
+        const fp = minCutJobKey(roomname, tiles, bounds, opts);
         let job = shouldYield ? cutJobs[fp] : null;
         if (!job) {
             job = {phase: 'setup', x: 1, y: 1, shouldYield: shouldYield};
@@ -720,7 +721,10 @@ var util_mincut = {
             const graph = util_mincut.create_graph_from_tiles(roomname, tiles, bounds,
                 Object.assign({}, opts, {_resume: job, shouldYield: shouldYield}));
             if (job.pending || (graph && graph.pending)) return {pending: true};
-            if (!graph) return undefined;
+            if (!graph) {
+                if (shouldYield) delete cutJobs[fp];
+                return undefined;
+            }
             job.graph = graph;
             job.phase = 'flow';
             enterMinCutUnit('mincut.flow');

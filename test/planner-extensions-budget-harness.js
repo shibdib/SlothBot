@@ -97,6 +97,8 @@ const stubs = {
         dynamicLayoutCache: {},
         tickTracker: {},
         CPU_RESERVE_BFS: 0,
+        noteDeferred: () => {},
+        deferralCount: () => 0,
         cpuBudgetExhausted: () => Game.cpu.getUsed() > cpu.limit,
     },
     planTemplates: {
