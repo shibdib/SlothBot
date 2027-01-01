@@ -232,7 +232,7 @@ function buildContext(structures) {
     room.__nativeFind = nativeFind;
     // Mimic the real shared helper: it scans the room with an unfiltered
     // FIND_STRUCTURES. Skip-heavy intel must not call it (or room.find
-    // with FIND_STRUCTURES at all); it must filter Game.structures instead.
+    // with FIND_STRUCTURES at all); it asks for hostile structures instead.
     // This makes the regression test fail on dev, where the skip-heavy
     // path goes through _structuresOfType -> roomStructuresFromGame.
     const roomStructuresFromGameStub = function (r) {
@@ -253,6 +253,12 @@ function buildContext(structures) {
     return {context, room, findCalls};
 }
 
+// Invader cores and power banks are not in Game.structures (our own only), so
+// one hostile-structure find is expected. A FIND_STRUCTURES scan is not.
+function assertOnlyHostileFind(findCalls) {
+    assert.deepStrictEqual(findCalls.map(c => c.type), [STANDARD_CONSTANTS.FIND_HOSTILE_STRUCTURES]);
+}
+
 function tests() {
     const results = [];
     const invaderCore = {structureType: 'invaderCore', my: false, level: 0, effects: []};
@@ -269,7 +275,7 @@ function tests() {
         const {context, room, findCalls} = buildContext([invaderCore]);
         const roomIntel = {};
         context.collectInvaderCoreIntel(room, roomIntel);
-        assert.strictEqual(findCalls.length, 0, 'room.find was called ' + findCalls.length + ' time(s)');
+        assertOnlyHostileFind(findCalls);
         assert.strictEqual(roomIntel.invaderCore, 100 + 1500);
     }]);
 
@@ -278,7 +284,7 @@ function tests() {
         const roomIntel = {};
         const changed = context.collectPowerBankIntel(room, roomIntel);
         assert.strictEqual(changed, true);
-        assert.strictEqual(findCalls.length, 0, 'room.find was called ' + findCalls.length + ' time(s)');
+        assertOnlyHostileFind(findCalls);
         assert.strictEqual(roomIntel.powerAmount, 2000);
         assert.strictEqual(roomIntel.powerX, 10);
     }]);
