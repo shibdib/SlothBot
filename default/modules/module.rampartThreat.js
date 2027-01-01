@@ -98,37 +98,10 @@ function parseRoomCoords(name) {
     };
 }
 
-let ownerIndex = null;
-
-function resetOwnerIndex() {
-    ownerIndex = null;
-}
-
 /**
- * Owner -> room names, built from INTEL. One walk is shared by every origin room
- * and reused for REFRESH_EVERY ticks, or until INTEL itself is replaced.
- */
-function roomsByOwner(now) {
-    const intel = (typeof INTEL !== 'undefined' && INTEL) ? INTEL : null;
-    if (ownerIndex && ownerIndex.intel === intel
-        && now >= ownerIndex.tick && now - ownerIndex.tick < REFRESH_EVERY) {
-        return ownerIndex.byOwner;
-    }
-    const byOwner = Object.create(null);
-    for (const name in intel) {
-        const owner = intel[name] && intel[name].owner;
-        if (!owner) continue;
-        if (!byOwner[owner]) byOwner[owner] = [];
-        byOwner[owner].push(name);
-    }
-    ownerIndex = {intel, tick: now, byOwner};
-    return byOwner;
-}
-
-/**
- * One pass over the player-owner index: is a hostile player within NEAR_RANGE,
- * and is one exit-adjacent. Only hostile player rooms are visited, so the cost
- * scales with those rooms rather than with the size of INTEL.
+ * One pass over the player-owner index from getIntelIndexes(): is a hostile
+ * player within NEAR_RANGE, and is one exit-adjacent. Only hostile player rooms
+ * are visited, so the cost scales with those rooms rather than with INTEL size.
  *
  * Room-name coordinates give a cheap bounding box: a room with |dx| or |dy|
  * beyond the range being tested cannot be within NEAR_RANGE (or exit-adjacent
@@ -139,10 +112,10 @@ function scanNeighbors(name, exclude) {
     const out = {near: false, border: false};
     const skip = excludeSet(exclude);
     const origin = parseRoomCoords(name);
-    const byOwner = roomsByOwner(nowOf());
+    const byOwner = getIntelIndexes().byOwner;
     for (const owner in byOwner) {
         if (!hostilePlayer(owner)) continue;
-        for (const other of byOwner[owner]) {
+        for (const other in byOwner[owner]) {
             if (other === name || skip[other]) continue;
             if (origin) {
                 const c = parseRoomCoords(other);
@@ -234,7 +207,6 @@ module.exports = {
     rampartThreatLevel,
     rampartThreatLevelExcluding,
     activeAttackDests,
-    resetOwnerIndex,
     NEAR_RANGE,
     REFRESH_EVERY,
     BAND_FRONT_TTL,
