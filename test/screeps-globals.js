@@ -95,6 +95,7 @@ if (!vm.__screepsGlobalsContextsPatched) {
 // unless they hand-stubbed it. Installed only when missing, so a harness with
 // its own RoomPosition keeps it. Methods match the Screeps API for same-room
 // positions; a target in another room is Infinity away.
+let sharedRoomPosition = null;
 if (typeof globalThis.RoomPosition === 'undefined') {
     const DIRS = [
         [0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1],
@@ -177,8 +178,10 @@ if (typeof globalThis.RoomPosition === 'undefined') {
         }
     }
     globalThis.RoomPosition = RoomPosition;
+    sharedRoomPosition = RoomPosition;
 }
 module.exports = {
     constants: constants,
     fillMissing: fillMissing,
+    RoomPosition: sharedRoomPosition,
 };

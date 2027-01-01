@@ -44,7 +44,22 @@ function getMap() {
 // Shared Screeps constants and RoomPosition preload (test/screeps-globals.js).
 // Loading it here gives every harness the full official constants list and
 // the shared RoomPosition, so no harness needs a partial local copy.
-require('./screeps-globals.js');
+const screepsGlobals = require('./screeps-globals.js');
+
+// Installs the bot's real position helpers on the shared RoomPosition. Opt-in,
+// so harnesses that bring their own RoomPosition or helpers are not changed.
+function loadRoomPositionPrototype() {
+    if (!screepsGlobals.RoomPosition || globalThis.RoomPosition !== screepsGlobals.RoomPosition) {
+        throw new Error('loadRoomPositionPrototype needs the shared RoomPosition');
+    }
+    const pattern = /RoomPosition\.prototype\.checkForImpassible\s*=/;
+    const files = Array.from(getMap().values())
+        .filter((file) => pattern.test(fs.readFileSync(file, 'utf8')));
+    if (files.length !== 1) {
+        throw new Error('expected one checkForImpassible definition, found: ' + (files.join(', ') || 'none'));
+    }
+    require(files[0]);
+}
 
 if (!Module._screepsResolveInstalled) {
     Module._screepsResolveInstalled = true;
@@ -60,5 +75,6 @@ if (!Module._screepsResolveInstalled) {
 
 module.exports = {
     resolve(id) { return getMap().get(id) || null; },
+    loadRoomPositionPrototype,
     root: ROOT,
 };

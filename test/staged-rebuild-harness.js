@@ -16,20 +16,10 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
-require('./screeps-resolve');
+const {loadRoomPositionPrototype} = require('./screeps-resolve');
 
-Object.assign(global, {
-    STRUCTURE_SPAWN: 'spawn', STRUCTURE_STORAGE: 'storage', STRUCTURE_TERMINAL: 'terminal',
-    STRUCTURE_TOWER: 'tower', STRUCTURE_EXTENSION: 'extension', STRUCTURE_ROAD: 'road',
-    STRUCTURE_LINK: 'link', STRUCTURE_CONTAINER: 'container', STRUCTURE_OBSERVER: 'observer',
-    STRUCTURE_FACTORY: 'factory', STRUCTURE_POWER_SPAWN: 'powerSpawn', STRUCTURE_NUKER: 'nuker',
-    STRUCTURE_LAB: 'lab', STRUCTURE_RAMPART: 'rampart', STRUCTURE_WALL: 'constructedWall',
-    STRUCTURE_EXTRACTOR: 'extractor', RESOURCE_ENERGY: 'energy', OK: 0,
-    FIND_SOURCES: 105, FIND_MINERALS: 116, FIND_STRUCTURES: 107, FIND_MY_STRUCTURES: 108,
-    FIND_CONSTRUCTION_SITES: 111, FIND_MY_CONSTRUCTION_SITES: 114,
-    TERRAIN_MASK_WALL: 1, TERRAIN_MASK_SWAMP: 2,
-    LOOK_STRUCTURES: 'structure', LOOK_CONSTRUCTION_SITES: 'constructionSite', MY_USERNAME: 'me',
-});
+// Standard constants come from the shared preload; only the bot's own global is set here.
+global.MY_USERNAME = 'me';
 global._ = {
     find: (a, f) => (a || []).find(f), filter: (a, f) => (a || []).filter(f),
     flatten: (a) => [].concat(...a), sortBy: (a) => a, map: () => [], some: () => false, each: () => {},
@@ -39,8 +29,9 @@ global.RawMemory = {segments: {}, setActiveSegments() {}, setPublicSegments() {}
 global.PathFinder = {search() { return {path: [], incomplete: true}; }, CostMatrix: function () { this.set = function () {}; this.get = function () { return 0; }; }};
 global.log = {a() {}, d() {}, e() {}};
 // RoomPosition comes from the shared test/screeps-globals.js preload (via
-// screeps-resolve above). The planner needs the full position API, including
-// the checkFor* terrain helpers, so no partial local copy is defined here.
+// screeps-resolve above). The planner also calls the bot's own position helpers,
+// so load the real ones rather than defining partial copies here.
+loadRoomPositionPrototype();
 
 const FIX = path.join(__dirname, 'fixtures/live-rooms');
 const load = (name) => JSON.parse(fs.readFileSync(path.join(FIX, name), 'utf8'));
