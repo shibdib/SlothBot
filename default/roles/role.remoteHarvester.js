@@ -67,7 +67,7 @@ class RoleRemoteHarvester {
         if (dest && this.creep.room.name !== dest) {
             this.container = Game.getObjectById(this.creep.memory.containerID)
                 || Game.getObjectById(this.creep.memory.containerSite);
-        } else if (this.creep.memory.onContainer && Game.time % 50 !== 0
+        } else if (this.creep.memory.onContainer
             && !this.creep.memory.containerSite && !skGuarded) {
             this.container = Game.getObjectById(this.creep.memory.containerID)
                 || Game.getObjectById(this.creep.memory.containerSite);
@@ -205,7 +205,7 @@ class RoleRemoteHarvester {
     }
 
     /**
-     * On-container in a non-SK room: harvest/repair only. Full housekeeping every 50 ticks.
+     * On-container in a non-SK room: harvest/repair only.
      */
     stationaryHarvest() {
         if (!this.creep.memory.onContainer || !this.source) return false;
@@ -220,7 +220,6 @@ class RoleRemoteHarvester {
             setHarvestLock(this.creep, false, false);
             return false;
         }
-        if (Game.time % 50 === 0) return false;
         if (!this.creep.pos.isEqualTo(this.container.pos)) {
             setHarvestLock(this.creep, false, false);
             return false;
@@ -843,15 +842,12 @@ function decayingRoadInRange(creep, range, ratio) {
         return out;
     };
     let found = null;
-    // findInRange is the single live lookup: one range-bounded native call
-    // avoids the lookForAtArea/per-tile allocations that caused PR #698's CPU
-    // rollback. The area lookup is only a bounded compatibility path for
-    // stubs without findInRange; neither path scans the full room.roads list.
-    if (typeof pos.findInRange === 'function') {
-        const findType = typeof FIND_STRUCTURES !== 'undefined' ? FIND_STRUCTURES : 1;
-        found = pos.findInRange(findType, r, {
-            filter: (s) => isRoad(s) && hitsBelowRatio(s, threshold),
-        });
+    // room.roads is the cached per-room road list, so filtering it by range
+    // is a plain JS loop with no native lookup and no all-structure scan.
+    // The bounded area lookup is the fallback when roads are unavailable;
+    // findInRange(FIND_STRUCTURES) is the last resort.
+    if (creep.room && Array.isArray(creep.room.roads)) {
+        found = creep.room.roads;
     } else if (typeof pos.lookForAtArea === 'function'
         || (creep.room && typeof creep.room.lookForAtArea === 'function')) {
         if (typeof pos.x !== 'number' || typeof pos.y !== 'number') return null;
@@ -863,11 +859,11 @@ function decayingRoadInRange(creep, range, ratio) {
         found = typeof pos.lookForAtArea === 'function'
             ? pos.lookForAtArea(lookType, top, left, bottom, right, true)
             : creep.room.lookForAtArea(lookType, top, left, bottom, right, true);
-    } else if (creep.room && Array.isArray(creep.room.roads)) {
-        // Last resort for stubbed rooms with no lookup API. Live rooms always
-        // take findInRange above; the per-road range guard below still drops
-        // anything outside the requested square.
-        found = creep.room.roads;
+    } else if (typeof pos.findInRange === 'function') {
+        const findType = typeof FIND_STRUCTURES !== 'undefined' ? FIND_STRUCTURES : 1;
+        found = pos.findInRange(findType, r, {
+            filter: (s) => isRoad(s) && hitsBelowRatio(s, threshold),
+        });
     } else {
         return null;
     }
