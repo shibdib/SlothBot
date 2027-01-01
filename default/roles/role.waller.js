@@ -146,8 +146,10 @@ function pickRepairStand(creep, target) {
     if (!creep || !creep.pos || !creep.room || !target || !target.pos) return null;
     const room = creep.room;
     const hostiles = room.hostileCreeps || [];
+    // Already in repair range (bunker waller at 25,28 vs storage 26,25).
+    // Stay; do not PathFinder to a far cover through the stamp.
     if (creep.pos.getRangeTo(target) <= 3 && !creep.pos.isEqualTo(target.pos)
-        && standStillGood(creep, creep.pos, hostiles)) {
+        && !tileIsHostileHot(creep.pos.x, creep.pos.y, hostiles)) {
         return creep.pos;
     }
     const cached = creep._repairStand;

@@ -2,11 +2,13 @@
  * Copyright for Bob "Shibdib" Sardinia - See license file for more information,(c) 2023.
  *
  * Hub-manager spawn geometry. Bunker and dynamic cores leave (0,0) empty
- * once the hub link is up: adjacent storage, hub link, and north spawn(s).
+ * for the 0-MOVE manager: adjacent storage, hub link, and north spawn(s).
  * A terminal, if present, must also be adjacent — the 0-MOVE cannot walk.
  * Nuker / power spawn are optional. Only an adjacent spawn may create the
- * hub manager; other roles exclude that spawn direction as soon as the
- * hub link exists.
+ * hub manager. Every other role excludes that spawn direction even before
+ * the hub link is bound: the hub's eight neighbors are structures, so a
+ * walker that hatches there (rebuild escort on the dojo bunker stamp) can
+ * never issue a move.
  */
 
 const DIR_BY_DELTA = {
@@ -72,8 +74,6 @@ function spawnDirectionsForRole(spawn, room, role) {
     const hubDir = hubSlotSpawnDirection(spawn, room);
     if (role === 'hubManager') return hubDir ? [hubDir] : [];
     if (!hubDir) return undefined;
-    const hubLink = room && room.memory && room.memory.hubLink && Game.getObjectById(room.memory.hubLink);
-    if (!hubLink) return undefined;
     return ALL_SPAWN_DIRS.filter(d => d !== hubDir);
 }
 

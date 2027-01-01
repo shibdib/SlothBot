@@ -273,6 +273,64 @@ function testContinueWallDoesNotPathOntoTarget() {
         'continueWall repairs once already in range 3 and stops repathing');
 }
 
+function bunkerObstacles() {
+    const keys = {};
+    const add = (dx, dy) => { keys[(25 + dx) + ',' + (25 + dy)] = 1; };
+    const spawn = [[-1, -1], [0, -1], [1, -1]];
+    const core = [[5, 5], [0, 2], [-1, 0], [1, 0], [-1, 1], [1, 1], [0, 1]];
+    const ext = [
+        [5, 0], [-5, 0], [2, 0], [-2, 0],
+        [3, 1], [4, 1], [-3, 1], [-4, 1],
+        [2, 2], [3, 2], [5, 2], [-2, 2], [-3, 2], [-5, 2],
+        [1, 3], [-1, 3], [4, 3], [-4, 3],
+        [1, 4], [2, 4], [3, 4], [5, 4], [-1, 4], [-2, 4], [-3, 4], [-5, 4],
+        [1, 5], [2, 5], [4, 5], [-1, 5], [-2, 5], [-4, 5],
+        [3, -1], [4, -1], [-3, -1], [-4, -1],
+        [2, -2], [3, -2], [5, -2], [-2, -2], [-3, -2], [-5, -2],
+        [1, -3], [-1, -3], [4, -3], [-4, -3],
+        [1, -4], [2, -4], [3, -4], [5, -4], [-1, -4], [-2, -4], [-3, -4], [-5, -4],
+        [1, -5], [2, -5], [4, -5], [-1, -5], [-2, -5], [-4, -5],
+    ];
+    const tower = [[3, 0], [-3, 0], [5, 1], [-5, 1], [4, 2], [-4, 2]];
+    for (let i = 0; i < spawn.length; i++) add(spawn[i][0], spawn[i][1]);
+    for (let i = 0; i < core.length; i++) add(core[i][0], core[i][1]);
+    for (let i = 0; i < ext.length; i++) add(ext[i][0], ext[i][1]);
+    for (let i = 0; i < tower.length; i++) add(tower[i][0], tower[i][1]);
+    keys['26,2'] = 1;
+    return keys;
+}
+
+function testBunkerStampWallerStaysInRange() {
+    const game = {time: 107, _obstacles: bunkerObstacles()};
+    const Waller = loadWaller(game);
+    const target = {id: 'storage-ramp', hits: 20000, pos: pos(26, 25)};
+    const kiter = {
+        pos: pos(28, 22),
+        getActiveBodyparts: (p) => p === 'ranged_attack' ? 10 : 0,
+    };
+    const creepPos = pos(25, 28);
+    creepPos.checkForObstacleStructure = () => false;
+    creepPos.checkForCreep = () => null;
+    const creep = {
+        id: 'waller',
+        pos: creepPos,
+        room: makeRoom({
+            name: 'W0N1',
+            hostileCreeps: [kiter],
+            ramparts: [target, {id: 'spawn-ramp', hits: 500000, pos: pos(25, 24)}],
+            getTerrain: () => ({get: () => 0}),
+        }),
+    };
+    const list = Waller.attackedRamparts(creep.room);
+    check(list.some((r) => r.id === 'storage-ramp'),
+        'bunker stamp: 20k storage rampart at (26,25) is under fire from (28,22)');
+    const stand = Waller.pickRepairStand(creep, target);
+    check(!!stand && stand.x === 25 && stand.y === 28,
+        'bunker stamp: waller at (25,28) stands in place at repair range 3');
+    check(Waller.pickRepairStep(creep, target) == null,
+        'bunker stamp: already in range 3, no step into the factory');
+}
+
 function testJobManagerCallsOverrideFirst() {
     const src = fs.readFileSync(WALLER, 'utf8');
     const job = src.indexOf('jobManager() {');
@@ -296,6 +354,7 @@ testStorageRampartStandIsOffTheTile();
 testStorageRampartAboveSafeStillOverride();
 testRepairStepClosesOneTileThroughBunker();
 testContinueWallDoesNotPathOntoTarget();
+testBunkerStampWallerStaysInRange();
 testJobManagerCallsOverrideFirst();
 
 if (failed) {

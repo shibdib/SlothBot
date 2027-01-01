@@ -120,6 +120,14 @@ function testBunkerEscortSpawnPath() {
     const build = fs.readFileSync(path.join(ROOT, 'default/modules/spawning/spawnBuild.js'), 'utf8');
     assert.ok(/i\.operation === 'preTerm'/.test(build),
         'a queued preTerm guard skips the 5-tick spawn throttle with rebuild');
+
+    const hub = fs.readFileSync(path.join(ROOT, 'default/modules/spawning/spawnHub.js'), 'utf8');
+    const dirFn = hub.slice(hub.indexOf('function spawnDirectionsForRole'),
+        hub.indexOf('\n/**', hub.indexOf('function spawnDirectionsForRole')));
+    assert.ok(/ALL_SPAWN_DIRS\.filter\(d => d !== hubDir\)/.test(dirFn),
+        'walker spawn dirs exclude the hub pocket');
+    assert.ok(!/hubLink/.test(dirFn),
+        'hub exclusion does not wait for hubLink — the pocket is boxed before the link binds');
 }
 
 function testWaitView() {
