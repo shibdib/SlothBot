@@ -848,47 +848,10 @@ function decayingRoadInRange(creep, range, ratio) {
         const t = s.structureType || s.type;
         return !t || t === roadType || t === 'road';
     };
-    const normalize = (found) => {
-        if (Array.isArray(found)) return found;
-        if (!found || typeof found !== 'object') return null;
-        if (found.hits !== undefined || found.structureType || found.type) return [found];
-        const out = [];
-        for (const key in found) {
-            const v = found[key];
-            if (Array.isArray(v)) out.push.apply(out, v);
-            else if (v && typeof v === 'object' && (v.hits !== undefined || v.structureType || v.type)) out.push(v);
-        }
-        return out;
-    };
-    let found = null;
-    // room.roads is the cached per-room road list, so filtering it by range
-    // is a plain JS loop with no native lookup and no all-structure scan.
-    // The bounded area lookup is the fallback when roads are unavailable;
-    // findInRange(FIND_STRUCTURES) is the last resort.
-    if (creep.room && Array.isArray(creep.room.roads)) {
-        found = creep.room.roads;
-    } else if (typeof pos.lookForAtArea === 'function'
-        || (creep.room && typeof creep.room.lookForAtArea === 'function')) {
-        if (typeof pos.x !== 'number' || typeof pos.y !== 'number') return null;
-        const lookType = typeof LOOK_STRUCTURES !== 'undefined' ? LOOK_STRUCTURES : 'structures';
-        const top = Math.max(0, pos.y - r);
-        const bottom = Math.min(49, pos.y + r);
-        const left = Math.max(0, pos.x - r);
-        const right = Math.min(49, pos.x + r);
-        found = typeof pos.lookForAtArea === 'function'
-            ? pos.lookForAtArea(lookType, top, left, bottom, right, true)
-            : creep.room.lookForAtArea(lookType, top, left, bottom, right, true);
-    } else if (typeof pos.findInRange === 'function') {
-        const findType = typeof FIND_STRUCTURES !== 'undefined' ? FIND_STRUCTURES : 1;
-        found = pos.findInRange(findType, r, {
-            filter: (s) => isRoad(s) && hitsBelowRatio(s, threshold),
-        });
-    } else {
-        return null;
-    }
-    // Normalize array and coordinate-keyed object results before filtering.
-    const candidates = normalize(found);
-    if (!candidates || !candidates.length) return null;
+    const findType = typeof FIND_STRUCTURES !== 'undefined' ? FIND_STRUCTURES : 1;
+    const candidates = pos.findInRange(findType, r, {
+        filter: (s) => isRoad(s) && hitsBelowRatio(s, threshold),
+    });
     let best = null;
     let bestRatio = threshold;
     for (let i = 0; i < candidates.length; i++) {
@@ -897,10 +860,6 @@ function decayingRoadInRange(creep, range, ratio) {
         const roadPos = road.pos || road;
         if (!roadPos || typeof roadPos.x !== 'number' || typeof roadPos.y !== 'number'
             || typeof pos.x !== 'number' || typeof pos.y !== 'number') continue;
-        // Range first: only in-range roads have their hits examined, so a
-        // room full of structures/roads elsewhere costs no hits checks.
-        // room.roads above is exclusive when available; lookForAtArea and
-        // findInRange(FIND_STRUCTURES) are only fallbacks.
         if (Math.abs(roadPos.x - pos.x) > r || Math.abs(roadPos.y - pos.y) > r) continue;
         if (!hitsBelowRatio(road, threshold)) continue;
         const rr = road.hits / road.hitsMax;
