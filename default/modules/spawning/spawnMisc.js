@@ -350,18 +350,6 @@ function remoteThreatView(room, dest, intel) {
     };
 }
 
-// A forming squad sized for a bigger wave is released to the new wave size,
-// so it does not keep waiting for members the plan no longer wants.
-function releaseFormingWave(dest, waitFor) {
-    if (typeof Game === 'undefined' || !Game.creeps) return;
-    for (const name in Game.creeps) {
-        const c = Game.creeps[name];
-        if (!c || !c.my || !c.memory) continue;
-        if (c.memory.operation !== 'borderPatrol' || c.memory.destination !== dest) continue;
-        if (c.memory.initialFormUp || (c.memory.misc && c.memory.misc.sealed)) continue;
-        if (c.memory.misc && c.memory.misc.waitFor > waitFor) c.memory.misc.waitFor = waitFor;
-    }
-}
 
 function queueBorderPatrol(room, dest, escalate) {
     const intel = (typeof INTEL !== 'undefined' && INTEL[dest]) || {};
@@ -390,7 +378,6 @@ function queueBorderPatrol(room, dest, escalate) {
         committed: counts.committed,
     });
     militaryBudget.noteWave('borderPatrol', dest, {queue: decision.queue, waitFor: decision.waitFor});
-    if (decision.release) releaseFormingWave(dest, decision.waitFor);
     if (decision.queue === 'none') {
         clearOpQueueRole('longbowSquad', dest, 'borderPatrol');
         clearOpQueueRole('longbow', dest, 'borderPatrol');
@@ -411,10 +398,6 @@ function queueBorderPatrol(room, dest, escalate) {
         return;
     }
     clearOpQueueRole('longbowSquad', dest, 'borderPatrol');
-    // A forming squad released to waitFor 1 is already the solo responder.
-    // Queueing a second solo body would double-spawn for a one-creep job
-    // and leave the released creep waiting at the form-up point.
-    if (counts.forming > 0 && decision.release) return;
     queueCreepIfNeeded({
         room, role: 'longbow',
         priority: PRIORITIES.borderPatrol,
