@@ -2548,7 +2548,8 @@ class RoleLongbowSquad {
         return true;
     }
 
-    commitSquad(creep, squad) {
+    // size: bodies actually committing, when the forming budget closes a short wave.
+    commitSquad(creep, squad, size) {
         const waitFor = (creep.memory.misc && creep.memory.misc.waitFor) || ((squad && squad.length) + 1) || 1;
         const members = (squad && creep.memory.leader) ? squad.concat(creep) : this.squadForWave(creep);
         for (let i = 0; i < members.length; i++) {
@@ -2558,7 +2559,7 @@ class RoleLongbowSquad {
             if (c.clearShibMove) c.clearShibMove();
             if (!c.memory.misc) c.memory.misc = {};
             c.memory.misc.sealed = true;
-            c.memory.misc.committedSize = waitFor;
+            c.memory.misc.committedSize = size || waitFor;
             c.memory.misc.boostWaitTick = undefined;
             c.memory.initialFormUp = true;
             if (c.memory._shibMove !== undefined) delete c.memory._shibMove;
@@ -2584,15 +2585,54 @@ class RoleLongbowSquad {
         }
     }
 
+    // The budget belongs to the wave. Every member carries the oldest start, so
+    // losing or replacing the lead does not restart the clock.
+    shareFormStart(creep) {
+        const colonyOf = (c) => (c.memory.misc && c.memory.misc.formColony) || c.memory.colony;
+        const home = colonyOf(creep);
+        const wave = [creep];
+        const mates = this.sameWaveLive(creep);
+        for (let i = 0; i < mates.length; i++) {
+            const mate = mates[i];
+            if (mate !== creep && !mate.memory.recycleAsk && colonyOf(mate) === home) wave.push(mate);
+        }
+        let start = Game.time;
+        for (let i = 0; i < wave.length; i++) {
+            const stamp = wave[i].memory.misc && wave[i].memory.misc.formStart;
+            if (stamp && stamp < start) start = stamp;
+        }
+        for (let i = 0; i < wave.length; i++) {
+            if (!wave[i].memory.misc) wave[i].memory.misc = {};
+            wave[i].memory.misc.formStart = start;
+        }
+        return start;
+    }
+
+    formingBudgetSpent(creep) {
+        const start = creep.memory.misc && creep.memory.misc.formStart;
+        return !!start && Game.time - start >= FORMING_BUDGET_TICKS;
+    }
+
+    // Can the bodies that are here go without the rest of the wave? Same gates
+    // as a full commit, applied to the present members.
+    presentWaveSufficient(creep, present) {
+        if (present.length < 2) return false;
+        if (!this.waveBoostReport(creep).complete) return false;
+        if (this.needsAdjacentHealer(creep)
+            && !require('siegeSquad').shapeReady(this.waveShapeMembers(creep))) return false;
+        if (this.firstWaveTierBlocked(creep)) return false;
+        return !this.incomingExceedsSurvival(creep, present);
+    }
+
     formingGiveUp(creep) {
         const waitFor = (creep.memory.misc && creep.memory.misc.waitFor) || 0;
         if (!(waitFor > 1) || this.isSquadCommitted(creep)) return false;
         const misc = creep.memory.misc || (creep.memory.misc = {});
-        if (!misc.formStart) misc.formStart = Game.time;
+        this.shareFormStart(creep);
         const live = this.sameWaveLiveInRoom(creep).length;
         if (live >= waitFor) return false;
         // Checked before the TTL and incoming gates so neither can defer it.
-        if (Game.time - misc.formStart >= FORMING_BUDGET_TICKS) return true;
+        if (this.formingBudgetSpent(creep)) return true;
         // Eggs and walkers must finish. A queue entry that cannot spawn must
         // not hold the pad until TTL expires.
         if ((creep.ticksToLive || Infinity) < FORMING_ABANDON_TTL) {
@@ -2920,6 +2960,9 @@ class RoleLongbowSquad {
         if (colony && creep.room.name !== colony) {
             if (abort) {
                 if (this.creepBoostOpen(creep)) return true;
+                // The members at home decide whether they can go short.
+                if (this.formingBudgetSpent(creep)
+                    && this.sameWaveLive(creep).filter((c) => c.room.name === colony).length >= 2) return true;
                 this.recycleForming(creep);
                 return true;
             }
@@ -2930,6 +2973,15 @@ class RoleLongbowSquad {
 
         if (abort) {
             if (this.creepBoostOpen(creep)) return true;
+            if (this.formingBudgetSpent(creep)) {
+                const present = this.sameWaveLiveInRoom(creep);
+                if (this.presentWaveSufficient(creep, present)) {
+                    // Followers do not commit.
+                    if (!creep.memory.leader) return true;
+                    this.commitSquad(creep, present.filter((c) => c !== creep), present.length);
+                    return false;
+                }
+            }
             this.recycleForming(creep);
             return true;
         }

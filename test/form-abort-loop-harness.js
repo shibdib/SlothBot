@@ -208,11 +208,69 @@ function run(label, creep, ticks) {
     a.waveStillIncoming = () => true;
     a.handleRenewing = () => { renewCalls++; return true; };
     const r = mkRole(a, wave);
+    r.incomingExceedsSurvival = () => true;
     r.holdForWave(a);
     assert(renewCalls === 0, 'expired forming budget does not renew idle members (renewals ' + renewCalls + ')');
     assert(logged.length === 1, 'expired forming budget logs the abort once (got ' + logged.length + ')');
     assert(a.memory.idleMil && parked.indexOf('lsq9001') >= 0, 'expired forming budget dissolves the lead (parked)');
     assert(b.memory.recycleAsk === Game.time && c.memory.recycleAsk === Game.time, 'expired forming budget asks the mates to dissolve');
+})();
+
+// Scenario 5: budget expired, 3 of 4 present and threat-sufficient. They commit.
+(function budgetExpiresSufficient() {
+    parkResult = true;
+    logged = [];
+    parked = [];
+    let renewCalls = 0;
+    const wave = [mkCreep('lsq9201', {}), mkCreep('lsq9202', {}), mkCreep('lsq9203', {})];
+    for (let i = 0; i < wave.length; i++) {
+        wave[i].memory.misc.waitFor = 4;
+        wave[i].ticksToLive = 1400;
+        wave[i].handleRenewing = () => { renewCalls++; return true; };
+    }
+    const a = wave[0];
+    a.memory.leader = true;
+    a.memory.misc.formStart = Game.time - 700;
+    a.waveStillIncoming = () => true;
+    const r = mkRole(a, wave);
+    r.waveAssembled = () => false;
+    r.waveBoostReport = () => ({complete: true, gaps: []});
+    r.firstWaveTierBlocked = () => false;
+    r.incomingExceedsSurvival = () => false;
+    assert(r.holdForWave(a) === false, 'sufficient short wave stops holding after the budget');
+    assert(wave.every((c) => c.memory.misc.sealed && c.memory.misc.committedSize === 3), 'the three present members commit');
+    assert(wave.every((c) => c.memory.misc.waitFor === 4), 'waitFor is not shrunk');
+    assert(parked.length === 0 && wave.every((c) => c.recycleCalls === 0 && !c.memory.recycleAsk), 'sufficient wave is not parked or recycled');
+    assert(renewCalls === 0, 'sufficient expired wave does not renew');
+})();
+
+// Scenario 6: the older lead is replaced. The budget keeps the original start.
+(function budgetSurvivesLeadReplacement() {
+    parkResult = true;
+    logged = [];
+    parked = [];
+    const a = mkCreep('lsq9301', {});
+    const b = mkCreep('lsq9302', {});
+    const c = mkCreep('lsq9303', {});
+    const d = mkCreep('lsq9304', {});
+    const all = [a, b, c, d];
+    for (let i = 0; i < all.length; i++) {
+        all[i].memory.misc.waitFor = 4;
+        all[i].ticksToLive = 1400;
+        all[i].waveStillIncoming = () => true;
+    }
+    const start = Game.time - 500;
+    a.memory.misc.formStart = start;
+    const first = mkRole(b, [a, b, c]);
+    first.holdForWave(b);
+    assert(logged.length === 0 && b.memory.misc.formStart === start, 'mates inherit the oldest forming start');
+
+    Game.time += 100;
+    const second = mkRole(b, [b, c, d]);
+    second.incomingExceedsSurvival = () => true;
+    second.holdForWave(b);
+    assert(d.memory.misc.formStart === start, 'replacement inherits the original start');
+    assert(logged.length === 1 && parked.indexOf('lsq9302') >= 0, 'budget expires on the original schedule after the lead is gone');
 })();
 
 // Control: same wave, forming started recently. Still inside the budget, so
