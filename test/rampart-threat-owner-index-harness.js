@@ -1,6 +1,10 @@
 'use strict';
-// Regression harness: scanNeighbors must visit only player-owner index entries
-// and must agree with a filtered full walk over INTEL.
+/*
+ * Regression harness: scanNeighbors must read the player-owner index from
+ * getIntelIndexes().byOwner and must never enumerate INTEL. Fails on dev, where
+ * the neighbor scan walks every INTEL room; passes with the owner index.
+ * Run: node test/rampart-threat-owner-index-harness.js
+ */
 
 const assert = require('assert');
 const fs = require('fs');
@@ -15,7 +19,7 @@ const HOSTILE = {
     Enemy4: ['W30N35'],
     Enemy5: ['W0N0'],
 };
-const HOSTILE_ROOM_COUNT = 7; // Enemy rooms above plus the Invader room below.
+const HOSTILE_ROOM_COUNT = 6; // Hostile player rooms above; the Invader room is not scanned.
 
 function buildFixture() {
     const intel = {};
@@ -68,6 +72,7 @@ function expectedBand(intel, exclude) {
 
 const fixture = buildFixture();
 let distanceCalls = 0;
+let indexCalls = 0;
 const intelReads = {ownKeys: 0};
 
 global.INTEL = new Proxy(fixture.intel, {
@@ -91,7 +96,10 @@ global.Game = {
         },
     },
 };
-global.getIntelIndexes = () => ({byOwner: fixture.byOwner});
+global.getIntelIndexes = () => {
+    indexCalls++;
+    return {byOwner: fixture.byOwner};
+};
 
 const code = fs.readFileSync(
     path.join(__dirname, '..', 'default', 'modules', 'module.rampartThreat.js'), 'utf8');
@@ -105,22 +113,26 @@ const rt = mod.exports;
 
 const room = {name: ORIGIN, controller: {my: true, level: 8}};
 
-// Full-range result must match the filtered full walk.
+// Full-range result must match the filtered full walk, read from the owner index.
 distanceCalls = 0;
+indexCalls = 0;
 intelReads.ownKeys = 0;
 let band = rt.rampartThreatLevelExcluding(room, null, 100);
 assert.strictEqual(band, expectedBand(fixture.intel, []), 'band matches filtered full walk');
+assert.ok(indexCalls >= 1, 'the player-owner index is consulted');
 assert.ok(distanceCalls <= HOSTILE_ROOM_COUNT,
     'distance calls (' + distanceCalls + ') must stay within hostile room count');
+assert.strictEqual(intelReads.ownKeys, 0, 'INTEL is not enumerated (only the owner index is read)');
 
 // Excluding the border rooms must drop to the near band and still match the walk.
 const excluded = ['W31N30', 'W31N31'];
 distanceCalls = 0;
+intelReads.ownKeys = 0;
 band = rt.rampartThreatLevelExcluding(room, excluded, 100);
 assert.strictEqual(band, expectedBand(fixture.intel, excluded), 'excluded band matches filtered full walk');
 assert.strictEqual(band, 1, 'excluding the border rooms leaves the near band');
 assert.ok(distanceCalls <= HOSTILE_ROOM_COUNT,
     'excluded scan distance calls (' + distanceCalls + ') must stay within hostile room count');
+assert.strictEqual(intelReads.ownKeys, 0, 'INTEL is not enumerated on the excluded scan');
 
-assert.strictEqual(intelReads.ownKeys, 0, 'INTEL is not enumerated (only byOwner is read)');
 console.log('PASS rampart threat scan visits only player-owner index entries');

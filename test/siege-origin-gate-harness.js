@@ -80,6 +80,17 @@ global.MY_USERNAME = 'Bob';
 global.FRIENDLIES = [];
 global.INTEL = {};
 global.ROOM_HEAP = {};
+// Same shape as the real accessor: byOwner is owner -> {roomName: intel}, built from INTEL.
+global.getIntelIndexes = function () {
+    const byOwner = {};
+    for (const name in global.INTEL) {
+        const owner = global.INTEL[name] && global.INTEL[name].owner;
+        if (!owner) continue;
+        if (!byOwner[owner]) byOwner[owner] = {};
+        byOwner[owner][name] = global.INTEL[name];
+    }
+    return {byOwner};
+};
 global.roomHeap = function (name) {
     return global.ROOM_HEAP[name] || (global.ROOM_HEAP[name] = {});
 };

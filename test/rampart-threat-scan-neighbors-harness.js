@@ -192,7 +192,7 @@ function buildWorld(opts) {
         }
     }
     check(Object.keys(intelTarget).length >= 3000, 'fixture has 3000 INTEL rooms');
-    const counters = {gets: 0, ownKeys: 0};
+    const counters = {gets: 0, ownKeys: 0, index: 0};
     const intelProxy = new Proxy(intelTarget, {
         get(target, prop) {
             counters.gets++;
@@ -223,7 +223,7 @@ function buildWorld(opts) {
         INTEL: intelProxy,
         MY_USERNAME: 'me',
         FRIENDLIES: ['friend1'],
-        getIntelIndexes: function () { return {byOwner: byOwner}; },
+        getIntelIndexes: function () { counters.index++; return {byOwner: byOwner}; },
         require: function (name) {
             if (name === 'module.threatDecay') return {readThreat: function (intel) { return (intel && intel.threatLevel) || 0; }};
             throw new Error('unexpected require: ' + name);
@@ -248,6 +248,7 @@ function reset(world) {
     world.calls.length = 0;
     world.counters.gets = 0;
     world.counters.ownKeys = 0;
+    world.counters.index = 0;
 }
 
 (function () {
@@ -258,6 +259,7 @@ function reset(world) {
     eq(band, 0, 'far-only band is peaceful');
     check(world.calls.length <= 5, 'far-only: linearDistance only for bounding-box candidates (got ' + world.calls.length + ')');
     eq(world.counters.ownKeys, 0, 'far-only: INTEL is not enumerated');
+    check(world.counters.index >= 1, 'far-only: the player-owner index is consulted');
     check(world.counters.gets <= 2, 'far-only: INTEL only read for origin (got ' + world.counters.gets + ')');
 })();
 

@@ -99,7 +99,8 @@ function parseRoomCoords(name) {
 }
 
 /**
- * One pass over the player-owner index from getIntelIndexes(): is a hostile
+ * One pass over the player-owner index from getIntelIndexes() (defined in
+ * default/misc/globals.Helpers.js): is a hostile
  * player within NEAR_RANGE, and is one exit-adjacent. Only hostile player rooms
  * are visited, so the cost scales with those rooms rather than with INTEL size.
  *

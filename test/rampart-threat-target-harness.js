@@ -66,6 +66,17 @@ global.MY_USERNAME = 'Bob';
 global.FRIENDLIES = ['Ally'];
 global.INTEL = {};
 global.ROOM_HEAP = {};
+// Same shape as the real accessor: byOwner is owner -> {roomName: intel}, built from INTEL.
+global.getIntelIndexes = function () {
+    const byOwner = {};
+    for (const name in global.INTEL) {
+        const owner = global.INTEL[name] && global.INTEL[name].owner;
+        if (!owner) continue;
+        if (!byOwner[owner]) byOwner[owner] = {};
+        byOwner[owner][name] = global.INTEL[name];
+    }
+    return {byOwner};
+};
 global.roomHeap = function (name) {
     return global.ROOM_HEAP[name] || (global.ROOM_HEAP[name] = {});
 };
@@ -145,7 +156,6 @@ check(flow.barrierHitsTarget(surplusPeace, false) === 20000000,
 Game.time = 1000;
 setDist('E2N1', 'E7N1', 5);
 INTEL.E7N1 = {owner: 'Raider', threatLevel: 0};
-rampartThreat.resetOwnerIndex();
 const near5 = makeRoom('E2N1', {ramparts: ramparts([12000000])});
 check(rampartThreat.refreshRampartThreat(near5) === 1, 'hostile player at distance 5 gives band 1');
 check(flow.barrierHitsTarget(near5, false) === 30000000, 'band 1 targets 30M');
@@ -154,7 +164,6 @@ check(flow.barrierHitsTarget(near5, false) === 30000000, 'band 1 targets 30M');
 Game.time = 1000;
 setDist('E3N1', 'E9N1', 6);
 INTEL.E9N1 = {owner: 'Raider', threatLevel: 0};
-rampartThreat.resetOwnerIndex();
 const near6 = makeRoom('E3N1');
 check(rampartThreat.refreshRampartThreat(near6) === 0, 'hostile player at distance 6 does not set band 1');
 check(flow.barrierHitsTarget(near6, false) === 10000000, 'distance 6 keeps the 10M baseline');
@@ -168,7 +177,6 @@ check(flow.barrierHitsTarget(frontThreat, false) === 100000000, 'frontline targe
 
 setDist('E5N1', 'E5N2', 1);
 INTEL.E5N2 = {owner: 'Raider', threatLevel: 0};
-rampartThreat.resetOwnerIndex();
 const frontBorder = makeRoom('E5N1');
 check(rampartThreat.refreshRampartThreat(frontBorder) === 2, 'hostile player in an exit-adjacent room gives frontline');
 check(flow.barrierHitsTarget(frontBorder, false) === 100000000, 'hostile border targets 100M');
@@ -177,7 +185,6 @@ check(flow.barrierHitsTarget(frontBorder, false) === 100000000, 'hostile border 
 Game.time = 1000;
 setDist('E6N1', 'E6N2', 5);
 INTEL.E6N2 = {owner: 'Raider', threatLevel: 0};
-rampartThreat.resetOwnerIndex();
 const decayNear = makeRoom('E6N1');
 check(rampartThreat.refreshRampartThreat(decayNear) === 1, 'decay case starts at band 1');
 delete INTEL.E6N2;
@@ -201,7 +208,6 @@ check(flow.barrierHitsTarget(decayFront, false) === 10000000, 'fully decayed fro
 Game.time = 3000;
 setDist('E8N1', 'E8N2', 2);
 INTEL.E8N2 = {owner: 'Raider', threatLevel: 0};
-rampartThreat.resetOwnerIndex();
 const cadence = makeRoom('E8N1');
 const beforeRefresh = distCalls;
 check(rampartThreat.refreshRampartThreat(cadence) === 1, 'cadence room starts at band 1');
@@ -219,7 +225,6 @@ check(flow.barrierHitsTarget(cadence, false) === 30000000, 'cached band 1 still 
 Game.time = 4000;
 setDist('E7N1', 'E7N2', 1);
 INTEL.E7N2 = {owner: 'Raider', threatLevel: 0};
-rampartThreat.resetOwnerIndex();
 const frontWaller = makeRoom('E7N1', {ramparts: ramparts([20000000])});
 const frontRes = essential.resolveWallerNeed(frontWaller, 0, 0);
 check(frontRes.wallerCount === 2, 'frontline under 100M gets today\'s count plus one (2)');
@@ -270,7 +275,6 @@ check(rbSites.wallerCount === 0, 'rebuild on: barrier sites do not call for wall
 const rbFront = makeRoom('E11N2', {memory: {rebuild: {on: 1}}, ramparts: ramparts([20000000])});
 setDist('E11N2', 'E11N3', 1);
 INTEL.E11N3 = {owner: 'Raider', threatLevel: 0};
-rampartThreat.resetOwnerIndex();
 check(essential.resolveWallerNeed(rbFront, 0, 0).wallerCount === 0, 'a frontline room waits too (no frontline extra)');
 
 const rbHostile = makeRoom('E11N4', {memory: {rebuild: {on: 1}}, hostileCreeps: [{id: 'h1', hasActiveBodyparts: () => true, owner: {username: 'Raider'}, body: [], pos: {x: 5, y: 5}}], ramparts: ramparts([20000000])});
