@@ -19,6 +19,19 @@ function isSeason() {
     return false;
 }
 
+/**
+ * Season 12 deposit runs may open a team on a resource type with no stock yet
+ * (e.g. biomass on a shardSeason start). Legacy season rules leave this off.
+ * The shard name is authoritative: IS_SEASON12 may not be set (or may be
+ * lost on a global reset) before auxiliary planning runs, which would
+ * strand a season start with zero deposit stock forever.
+ */
+function allowNewDepositTypes() {
+    if (typeof global !== 'undefined' && global.IS_SEASON12) return true;
+    return typeof Game !== 'undefined' && !!Game.shard && typeof Game.shard.name === 'string'
+        && Game.shard.name.toLowerCase().indexOf('season') !== -1;
+}
+
 function thoriumType() {
     return typeof RESOURCE_THORIUM !== 'undefined' ? RESOURCE_THORIUM : 'T';
 }
@@ -604,6 +617,7 @@ profiler.registerFN(run, 'season.run');
 module.exports = {
     run,
     isSeason,
+    allowNewDepositTypes,
     findReactors,
     reactorPos,
     planThoriumTransfers,

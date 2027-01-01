@@ -1,9 +1,11 @@
 /*
  * Defender body cap: heal + combat + MOVE must fit in 50 parts.
- * No Screeps VM. Run: node test/defender-body-cap-harness.js
+ * No Screeps VM. Run: node -r ./test/screeps-globals.js test/defender-body-cap-harness.js
  */
 
 'use strict';
+
+try { require('./screeps-globals'); } catch (e) { /* runner already preloaded */ }
 
 const path = require('path');
 const Module = require('module');
@@ -94,7 +96,24 @@ assert(ranged && ranged.rangedAttack >= 1, 'ranged defender has at least one RAN
 assert(ranged && (ranged.heal + ranged.rangedAttack) <= 33,
     'ranged heal + rangedAttack fits the 33 non-MOVE budget');
 
-// Case 3: RCL2 (no halfMove), 550 energy.
+// Case 3: explicit stance from the spawn queue.
+const namedMelee = builders.defender({
+    energyAmount: 12900,
+    room: {level: 8, myCreeps: [], hostileCreeps: [{owner: 'Bob'}]},
+    creepInfo: {misc: {melee: true}},
+});
+assert(namedMelee && namedMelee.attack >= 1, 'misc.melee keeps ATTACK even when no meleeMan exists');
+assert(!namedMelee.rangedAttack, 'misc.melee does not emit RANGED_ATTACK');
+
+const namedRanged = builders.defender({
+    energyAmount: 12900,
+    room: {level: 8, myCreeps: [], hostileCreeps: []},
+    creepInfo: {misc: {ranged: true}},
+});
+assert(namedRanged && namedRanged.rangedAttack >= 1, 'misc.ranged emits RANGED_ATTACK on the first body');
+assert(!namedRanged.attack, 'misc.ranged does not emit ATTACK');
+
+// Case 4: RCL2 (no halfMove), 550 energy.
 const lowGen = {
     energyAmount: 550,
     room: {level: 2, myCreeps: [], hostileCreeps: []},

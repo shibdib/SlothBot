@@ -1,8 +1,10 @@
 /*
  * Home defense decisions. No Screeps VM.
- * Run: node test/home-defense-harness.js
+ * Run: node -r ./test/screeps-globals.js test/home-defense-harness.js
  */
 'use strict';
+
+try { require('./screeps-globals'); } catch (e) { /* runner already preloaded */ }
 
 const assert = require('assert');
 const fs = require('fs');
@@ -87,6 +89,10 @@ function testNoRampartAndLowRisk() {
     const armed = hd.selectRampartStation(defender, [], [{id: 'a', x: 30, y: 20, attack: 6}], {});
     assert.strictEqual(armed.stepOut, true);
     assert.strictEqual(armed.reason, 'no-rampart');
+
+    const kite = hd.selectRampartStation(defender, [], [{id: 'k', x: 37, y: 7, ranged: 4}], {});
+    assert.strictEqual(kite.stepOut, false, 'melee does not chase a kiter across an unsealed room');
+    assert.strictEqual(kite.reason, 'kite');
 
     const walls = [{id: 'wall', x: 20, y: 18}];
     const cleanup = hd.selectRampartStation(defender, walls, [{id: 'civ', x: 40, y: 40, attack: 0, heal: 1}], {});
@@ -425,37 +431,108 @@ function testHomeSpawnPlan() {
     const towers = hd.homeSpawnPlan({hostiles: [invader], towerPower: 600});
     assert.strictEqual(towers.count, 0);
     assert.strictEqual(towers.reason, 'towers', 'one invader a tower volley out-damages is not a defender');
+    assert.strictEqual(towers.queue, 'none');
 
     const edge = hd.homeSpawnPlan({
         hostiles: [{owner: 'Invader', x: 0, y: 20, attack: 1, ranged: 2, heal: 1}],
         towerPower: 600,
     });
-    assert.strictEqual(edge.count, 1, 'an invader on the exit is not left to a tower that will not shoot a dancer');
+    assert.ok(edge.count >= 1, 'an invader on the exit is not left to a tower that will not shoot a dancer');
+    assert.strictEqual(edge.queue, 'solo', 'a ranged invader in an unsealed room is a solo longbow, not melee');
 
     const dry = hd.homeSpawnPlan({hostiles: [invader], towerPower: 0});
-    assert.strictEqual(dry.count, 1);
+    assert.ok(dry.count >= 1);
     assert.strictEqual(dry.reason, 'invader');
     assert.strictEqual(dry.boost, false, 'the local body is not sent to a lab');
+    assert.strictEqual(dry.queue, 'solo', 'ranged invaders without a seal are a solo longbow');
 
     const healed = hd.homeSpawnPlan({
         hostiles: [{owner: 'Invader', attack: 6, heal: 5, healBoost: 4, boosted: true}],
         towerPower: 150,
     });
-    assert.strictEqual(healed.count, 2, 'a boosted invader the edge shot cannot heal through gets a pair');
+    assert.ok(healed.count >= 2, 'a boosted invader the edge shot cannot heal through gets a pair');
+    assert.strictEqual(healed.queue, 'defender', 'melee-only invaders stay melee even when boosted');
 
     const player = hd.homeSpawnPlan({
         hostiles: [{owner: 'Bob', attack: 10, ranged: 6, heal: 4}],
         towerPower: 1800,
     });
     assert.strictEqual(player.reason, 'player');
-    assert.ok(player.count >= 1, 'a player in the room still gets a defender when towers are ahead');
+    assert.ok(player.count >= 1, 'a player in the room still gets a response when towers are ahead');
+    assert.strictEqual(player.queue, 'solo', 'an unsealed player raid is a solo longbow, not melee');
 
     const quiet = hd.homeSpawnPlan({hostiles: [], towerPower: 600});
     assert.strictEqual(quiet.count, 0);
+    assert.strictEqual(quiet.queue, 'none');
 
-    const hold = hd.homeSpawnPlan({hostiles: [], hold: true});
+    const hold = hd.homeSpawnPlan({hostiles: [], hold: true, sealed: true});
     assert.strictEqual(hold.count, 1);
     assert.strictEqual(hold.reason, 'hold');
+    assert.strictEqual(hold.queue, 'defender');
+
+    const holdOpen = hd.homeSpawnPlan({hostiles: [], hold: true, sealed: false});
+    assert.strictEqual(holdOpen.count, 0, 'cooldown melee is not spawned without a built seal');
+    assert.strictEqual(holdOpen.reason, 'hold');
+
+    const holdLive = hd.homeSpawnPlan({hostiles: [], hold: true, sealed: true, live: 1});
+    assert.strictEqual(holdLive.count, 0, 'cooldown does not queue a second body when one is live');
+}
+
+function testDefenseComposition() {
+    const kiter = {owner: 'slacker', x: 37, y: 7, attack: 0, ranged: 4, heal: 0};
+
+    const unsealed = hd.homeSpawnPlan({
+        hostiles: [kiter],
+        towerPower: 150,
+        sealed: false,
+    });
+    assert.strictEqual(unsealed.queue, 'solo', 'unsealed home vs a ranged kiter is a solo longbow');
+    assert.notStrictEqual(unsealed.queue, 'defender', 'must not spawn melee in an unsealed room');
+    assert.strictEqual(unsealed.waitFor, 1);
+
+    const sealedMelee = hd.homeSpawnPlan({
+        hostiles: [{owner: 'Bob', attack: 10, ranged: 0, heal: 1}],
+        towerPower: 0,
+        sealed: true,
+    });
+    assert.strictEqual(sealedMelee.queue, 'defender', 'sealed perimeter keeps melee defenders');
+    assert.ok(sealedMelee.count >= 1);
+
+    const sealedRanged = hd.homeSpawnPlan({
+        hostiles: [{owner: 'Bob', attack: 0, ranged: 8, heal: 4}],
+        towerPower: 0,
+        sealed: true,
+    });
+    assert.strictEqual(sealedRanged.queue, 'defender', 'sealed rooms still station melee on the wall vs ranged');
+
+    const meleeInv = hd.homeSpawnPlan({
+        hostiles: [{owner: 'Invader', attack: 6, ranged: 0, heal: 0}],
+        towerPower: 0,
+        sealed: false,
+    });
+    assert.strictEqual(meleeInv.queue, 'defender', 'melee-only invaders may still be melee without a seal');
+
+    const remote = hd.homeSpawnPlan({
+        hostiles: [kiter],
+        towerPower: 0,
+        sealed: false,
+        remote: true,
+    });
+    assert.ok(remote.queue === 'solo' || remote.queue === 'squad' || remote.queue === 'quad', 'a remote fight is ranged');
+    assert.notStrictEqual(remote.queue, 'defender');
+
+    const e2n28 = hd.homeSpawnPlan({
+        hostiles: [
+            {owner: 'slacker', x: 37, y: 7, ranged: 4, attack: 0, heal: 0},
+            {owner: 'Hydralisk', x: 40, y: 10, ranged: 4, attack: 0, heal: 0},
+        ],
+        towerPower: 600,
+        sealed: false,
+    });
+    assert.ok(e2n28.queue === 'squad' || e2n28.queue === 'quad', 'E2N28-style kiters get a ranged squad');
+    assert.notStrictEqual(e2n28.queue, 'defender');
+    assert.strictEqual(e2n28.queue, 'squad', 'two player kiters are a duo, not a 4-body wait');
+    assert.strictEqual(e2n28.waitFor, 2);
 }
 
 function testRemoteResponse() {
@@ -678,6 +755,7 @@ function naiveStationForCreep(creep) {
         rampartId: creep.memory && creep.memory.assignedRampart,
     }, ramparts, raw, {cores});
     if (!decision || decision.reason === 'quiet') return null;
+    if (decision.reason === 'kite') return {rampart: null, stepOut: false, hold: true, reason: 'kite'};
     if (decision.stepOut || !decision.rampartId) return {rampart: null, stepOut: !!decision.stepOut};
     for (let i = 0; i < ramparts.length; i++) {
         if (ramparts[i].id === decision.rampartId) return {rampart: ramparts[i]._obj, stepOut: false};
@@ -782,6 +860,207 @@ function testStationContextMatchesNaive() {
     assert.strictEqual(afterSecond, afterFirst, 'the second defender reuses the rampart looks from this tick');
 }
 
+function testKiteHoldAndSoloQueue() {
+    global.Game = global.Game || {};
+    global.Game.time = 9100;
+    const room = {
+        name: 'W0N1',
+        controller: {my: true, pos: {x: 25, y: 25}},
+        ramparts: [],
+        hostileCreeps: [{
+            id: 'kiter', pos: {x: 25, y: 8},
+            body: [{type: 'ranged_attack', hits: 100}, {type: 'ranged_attack', hits: 100}],
+        }],
+        myCreeps: [],
+        towers: [],
+        storage: null,
+        terminal: null,
+        spawns: [],
+    };
+    const melee = {
+        id: 'melee',
+        pos: {x: 25, y: 20},
+        body: [{type: 'attack', hits: 100}, {type: 'attack', hits: 100}, {type: 'move', hits: 100}],
+        memory: {role: 'defender'},
+        room,
+    };
+    room.myCreeps = [melee];
+    const station = hd.stationForCreep(melee);
+    assert.ok(station, 'kite station is not quiet');
+    assert.strictEqual(station.hold, true, 'stationForCreep must pass kite hold through');
+    assert.strictEqual(station.stepOut, false);
+    assert.strictEqual(station.reason, 'kite');
+
+    const spawnSrc = fs.readFileSync(path.join(__dirname, '../default/modules/spawning/spawnEssential.js'), 'utf8');
+    const start = spawnSrc.indexOf('function queueHomeRangedSquad');
+    const end = spawnSrc.indexOf('\nfunction ', start + 10);
+    const fn = spawnSrc.slice(start, end > start ? end : start + 1200);
+    assert.ok(/role: 'longbow'/.test(fn), 'a small home threat queues a solo longbow');
+    assert.ok(!/boosts:\s*\[RANGED_ATTACK/.test(fn), 'home defense does not wait on labs');
+
+    const combatSrc = fs.readFileSync(path.join(__dirname, '../default/prototypes/prototype.creepCombat.js'), 'utf8');
+    assert.ok(/station\.hold/.test(combatSrc) && /kiteHold/.test(combatSrc),
+        'fightFromRampart consumes kite hold instead of chasing');
+
+    const longbowSrc = fs.readFileSync(path.join(__dirname, '../default/roles/role.longbow.js'), 'utf8');
+    assert.ok(/Idle leftover longbows still fight/.test(longbowSrc),
+        'idle longbows without dest/op still call handleMilitaryCreep');
+    assert.ok(/handleMilitaryCreep\(false, false, false\)/.test(longbowSrc),
+        'leftover combat skips fightFromRampart so an unsealed kiter is approached');
+    assert.ok(/case 'homeDefense'/.test(longbowSrc),
+        'spawned homeDefense longbows go through guardRoom');
+
+    const squadSrc = fs.readFileSync(path.join(__dirname, '../default/roles/role.longbowSquad.js'), 'utf8');
+    assert.ok(/case 'homeDefense'/.test(squadSrc),
+        'homeDefense longbowSquads go through guardRoom');
+    assert.ok(/'homeDefense'\]\.includes\(creep\.memory\.operation\)/.test(squadSrc)
+        || /'rebuild', 'homeDefense'/.test(squadSrc),
+        'homeDefense is not recycled as a cancelled dest at home');
+
+    assert.ok(/kiteHoldRetreat/.test(combatSrc) && /this\.heal\(this\)/.test(combatSrc),
+        'kite hold heals and retreats toward cover instead of standing in the open');
+
+    const spawnFull = spawnSrc;
+    assert.ok(/perimeterHasMissingBarrier/.test(spawnFull),
+        'sealed requires a built barrier, not a construction site');
+    assert.ok(/countLiveHomeDefenders/.test(spawnFull),
+        'queueing counts live defenders across melee and ranged roles');
+}
+
+function testTaskIdleHomeDefenders() {
+    const idle = {my: true, memory: {role: 'longbow', colony: 'W0N1'}, room: {name: 'W0N1'}};
+    const squad = {my: true, memory: {role: 'longbowSquad', colony: 'W0N1'}, room: {name: 'W0N1'}};
+    const already = {my: true, memory: {role: 'longbow', destination: 'W0N1', operation: 'homeDefense'}, room: {name: 'W0N1'}};
+    const remote = {my: true, memory: {role: 'longbowSquad', destination: 'W0N2', operation: 'guard'}, room: {name: 'W0N1'}};
+    const siege = {my: true, memory: {role: 'longbow', destination: 'W0N3', operation: 'roomDenial'}, room: {name: 'W0N1'}};
+    const drone = {my: true, memory: {role: 'drone'}, room: {name: 'W0N1'}};
+    const away = {my: true, memory: {role: 'longbow'}, room: {name: 'W0N2'}};
+    const pinnedBlob = new Set();
+    for (let x = 21; x <= 23; x++) for (let y = 21; y <= 23; y++) pinnedBlob.add(x + ',' + y);
+    const pinnedIdle = {
+        my: true,
+        memory: {role: 'longbow', colony: 'W0N1'},
+        room: {name: 'W0N1'},
+        pos: packedPos(22, 22, pinnedBlob),
+    };
+    const n = hd.taskIdleHomeDefenders({name: 'W0N1'}, {
+        idle, squad, already, remote, siege, drone, away, pinnedIdle,
+    });
+    assert.strictEqual(n, 2, 'only leftover idle longbows in the home room are tasked');
+    assert.strictEqual(pinnedIdle.memory.operation, undefined,
+        'a pinned leftover is not tasked — dest/op would fill getCreepCount and skip the spawn');
+    assert.strictEqual(idle.memory.operation, 'homeDefense');
+    assert.strictEqual(idle.memory.destination, 'W0N1');
+    assert.strictEqual(idle.memory.military, true);
+    assert.strictEqual(squad.memory.operation, 'homeDefense');
+    assert.strictEqual(squad.memory.destination, 'W0N1');
+    assert.strictEqual(already.memory.operation, 'homeDefense');
+    assert.strictEqual(remote.memory.destination, 'W0N2', 'a remote assignment is not stolen');
+    assert.strictEqual(siege.memory.operation, 'roomDenial', 'a siege assignment is not stolen');
+    assert.strictEqual(drone.memory.operation, undefined);
+    assert.strictEqual(away.memory.operation, undefined);
+
+    const spawnSrc = fs.readFileSync(path.join(__dirname, '../default/modules/spawning/spawnEssential.js'), 'utf8');
+    assert.ok(/taskIdleHomeDefenders/.test(spawnSrc),
+        'queueRoomDefenders tasks leftover idle longbows instead of only counting them');
+    const combatSrc = fs.readFileSync(path.join(__dirname, '../default/prototypes/prototype.creepCombat.js'), 'utf8');
+    assert.ok(/hasActiveBodyparts\(RANGED_ATTACK\)/.test(combatSrc)
+        && /structuresOnly = true/.test(combatSrc),
+        'WORK no longer forces structures-only on a longbow that can shoot');
+}
+
+function testLiveHomeDefenderCount() {
+    const prev = global.Game && global.Game.creeps;
+    global.Game = global.Game || {};
+    global.Game.creeps = {
+        idle: {my: true, memory: {role: 'longbow'}, room: {name: 'W0N1'}},
+        melee: {my: true, memory: {role: 'defender'}, room: {name: 'W0N1'}},
+        drone: {my: true, memory: {role: 'drone'}, room: {name: 'W0N1'}},
+        remote: {my: true, memory: {role: 'longbowSquad', destination: 'W0N2', operation: 'guard'}, room: {name: 'W0N2'}},
+        assigned: {my: true, memory: {role: 'longbow', destination: 'W0N1', operation: 'homeDefense'}, room: {name: 'W0N0'}},
+    };
+    try {
+        assert.strictEqual(hd.countLiveHomeDefenders({name: 'W0N1'}), 3,
+            'idle longbow + melee + assigned homeDefense count; remotes and drones do not');
+        assert.strictEqual(hd.countLiveHomeDefenders({name: 'W0N2'}), 1);
+        assert.strictEqual(hd.countLiveHomeDefenders({name: 'W0N1'}, {ranged: true}), 2,
+            'ranged live count skips melee');
+    } finally {
+        if (prev) global.Game.creeps = prev;
+        else delete global.Game.creeps;
+    }
+}
+
+function packedPos(x, y, blocked) {
+    return {
+        x, y, roomName: 'W0N1',
+        checkForObstacleStructure() { return blocked.has(x + ',' + y); },
+        neighborBlocked(nx, ny) { return blocked.has(nx + ',' + ny); },
+    };
+}
+
+function testPinnedLongbowIsNotRangedCoverage() {
+    const cells = [];
+    for (let x = 21; x <= 23; x++) for (let y = 21; y <= 23; y++) cells.push(x + ',' + y);
+    const blob = new Set(cells);
+    const pinned = {
+        my: true,
+        memory: {role: 'longbow', destination: 'W0N1', operation: 'homeDefense'},
+        room: {name: 'W0N1'},
+        pos: packedPos(22, 22, blob),
+    };
+    assert.strictEqual(hd.defenderIsPinned(pinned), true,
+        'a longbow on a packed extension with no walkable neighbor is pinned');
+
+    const corridor = {
+        my: true,
+        memory: {role: 'longbow', destination: 'W0N1', operation: 'homeDefense'},
+        room: {name: 'W0N1'},
+        pos: packedPos(25, 20, new Set()),
+    };
+    corridor.pos.checkForObstacleStructure = () => false;
+    assert.strictEqual(hd.defenderIsPinned(corridor), false,
+        'a longbow in the north corridor is not pinned');
+
+    const melee = {
+        my: true,
+        memory: {role: 'defender'},
+        room: {name: 'W0N1'},
+        pos: packedPos(25, 20, new Set()),
+    };
+    melee.pos.checkForObstacleStructure = () => false;
+
+    const prev = global.Game && global.Game.creeps;
+    global.Game = global.Game || {};
+    global.Game.creeps = {pinned, melee};
+    try {
+        assert.strictEqual(hd.countLiveHomeDefenders({name: 'W0N1'}), 1,
+            'pinned leftover is not live coverage; melee kite-hold still is');
+        assert.strictEqual(hd.countLiveHomeDefenders({name: 'W0N1'}, {ranged: true}), 0,
+            'ranged live count skips melee and pinned leftover bows');
+        const waitFor = 1;
+        assert.ok(waitFor - hd.countLiveHomeDefenders({name: 'W0N1'}, {ranged: true}) > 0,
+            'a solo unsealed kite still queues when the idle bows are pinned in the bunker');
+    } finally {
+        if (prev) global.Game.creeps = prev;
+        else delete global.Game.creeps;
+    }
+    global.Game.creeps = {corridor};
+    try {
+        assert.strictEqual(hd.countLiveHomeDefenders({name: 'W0N1'}, {ranged: true}), 1,
+            'a longbow that can walk still counts as ranged coverage');
+    } finally {
+        if (prev) global.Game.creeps = prev;
+        else delete global.Game.creeps;
+    }
+
+    const spawnSrc = fs.readFileSync(path.join(__dirname, '../default/modules/spawning/spawnEssential.js'), 'utf8');
+    assert.ok(/countLiveHomeDefenders\(room, \{ranged: true\}\)/.test(spawnSrc),
+        'ranged homeDefense remaining uses live longbows, not melee');
+    assert.ok(/stationaryHarvester - 0\.5/.test(spawnSrc),
+        'in-room homeDefense is queued ahead of harvest so the solo leaves the pad');
+}
+
 function main() {
     testThreatBeatsNearestMelee();
     testRangedCoversTheCluster();
@@ -793,11 +1072,16 @@ function main() {
     testClaimSafeMode();
     testSafeModePolicy();
     testHomeSpawnPlan();
+    testDefenseComposition();
     testRemoteResponse();
     testOutsideInvaderIsNotAPicket();
     testUnarmedHunters();
     testLiveUnarmedE48S24();
     testStationContextMatchesNaive();
+    testKiteHoldAndSoloQueue();
+    testTaskIdleHomeDefenders();
+    testLiveHomeDefenderCount();
+    testPinnedLongbowIsNotRangedCoverage();
     console.log('home-defense-harness: ok');
 }
 
