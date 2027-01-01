@@ -151,7 +151,168 @@ if (typeof globalThis.RoomPosition === 'undefined') {
     }
     globalThis.RoomPosition = RoomPosition;
 }
+
+function createMinimalLodash() {
+    const _ = {};
+    _.isArray = Array.isArray;
+    _.isObject = (v) => v !== null && (typeof v === 'object' || typeof v === 'function');
+    _.isFunction = (v) => typeof v === 'function';
+    _.isString = (v) => typeof v === 'string';
+    _.isNumber = (v) => typeof v === 'number';
+    _.isUndefined = (v) => v === undefined;
+    _.isNil = (v) => v === null || v === undefined;
+    _.keys = (o) => (o ? Object.keys(o) : []);
+    _.values = (o) => (o ? Object.values(o) : []);
+    _.toArray = (c) => (Array.isArray(c) ? c : (c && typeof c === 'object' ? Object.values(c) : []));
+    const toIter = (fn) => {
+        if (typeof fn === 'function') return fn;
+        if (typeof fn === 'string') return (x) => (x ? x[fn] : undefined);
+        if (fn && typeof fn === 'object') return (x) => Object.keys(fn).every((k) => x && x[k] === fn[k]);
+        return (x) => x;
+    };
+    _.filter = (c, fn) => _.toArray(c).filter(toIter(fn));
+    _.find = (c, fn) => _.toArray(c).find(toIter(fn));
+    _.map = (c, fn) => _.toArray(c).map(toIter(fn));
+    _.forEach = (c, fn) => {
+        if (Array.isArray(c)) c.forEach(fn);
+        else if (c && typeof c === 'object') Object.keys(c).forEach((k) => fn(c[k], k, c));
+        return c;
+    };
+    _.each = _.forEach;
+    _.some = (c, fn) => _.toArray(c).some(toIter(fn));
+    _.every = (c, fn) => _.toArray(c).every(toIter(fn));
+    _.reduce = (c, fn, init) => _.toArray(c).reduce(fn, init);
+    _.includes = (c, v) => (Array.isArray(c) || typeof c === 'string' ? c.includes(v) : _.toArray(c).includes(v));
+    _.sum = (c, fn) => _.toArray(c).reduce((a, x) => a + (fn ? Number(toIter(fn)(x)) || 0 : Number(x) || 0), 0);
+    _.sumBy = (c, fn) => _.sum(c, fn);
+    _.min = (c, fn) => {
+        const arr = _.toArray(c);
+        if (!arr.length) return Infinity;
+        const it = fn ? toIter(fn) : (x) => x;
+        let best = arr[0], bestV = it(arr[0]);
+        for (let i = 1; i < arr.length; i++) { const v = it(arr[i]); if (v < bestV) { best = arr[i]; bestV = v; } }
+        return best;
+    };
+    _.minBy = _.min;
+    _.max = (c, fn) => {
+        const arr = _.toArray(c);
+        if (!arr.length) return -Infinity;
+        const it = fn ? toIter(fn) : (x) => x;
+        let best = arr[0], bestV = it(arr[0]);
+        for (let i = 1; i < arr.length; i++) { const v = it(arr[i]); if (v > bestV) { best = arr[i]; bestV = v; } }
+        return best;
+    };
+    _.maxBy = _.max;
+    _.sortBy = (c, fn) => {
+        const it = toIter(fn);
+        return _.toArray(c).slice().sort((a, b) => {
+            const va = it(a), vb = it(b);
+            return va < vb ? -1 : va > vb ? 1 : 0;
+        });
+    };
+    _.groupBy = (c, fn) => {
+        const it = toIter(fn);
+        const out = {};
+        for (const item of _.toArray(c)) {
+            const k = String(it(item));
+            (out[k] = out[k] || []).push(item);
+        }
+        return out;
+    };
+    _.countBy = (c, fn) => {
+        const it = toIter(fn);
+        const out = {};
+        for (const item of _.toArray(c)) {
+            const k = String(it(item));
+            out[k] = (out[k] || 0) + 1;
+        }
+        return out;
+    };
+    _.uniq = (c) => Array.from(new Set(_.toArray(c)));
+    _.compact = (c) => _.toArray(c).filter(Boolean);
+    _.flatten = (c) => _.toArray(c).reduce((a, x) => a.concat(Array.isArray(x) ? x : [x]), []);
+    _.first = (c) => _.toArray(c)[0];
+    _.head = _.first;
+    _.last = (c) => { const a = _.toArray(c); return a[a.length - 1]; };
+    _.size = (c) => (c == null ? 0 : Array.isArray(c) || typeof c === 'string' ? c.length : Object.keys(c).length);
+    _.isEmpty = (c) => _.size(c) === 0;
+    _.clone = (v) => (Array.isArray(v) ? v.slice() : (v && typeof v === 'object' ? Object.assign({}, v) : v));
+    _.cloneDeep = (v) => (v && typeof v === 'object' ? JSON.parse(JSON.stringify(v)) : v);
+    _.pick = (o, keys) => { const out = {}; for (const k of (Array.isArray(keys) ? keys : [keys])) if (o && k in o) out[k] = o[k]; return out; };
+    _.omit = (o, keys) => { const ks = new Set(Array.isArray(keys) ? keys : [keys]); const out = {}; for (const k of Object.keys(o || {})) if (!ks.has(k)) out[k] = o[k]; return out; };
+    _.get = (o, p, d) => { const parts = Array.isArray(p) ? p : String(p).split('.'); let cur = o; for (const k of parts) { if (cur == null) return d; cur = cur[k]; } return cur === undefined ? d : cur; };
+    _.assign = Object.assign;
+    _.merge = Object.assign;
+    _.range = (start, end, step) => {
+        if (end === undefined) { end = start; start = 0; }
+        step = step === undefined ? (start < end ? 1 : -1) : step;
+        const out = [];
+        for (let i = start; step > 0 ? i < end : i > end; i += step) out.push(i);
+        return out;
+    };
+    _.sample = (c) => { const a = _.toArray(c); return a.length ? a[0] : undefined; };
+    return _;
+}
+
+function loadLodash() {
+    try { return require('lodash'); } catch (e) { return createMinimalLodash(); }
+}
+
+function makeDefaultCpu() {
+    const startMs = Date.now();
+    return {
+        limit: 100,
+        tickLimit: 500,
+        bucket: 10000,
+        getUsed: function () {
+            if (typeof performance !== 'undefined' && typeof performance.now === 'function') {
+                return performance.now();
+            }
+            return Date.now() - startMs;
+        },
+    };
+}
+
+const SHARED_LODASH = loadLodash();
+
+function fillRuntimeDefaults(target) {
+    if (target === null || (typeof target !== 'object' && typeof target !== 'function')) return;
+    try {
+        if (target._ === undefined) target._ = SHARED_LODASH;
+    } catch (e) { /* read-only */ }
+    try {
+        if (target.Game === undefined) {
+            target.Game = {
+                time: 1,
+                cpu: makeDefaultCpu(),
+                rooms: {},
+                creeps: {},
+                structures: {},
+                spawns: {},
+                flags: {},
+                gcl: { level: 1, progress: 0, progressTotal: 1000000 },
+                shard: { name: 'shard0', type: 'normal', ptr: false },
+                map: { getRoomLinearDistance: () => 1 },
+            };
+        } else if (target.Game && typeof target.Game === 'object') {
+            if (!target.Game.cpu) target.Game.cpu = makeDefaultCpu();
+            else if (typeof target.Game.cpu.getUsed !== 'function') target.Game.cpu.getUsed = makeDefaultCpu().getUsed;
+        }
+    } catch (e) { /* read-only */ }
+}
+
+const origFillMissing = fillMissing;
+fillMissing = function fillMissingWithRuntime(target) {
+    const added = origFillMissing(target);
+    fillRuntimeDefaults(target);
+    return added;
+};
+
+fillRuntimeDefaults(globalThis);
+
 module.exports = {
     constants: constants,
     fillMissing: fillMissing,
+    fillRuntimeDefaults: fillRuntimeDefaults,
+    lodash: SHARED_LODASH,
 };

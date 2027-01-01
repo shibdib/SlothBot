@@ -36,6 +36,7 @@ global.roomLink = (n) => n;
 
 const stubs = {
     'tools.profiler': {registerClass() {}},
+    'module.colonyProfile': {getColonyRole: () => 'core'},
     'module.towerController': {
         combatProfile: () => ({attack: 0, ranged: 0, work: 0}),
         noteIncomingDamage() {},

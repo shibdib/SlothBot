@@ -113,6 +113,7 @@ const nukeTargetsPath = path.join(__dirname, '..', 'default', 'modules', 'module
 const defensePath = path.join(__dirname, '..', 'default', 'modules', 'module.defense.js');
 const stubs = {
     'tools.profiler': {registerClass() {}},
+    'module.colonyProfile': {getColonyRole: () => 'core'},
     'module.towerController': {towerController() {}, noteIncomingDamage() {}, combatProfile() { return {}; }},
     'hcNukes': {addToMad() {}},
     'spawnFlow': {getFlowContext() { return {}; }, noteNukeRepair() {}, clearNukeRepair() {}},
