@@ -4303,11 +4303,15 @@ Creep.prototype.waveStillIncoming = function (liveOnly) {
             // Only count an out-of-room member while its travel progress is
             // fresh. walkTowardForming stamps formWalkTick when route/room
             // distance to formColony improves, and spawnIdleMilitary stamps
-            // it at claim time. No stamp, or a stamp older than the window,
-            // means this body is not travelling to formColony and must not
-            // hold the wave forever; formingGiveUp/recycleAsk can proceed.
-            const progressTick = c.memory.misc && c.memory.misc.formWalkTick;
-            if (progressTick === undefined || progressTick === null) continue;
+            // it at claim time. A just-spawned or boosting body may have no
+            // stamp yet, so its window starts when it is first seen here.
+            // After the window it must not hold the wave forever;
+            // formingGiveUp/recycleAsk can proceed.
+            let progressTick = c.memory.misc.formWalkTick;
+            if (progressTick === undefined || progressTick === null) {
+                if (!c.memory.misc.formSeenTick) c.memory.misc.formSeenTick = Game.time;
+                progressTick = c.memory.misc.formSeenTick;
+            }
             if (Game.time - progressTick > 200) continue;
             return true;
         }

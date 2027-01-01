@@ -86,17 +86,16 @@ function assignClaim(creep, room, queued) {
     // recycle flag / progress stamps from its previous wave, then stamp
     // fresh progress evidence at claim time so waveStillIncoming counts
     // it only while that evidence stays fresh (see walkTowardForming).
+    // formWalkDist is left to walkTowardForming, which measures route hops.
     mem.recycleAsk = undefined;
     delete misc.formWalkDist;
     delete misc.formWalkTick;
     delete misc.formWalkRoom;
+    delete misc.formSeenTick;
     if (misc.waitFor > 1 && room) {
         misc.formColony = room.name;
         misc.formWalkTick = Game.time;
         misc.formWalkRoom = creep.room ? creep.room.name : undefined;
-        if (Game.map && Game.map.getRoomLinearDistance && creep.room) {
-            misc.formWalkDist = Game.map.getRoomLinearDistance(creep.room.name, room.name);
-        }
     }
     if (creep.ungroupFromSquad && (mem.leader || mem.grouped)) creep.ungroupFromSquad();
     mem.role = queued.role;

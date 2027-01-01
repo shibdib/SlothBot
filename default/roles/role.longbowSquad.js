@@ -2953,6 +2953,8 @@ class RoleLongbowSquad {
         // room linear distance. A numeric negative route means no path:
         // travel can never make progress, so flag recycleAsk for the
         // existing recycle path instead of holding the wave forever.
+        // formWalkDist is only written here, so it is always compared
+        // against the same metric.
         let dist = null;
         let noRoute = false;
         if (Game.map && Game.map.findRoute) {

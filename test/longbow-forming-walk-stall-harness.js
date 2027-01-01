@@ -24,6 +24,13 @@ function loadRole() {
             });
         },
         console: {log() {}, error() {}},
+        log: {a() {}, e() {}, d() {}, w() {}, i() {}},
+        _: {
+            filter: (list, fn) => Object.values(list || {}).filter(fn),
+            find: (list, fn) => Object.values(list || {}).find(fn),
+            some: (list, fn) => Object.values(list || {}).some(fn),
+            size: (list) => Object.keys(list || {}).length,
+        },
         Game: {
             time: 1000,
             creeps: {},
@@ -82,4 +89,98 @@ for (let t = 0; t < 1000; t++) {
 
 assert(moves.length > 0, 'an uncommitted member outside formColony walks toward it');
 assert(recycleAsk, 'a member whose walk stalls is flagged with recycleAsk');
+
+// A reused body on a detour: 3 rooms away in a straight line, 8 route hops.
+function testDetourAdvance() {
+    const {Role, sandbox} = loadRole();
+    sandbox.Game.map.getRoomLinearDistance = () => 3;
+    sandbox.Game.map.findRoute = (from) => new Array(Number(from[1])).fill({exit: 3});
+
+    const body = [{type: 'move', hits: 100}];
+    const walker = {
+        name: 'reuse1',
+        id: 'reuse1',
+        my: true,
+        spawning: false,
+        ticksToLive: 1400,
+        hits: 100,
+        hitsMax: 100,
+        body,
+        room: {name: 'E8N1'},
+        pos: {x: 10, y: 10},
+        memory: {idleMil: 999},
+        moveTo: () => 0,
+        shibMove: () => 0,
+        waveStillIncoming: () => true,
+    };
+    sandbox.Game.creeps[walker.name] = walker;
+    sandbox.Memory._idleMil = [walker.name];
+
+    const spawnFile = path.join(__dirname, '..', 'default', 'modules', 'spawning', 'spawnIdleMilitary.js');
+    const spawnSandbox = {
+        module: {exports: {}},
+        require: (name) => (name === 'hcCombatAdapt' ? {pickClaim: (list) => list[0]} : {}),
+        Game: sandbox.Game,
+        Memory: sandbox.Memory,
+        COMBAT_ROLES: ['longbowSquad'],
+    };
+    vm.createContext(spawnSandbox);
+    vm.runInContext(fs.readFileSync(spawnFile, 'utf8'), spawnSandbox, {filename: spawnFile});
+    const claimed = spawnSandbox.module.exports.claim({name: 'W1N1'}, {
+        role: 'longbowSquad',
+        military: true,
+        operation: 'siege',
+        destination: 'W5N1',
+        misc: {waitFor: 4},
+    }, body);
+    assert(claimed === walker, 'the idle body is claimed into the wave');
+
+    const walkRole = Object.create(Role.prototype);
+    walkRole.creep = walker;
+    walkRole.room = walker.room;
+    walkRole.squad = null;
+    for (let hops = 8; hops >= 1; hops--) {
+        walker.room.name = 'E' + hops + 'N1';
+        for (let t = 0; t < 100; t++) {
+            walkRole.holdForWave(walker);
+            assert(!walker.memory.recycleAsk, 'a member advancing on a detour is not recycled');
+            sandbox.Game.time++;
+        }
+    }
+}
+
+// A just-spawned or boosting mate has no progress stamp yet.
+function testUnstampedMate() {
+    const protoFile = path.join(__dirname, '..', 'default', 'prototypes', 'prototype.creep.js');
+    const stub = new Proxy(function () {}, {
+        get: (target, prop) => (prop === 'tickBag' ? () => ({}) : () => undefined),
+    });
+    function Creep() {}
+    const memory = () => ({
+        role: 'longbowSquad',
+        operation: 'siege',
+        destination: 'W5N1',
+        colony: 'W1N1',
+        misc: {waitFor: 4, formColony: 'W1N1'},
+    });
+    const mate = {id: 'mate', my: true, spawning: false, room: {name: 'W2N1'}, memory: memory()};
+    const protoSandbox = {
+        module: {exports: {}},
+        require: () => stub,
+        console: {log() {}, error() {}},
+        Creep,
+        Game: {time: 1000, creeps: {mate}, rooms: {}},
+        Memory: {creeps: {}},
+    };
+    vm.createContext(protoSandbox);
+    vm.runInContext(fs.readFileSync(protoFile, 'utf8'), protoSandbox, {filename: protoFile});
+    const incoming = () => Creep.prototype.waveStillIncoming.call({id: 'lead', memory: memory()}, true);
+
+    assert(incoming(), 'an unstamped out-of-room mate still counts as incoming');
+    protoSandbox.Game.time += 201;
+    assert(!incoming(), 'a mate with no progress expires after the window');
+}
+
+testDetourAdvance();
+testUnstampedMate();
 console.log('PASS longbow forming walk stall');
