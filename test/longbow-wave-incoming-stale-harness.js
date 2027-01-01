@@ -7,7 +7,7 @@ function check(cond, msg) {
     if (cond) console.log('PASS ' + msg);
     else { failed++; console.error('FAIL ' + msg); }
 }
-try { require('./screeps-globals'); } catch (e) {}
+require('./screeps-globals');
 function RoomPosition(x, y, roomName) { this.x = x; this.y = y; this.roomName = roomName; }
 function dummyCtor() {}
 const noop = function () { return undefined; };
@@ -121,7 +121,9 @@ function testPrototype() {
     mate.memory.misc.formWalkTick = Game.time;
     check(leader.waveStillIncoming(true) === true, 'waveStillIncoming counts fresh out-of-room mate');
     delete mate.memory.misc.formWalkTick;
-    check(leader.waveStillIncoming(true) === false, 'waveStillIncoming ignores out-of-room mate with no progress evidence');
+    check(leader.waveStillIncoming(true) === true, 'waveStillIncoming counts newly seen unstamped mate');
+    Game.time += 201;
+    check(leader.waveStillIncoming(true) === false, 'waveStillIncoming expires unstamped mate after the window');
     mate.spawning = true;
     check(leader.waveStillIncoming(true) === true, 'waveStillIncoming counts spawning mate');
     mate.spawning = false;
