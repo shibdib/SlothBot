@@ -252,6 +252,18 @@ test('operator keeps its ops for defense while the room is under heavy threat', 
     assert.strictEqual(creep.calls.usePower.length, 0);
 });
 
+test('operator role casts OPERATE_OBSERVER during its tick', () => {
+    const observer = makeObserver();
+    const creep = Object.assign(makeOperator(makeRoom(observer)), {
+        memory: {specialty: 'eco'},
+        ticksToLive: 5000,
+        stepOffPowerSpawn: () => false,
+        borderCheck: () => false,
+    });
+    operator.role(creep);
+    assert.deepStrictEqual(creep.calls.usePower, [[PWR.PWR_OPERATE_OBSERVER, observer]]);
+});
+
 test('every operator plan carries OPERATE_OBSERVER capped at level 1', () => {
     const plans = operator.plans;
     for (const name of ['ECO_PLAN', 'LAB_PLAN', 'FACTORY_PLAN', 'GENERALIST_PLAN']) {
