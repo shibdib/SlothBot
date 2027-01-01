@@ -38,7 +38,7 @@ const {
     isHubRelativeExtensionParity,
 } = require('planGeomExtensions');
 
-const {ensurePlan, getPlan, pushFailure, FailureCodes, packTiles, getPlanMode, rebuildActive, rebuildOnPlan, finishRebuildIfDone} = require('planDoc');
+const {ensurePlan, getPlan, pushFailure, FailureCodes, packTiles, getPlanMode, rebuildActive, rebuildOnPlan, finishRebuildIfDone, rebuildPhaseHold, rebuildExtensionsDone} = require('planDoc');
 const siteBudget = require('planSiteBudget');
 const {isPlannerShadow} = require('planFlag');
 const {hasSpawnOrSpawnSite} = require('planActors');
@@ -61,6 +61,21 @@ const STAMP_SPECIAL_FALLBACK = {
     [STRUCTURE_NUKER]: 1,
     [STRUCTURE_POWER_SPAWN]: 1,
 };
+
+/**
+ * specialsHeldForCore with a bounded rebuild release: once the phase hold
+ * lifts (extensions done, on-plan core built), specials must place or the
+ * rebuild waits forever on replacing the off-plan special it forbids.
+ */
+function specialsHeld(room) {
+    if (!specialsHeldForCore(room)) return false;
+    if (!rebuildActive(room)) return true;
+    if (!room.storage || !room.terminal) return true;
+    if (rebuildOnPlan(room, STRUCTURE_STORAGE, room.storage.pos) === false) return true;
+    // The 'storage' phase hold lifts once extensions are done and the
+    // on-plan terminal stands, which is the release point for specials.
+    return rebuildPhaseHold(room, 'storage') !== null;
+}
 
 function stampSpecialTileOpen(room, x, y, type) {
     if (x < 2 || x > 47 || y < 2 || y > 47) return false;
@@ -481,7 +496,7 @@ function relocateHubObserver(room) {
         if (destReady || (site && !isHubPos(hub, site.pos))) {
             return {ok: true, reason: 'ready'};
         }
-        if (shouldDeferDynamicSpecials(room) || specialsHeldForCore(room)) return {ok: true, reason: 'defer'};
+        if (shouldDeferDynamicSpecials(room) || specialsHeld(room)) return {ok: true, reason: 'defer'};
 
         const placed = dest.createConstructionSite(STRUCTURE_OBSERVER);
         if (placed === OK) {
@@ -798,7 +813,10 @@ function retireOffPlanExtension(room, hub) {
         if (!e || !e.pos || rebuildOnPlan(room, 'extension', e.pos) !== false) continue;
         off.push(e);
         if (!blocking && (rebuildOnPlan(room, 'spawn', e.pos) === true || rebuildOnPlan(room, 'tower', e.pos) === true
-            || rebuildOnPlan(room, 'storage', e.pos) === true || rebuildOnPlan(room, 'terminal', e.pos) === true)) {
+            || rebuildOnPlan(room, 'storage', e.pos) === true || rebuildOnPlan(room, 'terminal', e.pos) === true
+            || rebuildOnPlan(room, 'lab', e.pos) === true || rebuildOnPlan(room, 'factory', e.pos) === true
+            || rebuildOnPlan(room, 'powerSpawn', e.pos) === true || rebuildOnPlan(room, 'nuker', e.pos) === true
+            || rebuildOnPlan(room, 'observer', e.pos) === true)) {
             blocking = e;
         }
     }
@@ -1047,9 +1065,9 @@ function placeCoreStamps(room, options) {
                 // During a rebuild, storage/terminal wait for the extension deficit
                 // to close so spawns get full-size bodies first.
                 const extFirst = (type === STRUCTURE_TERMINAL || type === STRUCTURE_STORAGE)
-                    && rebuildActive(room) && getExtensionDeficit(room) > 0 ? 'extensions-first' : null;
+                    && rebuildActive(room) && !rebuildExtensionsDone(room) ? 'extensions-first' : null;
                 const held = phase || extFirst || ((type === STRUCTURE_FACTORY || type === STRUCTURE_POWER_SPAWN
-                    || type === STRUCTURE_NUKER || type === STRUCTURE_OBSERVER) && specialsHeldForCore(room)
+                    || type === STRUCTURE_NUKER || type === STRUCTURE_OBSERVER) && specialsHeld(room)
                     ? 'core-first' : null);
                 if (held) {
                     details.push({type, status: 'phase-hold', why: held});
@@ -1177,8 +1195,9 @@ function placeSpecials(room, options) {
     }
 
     // A staged rebuild, or a room with no storage or terminal, places no
-    // specials: the new core and seal come first.
-    if (specialsHeldForCore(room)) {
+    // specials: the new core and seal come first. The hold is bounded:
+    // once extensions and the on-plan core are done it lifts (specialsHeld).
+    if (specialsHeld(room)) {
         return {
             placed: 0,
             destroyedExtensions: 0,

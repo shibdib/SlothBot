@@ -822,12 +822,37 @@ function rebuildOffPlanBuilt(room, list) {
 
 /** Every planned extension is built or sited and no off-plan one is left. */
 function rebuildExtensionsDone(room) {
+    let deficit;
     try {
-        if (require('planGeomExtensions').getExtensionDeficit(room) > 0) return false;
+        deficit = require('planGeomExtensions').getExtensionDeficit(room);
     } catch (e) {
         return true;
     }
-    return rebuildOffPlanBuilt(room, room.extensions) === 0;
+    if (rebuildOffPlanBuilt(room, room.extensions) > 0) return false;
+    if (deficit <= 0) return true;
+    // Unreachable cap: the validated packed plan is fully built/sited, so
+    // waiting for deficit 0 would hold storage/terminal/seal/specials
+    // forever when terrain, clearance, or hop leave fewer placeable tiles
+    // than the RCL cap (e.g. a northern-strip hub).
+    const packed = getLayerPacked(room, 'extensions');
+    if (!packed || !packed.length) return false;
+    const built = new Set();
+    const exts = room.extensions || [];
+    for (let i = 0; i < exts.length; i++) {
+        if (exts[i] && exts[i].pos) built.add(exts[i].pos.x + ',' + exts[i].pos.y);
+    }
+    const sited = new Set();
+    const sites = room.constructionSites || [];
+    for (let i = 0; i < sites.length; i++) {
+        if (sites[i] && sites[i].structureType === STRUCTURE_EXTENSION && sites[i].pos) {
+            sited.add(sites[i].pos.x + ',' + sites[i].pos.y);
+        }
+    }
+    for (let i = 0; i < packed.length; i++) {
+        const key = (packed[i] % 50) + ',' + Math.floor(packed[i] / 50);
+        if (!built.has(key) && !sited.has(key)) return false;
+    }
+    return true;
 }
 
 /** Storage / terminal stand on the new plan (or this RCL has none). */
@@ -1866,6 +1891,7 @@ module.exports = {
     rebuildOffPlanSite,
     sweepOffPlanSites,
     rebuildPhaseHold,
+    rebuildExtensionsDone,
     finishRebuildIfDone,
     rebuildChargeTower,
     selectFreshPlanMode,

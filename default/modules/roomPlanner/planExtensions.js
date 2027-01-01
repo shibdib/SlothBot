@@ -7,7 +7,7 @@
  * These helpers remain for console / wipe recovery.
  */
 
-const {ensurePlan, getPlan, pushFailure, FailureCodes, packTiles, getPlanMode, rebuildActive, rebuildOffPlanSite, getLayerPacked} = require('planDoc');
+const {ensurePlan, getPlan, pushFailure, FailureCodes, packTiles, getPlanMode, rebuildActive, rebuildOffPlanSite, getLayerPacked, rebuildOnPlan} = require('planDoc');
 const siteBudget = require('planSiteBudget');
 const {isPlannerShadow} = require('planFlag');
 const {hasSpawnOrSpawnSite} = require('planActors');
@@ -41,7 +41,7 @@ const {
     isHubRelativeExtensionParity,
 } = geom;
 
-const {bunkerTemplate, fastfillExtensionTiles, geomForRoom} = require('planTemplates');
+const {bunkerTemplate, fastfillExtensionTiles, geomForRoom, stampForRoom} = require('planTemplates');
 const {hopDistances, tileWithinHop} = require('planHopGuard');
 const {invalidateRampartSpots} = require('planGeomRamparts');
 const {recalculateRampartsForRoom} = require('planRamparts');
@@ -734,19 +734,166 @@ function dropLabCollarExtensions(room, tiles) {
 }
 
 /**
- * Storage position the hauler walk is measured from: the built storage, or
- * the planned fastfill core storage before it exists.
+ * Planned storage tile for the room's current mode/hub, or null when no
+ * hub/stamp is committed yet.
  */
-function hopStorageOf(room) {
-    if (room.storage && room.storage.pos) return {x: room.storage.pos.x, y: room.storage.pos.y};
-    if (!room.hub || getPlanMode(room) !== 'fastfill') return null;
-    const core = geomForRoom(room).core || [];
-    for (let i = 0; i < core.length; i++) {
-        if (core[i].structureType === STRUCTURE_STORAGE) {
-            return {x: room.hub.x + core[i].x, y: room.hub.y + core[i].y};
+function plannedStoragePos(room) {
+    if (!room) return null;
+    const hub = room.hub || require('planDoc').getHub(room);
+    if (!hub) return null;
+    if (getPlanMode(room) === 'fastfill') {
+        const core = geomForRoom(room).core || [];
+        for (let i = 0; i < core.length; i++) {
+            if (core[i].structureType === STRUCTURE_STORAGE) {
+                return {x: hub.x + core[i].x, y: hub.y + core[i].y};
+            }
+        }
+        return null;
+    }
+    const tpl = stampForRoom(room) || [];
+    for (let i = 0; i < tpl.length; i++) {
+        const entry = tpl[i];
+        if (entry && entry.structureType === STRUCTURE_STORAGE && entry.pos && entry.pos.length) {
+            return {x: hub.x + entry.pos[0].x, y: hub.y + entry.pos[0].y};
         }
     }
     return null;
+}
+
+/**
+ * Storage position the hauler walk is measured from. During a staged
+ * rebuild this is the planned (new-plan) storage until the on-plan storage
+ * is built: measuring from the off-plan storage being replaced strands
+ * every new-plan extension tile beyond hop range of the old base, so the
+ * extension deficit can never close and storage/terminal/seal/specials
+ * (all gated on extensions) never proceed. Before any storage exists the
+ * planned tile is likewise the relevant position.
+ */
+function hopStorageOf(room) {
+    if (!room) return null;
+    const planned = plannedStoragePos(room);
+    if (planned && rebuildActive(room)) {
+        if (!room.storage) return planned;
+        if (rebuildOnPlan(room, STRUCTURE_STORAGE, room.storage.pos) === false) return planned;
+    }
+    if (room.storage && room.storage.pos) return {x: room.storage.pos.x, y: room.storage.pos.y};
+    return planned;
+}
+
+function extensionCapFor(room) {
+    if (!room || !room.controller) return 0;
+    const table = CONTROLLER_STRUCTURES[STRUCTURE_EXTENSION];
+    const level = room.controller.level || 0;
+    return table ? (table[level] || 0) : 0;
+}
+
+/**
+ * The single extension-tile validity predicate used for candidates, for
+ * packed-layer commits, and for placement: in-bounds, not terrain wall,
+ * no source/controller/mineral clearance violation, and classify ok.
+ * A tile with a built extension counts as a plan member when clearance
+ * passes (classify reports occupied for built tiles); built tiles are
+ * grandfathered here so validation does not churn live capacity, while
+ * clearance violations still drop out for removeInvalidExtensions.
+ */
+function extensionTilePlaceable(room, x, y, excluded, builtKeys) {
+    if (x < 1 || x > 48 || y < 1 || y > 48) return false;
+    const pos = new RoomPosition(x, y, room.name);
+    if (getExtensionClearanceViolation(room, pos, excluded)) return false;
+    if (builtKeys && builtKeys.has(x + ',' + y)) return true;
+    const terrain = Game.map.getRoomTerrain(room.name);
+    if ((terrain.get(x, y) & TERRAIN_MASK_WALL) !== 0) return false;
+    return classifyExtensionTile(room, pos, excluded) === 'ok';
+}
+
+/**
+ * Validated extension set: deduped placeable tiles, then the hop guard
+ * (measured from hopStorageOf). This is the only set computeExtensionPlan
+ * returns, syncExtensionPlanToDoc commits, and placement consumes.
+ */
+function validatedExtensionTiles(room, tiles, stampKeys) {
+    if (!room || !tiles || !tiles.length) return [];
+    const excluded = buildLayoutExcluded(room);
+    // "Occupied by our own extension" is one notion: a built extension or an
+    // own extension site. Both stay plan members (subject to clearance).
+    const builtKeys = new Set();
+    const exts = room.extensions || [];
+    for (let i = 0; i < exts.length; i++) {
+        if (exts[i] && exts[i].pos) builtKeys.add(exts[i].pos.x + ',' + exts[i].pos.y);
+    }
+    const extSites = room.constructionSites || [];
+    for (let i = 0; i < extSites.length; i++) {
+        const s = extSites[i];
+        if (s && s.pos && s.structureType === STRUCTURE_EXTENSION) builtKeys.add(s.pos.x + ',' + s.pos.y);
+    }
+    const seen = new Set();
+    const placeable = [];
+    for (let i = 0; i < tiles.length; i++) {
+        const t = tiles[i];
+        if (!t || t.x == null || t.y == null) continue;
+        const key = t.x + ',' + t.y;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        if (!extensionTilePlaceable(room, t.x, t.y, excluded, builtKeys)) continue;
+        placeable.push({x: t.x, y: t.y});
+    }
+    return hopGuardTiles(room, placeable, stampKeys);
+}
+
+function topUpValidatedExtensions(room, validated, poolTiles, cap) {
+    const want = cap || extensionCapFor(room);
+    if (!want || !validated || validated.length >= want) return validated || [];
+    const seen = new Set(validated.map(t => t.x + ',' + t.y));
+    const out = validated.slice();
+    for (let i = 0; i < (poolTiles || []).length && out.length < want; i++) {
+        const t = poolTiles[i];
+        if (!t || t.x == null || t.y == null) continue;
+        const key = t.x + ',' + t.y;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push({x: t.x, y: t.y});
+    }
+    return out;
+}
+
+function validatedWithTopUp(room, tiles, stampKeys) {
+    let validated = validatedExtensionTiles(room, tiles, stampKeys);
+    const cap = extensionCapFor(room);
+    if (cap && validated.length < cap) {
+        validated = topUpValidatedExtensions(room, validated, findFallbackCandidates(room), cap);
+    }
+    return validated;
+}
+
+function fastfillValidatedExtensions(room, filled, stampKeys) {
+    let validated = validatedExtensionTiles(room, filled.tiles || filled, stampKeys);
+    const cap = extensionCapFor(room);
+    if (cap && validated.length < cap) {
+        const topped = topUpExtensionTiles(room, validated);
+        validated = validatedExtensionTiles(room, topped.tiles || topped, stampKeys);
+    }
+    return validated;
+}
+
+function extensionStampKeys(room) {
+    const mode = getPlanMode(room);
+    if (mode === 'dynamic') return null;
+    const hub = room.hub || require('planDoc').getHub(room);
+    if (!hub) return null;
+    if (mode === 'fastfill') {
+        const rot = require('planTemplates').fastfillRotationOf(room);
+        const variant = require('planTemplates').fastfillVariantOf(room);
+        const terrain = Game.map.getRoomTerrain(room.name);
+        const tiles = fastfillExtensionTiles(hub.x, hub.y, null, rot, terrain, variant) || [];
+        const set = new Set();
+        for (let i = 0; i < tiles.length; i++) set.add(tiles[i].x + ',' + tiles[i].y);
+        return set;
+    }
+    const tiles = getBunkerExtensionTiles(room);
+    if (!tiles.length) return null;
+    const set = new Set();
+    for (let i = 0; i < tiles.length; i++) set.add(tiles[i].x + ',' + tiles[i].y);
+    return set;
 }
 
 /**
@@ -778,10 +925,23 @@ function hopGuardTiles(room, tiles, stampKeys) {
     }
     const terrain = Game.map.getRoomTerrain(room.name);
     const dist = hopDistances(terrain, objects, storage);
+    const builtKeys = new Set();
+    for (let i = 0; i < structs.length; i++) {
+        const s = structs[i];
+        if (s && s.pos && s.structureType === STRUCTURE_EXTENSION) builtKeys.add(s.pos.x + ',' + s.pos.y);
+    }
+    for (let i = 0; i < sites.length; i++) {
+        const s = sites[i];
+        if (s && s.pos && s.structureType === STRUCTURE_EXTENSION) builtKeys.add(s.pos.x + ',' + s.pos.y);
+    }
     const out = [];
     for (let i = 0; i < tiles.length; i++) {
         const t = tiles[i];
         if (stampKeys && stampKeys.has(t.x + ',' + t.y)) {
+            out.push(t);
+            continue;
+        }
+        if (builtKeys.has(t.x + ',' + t.y)) {
             out.push(t);
             continue;
         }
@@ -814,7 +974,7 @@ function computeExtensionPlan(room) {
         for (let i = 0; i < planned.length; i++) stamp.add(planned[i].x + ',' + planned[i].y);
         return {
             mode,
-            extensions: hopGuardTiles(room, filled.tiles || filled, stamp),
+            extensions: fastfillValidatedExtensions(room, filled, stamp),
             corridors: [],
             fallback: [],
             deficit,
@@ -829,7 +989,7 @@ function computeExtensionPlan(room) {
         const corridors = getCorridorPositions(room) || [];
         return {
             mode,
-            extensions: hopGuardTiles(room, extensions.map(p => ({x: p.x, y: p.y})), null),
+            extensions: validatedWithTopUp(room, extensions.map(p => ({x: p.x, y: p.y})), null),
             corridors: corridors.map(p => ({x: p.x, y: p.y})),
             fallback: [],
             deficit,
@@ -863,7 +1023,7 @@ function computeExtensionPlan(room) {
 
     return {
         mode,
-        extensions: hopGuardTiles(room, extensions, bunkerStamp),
+        extensions: validatedWithTopUp(room, extensions, bunkerStamp),
         corridors: [],
         fallback,
         deficit,
@@ -914,9 +1074,21 @@ function syncExtensionPlanToDoc(room, planResult) {
     const plan = ensurePlan(room, {resync: false}) || getPlan(room);
     if (!plan || !plan.layers) return null;
     const result = planResult || computeExtensionPlan(room);
+    const stampKeys = extensionStampKeys(room);
+    let validated = validatedExtensionTiles(room, result.extensions || [], stampKeys);
+    const cap = extensionCapFor(room);
+    if (cap && validated.length < cap) {
+        validated = topUpValidatedExtensions(room, validated, findFallbackCandidates(room), cap);
+    }
+    const committed = Object.assign({}, result, {
+        extensions: validated,
+        added: getPlanMode(room) === 'fastfill'
+            ? validated.filter(t => !(stampKeys && stampKeys.has(t.x + ',' + t.y)))
+            : (result.added || []),
+    });
 
-    plan.layers.extensions.packed = result.extensions.length
-        ? packTiles(result.extensions)
+    plan.layers.extensions.packed = committed.extensions.length
+        ? packTiles(committed.extensions)
         : [];
     plan.layers.extensions.rev = EXTENSION_LAYOUT_VERSION;
     plan.layers.extensions.access = result.access;
@@ -929,7 +1101,7 @@ function syncExtensionPlanToDoc(room, planResult) {
     plan.meta.layoutVersions = plan.meta.layoutVersions || {};
     plan.meta.layoutVersions.extensions = EXTENSION_LAYOUT_VERSION;
     writeExtensionShortfall(room, plan);
-    retireStaleBackfill(room, result);
+    retireStaleBackfill(room, committed);
     plan.meta.lastSyncTick = Game.time;
     return plan;
 }
@@ -976,13 +1148,14 @@ function recordSkip(room, reason, extra) {
 function placeFromCandidates(room, positions, limit) {
     let placed = 0;
     const shadow = isPlannerShadow(room);
+    const excluded = buildLayoutExcluded(room);
 
     for (let i = 0; i < positions.length; i++) {
         if (placed >= limit || getExtensionDeficit(room) <= 0) break;
 
         const {x, y} = positions[i];
         const pos = new RoomPosition(x, y, room.name);
-        if (classifyExtensionTile(room, pos) !== 'ok') continue;
+        if (!extensionTilePlaceable(room, x, y, excluded, null)) continue;
 
         const req = siteBudget.request(room, 'extensions', 1);
         if (req.allowed < 1) {
@@ -1139,7 +1312,7 @@ function findFallbackCandidates(room) {
             extensions.push({x: nx, y: ny});
         }
     }
-    return hopGuardTiles(room, extensions, null);
+    return validatedExtensionTiles(room, extensions, null);
 }
 
 /**
