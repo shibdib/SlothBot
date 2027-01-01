@@ -200,6 +200,11 @@ const FORMING_ABANDON_TTL = 600;
 // Incomplete wave with nothing queued/spawning/walking in: recycle after this.
 const FORMING_STALL_TICKS = 500;
 
+// Absolute cap on forming from the wave's first forming tick. Renewal, rebinding,
+// and a mate waiting in another room do not reset it, and waveStillIncoming()
+// cannot hold the wave open past it. Expiry dissolves the wave (park or recycle).
+const FORMING_BUDGET_TICKS = 600;
+
 // Assembled wave waiting on labs. Past this, commit if required boosts landed
 // or recycle a siege that never got HEAL/TOUGH.
 const BOOST_WAIT_TICKS = 300;
@@ -2526,11 +2531,102 @@ class RoleLongbowSquad {
         return require('siegeSquad').shapeReady(members);
     }
 
-    // Duos close on their partner, the same range-1 follow the exit code
-    // uses. Quads call getInPosition, the packed 2×2 filler. A partial
-    // slot map is never stored.
-    walkToShape() {
-        return false;
+    // squadEngine does not run for a forming wave, so this is its one move.
+    // Duos close on their partner. Quads walk onto a shared 2×2 pad; only the
+    // pad is stored, slots are re-derived from positions every tick.
+    walkToShape(creep) {
+        if (!creep || !creep.pos || !creep.room || creep.fatigue || this.formationReady(creep)) return false;
+        const leader = this.quadLeader(creep);
+        const wave = this.squadForWave(creep)
+            .filter((c) => c && c.pos && !c.spawning && c.pos.roomName === creep.pos.roomName)
+            .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+        if (wave.length < 2) return false;
+        if (wave.length < 4) {
+            if (creep.id === leader.id || creep.pos.getRangeTo(leader) <= 1) return false;
+            return this.stepToShape(creep, leader.pos, 1);
+        }
+        const pad = this.shapePad(leader, wave);
+        if (!pad) return false;
+        const slot = this.shapeSlot(creep, wave, pad);
+        if (!slot || (creep.pos.x === slot.x && creep.pos.y === slot.y)) return false;
+        return this.stepToShape(creep, new RoomPosition(slot.x, slot.y, creep.pos.roomName), 0);
+    }
+
+    // One step of the form-up walk, issued by the same mover as other squad steps.
+    stepToShape(creep, target, range) {
+        const path = creep.pos.findPathTo(target, {range: range});
+        if (!path.length) return false;
+        return this.issueSquadDirs(creep, [creep], [{id: creep.id, dir: path[0].direction}]);
+    }
+
+    // Nearest open 2×2 to the middle of the wave, off the spawn apron and clear
+    // of the labs. Repicked after 50 ticks in case something is parked on it.
+    shapePad(leader, wave) {
+        const room = leader.room;
+        const misc = leader.memory.misc || (leader.memory.misc = {});
+        const cached = misc.shapePad;
+        if (cached && cached.roomName === room.name && Game.time - cached.tick < 50) return cached;
+
+        const terrain = room.getTerrain();
+        const inWave = new Set(wave.map((c) => c.id));
+        const taken = new Set((room.myCreeps || [])
+            .filter((c) => !inWave.has(c.id))
+            .map((c) => c.pos.x + ',' + c.pos.y));
+        const near = (list, x, y, range) => (list || [])
+            .some((s) => Math.max(Math.abs(s.pos.x - x), Math.abs(s.pos.y - y)) <= range);
+        const open = (x, y) => x >= 2 && x <= 47 && y >= 2 && y <= 47
+            && terrain.get(x, y) !== TERRAIN_MASK_WALL
+            && !taken.has(x + ',' + y)
+            && !near(room.spawns, x, y, 1)
+            && !near(room.labs, x, y, 2)
+            && !new RoomPosition(x, y, room.name).checkForImpassible(false, true);
+
+        const cx = Math.round(wave.reduce((sum, c) => sum + c.pos.x, 0) / wave.length);
+        const cy = Math.round(wave.reduce((sum, c) => sum + c.pos.y, 0) / wave.length);
+        for (let r = 0; r <= 15; r++) {
+            for (let dx = -r; dx <= r; dx++) {
+                for (let dy = -r; dy <= r; dy++) {
+                    if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+                    const x = cx + dx;
+                    const y = cy + dy;
+                    if (open(x, y) && open(x + 1, y) && open(x, y + 1) && open(x + 1, y + 1)) {
+                        misc.shapePad = {x: x, y: y, roomName: room.name, tick: Game.time};
+                        return misc.shapePad;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    // Bodies already on the pad keep their tile. The rest take the nearest
+    // free one in name order, so every member derives the same assignment.
+    shapeSlot(creep, wave, pad) {
+        const free = [
+            {x: pad.x, y: pad.y}, {x: pad.x + 1, y: pad.y},
+            {x: pad.x, y: pad.y + 1}, {x: pad.x + 1, y: pad.y + 1}
+        ];
+        const waiting = [];
+        for (let i = 0; i < wave.length; i++) {
+            const body = wave[i];
+            const at = free.findIndex((s) => s.x === body.pos.x && s.y === body.pos.y);
+            if (at < 0) waiting.push(body);
+            else {
+                const slot = free.splice(at, 1)[0];
+                if (body.id === creep.id) return slot;
+            }
+        }
+        const range = (body, s) => Math.max(Math.abs(body.pos.x - s.x), Math.abs(body.pos.y - s.y));
+        for (let i = 0; i < waiting.length && free.length; i++) {
+            const body = waiting[i];
+            let best = 0;
+            for (let s = 1; s < free.length; s++) {
+                if (range(body, free[s]) < range(body, free[best])) best = s;
+            }
+            const slot = free.splice(best, 1)[0];
+            if (body.id === creep.id) return slot;
+        }
+        return null;
     }
 
     goToMusterPad(creep) {
@@ -2543,9 +2639,13 @@ class RoleLongbowSquad {
         return true;
     }
 
-    commitSquad(creep, squad) {
+    // size: bodies actually committing, when the forming budget closes a short wave.
+    commitSquad(creep, squad, size) {
         const waitFor = (creep.memory.misc && creep.memory.misc.waitFor) || ((squad && squad.length) + 1) || 1;
         const members = (squad && creep.memory.leader) ? squad.concat(creep) : this.squadForWave(creep);
+        // Commit-ready: drop the home forming budget for the whole wave,
+        // including mates not in the passed member list, before sealing.
+        this.clearWaveFormStart(creep);
         for (let i = 0; i < members.length; i++) {
             const c = members[i];
             if (!c) continue;
@@ -2553,8 +2653,9 @@ class RoleLongbowSquad {
             if (c.clearShibMove) c.clearShibMove();
             if (!c.memory.misc) c.memory.misc = {};
             c.memory.misc.sealed = true;
-            c.memory.misc.committedSize = waitFor;
+            c.memory.misc.committedSize = size || waitFor;
             c.memory.misc.boostWaitTick = undefined;
+            this.clearFormStart(c);
             c.memory.initialFormUp = true;
             if (c.memory._shibMove !== undefined) delete c.memory._shibMove;
             if (c.memory.idle !== undefined) delete c.memory.idle;
@@ -2579,11 +2680,108 @@ class RoleLongbowSquad {
         }
     }
 
+    // The budget belongs to the wave. Every member carries the oldest start, so
+    // losing or replacing the lead does not restart the clock.
+    shareFormStart(creep) {
+        const colonyOf = (c) => (c.memory.misc && c.memory.misc.formColony) || c.memory.colony;
+        const home = colonyOf(creep);
+        const wave = [creep];
+        const mates = this.sameWaveLive(creep);
+        for (let i = 0; i < mates.length; i++) {
+            const mate = mates[i];
+            if (mate !== creep && !mate.memory.recycleAsk && colonyOf(mate) === home) wave.push(mate);
+        }
+        let start = Game.time;
+        for (let i = 0; i < wave.length; i++) {
+            const stamp = wave[i].memory.misc && wave[i].memory.misc.formStart;
+            if (stamp && stamp < start) start = stamp;
+        }
+        for (let i = 0; i < wave.length; i++) {
+            if (!wave[i].memory.misc) wave[i].memory.misc = {};
+            wave[i].memory.misc.formStart = start;
+        }
+        return start;
+    }
+
+    formingBudgetSpent(creep) {
+        const start = creep.memory.misc && creep.memory.misc.formStart;
+        return !!start && Game.time - start >= FORMING_BUDGET_TICKS;
+    }
+
+    // The stamp belongs to one wave. A body that leaves it (commit, park,
+    // recycle) must not carry the old start into its next wave.
+    clearFormStart(creep) {
+        if (creep && creep.memory && creep.memory.misc) creep.memory.misc.formStart = undefined;
+    }
+
+    // The stamp belongs to the wave, not one body. Clearing only the leader
+    // let shareFormStart resurrect the oldest stamp from a mate on the next
+    // tick, so an assembled/boosted wave that later split across rooms was
+    // dissolved by the original home budget.
+    clearWaveFormStart(creep) {
+        if (!creep) return;
+        this.clearFormStart(creep);
+        const seen = new Set([creep]);
+        const clearMate = (mate) => {
+            if (!mate || seen.has(mate)) return;
+            seen.add(mate);
+            this.clearFormStart(mate);
+        };
+        const wave = this.sameWaveLive(creep) || [];
+        for (let i = 0; i < wave.length; i++) clearMate(wave[i]);
+        const squad = this.squadForWave(creep) || [];
+        for (let i = 0; i < squad.length; i++) clearMate(squad[i]);
+    }
+
+    // Budget spent: any member at the colony can close the wave. The present
+    // bodies are regrouped so one of them leads, and the absent ones are
+    // released. False when the present bodies cannot go on their own.
+    commitShortWave(creep) {
+        const present = this.sameWaveLiveInRoom(creep);
+        if (present.length < 2) return false;
+        this.forceWaveGroup(present);
+        const leader = present.find((c) => c.memory.leader);
+        if (!this.presentWaveSufficient(leader, present)) return false;
+        const colonyOf = (c) => (c.memory.misc && c.memory.misc.formColony) || c.memory.colony;
+        // Read before the commit: sealed bodies no longer match the wave.
+        const absent = this.sameWaveLive(leader)
+            .filter((c) => present.indexOf(c) < 0 && colonyOf(c) === colonyOf(leader));
+        for (let i = 0; i < absent.length; i++) this.dropWaveWait(absent[i], true);
+        this.commitSquad(leader, present.filter((c) => c !== leader), present.length);
+        return true;
+    }
+
+    // Can the bodies that are here go without the rest of the wave? Same gates
+    // as a full commit, applied to the present members.
+    presentWaveSufficient(creep, present) {
+        if (present.length < 2) return false;
+        if (!this.waveBoostReport(creep).complete) return false;
+        if (this.needsAdjacentHealer(creep)
+            && !require('siegeSquad').shapeReady(this.waveShapeMembers(creep))) return false;
+        if (this.firstWaveTierBlocked(creep)) return false;
+        return !this.incomingExceedsSurvival(creep, present);
+    }
+
     formingGiveUp(creep) {
         const waitFor = (creep.memory.misc && creep.memory.misc.waitFor) || 0;
         if (!(waitFor > 1) || this.isSquadCommitted(creep)) return false;
+        // formStart only governs a wave still waiting for its full
+        // complement. Once assembled, clear it wave-wide so a later
+        // split/travel re-entry starts a fresh budget instead of
+        // resurrecting the oldest stamp via shareFormStart.
+        if (this.waveAssembled(creep)) {
+            this.clearWaveFormStart(creep);
+            return false;
+        }
+        const misc = creep.memory.misc || (creep.memory.misc = {});
+        this.shareFormStart(creep);
         const live = this.sameWaveLiveInRoom(creep).length;
-        if (live >= waitFor) return false;
+        if (live >= waitFor) {
+            this.clearWaveFormStart(creep);
+            return false;
+        }
+        // Checked before the TTL and incoming gates so neither can defer it.
+        if (this.formingBudgetSpent(creep)) return true;
         // Eggs and walkers must finish. A queue entry that cannot spawn must
         // not hold the pad until TTL expires.
         if ((creep.ticksToLive || Infinity) < FORMING_ABANDON_TTL) {
@@ -2726,6 +2924,7 @@ class RoleLongbowSquad {
         for (let i = 0; i < extras.length; i++) {
             const extra = extras[i];
             if (!extra) continue;
+            this.clearFormStart(extra);
             if (!idleMilitary.park(extra)) {
                 if (extra.ungroupFromSquad) extra.ungroupFromSquad();
                 if (extra.recycleCreep) extra.recycleCreep();
@@ -2761,6 +2960,7 @@ class RoleLongbowSquad {
 
     offerReuse(creep) {
         if (!creep) return false;
+        this.clearFormStart(creep);
         if (idleMilitary.park(creep)) return true;
         if (creep.recycleCreep) {
             this.noteContestRecycle(creep);
@@ -2779,6 +2979,7 @@ class RoleLongbowSquad {
             const c = list[i];
             if (!c || seen[c.name]) continue;
             seen[c.name] = true;
+            this.clearFormStart(c);
             if (idleMilitary.park(c)) parked = true;
             else if (c.recycleCreep) c.recycleCreep();
         }
@@ -2864,6 +3065,7 @@ class RoleLongbowSquad {
             if (creep.clearBoostLabs) creep.clearBoostLabs();
             if (!dissolveNow) return;
         }
+        this.clearFormStart(creep);
         if (idleMilitary.park(creep)) return;
         const mem = creep.memory;
         if (mem && mem.misc) {
@@ -2911,9 +3113,15 @@ class RoleLongbowSquad {
         if (colony && creep.room.name !== colony) {
             if (abort) {
                 if (this.creepBoostOpen(creep)) return true;
+                // The members at home decide whether they can go short.
+                if (this.formingBudgetSpent(creep)
+                    && this.sameWaveLive(creep).filter((c) => c.room.name === colony).length >= 2) return true;
                 this.recycleForming(creep);
                 return true;
             }
+            // Leaving the home forming phase: the home budget is done.
+            // Clear it wave-wide so destination form-up starts fresh.
+            if (assembled) this.clearWaveFormStart(creep);
             return true;
         }
 
@@ -2921,6 +3129,7 @@ class RoleLongbowSquad {
 
         if (abort) {
             if (this.creepBoostOpen(creep)) return true;
+            if (this.formingBudgetSpent(creep) && this.commitShortWave(creep)) return false;
             this.recycleForming(creep);
             return true;
         }
@@ -2936,6 +3145,10 @@ class RoleLongbowSquad {
             return true;
         }
 
+        // Assembled: the forming budget has done its job. Drop the stamp
+        // wave-wide so a later re-entry into forming starts a fresh budget
+        // instead of being dissolved by the old one on its first tick.
+        this.clearWaveFormStart(creep);
         return this.finishFormingWave(creep);
     }
 
@@ -2945,9 +3158,10 @@ class RoleLongbowSquad {
             this.offerReuse(creep);
             return true;
         }
-        // Followers do not commit. Once boosted they still walk to their slot.
+        // Followers do not commit. Once the wave is boosted they walk to their slot.
         if (!creep.memory.leader) {
-            if (this.memberHasRequiredSiegeBoosts(creep)) this.walkToShape(creep);
+            if (this.needsAdjacentHealer(creep) && this.memberHasRequiredSiegeBoosts(creep)
+                && this.waveBoostReport(creep).complete) this.walkToShape(creep);
             return true;
         }
 
