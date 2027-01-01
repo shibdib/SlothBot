@@ -1031,6 +1031,14 @@ function findStructuresOfType(room, type) {
     if (typeof room._structuresOfType === 'function') {
         return room._structuresOfType(type);
     }
+    // Skip-heavy intel (unowned SK/highway) must not issue a FIND_STRUCTURES
+    // scan per structure type. Filter the shared per-tick structure list instead.
+    if (room._intelSkipHeavy) {
+        const list = (typeof global !== 'undefined' && global.roomStructuresFromGame)
+            ? global.roomStructuresFromGame(room) || []
+            : [];
+        return list.filter(s => s && s.structureType === type);
+    }
     const native = room.__nativeFind || room.find;
     return native.call(room, FIND_STRUCTURES, {filter: {structureType: type}}) || [];
 }
