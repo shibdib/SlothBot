@@ -4,17 +4,12 @@
  * Loads the real planState, planAccess and util.minCut.
  * Run: node test/planner-resume-harness.js
  */
+require('./screeps-globals');
 const assert = require('assert');
 const path = require('path');
 const Module = require('module');
 
 const PLANNER = path.join(__dirname, '../default/modules/roomPlanner');
-
-global.TERRAIN_MASK_WALL = 1;
-global.STRUCTURE_ROAD = 'road';
-global.STRUCTURE_RAMPART = 'rampart';
-global.STRUCTURE_CONTAINER = 'container';
-global.STRUCTURE_SPAWN = 'spawn';
 
 let reads = 0;
 const terrain = {
@@ -47,16 +42,22 @@ function testTerrainLabellingResumes() {
     const spec = {roomName: 'W1N1', sources: [{x: 10, y: 10}], minerals: [], exits: {}};
     const check = () => planAccess.keyPathsStayOpen(terrain, {x: 25, y: 25}, new Set(), spec);
     console.log = () => {};
+    // Construction-direct is exempt from the CPU budget, so run this case as a live pass.
+    const constructionCheck = Memory.constructionCheck;
+    Memory.constructionCheck = false;
     for (let i = 0; i < 12; i++) {
         Game.time++;
+        used = 0;
         const result = check();
         assert.strictEqual(result.deferred, true, 'over-budget check is deferred');
         assert.strictEqual(result.ok, false, 'deferred check is not a success');
     }
     step = 0;
+    used = 0;
     Game.time += 20;
     assert.strictEqual(check().ok, true, 'check completes with budget');
     assert.ok(reads < 3000, 'terrain was scanned once, not once per tick: ' + reads);
+    Memory.constructionCheck = constructionCheck;
 }
 
 function testMinCutResumes() {

@@ -57,6 +57,7 @@ function testPlannerTickCap() {
     check(!planState.plannerTickBudgetExhausted(), 'construction-direct ignores the live cap');
     check(!planState.cpuBudgetExhausted(), 'construction-direct floods/min-cut stay deterministic');
     Memory.constructionCheck = 0;
+    check(planState.plannerTickBudgetExhausted(), 'live cap applies again after construction-direct');
 
     used = 0.4;
     Game.time = 2001;
