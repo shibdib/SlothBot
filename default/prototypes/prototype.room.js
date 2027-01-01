@@ -1474,7 +1474,12 @@ Room.prototype.cacheRoomIntel = function (force = false) {
 
         // SK towers
         if (roomIntel.sk) {
-            const towers = structuresOf(STRUCTURE_TOWER);
+            // Skip-heavy: structuresOf(tower) fills every type from a full
+            // structure scan. Towers here are never ours, so a hostile find
+            // is complete and leaves the shared room caches untouched.
+            const towers = this._intelSkipHeavy
+                ? this.find(FIND_HOSTILE_STRUCTURES, {filter: {structureType: STRUCTURE_TOWER}})
+                : structuresOf(STRUCTURE_TOWER);
             if (towers.length) {
                 purgeBadRoute(this.name);
                 roomIntel.towers = towers.length;

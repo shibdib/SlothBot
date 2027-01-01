@@ -9,9 +9,27 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
-const lodash = require('lodash');
 // Fills any standard Screeps global not listed below into every vm context.
 require('./screeps-globals');
+
+// The gate has no lodash package. These follow lodash 3 (the Screeps `_`) for
+// every helper cacheRoomIntel calls.
+const lodashMock = {
+    max: (list, fn) => {
+        let best = -Infinity;
+        let bestScore = -Infinity;
+        for (const value of Object.values(list || {})) {
+            const score = fn ? fn(value) : value;
+            if (score > bestScore) {
+                best = value;
+                bestScore = score;
+            }
+        }
+        return best;
+    },
+    sum: (list) => Object.values(list || {}).reduce((total, value) => total + value, 0),
+    uniq: (list) => Array.from(new Set(list || [])),
+};
 
 const STANDARD_CONSTANTS = {
     FIND_STRUCTURES: 107,
@@ -138,7 +156,7 @@ function buildContext(structures) {
     const findCalls = [];
     const context = {
         console,
-        _: lodash,
+        _: lodashMock,
         require: () => ({}),
         module: {exports: {}},
         Memory: {},
@@ -322,6 +340,20 @@ function tests() {
         assert.strictEqual(roomIntel.microUpdate, 100);
         assert.strictEqual(roomIntel.invaderCore, 100 + 1500);
         assert.strictEqual(roomIntel.portal, JSON.stringify({destination, until: 600}));
+    }]);
+
+    results.push(['cacheRoomIntel on SK room with _intelSkipHeavy looks up towers without a FIND_STRUCTURES scan', () => {
+        const lair = {structureType: 'keeperLair', my: false, id: 'lair-cache', pos: {x: 20, y: 21}};
+        const {context, room, findCalls} = buildContext([lair]);
+        context._intelSkipHeavy = true;
+        Object.defineProperty(room, 'mineral', {value: undefined, configurable: true});
+        const roomIntel = {};
+        context.INTEL[room.name] = roomIntel;
+        room.cacheRoomIntel();
+        assertNoStructureScan(findCalls);
+        assert.strictEqual(roomIntel.sk, true);
+        assert.strictEqual(roomIntel.towers, undefined);
+        assert.strictEqual(roomIntel.microUpdate, 100);
     }]);
 
     return results;
