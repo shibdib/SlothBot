@@ -1,10 +1,11 @@
 /*
  * Shared periodic-job schedule.
  *
- * Grafana and the energy ledger keep their own phases. Every other periodic
- * job (remote refresh, terminal ledger, planner, market-book fetch) consults
- * this module so it never lands on those ticks — including when GRAFANA_PHASE
- * is overridden, and including resumed chunks of an in-progress job.
+ * Grafana and the energy ledger keep their own phases via module.tickSchedule.
+ * Every other periodic job (remote refresh, terminal ledger, planner,
+ * market-book fetch) consults this module so it never lands on those ticks —
+ * including extra ledger slots, GRAFANA_PHASE overrides, and resumed chunks
+ * of an in-progress job.
  *
  * This is a collision veto, not a cadence change: callers keep their existing
  * periods and skip a reserved tick instead of doing the work there.
@@ -12,6 +13,7 @@
 
 'use strict';
 
+const tickSchedule = require('module.tickSchedule');
 const PERIOD = 20;
 const ENERGY_SNAP = 6;
 const ENERGY_CLOSE = 7;
@@ -26,11 +28,7 @@ let claimed = {tick: -1, kind: null};
 
 function grafanaPhase(interval) {
     const n = interval > 0 ? interval : PERIOD;
-    try {
-        const persist = require('module.memoryPersist');
-        if (persist && typeof persist.statsPhase === 'function') return persist.statsPhase(n);
-    } catch (e) { /* optional during tests */ }
-    const raw = typeof GRAFANA_PHASE === 'number' ? GRAFANA_PHASE : GRAFANA_DEFAULT;
+    const raw = tickSchedule.resolve().grafanaPhase;
     return ((raw | 0) % n + n) % n;
 }
 
@@ -42,8 +40,14 @@ function phaseOf(time, interval) {
 
 function reservedPhase(phase, interval) {
     const n = interval > 0 ? interval : PERIOD;
-    if (phase === (ENERGY_SNAP % n) || phase === (ENERGY_CLOSE % n)) return true;
-    return phase === grafanaPhase(n);
+    const s = tickSchedule.resolve();
+    const p = ((phase % n) + n) % n;
+    if (p === (s.grafanaPhase % n)) return true;
+    const slots = s.slots;
+    for (let i = 0; i < slots.length; i++) {
+        if (p === (slots[i].before % n) || p === (slots[i].after % n)) return true;
+    }
+    return false;
 }
 
 /** True when this tick is free of Grafana and both energy-ledger phases. */
@@ -58,7 +62,12 @@ function isGrafanaTick(time, interval) {
 function isEnergyLedgerTick(time, interval) {
     const p = phaseOf(time, interval);
     const n = interval > 0 ? interval : PERIOD;
-    return p === (ENERGY_SNAP % n) || p === (ENERGY_CLOSE % n);
+    const s = tickSchedule.resolve();
+    const slots = s.slots;
+    for (let i = 0; i < slots.length; i++) {
+        if (p === (slots[i].before % n) || p === (slots[i].after % n)) return true;
+    }
+    return false;
 }
 
 /**
@@ -95,6 +104,7 @@ function empireSyncDue(time) {
 
 function _resetForTest() {
     claimed = {tick: -1, kind: null};
+    tickSchedule._resetForTest();
 }
 
 module.exports = {

@@ -141,8 +141,51 @@ function testJobsWireHelper() {
     check(grafana.indexOf('getUsed() - t0 > COLLECT_CPU_CAP') === -1,
         'grafana collect no longer uses an ad-hoc COLLECT_CPU_CAP getUsed-t0 check');
     check(grafana.indexOf("enter('write.segment')") !== -1, 'grafana times write.segment');
-    const energy = fs.readFileSync(path.join(__dirname, '../default/modules/module.energyLedger.js'), 'utf8');
-    check(energy.indexOf('remaining < 3') !== -1, 'energy ledger skips FIND_DROPPED without 3 CPU of headroom');
+}
+
+// Behavior: the energy ledger reads FIND_DROPPED_RESOURCES only while its
+// slice still has headroom; a costly creep walk first means it skips it.
+function testLedgerFindHeadroom() {
+    const ledger = require('module.energyLedger');
+    let used = 0;
+    let drops = 0;
+    const room = {
+        name: 'W1N1',
+        containers: [], links: [], towers: [], spawns: [], extensions: [], labs: [],
+        storage: null, terminal: null, nuker: null, powerSpawn: null, factory: null,
+        tombstones: [], ruins: [], hostileCreeps: [],
+        find(type) {
+            if (type === FIND_DROPPED_RESOURCES) drops++;
+            return [];
+        },
+    };
+    Game.cpu.getUsed = () => used;
+    Game.cpu.bucket = 10000;
+    Game.rooms = {W1N1: room};
+    global.MY_ROOMS = ['W1N1'];
+    Memory.cpuWatch = {};
+
+    ledger.reset();
+    Game.creeps = {};
+    Game.time = 206;
+    ledger.run();
+    check(drops === 1, 'energy ledger reads FIND_DROPPED with slice headroom, got ' + drops);
+
+    ledger.reset();
+    drops = 0;
+    Object.defineProperty(Game, 'creeps', {
+        configurable: true,
+        enumerable: true,
+        get() { used += 1; return {}; },
+    });
+    Game.time = 226;
+    ledger.run();
+    check(drops === 0, 'energy ledger skips FIND_DROPPED without slice headroom, got ' + drops);
+
+    delete Game.creeps;
+    delete Game.rooms;
+    delete global.MY_ROOMS;
+    Game.cpu.getUsed = () => 0;
 }
 
 function testUnitNames() {
@@ -163,6 +206,7 @@ testNoteSliceOverPath();
 testPlannerUsesHelper();
 testJobsWireHelper();
 testUnitNames();
+testLedgerFindHeadroom();
 
 if (failed) {
     console.error('slice-budget-harness: ' + failed + ' failed');

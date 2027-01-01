@@ -2115,6 +2115,42 @@ function perimeterHasMissingBuilt(room) {
     return missing;
 }
 
+/**
+ * True when a planned perimeter spot is neither a built owned barrier nor a
+ * natural wall. Construction sites do not count: melee on a paper seal is
+ * still kited in the open.
+ */
+function perimeterHasMissingBarrier(room) {
+    if (room._missingBarrierTick === Game.time && room._missingBarrier !== undefined) {
+        return room._missingBarrier;
+    }
+    const spots = getPerimeterSpots(room.name);
+    let missing = false;
+    if (spots.length) {
+        const built = getBuiltBarrierKeySet(room);
+        const towerHubs = resolveTowerHubList(room);
+        const terrain = Game.map.getRoomTerrain(room.name);
+        const hubSet = new Set();
+        for (let i = 0; i < towerHubs.length; i++) {
+            const h = towerHubs[i];
+            if (h) hubSet.add(xyKey(h.x, h.y));
+        }
+        for (let i = 0; i < spots.length; i++) {
+            const p = spots[i];
+            const key = xyKey(p.x, p.y);
+            if (built.has(key) || hubSet.has(key)) continue;
+            if (terrain.get(p.x, p.y) === TERRAIN_MASK_WALL) continue;
+            if (isSiteDenylisted(room, p.x, p.y)) continue;
+            if (isNaturalUnbuildableXY(room, p.x, p.y)) continue;
+            missing = true;
+            break;
+        }
+    }
+    room._missingBarrierTick = Game.time;
+    room._missingBarrier = missing;
+    return missing;
+}
+
 /** True when at least one seal hole can actually be sited this tick. */
 function perimeterHasPlaceableMissing(room) {
     const spots = getPerimeterSpots(room.name);
@@ -3034,6 +3070,7 @@ module.exports = {
     collectCombatFaceTraps,
     isCombatFaceTrapPos,
     perimeterHasMissingBuilt,
+    perimeterHasMissingBarrier,
     perimeterHasPlaceableMissing,
     isOnPerimeterPlanTile,
     isPerimeterHolePlaceable,

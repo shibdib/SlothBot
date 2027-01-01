@@ -69,6 +69,8 @@ function apply(c) {
     if (room === 'W0N1' && y <= 0) { c.pos.roomName = 'W0N2'; c.pos.x = x; c.pos.y = 49; return; }
     if (room === 'W0N2' && y >= 49) { c.pos.roomName = 'W0N1'; c.pos.x = x; c.pos.y = 0; return; }
     if (room === 'W0N2' && y <= 0) { c.pos.roomName = 'W0N3'; c.pos.x = x; c.pos.y = 49; return; }
+    if (room === 'W0N3' && y >= 49) { c.pos.roomName = 'W0N2'; c.pos.x = x; c.pos.y = 0; return; }
+    if (room === 'W0N3' && y <= 0) { c.pos.roomName = 'W0N4'; c.pos.x = x; c.pos.y = 49; return; }
     if (x < 0 || y < 0 || x > 49 || y > 49) return;
     c.pos.x = x;
     c.pos.y = y;
@@ -147,6 +149,7 @@ function testStragglerNeverLatched() {
 // Formed 2x2 one tile back from a 2-wide door: all four move every tick of
 // the roll. Front onto the exit, back up; next tick back crosses, front inland.
 function testAlignedCrossAllMove() {
+    boot();
     const members = [
         {name: 'A0', x: 25, y: 1, room: 'W0N1', leader: true},
         {name: 'A1', x: 26, y: 1, room: 'W0N1'},
@@ -193,6 +196,7 @@ function testAlignedCrossAllMove() {
 
 // One body of a formed square is tired (swamp). The other three wait.
 function testSwampThreeWait() {
+    boot();
     const members = [
         {name: 'A0', x: 20, y: 20, room: 'W0N1', leader: true, fatigue: 0},
         {name: 'A1', x: 21, y: 20, room: 'W0N1', fatigue: 0},
@@ -256,7 +260,199 @@ function testOwnHaulersPassable() {
     delete global.Game;
 }
 
+// Compass hop north from (25,16) walks into the wall at (25,15) and
+// issueOne drops the blocked step, stalling the straggler. Engine catch-up
+// must path around that tile. Room transfers are explicit: W0N2→W0N3→W0N4.
+function testWallTileStragglerCatchup() {
+    boot();
+    Game.map.getRoomTerrain = function (name) {
+        return {
+            get: function (x, y) {
+                if (name === 'W0N2' && x === 25 && y === 15) return 1;
+                return 0;
+            },
+        };
+    };
+    const creeps = [
+        make({name: 'lsqW0', x: 24, y: 20, room: 'W0N4', leader: true, dest: 'W0N4', colony: 'W0N1'}),
+        make({name: 'lsqW1', x: 25, y: 20, room: 'W0N4', dest: 'W0N4', colony: 'W0N1'}),
+        make({name: 'lsqW2', x: 24, y: 21, room: 'W0N4', dest: 'W0N4', colony: 'W0N1'}),
+        make({name: 'lsqW3', x: 25, y: 16, room: 'W0N2', dest: 'W0N4', colony: 'W0N1'}),
+    ];
+    const role = {
+        creep: creeps[0],
+        squadForWave: function () { return creeps; },
+        isSquadCommitted: function () { return true; },
+    };
+    const stray = creeps[3];
+    runTick(role, creeps);
+    assert(stray._dir !== 1, 'first catch-up step does not walk into the wall, dir=' + stray._dir);
+    assert(stray._dir, 'the blocked straggler still gets a pathing step, dir=' + stray._dir
+        + ' reason=' + stray._reason);
+    assert(!(stray.pos.x === 25 && stray.pos.y === 16),
+        'the straggler leaves the tile in front of the wall, now '
+        + stray.pos.roomName + ':' + stray.pos.x + ',' + stray.pos.y);
+    let left = -1;
+    for (let t = 2; t <= 40; t++) {
+        runTick(role, creeps);
+        assert(!(stray.pos.roomName === 'W0N2' && stray.pos.x === 25 && stray.pos.y === 15),
+            't' + t + ' the straggler does not stand on the wall tile');
+        if (stray.pos.roomName !== 'W0N2' && left < 0) left = t;
+        if (left > 0) break;
+    }
+    assert(left > 0, 'the straggler leaves W0N2 around the wall by t40, got '
+        + stray.pos.roomName + ':' + stray.pos.x + ',' + stray.pos.y + ' dir=' + stray._dir);
+}
+
+// Duos never enter squadStep catch-up (length !== 4). bringIn used to
+// compass-hop the straggler into the same wall and stall. Same terrain
+// as the quad case, two bodies, engine.run.
+function testDuoWallTileStragglerCatchup() {
+    boot();
+    Game.map.getRoomTerrain = function (name) {
+        return {
+            get: function (x, y) {
+                if (name === 'W0N2' && x === 25 && y === 15) return 1;
+                return 0;
+            },
+        };
+    };
+    const creeps = [
+        make({name: 'lsqD0', x: 24, y: 20, room: 'W0N4', leader: true, dest: 'W0N4', colony: 'W0N1',
+            misc: {formColony: 'W0N1', waitFor: 2, sealed: true}}),
+        make({name: 'lsqD1', x: 25, y: 16, room: 'W0N2', dest: 'W0N4', colony: 'W0N1',
+            misc: {formColony: 'W0N1', waitFor: 2, sealed: true}}),
+    ];
+    const role = {
+        creep: creeps[0],
+        squadForWave: function () { return creeps; },
+        isSquadCommitted: function () { return true; },
+    };
+    const stray = creeps[1];
+    runTick(role, creeps);
+    assert(stray._dir !== 1, 'duo first catch-up step does not walk into the wall, dir=' + stray._dir);
+    assert(stray._dir, 'the blocked duo straggler still gets a pathing step, dir=' + stray._dir
+        + ' reason=' + stray._reason);
+    assert(!(stray.pos.x === 25 && stray.pos.y === 16),
+        'the duo straggler leaves the tile in front of the wall, now '
+        + stray.pos.roomName + ':' + stray.pos.x + ',' + stray.pos.y);
+    let left = -1;
+    for (let t = 2; t <= 40; t++) {
+        runTick(role, creeps);
+        assert(!(stray.pos.roomName === 'W0N2' && stray.pos.x === 25 && stray.pos.y === 15),
+            't' + t + ' the duo straggler does not stand on the wall tile');
+        if (stray.pos.roomName !== 'W0N2' && left < 0) left = t;
+        if (left > 0) break;
+    }
+    assert(left > 0, 'the duo straggler leaves W0N2 around the wall by t40, got '
+        + stray.pos.roomName + ':' + stray.pos.x + ',' + stray.pos.y + ' dir=' + stray._dir);
+}
+
+// U-shaped walls opening south. Compass north is blocked; the detour
+// steps south. After that step the compass tile is open again, and a
+// greedy hop walks back into the pocket. Follow the cached path out.
+function testConcaveDetourCatchup() {
+    boot();
+    Game.map.getRoomTerrain = function (name) {
+        return {
+            get: function (x, y) {
+                if (name !== 'W0N2') return 0;
+                if (y === 13 && x >= 23 && x <= 27) return 1;
+                if ((x === 23 || x === 27) && y >= 14 && y <= 16) return 1;
+                return 0;
+            },
+        };
+    };
+    const creeps = [
+        make({name: 'lsqU0', x: 24, y: 20, room: 'W0N4', leader: true, dest: 'W0N4', colony: 'W0N1',
+            misc: {formColony: 'W0N1', waitFor: 2, sealed: true}}),
+        make({name: 'lsqU1', x: 25, y: 14, room: 'W0N2', dest: 'W0N4', colony: 'W0N1',
+            misc: {formColony: 'W0N1', waitFor: 2, sealed: true}}),
+    ];
+    const role = {
+        creep: creeps[0],
+        squadForWave: function () { return creeps; },
+        isSquadCommitted: function () { return true; },
+    };
+    const stray = creeps[1];
+    runTick(role, creeps);
+    assert(stray._dir !== 1, 'concave catch-up does not walk north into the U, dir=' + stray._dir);
+    assert(stray._dir, 'concave catch-up still issues a step, dir=' + stray._dir);
+    let out = -1;
+    for (let t = 2; t <= 20; t++) {
+        runTick(role, creeps);
+        assert(!(stray.pos.roomName === 'W0N2' && stray.pos.y === 13 && stray.pos.x >= 23 && stray.pos.x <= 27),
+            't' + t + ' concave catch-up does not stand on the U wall');
+        if (stray.pos.roomName === 'W0N2' && stray.pos.y >= 17 && out < 0) out = t;
+        if (out > 0) break;
+        if (stray.pos.roomName !== 'W0N2') {
+            out = t;
+            break;
+        }
+    }
+    assert(out > 0, 'concave catch-up leaves the U south by t20, got '
+        + stray.pos.roomName + ':' + stray.pos.x + ',' + stray.pos.y + ' dir=' + stray._dir);
+}
+
+// Whole north edge is wall. Compass hop walks at a solid rim. Catch-up
+// must pick a side that still has a portal.
+function testSolidNorthEdgeUsesOtherExit() {
+    boot();
+    Game.map.getRoomTerrain = function (name) {
+        return {
+            get: function (x, y) {
+                if (name === 'W0N2' && y === 0) return 1;
+                return 0;
+            },
+        };
+    };
+    const creeps = [
+        make({name: 'lsqE0', x: 24, y: 20, room: 'W0N4', leader: true, dest: 'W0N4', colony: 'W0N1',
+            misc: {formColony: 'W0N1', waitFor: 2, sealed: true}}),
+        make({name: 'lsqE1', x: 25, y: 25, room: 'W0N2', dest: 'W0N4', colony: 'W0N1',
+            misc: {formColony: 'W0N1', waitFor: 2, sealed: true}}),
+    ];
+    const role = {
+        creep: creeps[0],
+        squadForWave: function () { return creeps; },
+        isSquadCommitted: function () { return true; },
+    };
+    const stray = creeps[1];
+    runTick(role, creeps);
+    assert(stray._dir !== 1, 'a solid north edge does not take the compass hop, dir=' + stray._dir);
+    assert(stray._dir === 3 || stray._dir === 7 || stray._dir === 5,
+        'catch-up uses a side that still has a portal, dir=' + stray._dir);
+}
+
+// Cached findRoute wins over compass when the route's first exit is open.
+function testFindRouteHopBeatsCompass() {
+    boot();
+    Game.map.findRoute = function (from, to) {
+        if (from === 'W0N2' && to === 'W0N4') return [{exit: 7, room: 'W1N2'}];
+        return [];
+    };
+    const creeps = [
+        make({name: 'lsqR0', x: 24, y: 20, room: 'W0N4', leader: true, dest: 'W0N4', colony: 'W0N1',
+            misc: {formColony: 'W0N1', waitFor: 2, sealed: true}}),
+        make({name: 'lsqR1', x: 25, y: 25, room: 'W0N2', dest: 'W0N4', colony: 'W0N1',
+            misc: {formColony: 'W0N1', waitFor: 2, sealed: true}}),
+    ];
+    const role = {
+        creep: creeps[0],
+        squadForWave: function () { return creeps; },
+        isSquadCommitted: function () { return true; },
+    };
+    const stray = creeps[1];
+    runTick(role, creeps);
+    assert(stray._dir === 7, 'catch-up follows the cached findRoute hop west, dir=' + stray._dir);
+}
+
 testStragglerNeverLatched();
+testWallTileStragglerCatchup();
+testDuoWallTileStragglerCatchup();
+testConcaveDetourCatchup();
+testSolidNorthEdgeUsesOtherExit();
+testFindRouteHopBeatsCompass();
 testAlignedCrossAllMove();
 testSwampThreeWait();
 testOwnHaulersPassable();

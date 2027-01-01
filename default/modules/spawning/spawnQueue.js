@@ -5,7 +5,7 @@
  */
 
 const generator = require('module.bodyGenerator');
-const {getCreepCount, creepExpiringSoon, invalidateCreepCountCache} = require('spawnCounts');
+const {getCreepCount, creepExpiringSoon, markCreepCountStale} = require('spawnCounts');
 const {collectGlobalOperations, releaseAssignmentIfStuck, generatedBodyMissingBoosts} = require('spawnOperations');
 const {usableEnergyState} = require('spawnFlow');
 const {roomInSpawnRecovery, roomSpawnStarved, roomStorageCanFillSpawns, isRecoverySpawnRole} = require('bodyHelpers');
@@ -82,7 +82,7 @@ function bumpFormingWaitFor(role, destination, operation, waitFor, loadout) {
         c.memory.misc.waitFor = waitFor;
         bumped = true;
     });
-    if (bumped) invalidateCreepCountCache();
+    if (bumped) markCreepCountStale();
     return bumped;
 }
 
@@ -447,11 +447,19 @@ function siegeOutranksEconomy(item) {
     return !!(hold && hold.dest && hold.dest === item.destination);
 }
 
+function inRoomHomeDefense(item, room) {
+    return !!(item && item.operation === 'homeDefense' && room && item.destination === room.name);
+}
+
 function computeSortPriority(item, room) {
     // A held siege was multiplied by 6 whenever the room was below energy
     // state 2, so wallers, shuttles, and remotes took every spawn. 1.4 is
     // ahead of a shuttle (1.5), lab tech and hauler (2), wallers, and remotes.
     if (siegeOutranksEconomy(item)) return 1.4;
+    // Hostiles in this room outrank local harvest. The floor below is 1,
+    // which ties a 50-part longbow with 0-MOVE harvesters; two of those ate
+    // the pad and the queued body never hatched (unsealed-kiter, 200 ticks).
+    if (inRoomHomeDefense(item, room)) return PRIORITIES.stationaryHarvester - 0.5;
     let sortPriority = item.priority;
     if (roomInSpawnRecovery(room) && !item.operation && item.role === 'shuttle'
         && sortPriority < PRIORITIES.hauler) {
@@ -540,13 +548,17 @@ function prepareQueueItems(merged, room, breached) {
             // Haul mode already queued a remote hauler for a miner on a pad.
             // Dropping it here left that pad full while the spawn sat idle.
             const remoteHaul = creep.role === 'remoteHauler';
-            if (creep.operation || (!isRecoverySpawnRole(creep.role) && !remoteHaul)) {
+            // In-room homeDefense is the raid on this pad. Recovery skipped
+            // every operation, so pickQueueItem never saw the 0.5 longbow
+            // while reboot harvesters spawned (unsealed-kiter t14–t58).
+            const homeBow = inRoomHomeDefense(creep, room);
+            if (!homeBow && (creep.operation || (!isRecoverySpawnRole(creep.role) && !remoteHaul))) {
                 if (creep.operation === 'roomDenial' || creep.operation === 'stronghold') {
                     stampSpawnWhy(creep.destination, 'recovery skip ' + creep.role);
                 }
                 continue;
             }
-            if (!remoteHaul && creep.destination && creep.destination !== room.name) continue;
+            if (!homeBow && !remoteHaul && creep.destination && creep.destination !== room.name) continue;
         }
         // Lab tech and reserver bodies are larger than a short bank. They
         // wait until a hauler can fill the room.
@@ -802,6 +814,7 @@ module.exports = {
     queueCacheKey,
     queueCreepIfNeeded,
     computeSortPriority,
+    inRoomHomeDefense,
     siegeOutranksEconomy,
     queueCreep,
     clearRoomRoleQueue,

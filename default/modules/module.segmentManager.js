@@ -583,6 +583,10 @@ module.exports.retrieveIntel = function () {
     return true;
 };
 
+module.exports.intelLoaded = function () {
+    return !!intelSegmentChecked;
+};
+
 let lastIntelStore;
 // Built-but-unlanded intel payload after a deferred writeMany: {out, rooms}. It exists so a
 // save-cap deferral does not rebuild and re-stringify all four segments every tick. It is only

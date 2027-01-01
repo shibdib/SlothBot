@@ -2695,6 +2695,24 @@ function refreshStaggerDue(roomName, force) {
     return Game.time % staggerMod === stagger;
 }
 
+/**
+ * True when a stagger tick for this colony has already occurred after
+ * `afterTick` (inclusive window (afterTick, now]). Used so the shared
+ * 20-tick job schedule can start the refresh on a later leftover phase
+ * instead of requiring stagger and remote phase to coincide.
+ */
+function refreshStaggerPassed(roomName, afterTick, now, force) {
+    if (force) return true;
+    const staggerMod = cfg('REMOTE_REFRESH_STAGGER', DEFAULT_REFRESH_STAGGER);
+    const stagger = ((roomName.charCodeAt(1) || 0) + (roomName.charCodeAt(4) || 0)) % staggerMod;
+    const tNow = now != null ? now : Game.time;
+    const after = afterTick == null || afterTick < 0 ? -1 : afterTick;
+    const first = after + 1;
+    const rem = ((first % staggerMod) + staggerMod) % staggerMod;
+    const wait = (stagger - rem + staggerMod) % staggerMod;
+    return first + wait <= tNow;
+}
+
 function sourcePickScore(sourceEntry) {
     const intel = INTEL[sourceEntry.room];
     const sources = (intel && intel.sources) || 1;
@@ -4492,6 +4510,7 @@ module.exports = {
     claimRemoteForColony,
     stripRemoteFromOtherColonies,
     refreshStaggerDue,
+    refreshStaggerPassed,
     sourcePickScore,
     colonyNeedsRemoteIncome,
     reservationTicksLeft,

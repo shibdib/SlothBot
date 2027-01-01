@@ -24,9 +24,13 @@ function testReservedDefaults() {
     }
     check(closed.indexOf(6) !== -1, 'energy snapshot tick 6 is reserved');
     check(closed.indexOf(7) !== -1, 'energy close tick 7 is reserved');
+    check(closed.indexOf(11) === -1 && closed.indexOf(12) === -1, 'no extra ledger pair 11/12');
+    check(closed.indexOf(16) === -1 && closed.indexOf(17) === -1, 'no extra ledger pair 16/17');
     check(closed.indexOf(13) !== -1, 'grafana tick 13 is reserved');
-    check(closed.length === 3, 'exactly three reserved phases by default, got ' + closed.length);
+    check(closed.length === 3, 'ledger snap/close plus grafana are reserved, got ' + closed.length);
     check(jobs.isEnergyLedgerTick(6) && jobs.isEnergyLedgerTick(7), 'energy ledger ticks identified');
+    check(!jobs.isEnergyLedgerTick(11) && !jobs.isEnergyLedgerTick(12), '11/12 are not ledger ticks');
+    check(!jobs.isEnergyLedgerTick(16) && !jobs.isEnergyLedgerTick(17), '16/17 are not ledger ticks');
     check(jobs.isGrafanaTick(13) && jobs.isGrafanaTick(33), 'grafana ticks identified');
     check(jobs.tickOpen(1) && jobs.tickOpen(15) && jobs.tickOpen(0), 'gameplay ticks stay open');
 }

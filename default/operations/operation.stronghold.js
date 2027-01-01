@@ -107,6 +107,7 @@ Creep.prototype.strongholdAttack = function (options = {}) {
             }
         }
 
+        // Packed quads move via squadEngine, not shibSquadMovement.
         if (options.squadMove) return;
 
         if (target) {
@@ -116,6 +117,7 @@ Creep.prototype.strongholdAttack = function (options = {}) {
         return;
     }
 
+    // Packed travel is squadEngine's job, not a solo shibMove.
     if (options.squadMove) return;
 
     if (this.ensureDenialStaging) this.ensureDenialStaging();

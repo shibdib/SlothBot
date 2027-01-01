@@ -631,7 +631,7 @@ function forgetPath(creep) {
 
 function forgetCounts() {
     try {
-        require('spawnCounts').invalidateCreepCountCache();
+        require('spawnCounts').markCreepCountStale();
     } catch (e) { /* harness */
     }
 }

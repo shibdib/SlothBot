@@ -102,14 +102,8 @@ function zero(keys) {
 }
 
 function putRoom(name, owned, inc, sp, d) {
-    ledger._heap().rooms[name] = {
-        owned,
-        ring: [],
-        idx: 0,
-        n: 50,
-        seen: 100,
-        sum: {inc: Object.assign(zero(INC), inc), sp: Object.assign(zero(SP), sp), d},
-    };
+    // Through the ledger so heap.totals and the per-room caches stay consistent.
+    ledger._seedRoom(name, owned, {inc: Object.assign(zero(INC), inc), sp: Object.assign(zero(SP), sp), d}, 50);
 }
 
 function fillLedger() {

@@ -10,7 +10,7 @@ Creep.prototype.guardRoom = function () {
     if (!destination) {
         this.attackInRange();
         this.healInRange();
-        if (this.handleMilitaryCreep(false, true, false)) return;
+        if (this.handleMilitaryCreep(false, roomHasFightRamparts(this.room), false)) return;
 
         // Become idle for highCommand reassignment; fall back toward colony
         // (same pattern as borderPatrol when destination is lost)
@@ -24,6 +24,7 @@ Creep.prototype.guardRoom = function () {
                 return this.shibMove(new RoomPosition(25, 25, destination), {range: 24});
             }
         }
+        if (roomHasHostiles(this.room)) return;
         if (this.findDefensivePosition()) return;
         return;
     }
@@ -35,11 +36,20 @@ Creep.prototype.guardRoom = function () {
     this.attackInRange();
     this.healInRange();
 
-    if (this.handleMilitaryCreep(false, true, false)) return;
+    if (this.handleMilitaryCreep(false, roomHasFightRamparts(this.room), false)) return;
 
     if (this.room.name !== destination) {
         return this.shibMove(new RoomPosition(25, 25, destination), {range: 24});
     }
     this.operationManager();
+    if (roomHasHostiles(this.room)) return;
     if (this.findDefensivePosition()) return;
 };
+
+function roomHasFightRamparts(room) {
+    return !!(room && room.ramparts && room.ramparts.length);
+}
+
+function roomHasHostiles(room) {
+    return !!(room && room.hostileCreeps && room.hostileCreeps.length);
+}

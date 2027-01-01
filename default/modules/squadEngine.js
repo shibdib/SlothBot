@@ -58,6 +58,8 @@ const heap = {
     plans: Object.create(null),
     paths: Object.create(null),
     tiles: Object.create(null),
+    straggle: Object.create(null),
+    routes: Object.create(null),
 };
 
 function resetHeap() {
@@ -65,6 +67,9 @@ function resetHeap() {
     heap.holdRun = Object.create(null);
     heap.paths = Object.create(null);
     heap.tiles = Object.create(null);
+    heap.straggle = Object.create(null);
+    heap.routes = Object.create(null);
+    heap.stragglePrune = undefined;
     heap.siegeLowTower = undefined;
 }
 
@@ -2359,11 +2364,197 @@ function deriveRoll(members, facts) {
     return {intents: intents, cross: nextCross};
 }
 
+// Cost grid for a straggler's own room. Leader-room costAt is the other
+// room and would miss a wall in the way.
+function catchupCost(m, f) {
+    const facts = f || {};
+    if (facts.costAt && facts.leader && m && m.room === facts.leader.room) return facts.costAt;
+    if (m && m.room) return costFor(m.room, facts.ids);
+    return facts.costAt;
+}
+
+function hopStepOpen(m, hop, costAt) {
+    if (!m || !hop) return false;
+    if (edgeExitStep(m.x, m.y, hop.dir)) return true;
+    const nx = m.x + DX[hop.dir];
+    const ny = m.y + DY[hop.dir];
+    if (nx < 0 || ny < 0 || nx > 49 || ny > 49) return false;
+    if (costAt && costAt(nx, ny) >= BLOCKED) return false;
+    return true;
+}
+
+function dirOnPath(m, path) {
+    if (!m || !path || !path.length) return -1;
+    for (let i = 0; i < path.length; i++) {
+        if (path[i].x !== m.x || path[i].y !== m.y) continue;
+        const next = path[i + 1];
+        if (!next) return 0;
+        return dirFromDelta(next.x - m.x, next.y - m.y) || 0;
+    }
+    return -1;
+}
+
+function catchupIntent(dir) {
+    return {dir: dir, source: 'file', action: 'cross', reason: 'catchup'};
+}
+
+function dropStraggle(name) {
+    if (heap.straggle && name) delete heap.straggle[name];
+}
+
+function pruneStraggle() {
+    if (!heap.straggle) return;
+    if (typeof Game === 'undefined' || !Game || !Game.creeps) return;
+    if (heap.stragglePrune === Game.time) return;
+    heap.stragglePrune = Game.time;
+    const names = Object.keys(heap.straggle);
+    for (let i = 0; i < names.length; i++) {
+        if (!Game.creeps[names[i]]) delete heap.straggle[names[i]];
+    }
+}
+
+function catchupFacts(members, leader, costAt) {
+    const ids = Object.create(null);
+    const list = members || [];
+    for (let i = 0; i < list.length; i++) {
+        const id = list[i] && (list[i].id || list[i].name);
+        if (id) ids[id] = 1;
+    }
+    return {costAt: costAt, ids: ids, leader: leader};
+}
+
+function pathStepBlocked(m, dir, costAt) {
+    if (!m || !dir) return true;
+    const nx = m.x + DX[dir];
+    const ny = m.y + DY[dir];
+    if (nx < 0 || ny < 0 || nx > 49 || ny > 49) return false;
+    return !!(costAt && costAt(nx, ny) >= BLOCKED);
+}
+
+function hopEdgeOpen(costAt, hop) {
+    if (!hop) return false;
+    const prefer = (hop.dir === 1 || hop.dir === 5) ? hop.x : hop.y;
+    const portal = findPortal(costAt, hop.dir, prefer, null, null);
+    if (portal && portal.along != null) return true;
+    for (let i = 0; i < 50; i++) {
+        const tile = rankTile(hop.dir, i);
+        if (tile && tileOpen(costAt, tile.ex, tile.ey)) return true;
+    }
+    return false;
+}
+
+function sideListed(room, dir) {
+    if (typeof Game === 'undefined' || !Game || !Game.map || !Game.map.describeExits) return true;
+    const exits = Game.map.describeExits(room);
+    if (!exits) return true;
+    return !!(exits[dir] || exits['' + dir]);
+}
+
+function catchupRouteHop(from, to) {
+    if (!from || !to || from === to) return null;
+    if (!heap.routes) heap.routes = Object.create(null);
+    const key = from + '>' + to;
+    let bag = heap.routes[key];
+    if (!bag) {
+        let route = null;
+        if (typeof Game !== 'undefined' && Game.map && Game.map.findRoute) {
+            route = Game.map.findRoute(from, to);
+        }
+        const steps = _siegeSquad && _siegeSquad.indexQuadRoute
+            ? _siegeSquad.indexQuadRoute(from, route)
+            : {};
+        bag = {steps: steps};
+        heap.routes[key] = bag;
+    }
+    const step = bag.steps[from];
+    if (!step || step.dir == null) return null;
+    return {dir: step.dir, x: step.x, y: step.y, room: from};
+}
+
+function catchupHop(from, to, costAt) {
+    const routed = catchupRouteHop(from, to);
+    const compass = exitToward(from, to);
+    const first = routed || compass;
+    if (first && sideListed(from, first.dir) && hopEdgeOpen(costAt, first)) return first;
+    const dirs = [1, 3, 5, 7];
+    for (let i = 0; i < dirs.length; i++) {
+        if (first && dirs[i] === first.dir) continue;
+        if (!sideListed(from, dirs[i])) continue;
+        const tile = dirs[i] === 1 ? {x: 25, y: 0}
+            : dirs[i] === 5 ? {x: 25, y: 49}
+            : dirs[i] === 3 ? {x: 49, y: 25}
+            : {x: 0, y: 25};
+        const hop = {dir: dirs[i], x: tile.x, y: tile.y, room: from};
+        if (hopEdgeOpen(costAt, hop)) return hop;
+    }
+    return first;
+}
+
+// One-body path through this member's room to the dest-ward exit. A compass
+// hop used to walk a straggler into a wall and stall the squad; searchPath
+// with FILE_MASK goes around. Cached on heap.straggle so a held path is not
+// searched every tick. Once a detour is live, follow it until the slot or
+// the next tile is blocked; a greedy hop after a sideways step walks back
+// into a concave. Next room comes from a cached findRoute, then compass,
+// then another side if that edge has no portal.
+function stragglerCatchupIntent(m, want, facts) {
+    if (!m || !want) return holdIntent('catchup');
+    if (m.room === want) {
+        dropStraggle(m.name);
+        return holdIntent('catchup');
+    }
+    const costAt = catchupCost(m, facts);
+    const hop = catchupHop(m.room, want, costAt);
+    if (!hop) return holdIntent('catchup');
+    if (edgeExitStep(m.x, m.y, hop.dir)) {
+        dropStraggle(m.name);
+        return catchupIntent(hop.dir);
+    }
+    if (!heap.straggle) heap.straggle = Object.create(null);
+    const key = m.name;
+    let bag = heap.straggle[key];
+    const prefer = (hop.dir === 1 || hop.dir === 5) ? m.x : m.y;
+    const saved = bag && bag.want === want && bag.room === m.room ? bag.along : null;
+    const portal = findPortal(costAt, hop.dir, prefer, null, saved);
+    const along = portal && portal.along != null
+        ? portal.along
+        : ((hop.dir === 1 || hop.dir === 5) ? hop.x : hop.y);
+    const tile = rankTile(hop.dir, along);
+    const slot = tile ? {x: tile.ex, y: tile.ey} : {x: hop.x, y: hop.y};
+    const same = bag && bag.want === want && bag.room === m.room && bag.along === along;
+    let needSearch = false;
+    if (same) {
+        const dir = dirOnPath(m, bag.path);
+        if (dir > 0 && !pathStepBlocked(m, dir, costAt)) return catchupIntent(dir);
+        if (dir === 0 && m.x === slot.x && m.y === slot.y) {
+            dropStraggle(key);
+            return hopStepOpen(m, hop, costAt) ? catchupIntent(hop.dir) : holdIntent('catchup');
+        }
+        dropStraggle(key);
+        bag = null;
+        needSearch = true;
+    }
+    if (m.x === slot.x && m.y === slot.y) {
+        return hopStepOpen(m, hop, costAt) ? catchupIntent(hop.dir) : holdIntent('catchup');
+    }
+    if (!needSearch && hopStepOpen(m, hop, costAt)) return catchupIntent(hop.dir);
+    const found = searchPath(
+        {x: m.x, y: m.y}, slot,
+        inRoomCost(costAt, true, slot), FILE_MASK, 0, 800
+    );
+    const path = found && found.path ? found.path : [];
+    heap.straggle[key] = {want: want, room: m.room, along: along, path: path};
+    let dir = found && !found.incomplete && found.dir ? found.dir : dirOnPath(m, path);
+    if (dir < 0) dir = 0;
+    if (dir) return catchupIntent(dir);
+    return holdIntent('catchup');
+}
+
 // Catch-up: at least one body is not in the target room. Each body not
-// there hops toward it. Bodies already there wait, or step inland if
-// they are on an exit. Target room is goalRoom when retreating, else
-// the majority room. A straggler is never rewritten off an exit it
-// still needs. No facing-edge test.
+// there paths toward the dest-ward exit in its own room. Bodies already
+// there wait, or step inland if they are on an exit. Target room is
+// goalRoom when retreating, else the majority room. A straggler is
+// never rewritten off an exit it still needs. No facing-edge test.
 function deriveCatchup(members, facts) {
     const f = facts || {};
     const list = members || [];
@@ -2385,12 +2576,10 @@ function deriveCatchup(members, facts) {
                 intents[m.name] = holdIntent('tired', m.fatigue);
                 continue;
             }
-            const hop = exitToward(m.room, want);
-            intents[m.name] = hop
-                ? {dir: hop.dir, source: 'pack', action: 'cross', reason: 'catchup'}
-                : holdIntent('catchup');
+            intents[m.name] = stragglerCatchupIntent(m, want, f);
             continue;
         }
+        dropStraggle(m.name);
         const dest = destBodyIntent(m, geom, list);
         intents[m.name] = dest || (onEdge(m.x, m.y) && (m.fatigue || 0) === 0
             ? inlandIntent(m, 'stay')
@@ -4169,23 +4358,26 @@ function squareStepDir(intents, members) {
     return dir;
 }
 
-function bringIn(intents, members, leader, goalRoom) {
+function bringIn(intents, members, leader, goalRoom, costAt) {
     if (!leader) return intents;
     const behind = [];
     const enter = [];
     const list = members || [];
+    const facts = catchupFacts(list, leader, costAt);
     const leaderDist = goalRoom ? roomSteps(leader.room, goalRoom) : 0;
     for (let i = 0; i < list.length; i++) {
         const m = list[i];
-        if (!m || m.room === leader.room) continue;
+        if (!m || m.room === leader.room) {
+            if (m) dropStraggle(m.name);
+            continue;
+        }
         const ahead = goalRoom && roomSteps(m.room, goalRoom) < leaderDist;
         const dest = ahead ? goalRoom : leader.room;
-        const hop = exitToward(m.room, dest);
-        if (!hop) continue;
-        intents[m.name] = {dir: hop.dir, source: 'pack', action: 'cross'};
+        const step = stragglerCatchupIntent(m, dest, facts);
+        intents[m.name] = step;
         if (!ahead) {
             behind.push(m);
-            enter.push(hop.dir);
+            if (step && step.dir) enter.push(step.dir);
         }
     }
     if (!behind.length) return intents;
@@ -5045,13 +5237,11 @@ function plan(input) {
         const squared = squareInland(sameRoom, travelCost, inlandDepth, sq.reform, anchorOpts);
         reformSave = {ax: squared.anchor.x, ay: squared.anchor.y, assign: squared.assign};
         intents = squared.intents;
+        const splitFacts = catchupFacts(members, leader, costAt);
         for (let i = 0; i < members.length; i++) {
             const m = members[i];
             if (!m || m.room === here) continue;
-            const away = exitToward(m.room, goalRoom || here);
-            intents[m.name] = away
-                ? {dir: away.dir, source: 'pack', action: 'cross'}
-                : {dir: 0, source: 'hold', action: 'hold'};
+            intents[m.name] = stragglerCatchupIntent(m, goalRoom || here, splitFacts);
         }
         source = 'reform';
         if (phase.phase !== 'regroup' && (shallow || !square)) {
@@ -5208,7 +5398,7 @@ function plan(input) {
     keepOffSquad(intents, members);
 
     forbidExitHold(intents, members, leaveDir);
-    bringIn(intents, members, leader, goalRoom);
+    bringIn(intents, members, leader, goalRoom, costAt);
     if (gap) {
         const filed = fileIntents(members, leader, goal, costAt);
         tightenFile(filed.intents, members, goal, costAt);
@@ -5387,6 +5577,13 @@ function plan(input) {
             if (phase.phase === 'travel') phase.why = 'route';
         }
     }
+    const ids = o.ids || Object.create(null);
+    if (!o.ids) {
+        for (let i = 0; i < members.length; i++) {
+            const id = members[i] && (members[i].id || members[i].name);
+            if (id) ids[id] = 1;
+        }
+    }
     const moveFacts = {
         cross: cross && !cross.done ? cross : null,
         goalRoom: goalRoom,
@@ -5398,6 +5595,7 @@ function plan(input) {
         costAt: costAt,
         costAtFrom: o.costAtFrom,
         costAtFar: o.costAtFar,
+        ids: ids,
         leader: leader,
         sq: sq,
         sameRoom: sameRoom,
@@ -6151,6 +6349,7 @@ function run(role) {
     heap.plans[creep.id] = now;
 
     const members = snapshot(role);
+    pruneStraggle();
     const mem = creep.memory;
     if (mem.sq && mem.sq.look) dbg('square', {when: 'next', tiles: relog(mem.sq.look)});
     const misc = mem.misc || {};
