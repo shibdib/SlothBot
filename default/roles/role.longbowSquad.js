@@ -2552,6 +2552,9 @@ class RoleLongbowSquad {
     commitSquad(creep, squad, size) {
         const waitFor = (creep.memory.misc && creep.memory.misc.waitFor) || ((squad && squad.length) + 1) || 1;
         const members = (squad && creep.memory.leader) ? squad.concat(creep) : this.squadForWave(creep);
+        // Commit-ready: drop the home forming budget for the whole wave,
+        // including mates not in the passed member list, before sealing.
+        this.clearWaveFormStart(creep);
         for (let i = 0; i < members.length; i++) {
             const c = members[i];
             if (!c) continue;
@@ -2620,6 +2623,25 @@ class RoleLongbowSquad {
         if (creep && creep.memory && creep.memory.misc) creep.memory.misc.formStart = undefined;
     }
 
+    // The stamp belongs to the wave, not one body. Clearing only the leader
+    // let shareFormStart resurrect the oldest stamp from a mate on the next
+    // tick, so an assembled/boosted wave that later split across rooms was
+    // dissolved by the original home budget.
+    clearWaveFormStart(creep) {
+        if (!creep) return;
+        this.clearFormStart(creep);
+        const seen = new Set([creep]);
+        const clearMate = (mate) => {
+            if (!mate || seen.has(mate)) return;
+            seen.add(mate);
+            this.clearFormStart(mate);
+        };
+        const wave = this.sameWaveLive(creep) || [];
+        for (let i = 0; i < wave.length; i++) clearMate(wave[i]);
+        const squad = this.squadForWave(creep) || [];
+        for (let i = 0; i < squad.length; i++) clearMate(squad[i]);
+    }
+
     // Budget spent: any member at the colony can close the wave. The present
     // bodies are regrouped so one of them leads, and the absent ones are
     // released. False when the present bodies cannot go on their own.
@@ -2652,10 +2674,21 @@ class RoleLongbowSquad {
     formingGiveUp(creep) {
         const waitFor = (creep.memory.misc && creep.memory.misc.waitFor) || 0;
         if (!(waitFor > 1) || this.isSquadCommitted(creep)) return false;
+        // formStart only governs a wave still waiting for its full
+        // complement. Once assembled, clear it wave-wide so a later
+        // split/travel re-entry starts a fresh budget instead of
+        // resurrecting the oldest stamp via shareFormStart.
+        if (this.waveAssembled(creep)) {
+            this.clearWaveFormStart(creep);
+            return false;
+        }
         const misc = creep.memory.misc || (creep.memory.misc = {});
         this.shareFormStart(creep);
         const live = this.sameWaveLiveInRoom(creep).length;
-        if (live >= waitFor) return false;
+        if (live >= waitFor) {
+            this.clearWaveFormStart(creep);
+            return false;
+        }
         // Checked before the TTL and incoming gates so neither can defer it.
         if (this.formingBudgetSpent(creep)) return true;
         // Eggs and walkers must finish. A queue entry that cannot spawn must
@@ -2995,6 +3028,9 @@ class RoleLongbowSquad {
                 this.recycleForming(creep);
                 return true;
             }
+            // Leaving the home forming phase: the home budget is done.
+            // Clear it wave-wide so destination form-up starts fresh.
+            if (assembled) this.clearWaveFormStart(creep);
             return true;
         }
 
@@ -3018,10 +3054,10 @@ class RoleLongbowSquad {
             return true;
         }
 
-        // Assembled: the forming budget has done its job. Drop the stamp so a
-        // later re-entry into forming starts a fresh budget instead of being
-        // dissolved by the old one on its first tick.
-        this.clearFormStart(creep);
+        // Assembled: the forming budget has done its job. Drop the stamp
+        // wave-wide so a later re-entry into forming starts a fresh budget
+        // instead of being dissolved by the old one on its first tick.
+        this.clearWaveFormStart(creep);
         return this.finishFormingWave(creep);
     }
 

@@ -118,8 +118,13 @@ function mkRole(creep, wave) {
     r.squadForWave = () => live;
     r.isSquadCommitted = () => false;
     r.cancelledDestAtHome = () => false;
-    r.waveAssembled = () => live.length >= 2;
+    r.waveAssembled = (c) => {
+        const target = c || creep;
+        const wf = target && target.memory && target.memory.misc && target.memory.misc.waitFor;
+        return live.length >= (wf || 2);
+    };
     r.bindWaveHere = noop;
+    r.goToMusterPad = noop;
     r.creepBoostOpen = () => false;
     r.noteContestRecycle = noop;
     r.partCounts = (m) => { const o = {}; m.body.forEach((p) => { o[p.type] = (o[p.type] || 0) + 1; }); return o; };
@@ -405,6 +410,42 @@ function sufficientRole(creep, present, live) {
     assert(logged.length === 0, 'reentered forming wave is not dissolved by the old budget (logs ' + logged.length + ')');
     assert(a.memory.misc.formStart === Game.time, 'reentered forming wave starts a fresh budget');
     assert(!a.memory.idleMil, 'reentered forming wave is not parked on its first tick');
+})();
+
+// Regression: full wave assembled/boosted at home, then travel/re-enter
+// forming split across rooms. The stale home formStart must not dissolve
+// it; re-entry shares a fresh budget stamped at the travel tick.
+(function assembledThenTravelGetsFreshBudget() {
+    parkResult = true;
+    logged = [];
+    parked = [];
+    const wave = expiredWave(['lsq9801', 'lsq9802', 'lsq9803', 'lsq9804']);
+    const a = wave[0];
+    a.memory.leader = true;
+    const assembledRole = mkRole(a, wave);
+    assembledRole.waveAssembled = () => true;
+    assembledRole.finishFormingWave = () => false;
+    assembledRole.holdForWave(a);
+    assert(wave.every((c) => !c.memory.misc.formStart), 'assembly clears formStart for the whole wave, not just the leader');
+    assert(logged.length === 0 && parked.length === 0, 'assembled wave is not dissolved by the old budget');
+
+    Game.time += 200;
+    const travelTick = Game.time;
+    logged = [];
+    parked = [];
+    for (let i = 0; i < wave.length; i++) {
+        wave[i].room = {name: 'E37S17'};
+        wave[i].waveStillIncoming = () => true;
+    }
+    const traveling = mkRole(a, wave);
+    traveling.waveAssembled = () => false;
+    traveling.sameWaveLiveInRoom = () => [a];
+    traveling.incomingExceedsSurvival = () => true;
+    traveling.holdForWave(a);
+    assert(logged.length === 0, 'traveling assembled wave is not recycled by the stale home budget (logs ' + logged.length + ')');
+    assert(parked.length === 0 && wave.every((c) => !c.memory.recycleAsk), 'traveling assembled wave is not parked or asked to dissolve');
+    assert(a.memory.misc.formStart === travelTick, 're-entered forming starts a fresh budget at travel tick');
+    assert(wave.every((c) => c.memory.misc.formStart === travelTick), 'fresh budget is shared wave-wide, not the stale stamp');
 })();
 
 console.log('form-abort-loop-harness: ' + passed + ' passed, ' + failed + ' failed');
