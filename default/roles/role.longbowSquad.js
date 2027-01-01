@@ -1319,8 +1319,7 @@ class RoleLongbowSquad {
     handleSolo() {
         const creep = this.creep;
         if (creep.memory.operation === 'homeDefense') {
-            if (creep.guardRoom) creep.guardRoom();
-            else if (!creep.handleMilitaryCreep()) creep.fleeHome();
+            creep.guardRoom();
             return;
         }
         const waitFor = (creep.memory.misc && creep.memory.misc.waitFor) || 0;
