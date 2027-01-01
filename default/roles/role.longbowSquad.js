@@ -2543,15 +2543,20 @@ class RoleLongbowSquad {
         if (wave.length < 2) return false;
         if (wave.length < 4) {
             if (creep.id === leader.id || creep.pos.getRangeTo(leader) <= 1) return false;
-            creep.shibMove(leader, {range: 1, forceSolo: true});
-            return true;
+            return this.stepToShape(creep, leader.pos, 1);
         }
         const pad = this.shapePad(leader, wave);
         if (!pad) return false;
         const slot = this.shapeSlot(creep, wave, pad);
         if (!slot || (creep.pos.x === slot.x && creep.pos.y === slot.y)) return false;
-        creep.shibMove(new RoomPosition(slot.x, slot.y, creep.pos.roomName), {range: 0, forceSolo: true});
-        return true;
+        return this.stepToShape(creep, new RoomPosition(slot.x, slot.y, creep.pos.roomName), 0);
+    }
+
+    // One step of the form-up walk, issued by the same mover as other squad steps.
+    stepToShape(creep, target, range) {
+        const path = creep.pos.findPathTo(target, {range: range});
+        if (!path.length) return false;
+        return this.issueSquadDirs(creep, [creep], [{id: creep.id, dir: path[0].direction}]);
     }
 
     // Nearest open 2×2 to the middle of the wave, off the spawn apron and clear

@@ -463,12 +463,14 @@ function sufficientRole(creep, present, live) {
     const spots = [[34, 27], [40, 28], [33, 28], [38, 30]];
     const wave = spots.map((spot, i) => {
         const c = mkCreep('lsq990' + i, {boosted: true});
-        c.pos = {x: spot[0], y: spot[1], roomName: 'E37S16'};
+        c.pos = {
+            x: spot[0], y: spot[1], roomName: 'E37S16',
+            findPathTo: (target) => { c.target = target; return [{direction: RIGHT}]; },
+        };
         c.memory.misc.waitFor = 4;
         c.memory.misc.loadout = 'dismantle';
         c.memory.groupLeader = i ? 'lsq9900' : undefined;
         c.memory.leader = i ? undefined : true;
-        c.shibMove = (target) => { c.target = target; };
         return c;
     });
     const room = {name: 'E37S16', spawns: [], labs: [], myCreeps: wave, getTerrain: () => ({get: () => 0})};
@@ -481,11 +483,14 @@ function sufficientRole(creep, present, live) {
         r.formationReady = () => false;
         r.memberHasRequiredSiegeBoosts = () => true;
         r.waveBoostReport = () => ({complete: true, gaps: []});
+        r.issueSquadDirs = (body, members, moves) => { body.step = moves[0].dir; return true; };
         c.target = undefined;
+        c.step = undefined;
         r.finishFormingWave(c);
     });
 
     tick();
+    assert(wave.every((c) => !c.target || c.step === RIGHT), 'each walking body issues the first path step');
     const ends = wave.map((c) => c.target || c.pos);
     const xs = ends.map((p) => p.x);
     const ys = ends.map((p) => p.y);
