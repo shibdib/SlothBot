@@ -87,6 +87,7 @@ function assignClaim(creep, room, queued) {
     // fresh progress evidence at claim time so waveStillIncoming counts
     // it only while that evidence stays fresh (see walkTowardForming).
     // formWalkDist is left to walkTowardForming, which measures route hops.
+    // waveStillIncoming reads formWalkTick, or formSeenTick when unstamped.
     mem.recycleAsk = undefined;
     delete misc.formWalkDist;
     delete misc.formWalkTick;

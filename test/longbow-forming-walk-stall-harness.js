@@ -168,10 +168,12 @@ function testUnstampedMate() {
         module: {exports: {}},
         require: () => stub,
         console: {log() {}, error() {}},
+        log: {a() {}, e() {}, d() {}, w() {}, i() {}},
         Creep,
         Game: {time: 1000, creeps: {mate}, rooms: {}},
         Memory: {creeps: {}},
     };
+    protoSandbox.global = protoSandbox;
     vm.createContext(protoSandbox);
     vm.runInContext(fs.readFileSync(protoFile, 'utf8'), protoSandbox, {filename: protoFile});
     const incoming = () => Creep.prototype.waveStillIncoming.call({id: 'lead', memory: memory()}, true);

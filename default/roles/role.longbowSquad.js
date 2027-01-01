@@ -2946,6 +2946,7 @@ class RoleLongbowSquad {
     // An uncommitted member outside formColony walks there itself. If its range
     // to formColony stops shrinking for FORMING_STALL_TICKS, flag it for the
     // existing recycle path instead of holding the wave open forever.
+    // Creep.waveStillIncoming reads the formWalkTick progress stamp.
     walkTowardForming(creep, colony) {
         const misc = creep.memory.misc || (creep.memory.misc = {});
         // Progress evidence is route hops to formColony when findRoute is

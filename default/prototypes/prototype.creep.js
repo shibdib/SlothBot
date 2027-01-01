@@ -4307,6 +4307,7 @@ Creep.prototype.waveStillIncoming = function (liveOnly) {
             // stamp yet, so its window starts when it is first seen here.
             // After the window it must not hold the wave forever;
             // formingGiveUp/recycleAsk can proceed.
+            // spawnIdleMilitary clears formSeenTick when it reuses a body.
             let progressTick = c.memory.misc.formWalkTick;
             if (progressTick === undefined || progressTick === null) {
                 if (!c.memory.misc.formSeenTick) c.memory.misc.formSeenTick = Game.time;
