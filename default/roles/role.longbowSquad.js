@@ -3018,6 +3018,10 @@ class RoleLongbowSquad {
             return true;
         }
 
+        // Assembled: the forming budget has done its job. Drop the stamp so a
+        // later re-entry into forming starts a fresh budget instead of being
+        // dissolved by the old one on its first tick.
+        this.clearFormStart(creep);
         return this.finishFormingWave(creep);
     }
 

@@ -376,5 +376,36 @@ function sufficientRole(creep, present, live) {
     assert(b.memory.recycleAsk === undefined && c.memory.recycleAsk === undefined, 'wave inside the forming budget does not ask mates to dissolve');
 })();
 
+// Regression: a wave whose forming budget was stamped, then assembled/boosted,
+// then re-enters forming must not be dissolved by the stale original budget.
+// Without clearing formStart on assembly, the re-entered wave dissolves on its
+// first tick.
+(function reenterAfterAssemblyGetsFreshBudget() {
+    parkResult = true;
+    logged = [];
+    parked = [];
+    const wave = expiredWave(['lsq9701', 'lsq9702', 'lsq9703']);
+    const a = wave[0];
+    a.memory.leader = true;
+    a.memory.misc.formStart = Game.time - 700;
+    // Step 1: assembled and boosted. holdForWave should clear the stale stamp.
+    const assembled = mkRole(a, wave);
+    assembled.waveAssembled = () => true;
+    assembled.finishFormingWave = () => false;
+    assembled.holdForWave(a);
+    assert(!a.memory.misc.formStart, 'assembled wave clears the stale forming budget stamp');
+    // Step 2: the wave re-enters forming later (e.g. after travel). It must
+    // start a fresh budget instead of recycling on the old one.
+    Game.time += 200;
+    for (let i = 0; i < wave.length; i++) wave[i].waveStillIncoming = () => true;
+    const reentered = mkRole(a, wave);
+    reentered.waveAssembled = () => false;
+    reentered.incomingExceedsSurvival = () => true;
+    reentered.holdForWave(a);
+    assert(logged.length === 0, 'reentered forming wave is not dissolved by the old budget (logs ' + logged.length + ')');
+    assert(a.memory.misc.formStart === Game.time, 'reentered forming wave starts a fresh budget');
+    assert(!a.memory.idleMil, 'reentered forming wave is not parked on its first tick');
+})();
+
 console.log('form-abort-loop-harness: ' + passed + ' passed, ' + failed + ' failed');
 if (failed) process.exit(1);
