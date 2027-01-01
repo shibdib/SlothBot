@@ -92,20 +92,53 @@ function excludeSet(exclude) {
  * One pass over the player-owner index: is a hostile player within NEAR_RANGE,
  * and is one exit-adjacent. Only hostile player rooms are visited, so the cost
  * scales with those rooms rather than with the size of INTEL.
+ *
+ * Room-name coordinates give a cheap bounding box: a room with |dx| or |dy|
+ * beyond the range being tested cannot be within NEAR_RANGE (or exit-adjacent
+ * once near is already found), so the linear-distance API is only called for
+ * plausible candidates. Unparseable names fall through to the API.
  */
+function parseRoomCoords(name) {
+    if (typeof name !== 'string') return null;
+    const m = /^([WE])(\d+)([NS])(\d+)$/.exec(name);
+    if (!m) return null;
+    return {
+        x: m[1] === 'E' ? parseInt(m[2], 10) : -parseInt(m[2], 10) - 1,
+        y: m[3] === 'N' ? parseInt(m[4], 10) : -parseInt(m[4], 10) - 1,
+    };
+}
+
 function scanNeighbors(name, exclude) {
     const out = {near: false, border: false};
     const skip = excludeSet(exclude);
+    const origin = parseRoomCoords(name);
     const byOwner = getIntelIndexes().byOwner;
     for (const owner in byOwner) {
         if (!hostilePlayer(owner)) continue;
         const rooms = byOwner[owner];
-        for (const other in rooms) {
-            if (other === name || skip[other]) continue;
+        const visit = (other) => {
+            if (!other || other === name || skip[other]) return false;
+            if (origin) {
+                const c = parseRoomCoords(other);
+                if (c) {
+                    const limit = out.near ? 1 : NEAR_RANGE;
+                    if (Math.abs(c.x - origin.x) > limit || Math.abs(c.y - origin.y) > limit) return false;
+                }
+            }
             const d = linearDistance(name, other);
             if (d <= NEAR_RANGE) out.near = true;
             if (d === 1) out.border = true;
-            if (out.near && out.border) return out;
+            return out.near && out.border;
+        };
+        if (rooms && typeof rooms === 'object' && typeof rooms[Symbol.iterator] === 'function') {
+            for (const r of rooms) {
+                const other = typeof r === 'string' ? r : (r && (r.name || r.room || r.roomName));
+                if (visit(other)) return out;
+            }
+        } else if (rooms) {
+            for (const other in rooms) {
+                if (visit(other)) return out;
+            }
         }
     }
     return out;
