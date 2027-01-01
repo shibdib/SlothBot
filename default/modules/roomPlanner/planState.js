@@ -31,8 +31,20 @@ function beginPlannerCpu() {
     plannerCpuSpent();
     const sliceBudget = require('module.sliceBudget');
     plannerSlice = sliceBudget.begin('planner', PLANNER_TICK_BUDGET, {
-        ignore: constructionLayoutRun(),
+        ignore: false,
     });
+}
+
+// Count of passes that yielded unfinished work. The orchestrator compares it
+// around a phase so a deferred phase is not recorded as complete.
+let deferrals = 0;
+
+function noteDeferred() {
+    deferrals++;
+}
+
+function deferralCount() {
+    return deferrals;
 }
 
 function plannerSliceRef() {
@@ -102,22 +114,16 @@ function cpuTickRemaining() {
 }
 
 /**
- * Construction-direct sets Memory.constructionCheck. Layout must not branch
- * on Game.cpu.getUsed(): host load sliced hub search and lab/seal work at
- * different Game.time, so the same room produced 59 vs 60 extras and
- * different lab packs across suite runs.
+ * Construction-direct sets Memory.constructionCheck. It obeys the same CPU
+ * budget as live ticks: determinism comes from resuming the same ordered work,
+ * never from skipping the budget.
  */
 function constructionLayoutRun() {
     return typeof Memory !== 'undefined' && !!Memory.constructionCheck;
 }
 
-/**
- * True when fewer than `reserve` CPU remain before the hard tickLimit abort.
- * Construction-direct runs return false here by design (deterministic layout);
- * their expensive paths need resumable budgeting instead of this check.
- */
+/** True when the planner slice is spent or fewer than `reserve` CPU remain. */
 function cpuBudgetExhausted(reserve) {
-    if (constructionLayoutRun()) return false;
     if (plannerTickBudgetExhausted()) return true;
     const r = reserve != null ? reserve : CPU_RESERVE_BFS;
     return cpuTickRemaining() <= r || plannerCeilingExhausted(r);
@@ -127,8 +133,7 @@ function cpuBudgetExhausted(reserve) {
 // scale with bucket or tickLimit, so a full bucket cannot let one room's planner
 // consume the whole tick. The baseline resets whenever Game.time changes.
 const PLANNER_CPU_CEILING = 200;
-// Live per-tick work cap. Construction-direct ignores this so layouts stay
-// deterministic. Resume checkpoints pick up the next phase next visit.
+// Per-tick work cap. Resume checkpoints pick up unfinished work next visit.
 const PLANNER_TICK_BUDGET = 5;
 let plannerTickStart = {tick: -1, used: 0};
 
@@ -143,13 +148,11 @@ function plannerCpuSpent() {
 
 /** True when the planner has used its fixed per-tick ceiling, less `reserve`. */
 function plannerCeilingExhausted(reserve) {
-    if (constructionLayoutRun()) return false;
     const r = reserve != null ? reserve : CPU_RESERVE_BFS;
     return plannerCpuSpent() >= PLANNER_CPU_CEILING - r;
 }
 
 function plannerTickBudgetExhausted() {
-    if (constructionLayoutRun()) return false;
     if (plannerSlice) return plannerSlice.over();
     return plannerCpuSpent() >= PLANNER_TICK_BUDGET;
 }
@@ -256,6 +259,8 @@ module.exports = {
     noteMinCut,
     noteExtensionWork,
     noteHeavySolve,
+    noteDeferred,
+    deferralCount,
     cpuTickLimit,
     cpuTickRemaining,
     cpuBudgetExhausted,

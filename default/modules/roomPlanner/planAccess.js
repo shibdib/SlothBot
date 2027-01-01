@@ -27,7 +27,6 @@ function cpuUsed() {
 }
 
 let budgetTrippedTick = -1;
-let budgetTrippedValue = false;
 
 /** True during the backoff window that follows a mid-flood cut. */
 function floodBackoffActive() {
@@ -43,7 +42,8 @@ function budgetTripped() {
     const now = (typeof Game !== 'undefined' && Game.time) || 0;
     // Checked before the per-tick cache so a cut mid-tick takes effect at once.
     if (floodBackoffActive()) return true;
-    if (budgetTrippedTick === now) return budgetTrippedValue;
+    // Only a tripped result is remembered: the slice can run out later in a tick.
+    if (budgetTrippedTick === now) return true;
     let value = false;
     try {
         const ps = require('planState');
@@ -51,9 +51,23 @@ function budgetTripped() {
     } catch (e) {
         value = false;
     }
-    budgetTrippedTick = now;
-    budgetTrippedValue = value;
+    if (value) budgetTrippedTick = now;
     return value;
+}
+
+/** Budget check for resumable walks. No backoff: the next call continues. */
+function labellingOverBudget() {
+    try {
+        const ps = require('planState');
+        return ps.cpuBudgetExhausted(ps.CPU_RESERVE_FLOOD);
+    } catch (e) {
+        return false;
+    }
+}
+
+/** Tell the orchestrator this pass is unfinished. */
+function noteDeferred() {
+    require('planState').noteDeferred();
 }
 
 // Set when any flood in the current planning pass was cut at a checkpoint.
@@ -61,9 +75,7 @@ function budgetTripped() {
 let floodCutSeen = false;
 
 /**
- * Mid-flood checkpoint, read every FLOOD_CHECKPOINT_NODES expansions. Entry
- * decisions still use the per-tick cached budgetTripped(), so one planning
- * pass never flips between enter and yield on repeated calls. A tripped
+ * Mid-flood checkpoint, read every FLOOD_CHECKPOINT_NODES expansions. A tripped
  * checkpoint cuts the walk; the partial result is discarded and retried later.
  */
 function floodCheckpointTripped() {
@@ -102,6 +114,8 @@ function isPassableStructure(structureType) {
 const terrainCache = new WeakMap();
 // Keyed by room name. Terrain never changes, so a room's access walk is built once.
 const terrainByRoom = new Map();
+// Unfinished component labelling, resumed on the next call.
+const terrainPartial = new Map();
 const accessGroupsByRoom = new Map();
 const emptyFloodByRoom = new Map();
 const planCache = new WeakMap();
@@ -147,45 +161,57 @@ function terrainAccess(terrain, spec) {
         if (roomName) terrainByRoom.set(roomName, hit);
         return hit;
     }
-    if (global._plannerStats) global._plannerStats.flood = (global._plannerStats.flood || 0) + 1;
-    const comp = new Int16Array(2500);
-    for (let i = 0; i < 2500; i++) comp[i] = -1;
-    const walls = new Set();
-    for (let y = 0; y < 50; y++) {
-        for (let x = 0; x < 50; x++) {
-            if (isTerrainWall(terrain, x, y)) walls.add(keyOf(x, y));
-        }
-    }
-    let nextId = 0;
-    for (let y = 0; y < 50; y++) {
-        for (let x = 0; x < 50; x++) {
-            const idx = y * 50 + x;
-            if (walls.has(keyOf(x, y))) continue;
-            if (comp[idx] !== -1) continue;
-            const id = nextId++;
-            const q = [x, y];
-            comp[idx] = id;
-            let qi = 0;
-            // Not checkpointed: this labeling runs once per terrain and is cached
-            // for good. A cut here would discard the whole pass and restart it
-            // from scratch on every later tick, which costs more CPU overall.
-            while (qi < q.length) {
-                const cx = q[qi++];
-                const cy = q[qi++];
-                for (let d = 0; d < OCT.length; d++) {
-                    const dx = OCT[d][0];
-                    const dy = OCT[d][1];
-                    if (!canStep(walls, cx, cy, dx, dy)) continue;
-                    const nx = cx + dx;
-                    const ny = cy + dy;
-                    const ni = ny * 50 + nx;
-                    if (comp[ni] !== -1) continue;
-                    comp[ni] = id;
-                    q.push(nx, ny);
-                }
+    const partialKey = roomName || terrain;
+    let state = terrainPartial.get(partialKey);
+    if (!state) {
+        if (global._plannerStats) global._plannerStats.flood = (global._plannerStats.flood || 0) + 1;
+        const fresh = new Int16Array(2500).fill(-1);
+        const blocked = new Set();
+        for (let y = 0; y < 50; y++) {
+            for (let x = 0; x < 50; x++) {
+                if (isTerrainWall(terrain, x, y)) blocked.add(keyOf(x, y));
             }
         }
+        state = {walls: blocked, comp: fresh, nextId: 0, scan: 0, q: null, qi: 0, id: -1};
+        terrainPartial.set(partialKey, state);
     }
+    const walls = state.walls;
+    const comp = state.comp;
+    let work = 0;
+    while (state.q || state.scan < 2500) {
+        if (!state.q) {
+            const idx = state.scan++;
+            const x = idx % 50;
+            const y = (idx / 50) | 0;
+            if (walls.has(keyOf(x, y)) || comp[idx] !== -1) continue;
+            state.id = state.nextId++;
+            comp[idx] = state.id;
+            state.q = [x, y];
+            state.qi = 0;
+        }
+        const q = state.q;
+        while (state.qi < q.length) {
+            if (++work % FLOOD_CHECKPOINT_NODES === 0 && labellingOverBudget()) {
+                floodCutSeen = true;
+                return {walls, comp: null, deferred: true};
+            }
+            const cx = q[state.qi++];
+            const cy = q[state.qi++];
+            for (let d = 0; d < OCT.length; d++) {
+                const dx = OCT[d][0];
+                const dy = OCT[d][1];
+                if (!canStep(walls, cx, cy, dx, dy)) continue;
+                const nx = cx + dx;
+                const ny = cy + dy;
+                const ni = ny * 50 + nx;
+                if (comp[ni] !== -1) continue;
+                comp[ni] = state.id;
+                q.push(nx, ny);
+            }
+        }
+        state.q = null;
+    }
+    terrainPartial.delete(partialKey);
     const built = {walls, comp};
     terrainCache.set(terrain, built);
     if (roomName) terrainByRoom.set(roomName, built);
@@ -726,6 +752,7 @@ function cachedAccess(terrain, hub, template, spec) {
     if (hit) return hit;
     // Not cached: the next tick retries with a fresh budget.
     if (budgetTripped()) {
+        noteDeferred();
         return {ok: false, failed: ['budget'], reserved: new Set(), groups: [], deferred: true};
     }
     if (hubSitsOnHarvest(hub, spec)) {
@@ -740,8 +767,9 @@ function cachedAccess(terrain, hub, template, spec) {
     const egress = plan.ok && spawnsCanLeave(terrain, hub, template, obstacles, spec);
     const spent = cpuUsed() - t0;
     // A flood cut at a checkpoint is a partial walk: do not cache it, retry next tick.
-    if (floodCutSeen) {
+    if (floodCutSeen || plan.deferred) {
         floodCutSeen = false;
+        noteDeferred();
         return {ok: false, failed: ['cpu-cut'], reserved: new Set(), groups: [], deferred: true};
     }
     if (spent > ACCESS_CPU_LOG_MS && typeof Game !== 'undefined' && accessCpuLogTick !== Game.time) {
@@ -798,20 +826,22 @@ function walkSeeds(hub, blocked, spec) {
     return seeds.length ? seeds : coreSeeds(hub, blocked);
 }
 
+/** An unverified layout is never reported as keeping its paths open. */
+function deferredKeyPaths(groups) {
+    noteDeferred();
+    return {ok: false, failed: [], groups, deferred: true,
+        emptyPath: new Set(), harvestPath: new Set(), plannedPath: new Set()};
+}
+
 function keyPathsStayOpen(terrain, hub, obstacles, spec, slack) {
     const cap = slack != null ? slack : KEY_PATH_SLACK;
     const empty = {ok: false, failed: ['no-hub'], groups: []};
     if (!terrain || !hub) return empty;
-    // Out of CPU: report ok so the caller keeps its tiles and does not relocate on a partial walk.
-    if (budgetTripped()) {
-        return {ok: true, failed: [], groups: [], deferred: true,
-            emptyPath: new Set(), harvestPath: new Set(), plannedPath: new Set()};
-    }
+    if (budgetTripped()) return deferredKeyPaths([]);
     const index = terrainAccess(terrain, spec);
     if (index.deferred) {
         floodCutSeen = false;
-        return {ok: true, failed: [], groups: [], deferred: true,
-            emptyPath: new Set(), harvestPath: new Set(), plannedPath: new Set()};
+        return deferredKeyPaths([]);
     }
     const all = accessGroups(terrain, spec);
     const groups = [];
@@ -851,8 +881,7 @@ function keyPathsStayOpen(terrain, hub, obstacles, spec, slack) {
     const plannedFlood = floodMeta(walkSeeds(hub, blocked, spec), blocked, groups, true);
     if (emptyFlood.cut || plannedFlood.cut || floodCutSeen) {
         floodCutSeen = false;
-        return {ok: true, failed: [], groups, deferred: true,
-            emptyPath: new Set(), harvestPath: new Set(), plannedPath: new Set()};
+        return deferredKeyPaths(groups);
     }
     const failed = [];
     const metrics = [];
@@ -906,8 +935,13 @@ function keyPathsStayOpen(terrain, hub, obstacles, spec, slack) {
 function exitKeyPaths(terrain, hub, spec) {
     const out = [];
     if (!terrain || !hub) return out;
-    // Out of CPU: return empty without caching, so the next tick retries.
-    if (budgetTripped()) return out;
+    // Out of CPU: return empty and flagged, so no caller caches it.
+    const deferred = () => {
+        noteDeferred();
+        out.deferred = true;
+        return out;
+    };
+    if (budgetTripped()) return deferred();
     let ck = null;
     if (spec && spec.roomName) {
         ck = spec.roomName + '#' + planResultKey(hub, null, spec) + '#'
@@ -916,7 +950,7 @@ function exitKeyPaths(terrain, hub, spec) {
         if (hit) return hit;
     }
     const index = terrainAccess(terrain, spec);
-    if (index.deferred) return out;
+    if (index.deferred) return deferred();
     const all = accessGroups(terrain, spec);
     const groups = [];
     for (let g = 0; g < all.length; g++) {
@@ -935,11 +969,11 @@ function exitKeyPaths(terrain, hub, spec) {
     }
     // The flood is the expensive step. Re-check the budget after the group
     // setup and return uncached, so the next tick retries with a fresh budget.
-    if (budgetTripped()) return out;
+    if (budgetTripped()) return deferred();
     const walls = wallKeys(terrain, spec);
     const flood = floodMeta(walkSeeds(hub, walls, spec), walls, groups, true);
     // Partial walk: return empty and do not cache, so the next tick retries.
-    if (flood.cut) return out;
+    if (flood.cut) return deferred();
     const sideOf = (id) => {
         const d = +String(id).slice(5);
         if (d === 1) return 'N';

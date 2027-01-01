@@ -306,21 +306,36 @@ function Graph(menge_v) {
         if (!this._countBuf || this._countBuf.length !== this.v + 1) this._countBuf = new Array(this.v + 1);
         let flow = 0;
         while (true) {
-            const reached = this.Bfs(s, t, shouldYield, job);
-            if (reached && reached.pending) {
-                if (job) job.flow = returnvalue;
-                return {pending: true, flow: returnvalue};
+            // A saved edge cursor means this level graph's blocking flow is unfinished.
+            let count = job && job.dfsCount;
+            if (!count) {
+                const reached = this.Bfs(s, t, shouldYield, job);
+                if (reached && reached.pending) {
+                    if (job) job.flow = returnvalue;
+                    return {pending: true, flow: returnvalue};
+                }
+                if (reached !== true) break;
+                count = this._countBuf;
+                count.fill(0);
+                if (job) job.dfsCount = count;
             }
-            if (reached !== true) break;
-            const count = this._countBuf;
-            count.fill(0);
+            let augmented = 0;
             flow = 0;
             do {
+                if (shouldYield && augmented && (augmented & 7) === 0 && shouldYield()) {
+                    job.flow = returnvalue;
+                    return {pending: true, flow: returnvalue};
+                }
                 flow = this.Dfsflow(s, Number.MAX_VALUE, t, count);
-                if (flow > 0)
+                if (flow > 0) {
                     returnvalue += flow;
+                    augmented++;
+                }
             } while (flow)
-            if (job) job.flow = returnvalue;
+            if (job) {
+                job.dfsCount = null;
+                job.flow = returnvalue;
+            }
             if (shouldYield && shouldYield()) return {pending: true, flow: returnvalue};
         }
         if (job) job.flow = returnvalue;

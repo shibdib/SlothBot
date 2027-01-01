@@ -23,6 +23,7 @@ const noteExtensionWork = planState.noteExtensionWork;
 const getResume = planState.getResume || function () {};
 const setResume = planState.setResume || function () {};
 const clearResume = planState.clearResume || function () {};
+const deferralCount = planState.deferralCount || function () { return 0; };
 const plannerTickBudgetExhausted = planState.plannerTickBudgetExhausted || function () { return false; };
 const constructionLayoutRun = planState.constructionLayoutRun || function () { return false; };
 const {isColonyEarlyRush} = require('bodyHelpers');
@@ -550,21 +551,14 @@ function markPlannerPhase(label) {
     }
 }
 
-function safeRun(label, fn, report, always) {
-    if (report && report._phaseStep != null) {
-        const i = report._phaseStep++;
-        if (i < (report._startAt || 0)) return false;
-        // Live tick budget applies to hub/bootstrap/critical phases too.
-        // construction-direct ignores it so layouts stay deterministic.
-        if (plannerTickBudgetExhausted()) {
-            if (report.phases) report.phases.push({phase: label, ok: true, skipped: 'tick_budget'});
-            report._yielded = true;
-            report._resumeAt = i;
-            return false;
-        }
-        report._resumeAt = i + 1;
-    } else if (plannerTickBudgetExhausted()) {
+function safeRun(label, fn, report, always, key) {
+    const stepKey = key || label;
+    const done = report && report._done;
+    if (done && done[stepKey]) return false;
+    // The tick budget applies to hub/bootstrap/critical phases too.
+    if (plannerTickBudgetExhausted()) {
         if (report && report.phases) report.phases.push({phase: label, ok: true, skipped: 'tick_budget'});
+        if (report) report._yielded = true;
         return false;
     }
     if (plannerShouldStop(label) && !always && !CRITICAL_PHASES[label]) {
@@ -577,7 +571,13 @@ function safeRun(label, fn, report, always) {
         ? Game.cpu.getUsed()
         : null;
     try {
+        const deferralsBefore = deferralCount();
         fn();
+        if (deferralCount() !== deferralsBefore) {
+            if (report) report._yielded = true;
+        } else if (done) {
+            done[stepKey] = true;
+        }
         if (label === PHASE.EXTENSIONS) noteExtensionWork();
         if (report && report.phases) {
             const entry = {phase: label, ok: true};
@@ -589,6 +589,7 @@ function safeRun(label, fn, report, always) {
         markPlannerPhase(label);
         return true;
     } catch (e) {
+        if (done) done[stepKey] = true;
         if (typeof log !== 'undefined' && log.e) {
             log.e(`${label} failed: ${e && e.stack ? e.stack : e}`, 'PLANNER');
         }
@@ -758,6 +759,15 @@ function captureMissingLiveSnapshots(room) {
     } catch (e) { /* road module optional during boot */ }
 }
 
+/** Keep the completed phases of a yielded pass; forget them once it finishes. */
+function saveRoomPhases(room, report) {
+    if (report._yielded) {
+        setResume(room.name, 'roomPhases', {done: report._done});
+    } else {
+        clearResume(room.name, 'roomPhases');
+    }
+}
+
 /**
  * Per-room phase pipeline — single V2 placement path (Chunk 9).
  * @param {Room} room
@@ -770,12 +780,10 @@ function runRoomPhases(room, lastRun, ctx, report) {
     captureMissingLiveSnapshots(room);
     const earlyRush = !!(ctx && ctx.earlyRush);
     report.room = report.room || room.name;
-    if (!constructionLayoutRun()) {
-        const saved = getResume(room.name, 'roomPhases');
-        report._phaseStep = 0;
-        report._startAt = saved && saved.next || 0;
-        if (report._startAt) orchStats.resumes++;
-    }
+    const saved = getResume(room.name, 'roomPhases');
+    report._done = Object.assign({}, saved && saved.done);
+    report._yielded = false;
+    if (saved) orchStats.resumes++;
     const shadow = isPlannerShadow(room);
     report.v2Anchors = true;
     report.placementPath = 'v2';
@@ -798,6 +806,7 @@ function runRoomPhases(room, lastRun, ctx, report) {
                     report.extensionsPlaced = placedCount(extRes);
                 }, report);
             }
+            saveRoomPhases(room, report);
             return;
         }
     } else {
@@ -1066,7 +1075,7 @@ function runRoomPhases(room, lastRun, ctx, report) {
 
     if (forceLayout || shouldRunLayout(lastRun)) {
         // LAYOUT phase retired — extensions/core are siteBudget phases above.
-        if (!forceLayout) lastRun.task = 'layout';
+        if (!forceLayout && !report._yielded) lastRun.task = 'layout';
     }
 
     // Economy + ramparts need a built spawn (builders). Shadow still computes.
@@ -1087,7 +1096,7 @@ function runRoomPhases(room, lastRun, ctx, report) {
                         const latePlaced = placedCount(ecoRes);
                         report.economyPlaced = (report.economyPlaced || 0) + latePlaced;
                     }
-                }, report);
+                }, report, false, 'economy_late');
             }
             // Hygiene only — economy/ramparts place via plan* act (A2–A4).
             if (!shadow && hasBuiltSpawn) {
@@ -1103,7 +1112,7 @@ function runRoomPhases(room, lastRun, ctx, report) {
         } else {
             report.auxSkipped = 'no_spawn';
         }
-        if (!forceLayout) lastRun.task = 'auxiliary';
+        if (!forceLayout && !report._yielded) lastRun.task = 'auxiliary';
     }
 
     if (room.storage) {
@@ -1126,7 +1135,7 @@ function runRoomPhases(room, lastRun, ctx, report) {
 
     // Rampart spots are stored, and this tick's roads are down, so the
     // cluster is checked against the seal that will actually be built.
-    if (!shadow && room.controller && room.controller.my) {
+    if (!shadow && !report._yielded && room.controller && room.controller.my) {
         try {
             require('planAnchors').planLabsAfterSeal(room);
         } catch (e) { /* a miss must not fail the rest of the plan */
@@ -1163,13 +1172,7 @@ function runRoomPhases(room, lastRun, ctx, report) {
     }
 
     report.task = lastRun.task;
-    if (!constructionLayoutRun()) {
-        if (report._yielded) {
-            setResume(room.name, 'roomPhases', {next: report._resumeAt || 0});
-        } else {
-            clearResume(room.name, 'roomPhases');
-        }
-    }
+    saveRoomPhases(room, report);
 }
 
 /**

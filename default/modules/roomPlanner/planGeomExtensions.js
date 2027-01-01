@@ -186,6 +186,8 @@ function reservedAccessKeys(room) {
     const spec = roomAccessSpec(room);
     const template = stampForAccessReserve(room);
     const plan = planAccess.cachedAccess(terrain, hub, template, spec);
+    // Never persist a deferred walk as "nothing reserved".
+    if (plan && plan.deferred) return empty;
     const reserved = (plan && plan.reserved) || empty;
     const tiles = [];
     reserved.forEach(function (key) { tiles.push(key); });

@@ -383,6 +383,7 @@ function recalculateRampartsForRoom(room, layout, options = {}) {
     if (state.cpuBudgetExhausted(state.CPU_RESERVE_MINCUT)
         || (!forced && (plannerShouldStop() || !canAffordMinCut() || rampartCpuHigh()))) {
         if (room && room.memory) room.memory._perimeterDirty = 1;
+        state.noteDeferred();
         const cached = ROOM_RAMPART_SPOTS && ROOM_RAMPART_SPOTS[room.name]
             ? JSON.parse(ROOM_RAMPART_SPOTS[room.name])
             : [];
@@ -411,6 +412,7 @@ function recalculateRampartsForRoom(room, layout, options = {}) {
         ROOM_RAMPART_SPOTS[room.name] = oldSpots.length ? JSON.stringify(oldSpots) : undefined;
         room._perimeterComputeOk = false;
         if (room.memory) room.memory._perimeterDirty = 1;
+        state.noteDeferred();
         return {spots: oldSpots.length, deferred: true, reason: 'cpu_budget', removedBarriers: 0};
     }
 
@@ -1110,8 +1112,9 @@ function ensurePerimeterSites(room, options = {}) {
         }
         let replanOk = false;
         try {
-            recalculateRampartsForRoom(room, undefined, {destroyOffPlan: true});
-            replanOk = !!room._perimeterComputeOk;
+            const replan = recalculateRampartsForRoom(room, undefined, {destroyOffPlan: true});
+            // A deferred replan must not stamp the new revision.
+            replanOk = !replan.deferred && !!room._perimeterComputeOk;
         } catch (e) {
             if (typeof log !== 'undefined' && log.e) {
                 log.e(`${room.name} perimeter rev replan failed: ${e && e.stack ? e.stack : e}`, 'PLANNER');

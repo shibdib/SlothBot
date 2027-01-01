@@ -1579,12 +1579,14 @@ function collectExitKeyPathGoals(room, allowFlood) {
             controller: null,
             exits,
         });
+        // A deferred walk is not an answer: cache nothing and retry later.
+        if (paths.deferred) return paths;
         room._exitKeyPathTick = Game.time;
         room._exitKeyPaths = paths;
         // The flood finished, so the result is complete. Cache it even when the
         // flood itself spent the tick budget; skipping the cache here made every
         // later tick redo the same flood and drain the bucket.
-        if (paths) EXIT_KEY_PATH_CACHE[ekKey] = paths;
+        EXIT_KEY_PATH_CACHE[ekKey] = paths;
         return paths;
     } catch (e) {
         return out;
