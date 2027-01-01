@@ -848,20 +848,46 @@ function decayingRoadInRange(creep, range, ratio) {
         const t = s.structureType || s.type;
         return !t || t === roadType || t === 'road';
     };
-    // room.roads bounds the work to roads. The range and ratio checks below
-    // apply to every candidate source.
-    const room = creep.room;
-    let candidates;
-    if (room && room.roads) {
-        candidates = room.roads;
-    } else if (room && room.lookForAtArea) {
-        candidates = room.lookForAtArea(LOOK_STRUCTURES,
-            Math.max(0, pos.y - r), Math.max(0, pos.x - r),
-            Math.min(49, pos.y + r), Math.min(49, pos.x + r), true)
-            .map((entry) => entry.structure);
-    } else {
-        candidates = pos.findInRange(FIND_STRUCTURES, r);
+    const normalize = (found) => {
+        if (Array.isArray(found)) return found;
+        if (!found || typeof found !== 'object') return null;
+        if (found.hits !== undefined || found.structureType || found.type) return [found];
+        const out = [];
+        for (const key in found) {
+            const v = found[key];
+            if (Array.isArray(v)) out.push.apply(out, v);
+            else if (v && typeof v === 'object' && (v.hits !== undefined || v.structureType || v.type)) out.push(v);
+        }
+        return out;
+    };
+    let found = null;
+    // findInRange is the single live lookup: one range-bounded native call
+    // avoids the lookForAtArea/per-tile allocations that caused PR #698's CPU
+    // rollback. The area lookup is only a bounded compatibility path for
+    // stubs without findInRange; neither path scans the full room.roads list.
+    if (typeof pos.findInRange === 'function') {
+        const findType = typeof FIND_STRUCTURES !== 'undefined' ? FIND_STRUCTURES : 1;
+        found = pos.findInRange(findType, r, {
+            filter: (s) => isRoad(s) && hitsBelowRatio(s, threshold),
+        });
+    } else if (typeof pos.lookForAtArea === 'function'
+        || (creep.room && typeof creep.room.lookForAtArea === 'function')) {
+        if (typeof pos.x !== 'number' || typeof pos.y !== 'number') return null;
+        const lookType = typeof LOOK_STRUCTURES !== 'undefined' ? LOOK_STRUCTURES : 'structures';
+        const top = Math.max(0, pos.y - r);
+        const bottom = Math.min(49, pos.y + r);
+        const left = Math.max(0, pos.x - r);
+        const right = Math.min(49, pos.x + r);
+        found = typeof pos.lookForAtArea === 'function'
+            ? pos.lookForAtArea(lookType, top, left, bottom, right, true)
+            : creep.room.lookForAtArea(lookType, top, left, bottom, right, true);
+    } else if (creep.room && Array.isArray(creep.room.roads)) {
+        // Last resort for stubbed rooms with no lookup API. Live rooms always
+        // take findInRange above; the per-road range guard below still drops
+        // anything outside the requested square.
+        found = creep.room.roads;
     }
+    const candidates = normalize(found) || [];
     let best = null;
     let bestRatio = threshold;
     for (let i = 0; i < candidates.length; i++) {
