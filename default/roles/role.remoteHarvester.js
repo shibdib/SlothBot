@@ -848,10 +848,20 @@ function decayingRoadInRange(creep, range, ratio) {
         const t = s.structureType || s.type;
         return !t || t === roadType || t === 'road';
     };
-    const findType = typeof FIND_STRUCTURES !== 'undefined' ? FIND_STRUCTURES : 1;
-    const candidates = pos.findInRange(findType, r, {
-        filter: (s) => isRoad(s) && hitsBelowRatio(s, threshold),
-    });
+    // room.roads bounds the work to roads. The range and ratio checks below
+    // apply to every candidate source.
+    const room = creep.room;
+    let candidates;
+    if (room && room.roads) {
+        candidates = room.roads;
+    } else if (room && room.lookForAtArea) {
+        candidates = room.lookForAtArea(LOOK_STRUCTURES,
+            Math.max(0, pos.y - r), Math.max(0, pos.x - r),
+            Math.min(49, pos.y + r), Math.min(49, pos.x + r), true)
+            .map((entry) => entry.structure);
+    } else {
+        candidates = pos.findInRange(FIND_STRUCTURES, r);
+    }
     let best = null;
     let bestRatio = threshold;
     for (let i = 0; i < candidates.length; i++) {
