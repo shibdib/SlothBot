@@ -15,10 +15,14 @@
  * - Throttle bypass only for claim/support (>=95); expansion scouts wait THROTTLE_TICKS
  * - Maintenance observes wait for the throttle (do not fill idle ticks — that was 15 heavy intel/tick)
  * - Skip rooms with live creep vision (owned rooms + any room with my creeps)
+ * - A live PWR_OPERATE_OBSERVER effect on the observer lifts OBSERVER_RANGE for
+ *   manual, strategic and background target selection; without the effect range applies
+ *   (the effect is cast by powerRole.operator)
  */
 
 const profiler = require("tools.profiler");
 const supportLib = require('supportList');
+const powerSpec = require('powerSpec');
 
 // Local equivalents keep this module loadable where require resolves to a stub
 // (the observer harness sandbox). Production always takes the shared helpers.
@@ -38,6 +42,15 @@ const supportEach = supportLib.supportEach
             if (fn(members[i]) === true) return;
         }
     });
+
+// PWR_OPERATE_OBSERVER lifts the range limit only while the effect is live
+// on that observer. An explicit boolean from run() wins; otherwise resolve
+// from the observer passed in, so direct callers that omit the argument
+// still gate on the live effect instead of assuming unlimited range.
+function resolveUnlimitedRange(observer, explicit) {
+    if (explicit !== undefined) return !!explicit;
+    return powerSpec.observerUnlimitedRange(observer);
+}
 
 const TUNING = {
     THROTTLE_TICKS: 5,
@@ -177,20 +190,26 @@ class ObserverControl {
             return;
         }
 
+        // PWR_OPERATE_OBSERVER lifts the range limit only while the effect is live.
+        // Computed once per run and shared by the throttle bypass and both
+        // target selectors below; never cached across ticks.
+        const unlimitedRange = resolveUnlimitedRange(observer);
+
         const throttled = (state.lastRun[roomName] | 0) + TUNING.THROTTLE_TICKS > currentTime;
         // Check claim/support bypass without walking the full strategic list.
         // getReachableStrategic used to run on every RCL8 every tick just to
         // decide whether throttle applied.
-        if (throttled && !this.hasThrottleBypass(roomName, currentTime, state)) {
+        if (throttled && !this.hasThrottleBypass(roomName, currentTime, state, unlimitedRange)) {
             noteRun();
             return;
         }
 
-        const reachable = this.getReachableStrategic(roomName, currentTime, state);
+        const reachable = this.getReachableStrategic(roomName, currentTime, state, unlimitedRange);
 
         state.lastRun[roomName] = currentTime;
 
-        let targetRoom = reachable.length ? reachable[0] : this.findOldestIntelTarget(roomName, currentTime, state);
+        let targetRoom = reachable.length ? reachable[0]
+            : this.findOldestIntelTarget(roomName, currentTime, state, unlimitedRange);
 
         if (targetRoom && !hasCreepVision(targetRoom, currentTime)) {
             // Spread: a non-priority observation is issued one tick before the
@@ -204,14 +223,16 @@ class ObserverControl {
         noteRun();
     }
 
-    hasThrottleBypass(roomName, currentTime, state) {
+    hasThrottleBypass(roomName, currentTime, state, unlimitedRange) {
         const base = parseRoomName(roomName);
         if (!base) return false;
+        const room = Game.rooms[roomName];
+        const unlimited = resolveUnlimitedRange(room && room.observer, unlimitedRange);
         const inRange = (target) => {
             if (!target || hasCreepVision(target, currentTime)) return false;
             if (isRecentlyObserved(target, currentTime, state)) return false;
             const pos = parseRoomName(target);
-            return !!(pos && chebyshev(base, pos) <= OBSERVER_RANGE);
+            return !!(pos && (unlimited || chebyshev(base, pos) <= OBSERVER_RANGE));
         };
         const claim = Memory.claimTarget && Memory.claimTarget.room;
         if (inRange(claim)) return true;
@@ -321,7 +342,7 @@ class ObserverControl {
             const base = parseRoomName(home);
             if (!base) continue;
             const dist = chebyshev(base, targetPos);
-            if (dist > OBSERVER_RANGE) continue;
+            if (dist > OBSERVER_RANGE && !resolveUnlimitedRange(homeRoom.observer)) continue;
             if (dist < bestDist || (dist === bestDist && (!best || home < best))) {
                 bestDist = dist;
                 best = home;
@@ -352,10 +373,12 @@ class ObserverControl {
         state.manualIssued[roomName] = target;
     }
 
-    getReachableStrategic(roomName, currentTime, state) {
+    getReachableStrategic(roomName, currentTime, state, unlimitedRange) {
         const base = parseRoomName(roomName);
         if (!base) return [];
 
+        const room = Game.rooms[roomName];
+        const unlimited = resolveUnlimitedRange(room && room.observer, unlimitedRange);
         const priorities = this.getStrategicPriorities(currentTime);
         const inFlight = getInFlightTargets(state);
         const reachable = [];
@@ -369,7 +392,7 @@ class ObserverControl {
             const priority = priorities[target] || 0;
             if (priority < TUNING.HIGH_PRIORITY && !isIntelStale(INTEL[target], currentTime)) continue;
             const dist = chebyshev(base, pos);
-            if (dist > OBSERVER_RANGE) continue;
+            if (!unlimited && dist > OBSERVER_RANGE) continue;
             if (roomStatus(target) === 'closed') continue;
             reachable.push({target, dist, priority});
         }
@@ -543,7 +566,7 @@ class ObserverControl {
         strategicCache = {tick: currentTime, targets, priorityByRoom};
     }
 
-    findOldestIntelTarget(roomName, currentTime, state) {
+    findOldestIntelTarget(roomName, currentTime, state, unlimitedRange) {
         // Background / exploratory: pick the oldest intel (by lastObservation) within observer range
         // that hasn't been seen recently enough for map maintenance purposes.
         // This is the path that should eventually catch 36-day-old rooms when no high-priority
@@ -556,6 +579,9 @@ class ObserverControl {
         const base = parseRoomName(roomName);
         if (!base) return null;
 
+        const room = Game.rooms[roomName];
+        const unlimited = resolveUnlimitedRange(room && room.observer, unlimitedRange);
+
         const usedNow = Game.cpu.getUsed();
         const tickLimitNow = (Game.cpu && Game.cpu.tickLimit) || 500;
         if (usedNow > tickLimitNow * 0.7 || tickLimitNow - usedNow < 80) return null;
@@ -565,18 +591,22 @@ class ObserverControl {
         const cachedPick = state.oldestPick[roomName];
         if (cachedPick && cachedPick.tick + TUNING.EMPTY_SWEEP_BACKOFF_TICKS > currentTime) {
             const t = cachedPick.target;
-            if (t && INTEL[t] && !hasCreepVision(t, currentTime) && !inFlight.has(t)
+            const tPos = t && parseRoomName(t);
+            // A pick made under unlimited range must not outlive the effect.
+            if (tPos && INTEL[t] && (unlimited || chebyshev(base, tPos) <= OBSERVER_RANGE)
+                && !hasCreepVision(t, currentTime) && !inFlight.has(t)
                 && !isRecentlyObserved(t, currentTime, state)) {
                 return t;
             }
         }
-        const directions = this.getDirections();
         const candidates = [];
 
-        // We walk the full set of rooms in range. Rotation is no longer needed because we
-        // collect *all* qualifying rooms then pick the globally oldest by lastObservation.
-        for (const [dx, dy] of directions) {
-            const target = formatRoomName(base.x + dx, base.y + dy);
+        // In range: walk the observer's directions. With unlimited range every known
+        // INTEL room is eligible, so the globally oldest one may be far away.
+        const targets = unlimited
+            ? Object.keys(INTEL)
+            : this.getDirections().map(([dx, dy]) => formatRoomName(base.x + dx, base.y + dy));
+        for (const target of targets) {
 
             // Skip Game.map.getRoomStatus. A cold 10-range neighborhood is ~70 CPU.
             // Unknown rooms are explorer work; observers refresh existing INTEL.
@@ -810,4 +840,5 @@ function chebyshev(a, b) {
 profiler.registerClass(ObserverControl, 'ObserverControl');
 // Exposed for the observer creep-vision regression harness.
 ObserverControl.getRoomsWithMyCreeps = getRoomsWithMyCreeps;
+ObserverControl.resolveUnlimitedRange = resolveUnlimitedRange;
 module.exports = ObserverControl;

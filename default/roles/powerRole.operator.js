@@ -19,6 +19,10 @@
  * are a low-risk cleanup). A player fight keeps ops on the creep and does
  * not spend them on OPERATE_POWER. Idle, threatened, or badly hurt operators
  * stand on an interior rampart.
+ *
+ * Every plan takes OPERATE_OBSERVER level 1. The operator casts it on its
+ * room's observer when the effect lapses, without walking there, and not
+ * during threat defense.
  */
 
 const {
@@ -37,6 +41,8 @@ const {
     getPowerProcessRoomNames,
     hasPowerOperator,
     SPAWN_READY_LEVEL,
+    observerUnlimitedRange,
+    OPERATE_OBSERVER_MAX_LEVEL,
 } = require('powerSpec');
 const {
     shouldDepositOps, opsDepositAmount, shouldGenerateOps,
@@ -60,6 +66,7 @@ const ECO_PLAN = [
     {power: PWR_OPERATE_EXTENSION, max: 5},
     {power: PWR_OPERATE_TOWER, max: 1},
     {power: PWR_FORTIFY, max: 2},
+    {power: PWR_OPERATE_OBSERVER, max: OPERATE_OBSERVER_MAX_LEVEL},
 ];
 
 const LAB_PLAN = [
@@ -69,6 +76,7 @@ const LAB_PLAN = [
     {power: PWR_OPERATE_EXTENSION, max: 4},
     {power: PWR_OPERATE_TERMINAL, max: 5},
     {power: PWR_OPERATE_SPAWN, max: 4},
+    {power: PWR_OPERATE_OBSERVER, max: OPERATE_OBSERVER_MAX_LEVEL},
 ];
 
 const FACTORY_PLAN = [
@@ -78,6 +86,7 @@ const FACTORY_PLAN = [
     {power: PWR_OPERATE_TERMINAL, max: 5},
     {power: PWR_OPERATE_EXTENSION, max: 4},
     {power: PWR_OPERATE_STORAGE, max: 5},
+    {power: PWR_OPERATE_OBSERVER, max: OPERATE_OBSERVER_MAX_LEVEL},
 ];
 
 const GENERALIST_PLAN = [
@@ -88,6 +97,7 @@ const GENERALIST_PLAN = [
     {power: PWR_REGEN_MINERAL, max: 3},
     {power: PWR_OPERATE_LAB, max: 5},
     {power: PWR_FORTIFY, max: 2},
+    {power: PWR_OPERATE_OBSERVER, max: OPERATE_OBSERVER_MAX_LEVEL},
 ];
 
 function ensureSpecialty(powerCreep) {
@@ -800,6 +810,25 @@ function tryOperatePower(powerCreep) {
     return abilitySwitch(powerCreep, PWR_OPERATE_POWER, spawn);
 }
 
+/**
+ * Cast PWR_OPERATE_OBSERVER on the room's observer while it lacks the effect.
+ * Never walks to the observer: an out-of-range cast just waits for a later tick.
+ * Skipped while the room is in threat defense so ops are kept for defense.
+ * Gated on the live observer effect, so the range limit lapses with the effect.
+ * Returns true only on a successful cast, so otherwise other work continues.
+ */
+function castObserverEffect(powerCreep) {
+    if (!canUse(powerCreep, PWR_OPERATE_OBSERVER)) return false;
+    const room = powerCreep.room;
+    const observer = room && room.observer;
+    if (!observer || !isMine(observer)) return false;
+    if (observerUnlimitedRange(observer)) return false;
+    if (threatDefense(liveThreat(room))) return false;
+    if (powerCreep.usePower(PWR_OPERATE_OBSERVER, observer) !== OK) return false;
+    powerCreep.say('OBSERVER', true);
+    return true;
+}
+
 function trySource(powerCreep, source) {
     if (!source || !canUse(powerCreep, PWR_REGEN_SOURCE)) return false;
     powerCreep.say('SOURCE', true);
@@ -1103,6 +1132,8 @@ function handleRenew(powerCreep) {
 
 module.exports.handleRenew = handleRenew;
 module.exports.upgradePowers = upgradePowers;
+module.exports.castObserverEffect = castObserverEffect;
+module.exports.plans = {ECO_PLAN, LAB_PLAN, FACTORY_PLAN, GENERALIST_PLAN};
 
 module.exports.role = function (powerCreep) {
     if (!powerCreep.ticksToLive) return;
@@ -1122,6 +1153,7 @@ module.exports.role = function (powerCreep) {
             powerCreep.usePower(PWR_GENERATE_OPS);
         }
     }
+    if (castObserverEffect(powerCreep)) return;
     if (handleOpsInventory(powerCreep)) return;
     if (!powerCreep.level) return powerCreep.idleFor(10);
 

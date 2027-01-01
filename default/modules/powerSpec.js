@@ -33,6 +33,10 @@ function isEcoCover(powerCreep) {
 }
 
 const SPAWN_READY_LEVEL = 3;
+// Shared cap for the OPERATE_OBSERVER plan entry in every operator plan:
+// the effect is binary (range lifted while live), so level 1 is enough.
+// Higher levels only lengthen the effect.
+const OPERATE_OBSERVER_MAX_LEVEL = 1;
 
 let coverageTick = -1;
 let coverageCache = {launch: [], process: [], all: []};
@@ -212,6 +216,26 @@ function needMoreLabOperators() {
     return labOperatorCount() < Math.ceil(producing / 2);
 }
 
+/**
+ * True while the observer carries an active PWR_OPERATE_OBSERVER effect,
+ * which lifts the observer's range limit. Reads the live effect so the
+ * limit returns as soon as the effect expires. An effect lingering with
+ * ticksRemaining <= 0 is expired and does not lift the limit.
+ * The power id is accepted under either `effect` or `power`.
+ * Shared by the observer controller and the operator cast, so both agree
+ * on when the effect is live.
+ */
+function observerUnlimitedRange(observer) {
+    if (!observer || !observer.effects || !observer.effects.length) return false;
+    for (let i = 0; i < observer.effects.length; i++) {
+        const effect = observer.effects[i];
+        if (!effect) continue;
+        if (effect.ticksRemaining !== undefined && effect.ticksRemaining <= 0) continue;
+        if (effect.effect === PWR_OPERATE_OBSERVER || effect.power === PWR_OPERATE_OBSERVER) return true;
+    }
+    return false;
+}
+
 function getRegenSourceOperatorForRoom(roomName) {
     if (!roomName) return null;
     let best = null;
@@ -249,5 +273,7 @@ module.exports = {
     getPowerProcessRoomNames,
     hasPowerOperator,
     stationedOperatorsSpawnReady,
+    observerUnlimitedRange,
     SPAWN_READY_LEVEL,
+    OPERATE_OBSERVER_MAX_LEVEL,
 };
