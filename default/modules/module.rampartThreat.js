@@ -53,9 +53,8 @@ function threatOf(intel, now) {
 }
 
 /** Non-friendly player owner. NPC owners and our own name do not count. */
-function hostilePlayer(intel) {
-    if (!intel || !intel.owner) return false;
-    const owner = intel.owner;
+function hostilePlayer(owner) {
+    if (!owner) return false;
     if (owner === 'Invader' || owner === 'Source Keeper') return false;
     if (typeof MY_USERNAME !== 'undefined' && owner === MY_USERNAME) return false;
     if (typeof FRIENDLIES !== 'undefined' && FRIENDLIES.indexOf(owner) !== -1) return false;
@@ -89,19 +88,25 @@ function excludeSet(exclude) {
     return skip;
 }
 
-/** One pass over INTEL: is a hostile player within NEAR_RANGE, and is one exit-adjacent. */
+/**
+ * One pass over the player-owner index: is a hostile player within NEAR_RANGE,
+ * and is one exit-adjacent. Only hostile player rooms are visited, so the cost
+ * scales with those rooms rather than with the size of INTEL.
+ */
 function scanNeighbors(name, exclude) {
     const out = {near: false, border: false};
-    if (typeof INTEL === 'undefined' || !INTEL) return out;
     const skip = excludeSet(exclude);
-    for (const other in INTEL) {
-        if (other === name || skip[other]) continue;
-        const intel = INTEL[other];
-        if (!hostilePlayer(intel)) continue;
-        const d = linearDistance(name, other);
-        if (d <= NEAR_RANGE) out.near = true;
-        if (d === 1) out.border = true;
-        if (out.near && out.border) break;
+    const byOwner = getIntelIndexes().byOwner;
+    for (const owner in byOwner) {
+        if (!hostilePlayer(owner)) continue;
+        const rooms = byOwner[owner];
+        for (const other in rooms) {
+            if (other === name || skip[other]) continue;
+            const d = linearDistance(name, other);
+            if (d <= NEAR_RANGE) out.near = true;
+            if (d === 1) out.border = true;
+            if (out.near && out.border) return out;
+        }
     }
     return out;
 }
