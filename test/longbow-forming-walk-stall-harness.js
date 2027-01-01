@@ -3,6 +3,7 @@
 // Regression: an uncommitted forming member stuck outside formColony was held
 // as a wave member forever. It must be flagged for recycle once its walk stalls.
 
+require('./screeps-globals');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
@@ -27,19 +28,22 @@ function loadRole() {
             time: 1000,
             creeps: {},
             rooms: {},
-            map: {getRoomLinearDistance: (a, b) => Math.abs(a.charCodeAt(1) - b.charCodeAt(1))},
+            map: {
+                getRoomLinearDistance: (a, b) => Math.abs(a.charCodeAt(1) - b.charCodeAt(1)),
+                findRoute: (from, to) => [{exit: 7, room: to}],
+            },
         },
-        Memory: {},
+        Memory: {targetRooms: {W5N1: {type: 'siege'}}},
         RoomPosition: function (x, y, roomName) { this.x = x; this.y = y; this.roomName = roomName; },
-        ERR_NO_PATH: -2,
     };
     vm.createContext(sandbox);
     vm.runInContext(code, sandbox, {filename: roleFile});
-    return module.exports;
+    return {Role: module.exports, sandbox};
 }
 
-const Role = loadRole();
-const role = typeof Role === 'function' ? new Role() : Role;
+const {Role, sandbox} = loadRole();
+// The constructor runs the whole role for a live creep. Only holdForWave is under test.
+const role = Object.create(Role.prototype);
 
 const moves = [];
 const creep = {
@@ -59,13 +63,21 @@ const creep = {
         misc: {waitFor: 4, formColony: 'W1N1'},
     },
     moveTo(target) { moves.push(target); return 0; },
+    shibMove(target) { moves.push(target); return 0; },
+    // Other wave members are still on the way, so the wave-level give-up stays quiet.
+    waveStillIncoming: () => true,
 };
+role.creep = creep;
+role.room = creep.room;
+role.squad = null;
+sandbox.Game.creeps[creep.name] = creep;
 
 let recycleAsk = false;
-for (let t = 0; t < 200; t++) {
+// The creep never changes room, so its walk makes no progress.
+for (let t = 0; t < 1000; t++) {
     role.holdForWave(creep);
     if (creep.memory.recycleAsk) { recycleAsk = true; break; }
-    Game.time++;
+    sandbox.Game.time++;
 }
 
 assert(moves.length > 0, 'an uncommitted member outside formColony walks toward it');
