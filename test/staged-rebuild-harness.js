@@ -443,7 +443,6 @@ function rebuiltRoom() {
     assert.strictEqual(doc.rebuildStatus(room).offPlan.factory, 1, 'status counts specials');
 
     // cap swap: every spawn/tower slot is off-plan, one goes while another works
-    global.CONTROLLER_STRUCTURES = {spawn: {8: 3, 6: 1}, tower: {8: 6}};
     plan.anchors.towers = [{x: hub.x + 3, y: hub.y + 3}];
     const sp = [0, 1, 2].map((i) => obj('spawn', 5 + i, 5, {isActive: () => true}));
     room.spawns = sp;
@@ -463,11 +462,8 @@ function rebuiltRoom() {
     const tw = [0, 1, 2, 3, 4, 5].map((i) => obj('tower', 20 + i, 5));
     room.towers = tw;
     assert.strictEqual(gate(tw[0]).why, 'cap-swap');
-    room.find = (k) => (k === 'hostiles' ? [{}] : []);
-    global.FIND_HOSTILE_CREEPS = 'hostiles';
+    room.find = (k) => (k === FIND_HOSTILE_CREEPS ? [{}] : []);
     assert.strictEqual(gate(tw[0]).ok, false, 'no swap with hostiles in the room');
-    delete global.FIND_HOSTILE_CREEPS;
-    delete global.CONTROLLER_STRUCTURES;
 }
 
 console.log('staged-rebuild-harness ok');
@@ -482,7 +478,6 @@ console.log('staged-rebuild-harness ok');
     const hub = res.hub;
     const plan = doc.getPlan(room);
     const gate = (o, reason) => doc.rebuildGate(room, o, reason || 'rebuild-retire', {dry: true});
-    global.CONTROLLER_STRUCTURES = {lab: {8: 10, 6: 6}, tower: {8: 6}, spawn: {8: 3}};
 
     // towers: floor 5 of 6; at the cap one swap costs one, never two
     plan.anchors.towers = [{x: hub.x + 3, y: hub.y + 3}];
@@ -539,10 +534,9 @@ console.log('staged-rebuild-harness ok');
     assert.strictEqual(gate(lab).why, 'new-lab-site-pending', 'one swap at a time');
     room.constructionSites = [];
     assert.strictEqual(gate(lab).ok, true, 'cap swap: seal built, drained, no duty');
-    room.find = (k) => (k === 'hostiles' ? [{}] : []);
-    global.FIND_HOSTILE_CREEPS = 'hostiles';
+    room.find = (k) => (k === FIND_HOSTILE_CREEPS ? [{}] : []);
     assert.strictEqual(gate(lab).why, 'hostiles');
-    delete global.FIND_HOSTILE_CREEPS;
+    room.find = () => [];
     // pace: REBUILD_LAB_MAX per window, charged only when granted
     const live = (o) => doc.rebuildGate(room, o, 'rebuild-retire');
     assert.strictEqual(live(lab).ok, true);
@@ -550,7 +544,6 @@ console.log('staged-rebuild-harness ok');
     assert.strictEqual(live(room.labs[2]).why, 'rate');
     assert.strictEqual(roads.mayRemoveBuilt(room, room.labs[3], 'rebuild-retire'), false, 'removal path obeys the gate');
     assert.strictEqual(doc.rebuildStatus(room).offPlan.lab, 10, 'status counts labs');
-    delete global.CONTROLLER_STRUCTURES;
     delete global.ROOM_RAMPART_SPOTS;
 }
 
@@ -604,27 +597,21 @@ console.log('staged-rebuild-harness ok');
     packed = doc.getLayerPacked(room, 'extensions') || [];
     assert.ok(packed.indexOf(sited.x + sited.y * 50) !== -1,
         'sited extension stays in layers.extensions.packed across syncs');
-    global.CONTROLLER_STRUCTURES = {extension: {8: 60}, storage: {8: 1}, terminal: {8: 1}};
-    try {
-        const plan = doc.getPlan(room);
-        plan.layers.extensions.packed = tiles.map(t => t.x + t.y * 50);
-        room.extensions = tiles.slice(1).map(t => obj('extension', t.x, t.y));
-        room.constructionSites = [{structureType: 'extension', pos: {x: sited.x, y: sited.y}, progress: 0, my: true}];
-        assert.strictEqual(doc.rebuildExtensionsDone(room), true,
-            'bounded gate: every packed tile built or sited, none off-plan');
-        assert.strictEqual(doc.rebuildPhaseHold(room, 'storage'), 'terminal',
-            'storage still waits for the on-plan terminal');
-        room.terminal = obj('terminal', hub.x - 1, hub.y, {store: {getUsedCapacity: () => 0}});
-        assert.strictEqual(doc.rebuildPhaseHold(room, 'storage'), null,
-            'phase hold lifts once extensions are done and terminal stands (specials release point)');
-        assert.strictEqual(geomExt.specialsHeldForCore(room), true,
-            'unconditional specials hold still true during rebuild; bounded release is in planCore/planDoc');
-        room.extensions.push(obj('extension', 2, 40));
-        assert.strictEqual(doc.rebuildExtensionsDone(room), false, 'off-plan built extension blocks done');
-        room.extensions.pop();
-    } finally {
-        delete global.CONTROLLER_STRUCTURES;
-    }
+    const plan = doc.getPlan(room);
+    plan.layers.extensions.packed = tiles.map(t => t.x + t.y * 50);
+    room.extensions = tiles.slice(1).map(t => obj('extension', t.x, t.y));
+    room.constructionSites = [{structureType: 'extension', pos: {x: sited.x, y: sited.y}, progress: 0, my: true}];
+    assert.strictEqual(doc.rebuildExtensionsDone(room), true,
+        'bounded gate: every packed tile built or sited, none off-plan');
+    assert.strictEqual(doc.rebuildPhaseHold(room, 'storage'), 'terminal',
+        'storage still waits for the on-plan terminal');
+    room.terminal = obj('terminal', hub.x - 1, hub.y, {store: {getUsedCapacity: () => 0}});
+    assert.strictEqual(doc.rebuildPhaseHold(room, 'storage'), null,
+        'phase hold lifts once extensions are done and terminal stands (specials release point)');
+    assert.strictEqual(geomExt.specialsHeldForCore(room), true,
+        'unconditional specials hold still true during rebuild; bounded release is in planCore/planDoc');
+    room.extensions.push(obj('extension', 2, 40));
+    assert.strictEqual(doc.rebuildExtensionsDone(room), false, 'off-plan built extension blocks done');
     delete Game.rooms[room.name];
 }
 console.log('staged-rebuild-harness section F ok');
