@@ -200,6 +200,25 @@ function testRole() {
     role.walkTowardForming(creep, 'W1N1');
     check(creep.memory.recycleAsk === true, 'walkTowardForming flags recycleAsk when no route to formColony');
     check(moveCalls.length === 0, 'walkTowardForming does not moveTo when no route');
+    // Mixed metrics: the first call has no route, so linear distance (3) is used.
+    // Then a detour route of 8 hops appears, and the walker advances one room per tick.
+    // Without the metric reset, the stale linear baseline reads as a stall.
+    Game.map.getRoomLinearDistance = function () { return 3; };
+    Game.map.findRoute = null;
+    const detour = {
+        name: 'detour', room: {name: 'W8N1'},
+        memory: {misc: {waitFor: 2, formColony: 'W1N1'}},
+        moveTo: function () { return 0; }
+    };
+    role.walkTowardForming(detour, 'W1N1');
+    Game.map.findRoute = function (a) { return new Array(Number(a.charAt(1))).fill({room: a}); };
+    Game.time += 1000;
+    for (let hops = 8; hops >= 2; hops--) {
+        detour.room.name = 'W' + hops + 'N1';
+        role.walkTowardForming(detour, 'W1N1');
+        Game.time++;
+    }
+    check(!detour.memory.recycleAsk, 'walkTowardForming does not recycle a detour walker when the metric changes from linear to route');
     role.isSquadCommitted = function () { return false; };
     role.cancelledDestAtHome = function () { return false; };
     role.waveAssembled = function () { return false; };

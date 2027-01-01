@@ -2967,8 +2967,17 @@ class RoleLongbowSquad {
                 dist = route.length;
             }
         }
+        let metric = 'route';
         if (dist === null && Game.map && Game.map.getRoomLinearDistance) {
             dist = Game.map.getRoomLinearDistance(creep.room.name, colony);
+            metric = 'linear';
+        }
+        // Route hops and linear distance are not comparable. A metric switch
+        // restarts the baseline instead of reading as progress or a stall.
+        if (dist !== null && misc.formWalkMetric !== metric) {
+            misc.formWalkMetric = metric;
+            misc.formWalkDist = dist;
+            misc.formWalkTick = Game.time;
         }
         if (noRoute) {
             creep.memory.recycleAsk = true;

@@ -4309,6 +4309,7 @@ Creep.prototype.waveStillIncoming = function (liveOnly) {
             // formingGiveUp/recycleAsk can proceed.
             // spawnIdleMilitary clears formSeenTick when it reuses a body.
             if (!c.memory.misc) c.memory.misc = {};
+            if (!c.memory.misc) c.memory.misc = {};
             let progressTick = c.memory.misc.formWalkTick;
             if (progressTick === undefined || progressTick === null) {
                 if (!c.memory.misc.formSeenTick) c.memory.misc.formSeenTick = Game.time;

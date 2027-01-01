@@ -92,6 +92,7 @@ function assignClaim(creep, room, queued) {
     delete misc.formWalkDist;
     delete misc.formWalkTick;
     delete misc.formWalkRoom;
+    delete misc.formWalkMetric;
     delete misc.formSeenTick;
     if (misc.waitFor > 1 && room) {
         misc.formColony = room.name;
