@@ -209,26 +209,28 @@ function towerPowerAgainst(vis, positions) {
     const optimal = typeof TOWER_OPTIMAL_RANGE !== 'undefined' ? TOWER_OPTIMAL_RANGE : 5;
     const falloffRange = typeof TOWER_FALLOFF_RANGE !== 'undefined' ? TOWER_FALLOFF_RANGE : 20;
     const falloff = typeof TOWER_FALLOFF !== 'undefined' ? TOWER_FALLOFF : 0.75;
-    let total = 0;
-    for (let i = 0; i < towers.length; i++) {
-        const tower = towers[i];
-        const tp = tower && tower.pos;
-        if (!tp) continue;
-        let best = Infinity;
-        for (let j = 0; j < positions.length; j++) {
-            const p = positions[j];
+    const shotCost = typeof TOWER_ENERGY_COST !== 'undefined' ? TOWER_ENERGY_COST : 10;
+    const charged = towers.filter((tower) => tower && tower.pos && tower.store && tower.store.energy >= shotCost);
+    if (!charged.length) return 0;
+    // Towers focus one target at a time, so the wave is only as covered as
+    // its hardest-to-hit member.
+    let weakest = Infinity;
+    for (let j = 0; j < positions.length; j++) {
+        const p = positions[j];
+        let total = 0;
+        for (let i = 0; i < charged.length; i++) {
+            const tp = charged[i].pos;
             const range = Math.max(Math.abs(p.x - tp.x), Math.abs(p.y - tp.y));
-            if (range < best) best = range;
+            let amount = base;
+            if (range > optimal) {
+                const capped = Math.min(range, falloffRange);
+                amount -= amount * falloff * (capped - optimal) / (falloffRange - optimal);
+            }
+            total += Math.floor(amount);
         }
-        if (!isFinite(best)) continue;
-        let amount = base;
-        if (best > optimal) {
-            const capped = Math.min(best, falloffRange);
-            amount -= amount * falloff * (capped - optimal) / (falloffRange - optimal);
-        }
-        total += Math.floor(amount);
+        if (total < weakest) weakest = total;
     }
-    return total;
+    return weakest;
 }
 
 function remoteThreatView(room, dest, intel) {
@@ -245,7 +247,8 @@ function remoteThreatView(room, dest, intel) {
     let ttl = (intel.invaderTTL || 0) > Game.time ? intel.invaderTTL - Game.time : 0;
     let edge = false;
     let towerPower = 0;
-    const hostilePositions = [];
+    const armedPositions = [];
+    const unarmedPositions = [];
     if (vis && vis.hostileCreeps) {
         let livePower = 0;
         let liveTtl = 0;
@@ -263,7 +266,7 @@ function remoteThreatView(room, dest, intel) {
                 unarmedPlayer = true;
                 if ((c.ticksToLive || 0) > unarmedTtl) unarmedTtl = c.ticksToLive;
                 if (c.pos) {
-                    hostilePositions.push({x: c.pos.x, y: c.pos.y});
+                    unarmedPositions.push({x: c.pos.x, y: c.pos.y});
                     if (c.pos.x === 0 || c.pos.x === 49 || c.pos.y === 0 || c.pos.y === 49) edge = true;
                 }
                 continue;
@@ -280,13 +283,13 @@ function remoteThreatView(room, dest, intel) {
             }
             armed = true;
             if (c.pos) {
-                hostilePositions.push({x: c.pos.x, y: c.pos.y});
+                armedPositions.push({x: c.pos.x, y: c.pos.y});
                 if (c.pos.x === 0 || c.pos.x === 49 || c.pos.y === 0 || c.pos.y === 49) edge = true;
             }
             if (c.combatPower) livePower += c.combatPower;
             if ((c.ticksToLive || 0) > liveTtl) liveTtl = c.ticksToLive;
         }
-        towerPower = towerPowerAgainst(vis, hostilePositions);
+        towerPower = towerPowerAgainst(vis, armed ? armedPositions : unarmedPositions);
         if (armed) {
             if (livePower > 0) hostilePower = livePower;
             if (liveTtl > 0) ttl = liveTtl;
@@ -359,6 +362,17 @@ function queueBorderPatrol(room, dest, escalate) {
     view.escalate = !!escalate;
     const plan = require('module.homeDefense').remoteResponsePlan(view);
     if (plan.queue === 'none') {
+        // Nothing more will be queued while the towers hold, so a forming
+        // group must not keep waiting for members.
+        if (plan.reason === 'towers') {
+            const {forming, committed} = militaryBudget.opCounts(dest, 'borderPatrol');
+            const standDown = militaryBudget.borderDecision({suppressed: true, forming, committed});
+            militaryBudget.noteWave('borderPatrol', dest, {queue: standDown.queue, reason: plan.reason});
+            if (standDown.release) {
+                const pool = global.world && global.world.militaryCreeps;
+                militaryBudget.releaseForming(Array.isArray(pool) ? pool : Game.creeps, dest, standDown.waitFor);
+            }
+        }
         clearOpQueueRole('longbowSquad', dest, 'borderPatrol');
         clearOpQueueRole('longbow', dest, 'borderPatrol');
         return;

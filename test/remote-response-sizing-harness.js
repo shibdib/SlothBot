@@ -176,7 +176,8 @@ check('live owned room reports tower power and edge, and towers size the plan', 
         body: [{type: 'ranged_attack', hits: 100}],
         pos: {x: 28, y: 25}, ticksToLive: 1000, combatPower: 10,
     };
-    const vis = {controller: {my: true, level: 8}, towers: [{pos: {x: 25, y: 25}}], hostileCreeps: [hostile]};
+    const tower = {pos: {x: 25, y: 25}, store: {energy: 1000}};
+    const vis = {controller: {my: true, level: 8}, towers: [tower], hostileCreeps: [hostile]};
     const game = makeGame({rooms: {W1N0: vis}});
     const loaded = loadSpawnMisc(game);
     const intel = {threatLevel: 2, invaderTTL: 1100, hostilePower: 0};
@@ -209,6 +210,62 @@ check('solo downgrade releases forming squad without double-spawning a solo', ()
     eq(game.creeps.b.memory.misc.waitFor, 1, 'released to solo wait');
     const soloQueues = loaded.calls.queue.filter((q) => q.role === 'longbow');
     eq(soloQueues.length, 0, 'no duplicate solo queued while forming squad released');
+});
+
+function ownedRoomUnderAttack(towerEnergy, positions, creeps) {
+    const hostileCreeps = positions.map((pos) => ({
+        owner: {username: 'Invader'},
+        body: [{type: 'ranged_attack', hits: 100}],
+        pos, ticksToLive: 1000, combatPower: 10,
+    }));
+    const towers = [{pos: {x: 5, y: 5}, store: {energy: towerEnergy}}];
+    const vis = {controller: {my: true, level: 8}, towers, hostileCreeps};
+    return makeGame({rooms: {W1N0: vis}, creeps: creeps || {}});
+}
+
+check('empty towers do not suppress the defender', () => {
+    const game = ownedRoomUnderAttack(0, [{x: 6, y: 5}]);
+    const loaded = loadSpawnMisc(game, {intel: {W1N0: {threatLevel: 2}}});
+    loaded.exports.queueBorderPatrol({name: 'W0N0'}, 'W1N0', false);
+    eq(loaded.calls.queue.length, 1, 'queued');
+    eq(loaded.calls.queue[0].role, 'longbow', 'role');
+});
+
+check('spread hostiles are sized by the least covered one', () => {
+    const game = ownedRoomUnderAttack(1000, [{x: 6, y: 5}, {x: 45, y: 45}]);
+    const loaded = loadSpawnMisc(game);
+    const view = loaded.exports.remoteThreatView({name: 'W0N0'}, 'W1N0', {threatLevel: 2});
+    eq(view.towerPower, 150, 'tower power');
+});
+
+check('a partial out-heal is not left to the towers', () => {
+    const plan = homeDefense.remoteResponsePlan(baseView({
+        towerPower: 600, hostilePower: 300, hostileDps: 300, hostileHeal: 500,
+        parts: {attack: 0, ranged: 30, heal: 42, work: 0},
+    }));
+    eq(plan.queue, 'quad', 'queue');
+});
+
+check('tower suppression releases forming creeps but not committed ones', () => {
+    const creep = (misc) => ({
+        my: true, combatPower: 0,
+        memory: {role: 'longbowSquad', operation: 'borderPatrol', destination: 'W1N0', misc},
+    });
+    const creeps = {
+        a: creep({waitFor: 4}),
+        b: creep({waitFor: 4}),
+        c: creep({waitFor: 4, sealed: true}),
+    };
+    const game = ownedRoomUnderAttack(1000, [{x: 6, y: 5}], creeps);
+    const loaded = loadSpawnMisc(game, {
+        intel: {W1N0: {threatLevel: 2}},
+        opCounts: () => ({forming: 2, committed: 1}),
+    });
+    loaded.exports.queueBorderPatrol({name: 'W0N0'}, 'W1N0', true);
+    eq(loaded.calls.queue.length, 0, 'nothing queued');
+    eq(creeps.a.memory.misc.waitFor, 1, 'forming released');
+    eq(creeps.b.memory.misc.waitFor, 1, 'forming released');
+    eq(creeps.c.memory.misc.waitFor, 4, 'committed untouched');
 });
 
 if (failed) process.exit(1);

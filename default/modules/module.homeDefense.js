@@ -28,6 +28,8 @@ const REMOTE_SPAWN_LEAD = 50;
 const SOLO_POWER_FALLBACK = 300;
 const SCOUT_MAX_PARTS = 3;
 const SOLO_SAFETY = 0.8;
+// Towers alone must beat the wave by this margin, after its healing.
+const TOWER_SAFETY = 0.8;
 
 const ATTACK_MULT = {UH: 2, UH2O: 3, XUH2O: 4};
 const RANGED_MULT = {KO: 2, KHO2: 3, XKHO2: 4};
@@ -795,17 +797,17 @@ function remoteResponsePlan(view) {
     const healPower = v.hostileHeal > 0 ? v.hostileHeal : 0;
     const threat = Math.max(hostile, dps + healPower * 0.5);
     // Tower help only counts in an owned room (the caller passes towerPower
-    // only then). Edge dancers are where towers skip a shot, a healer that
-    // out-heals the volley negates it, and a boosted body is never left to
-    // towers alone: boosted help is halved for sizing and cannot suppress
-    // the response entirely.
+    // only then). Edge dancers are where towers skip a shot, enemy healing
+    // comes off the volley, and a boosted body is never left to towers
+    // alone: boosted help is halved for sizing and cannot suppress the
+    // response entirely.
     const boosted = !!v.boosted;
     const onEdge = !!v.edge;
     const towerPower = v.towerPower > 0 ? v.towerPower : 0;
     const netTower = towerPower > 0 && !onEdge ? Math.max(0, towerPower - healPower) : 0;
     const towerHelp = boosted ? Math.floor(netTower * 0.5) : netTower;
     const effectiveThreat = Math.max(0, threat - towerHelp);
-    if (towerPower > 0 && !onEdge && !boosted && healPower < towerPower && threat <= towerPower) {
+    if (netTower > 0 && !boosted && threat <= netTower * TOWER_SAFETY) {
         return {queue: 'none', reason: 'towers'};
     }
     // An unarmed player gets one cheap solo. A defender already there covers it.

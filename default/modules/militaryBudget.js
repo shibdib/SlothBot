@@ -253,6 +253,9 @@ function borderDecision(input) {
     const gated = !!v.gated;
     const forming = v.forming || 0;
     const committed = v.committed || 0;
+    // The response is suppressed (towers hold the room): queue nothing and
+    // let any forming creeps go. releaseForming skips committed ones.
+    if (v.suppressed) return {queue: 'none', waitFor: 1, release: forming > 0};
     const plannedWait = !needSquad ? 1 : (v.wantQuad && !gated ? 4 : 2);
     // A forming group sized for a bigger wave than the plan now wants is
     // released to the smaller effective size, including when the gate
