@@ -98,6 +98,33 @@ function parseRoomCoords(name) {
     };
 }
 
+let ownerIndex = null;
+
+function resetOwnerIndex() {
+    ownerIndex = null;
+}
+
+/**
+ * Owner -> room names, built from INTEL. One walk is shared by every origin room
+ * and reused for REFRESH_EVERY ticks, or until INTEL itself is replaced.
+ */
+function roomsByOwner(now) {
+    const intel = (typeof INTEL !== 'undefined' && INTEL) ? INTEL : null;
+    if (ownerIndex && ownerIndex.intel === intel
+        && now >= ownerIndex.tick && now - ownerIndex.tick < REFRESH_EVERY) {
+        return ownerIndex.byOwner;
+    }
+    const byOwner = Object.create(null);
+    for (const name in intel) {
+        const owner = intel[name] && intel[name].owner;
+        if (!owner) continue;
+        if (!byOwner[owner]) byOwner[owner] = [];
+        byOwner[owner].push(name);
+    }
+    ownerIndex = {intel, tick: now, byOwner};
+    return byOwner;
+}
+
 /**
  * One pass over the player-owner index: is a hostile player within NEAR_RANGE,
  * and is one exit-adjacent. Only hostile player rooms are visited, so the cost
@@ -112,33 +139,22 @@ function scanNeighbors(name, exclude) {
     const out = {near: false, border: false};
     const skip = excludeSet(exclude);
     const origin = parseRoomCoords(name);
-    const byOwner = getIntelIndexes().byOwner;
+    const byOwner = roomsByOwner(nowOf());
     for (const owner in byOwner) {
         if (!hostilePlayer(owner)) continue;
-        const rooms = byOwner[owner];
-        const visit = (other) => {
-            if (!other || other === name || skip[other]) return false;
+        for (const other of byOwner[owner]) {
+            if (other === name || skip[other]) continue;
             if (origin) {
                 const c = parseRoomCoords(other);
                 if (c) {
                     const limit = out.near ? 1 : NEAR_RANGE;
-                    if (Math.abs(c.x - origin.x) > limit || Math.abs(c.y - origin.y) > limit) return false;
+                    if (Math.abs(c.x - origin.x) > limit || Math.abs(c.y - origin.y) > limit) continue;
                 }
             }
             const d = linearDistance(name, other);
             if (d <= NEAR_RANGE) out.near = true;
             if (d === 1) out.border = true;
-            return out.near && out.border;
-        };
-        if (rooms && typeof rooms === 'object' && typeof rooms[Symbol.iterator] === 'function') {
-            for (const r of rooms) {
-                const other = typeof r === 'string' ? r : (r && (r.name || r.room || r.roomName));
-                if (visit(other)) return out;
-            }
-        } else if (rooms) {
-            for (const other in rooms) {
-                if (visit(other)) return out;
-            }
+            if (out.near && out.border) return out;
         }
     }
     return out;
@@ -218,6 +234,7 @@ module.exports = {
     rampartThreatLevel,
     rampartThreatLevelExcluding,
     activeAttackDests,
+    resetOwnerIndex,
     NEAR_RANGE,
     REFRESH_EVERY,
     BAND_FRONT_TTL,

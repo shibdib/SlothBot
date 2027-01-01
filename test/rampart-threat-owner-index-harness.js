@@ -113,3 +113,109 @@ assert.ok(distanceCalls <= HOSTILE_ROOM_COUNT,
     'excluded scan distance calls (' + distanceCalls + ') must stay within hostile room count');
 
 console.log('PASS rampart threat scan visits only player-owner index entries');
+/*
+ * scanNeighbors cost: with 3000 INTEL rooms and 5 hostile owners, INTEL is
+ * walked once to build the owner index, not once per origin room, and the bands
+ * match a filtered full walk.
+ * No Screeps VM. Run: node test/rampart-threat-owner-index-harness.js
+ */
+
+'use strict';
+
+require('./screeps-globals');
+
+const path = require('path');
+
+const ROOT = path.resolve(__dirname, '..');
+const rampartThreat = require(path.join(ROOT, 'default/modules/module.rampartThreat.js'));
+
+function coords(name) {
+    const m = /^E(\d+)N(\d+)$/.exec(name);
+    return {x: Number(m[1]), y: Number(m[2])};
+}
+
+function distance(a, b) {
+    const p = coords(a);
+    const q = coords(b);
+    return Math.max(Math.abs(p.x - q.x), Math.abs(p.y - q.y));
+}
+
+let distCalls = 0;
+global.Game = {
+    time: 1000,
+    map: {
+        getRoomLinearDistance(a, b) {
+            distCalls++;
+            return distance(a, b);
+        },
+    },
+};
+global.Memory = {};
+global.MY_USERNAME = 'Bob';
+global.FRIENDLIES = ['Ally'];
+
+const rooms = {};
+for (let x = 0; x < 60; x++) {
+    for (let y = 0; y < 50; y++) rooms['E' + x + 'N' + y] = {threatLevel: 0};
+}
+const hostile = {E10N10: 'H1', E30N30: 'H2', E50N40: 'H3', E5N45: 'H4', E45N5: 'H5'};
+for (const name in hostile) rooms[name].owner = hostile[name];
+rooms.E20N20.owner = 'Bob';
+rooms.E40N20.owner = 'Ally';
+rooms.E20N40.owner = 'Invader';
+
+let walks = 0;
+global.INTEL = new Proxy(rooms, {
+    ownKeys(target) {
+        walks++;
+        return Reflect.ownKeys(target);
+    },
+});
+
+let failed = 0;
+function check(cond, msg) {
+    if (!cond) {
+        failed++;
+        console.error('FAIL ' + msg);
+    } else {
+        console.log('ok   ' + msg);
+    }
+}
+
+function makeRoom(name) {
+    return {name, controller: {my: true, level: 8}};
+}
+
+function fullWalkBand(origin) {
+    let band = 0;
+    for (const name in hostile) {
+        if (name === origin) continue;
+        const d = distance(origin, name);
+        if (d === 1) return 2;
+        if (d <= rampartThreat.NEAR_RANGE) band = 1;
+    }
+    return band;
+}
+
+const origins = ['E10N11', 'E10N15', 'E10N16', 'E30N30', 'E49N39', 'E20N20', 'E40N20', 'E20N40', 'E0N0'];
+let mismatches = 0;
+let maxDistCalls = 0;
+for (const origin of origins) {
+    const before = distCalls;
+    if (rampartThreat.rampartThreatLevelExcluding(makeRoom(origin)) !== fullWalkBand(origin)) mismatches++;
+    maxDistCalls = Math.max(maxDistCalls, distCalls - before);
+}
+check(mismatches === 0, 'bands match a filtered full walk');
+check(walks === 1, 'INTEL is walked once for all origins (got ' + walks + ')');
+check(maxDistCalls <= Object.keys(hostile).length, 'only hostile player rooms are measured');
+
+rooms.E0N1.owner = 'H1';
+Game.time += rampartThreat.REFRESH_EVERY;
+check(rampartThreat.rampartThreatLevelExcluding(makeRoom('E0N0')) === 2,
+    'a new owner shows after the index is rebuilt');
+
+if (failed) {
+    console.error(failed + ' failed');
+    process.exit(1);
+}
+console.log('rampart-threat-owner-index-harness: PASS');
