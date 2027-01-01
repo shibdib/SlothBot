@@ -269,6 +269,22 @@ function borderDecision(input) {
     return {queue: 'squad', waitFor: plannedWait, release: release};
 }
 
+// Shrink the wait of a forming border-patrol group so it does not sit for
+// members that will never spawn. Committed creeps are left alone. Returns the
+// number of forming creeps for this destination, including ones already shrunk.
+function releaseForming(creeps, dest, waitFor) {
+    let forming = 0;
+    for (const creep of Object.values(creeps || {})) {
+        const mem = creep && creep.my && creep.memory;
+        if (!mem || mem.recycling || mem.role !== 'longbowSquad') continue;
+        if (mem.operation !== 'borderPatrol' || mem.destination !== dest) continue;
+        if (mem.initialFormUp || (mem.misc && mem.misc.sealed)) continue;
+        forming++;
+        if (mem.misc && mem.misc.waitFor > waitFor) mem.misc = Object.assign({}, mem.misc, {waitFor});
+    }
+    return forming;
+}
+
 // Committed siege creeps whose target op is gone. Recycle beside a spawn,
 // suicide anywhere else so they do not path home.
 function orphanAction(input) {
@@ -363,6 +379,7 @@ module.exports = {
     cappedWait: cappedWait,
     strongholdDecision: strongholdDecision,
     borderDecision: borderDecision,
+    releaseForming: releaseForming,
     orphanAction: orphanAction,
     parkedStep: parkedStep,
     stats: stats,

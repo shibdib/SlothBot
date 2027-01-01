@@ -378,7 +378,13 @@ function queueBorderPatrol(room, dest, escalate) {
         committed: counts.committed,
     });
     militaryBudget.noteWave('borderPatrol', dest, {queue: decision.queue, waitFor: decision.waitFor});
-    if (decision.queue === 'none') {
+    let released = 0;
+    if (decision.release) {
+        const pool = global.world && global.world.militaryCreeps;
+        released = militaryBudget.releaseForming(Array.isArray(pool) ? pool : Game.creeps, dest, decision.waitFor);
+    }
+    // A released creep is the solo, so queuing another would double-spawn it.
+    if (decision.queue === 'none' || (decision.queue === 'solo' && released > 0)) {
         clearOpQueueRole('longbowSquad', dest, 'borderPatrol');
         clearOpQueueRole('longbow', dest, 'borderPatrol');
         return;
