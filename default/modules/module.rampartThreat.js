@@ -89,6 +89,24 @@ function excludeSet(exclude) {
 }
 
 /**
+ * Owner -> room names. Uses the shared intel index when it is loaded. Without it
+ * (standalone module load), derives the hostile entries from INTEL, which costs
+ * a full walk.
+ */
+function roomsByOwner() {
+    if (typeof getIntelIndexes === 'function') return getIntelIndexes().byOwner;
+    const byOwner = Object.create(null);
+    if (typeof INTEL === 'undefined' || !INTEL) return byOwner;
+    for (const roomName in INTEL) {
+        const owner = INTEL[roomName] && INTEL[roomName].owner;
+        if (!hostilePlayer(owner)) continue;
+        if (!byOwner[owner]) byOwner[owner] = [];
+        byOwner[owner].push(roomName);
+    }
+    return byOwner;
+}
+
+/**
  * One pass over the player-owner index: is a hostile player within NEAR_RANGE,
  * and is one exit-adjacent. Only hostile player rooms are visited, so the cost
  * scales with those rooms rather than with the size of INTEL.
@@ -112,7 +130,7 @@ function scanNeighbors(name, exclude) {
     const out = {near: false, border: false};
     const skip = excludeSet(exclude);
     const origin = parseRoomCoords(name);
-    const byOwner = getIntelIndexes().byOwner;
+    const byOwner = roomsByOwner();
     for (const owner in byOwner) {
         if (!hostilePlayer(owner)) continue;
         const rooms = byOwner[owner];
