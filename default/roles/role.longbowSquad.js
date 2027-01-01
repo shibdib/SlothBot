@@ -2531,11 +2531,97 @@ class RoleLongbowSquad {
         return require('siegeSquad').shapeReady(members);
     }
 
-    // Duos close on their partner, the same range-1 follow the exit code
-    // uses. Quads call getInPosition, the packed 2×2 filler. A partial
-    // slot map is never stored.
-    walkToShape() {
-        return false;
+    // squadEngine does not run for a forming wave, so this is its one move.
+    // Duos close on their partner. Quads walk onto a shared 2×2 pad; only the
+    // pad is stored, slots are re-derived from positions every tick.
+    walkToShape(creep) {
+        if (!creep || !creep.pos || !creep.room || creep.fatigue || this.formationReady(creep)) return false;
+        const leader = this.quadLeader(creep);
+        const wave = this.squadForWave(creep)
+            .filter((c) => c && c.pos && !c.spawning && c.pos.roomName === creep.pos.roomName)
+            .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+        if (wave.length < 2) return false;
+        if (wave.length < 4) {
+            if (creep.id === leader.id || creep.pos.getRangeTo(leader) <= 1) return false;
+            creep.shibMove(leader, {range: 1, forceSolo: true});
+            return true;
+        }
+        const pad = this.shapePad(leader, wave);
+        if (!pad) return false;
+        const slot = this.shapeSlot(creep, wave, pad);
+        if (!slot || (creep.pos.x === slot.x && creep.pos.y === slot.y)) return false;
+        creep.shibMove(new RoomPosition(slot.x, slot.y, creep.pos.roomName), {range: 0, forceSolo: true});
+        return true;
+    }
+
+    // Nearest open 2×2 to the middle of the wave, off the spawn apron and clear
+    // of the labs. Repicked after 50 ticks in case something is parked on it.
+    shapePad(leader, wave) {
+        const room = leader.room;
+        const misc = leader.memory.misc || (leader.memory.misc = {});
+        const cached = misc.shapePad;
+        if (cached && cached.roomName === room.name && Game.time - cached.tick < 50) return cached;
+
+        const terrain = room.getTerrain();
+        const inWave = new Set(wave.map((c) => c.id));
+        const taken = new Set((room.myCreeps || [])
+            .filter((c) => !inWave.has(c.id))
+            .map((c) => c.pos.x + ',' + c.pos.y));
+        const near = (list, x, y, range) => (list || [])
+            .some((s) => Math.max(Math.abs(s.pos.x - x), Math.abs(s.pos.y - y)) <= range);
+        const open = (x, y) => x >= 2 && x <= 47 && y >= 2 && y <= 47
+            && terrain.get(x, y) !== TERRAIN_MASK_WALL
+            && !taken.has(x + ',' + y)
+            && !near(room.spawns, x, y, 1)
+            && !near(room.labs, x, y, 2)
+            && !new RoomPosition(x, y, room.name).checkForImpassible(false, true);
+
+        const cx = Math.round(wave.reduce((sum, c) => sum + c.pos.x, 0) / wave.length);
+        const cy = Math.round(wave.reduce((sum, c) => sum + c.pos.y, 0) / wave.length);
+        for (let r = 0; r <= 15; r++) {
+            for (let dx = -r; dx <= r; dx++) {
+                for (let dy = -r; dy <= r; dy++) {
+                    if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+                    const x = cx + dx;
+                    const y = cy + dy;
+                    if (open(x, y) && open(x + 1, y) && open(x, y + 1) && open(x + 1, y + 1)) {
+                        misc.shapePad = {x: x, y: y, roomName: room.name, tick: Game.time};
+                        return misc.shapePad;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    // Bodies already on the pad keep their tile. The rest take the nearest
+    // free one in name order, so every member derives the same assignment.
+    shapeSlot(creep, wave, pad) {
+        const free = [
+            {x: pad.x, y: pad.y}, {x: pad.x + 1, y: pad.y},
+            {x: pad.x, y: pad.y + 1}, {x: pad.x + 1, y: pad.y + 1}
+        ];
+        const waiting = [];
+        for (let i = 0; i < wave.length; i++) {
+            const body = wave[i];
+            const at = free.findIndex((s) => s.x === body.pos.x && s.y === body.pos.y);
+            if (at < 0) waiting.push(body);
+            else {
+                const slot = free.splice(at, 1)[0];
+                if (body.id === creep.id) return slot;
+            }
+        }
+        const range = (body, s) => Math.max(Math.abs(body.pos.x - s.x), Math.abs(body.pos.y - s.y));
+        for (let i = 0; i < waiting.length && free.length; i++) {
+            const body = waiting[i];
+            let best = 0;
+            for (let s = 1; s < free.length; s++) {
+                if (range(body, free[s]) < range(body, free[best])) best = s;
+            }
+            const slot = free.splice(best, 1)[0];
+            if (body.id === creep.id) return slot;
+        }
+        return null;
     }
 
     goToMusterPad(creep) {
@@ -3067,9 +3153,10 @@ class RoleLongbowSquad {
             this.offerReuse(creep);
             return true;
         }
-        // Followers do not commit. Once boosted they still walk to their slot.
+        // Followers do not commit. Once the wave is boosted they walk to their slot.
         if (!creep.memory.leader) {
-            if (this.memberHasRequiredSiegeBoosts(creep)) this.walkToShape(creep);
+            if (this.needsAdjacentHealer(creep) && this.memberHasRequiredSiegeBoosts(creep)
+                && this.waveBoostReport(creep).complete) this.walkToShape(creep);
             return true;
         }
 

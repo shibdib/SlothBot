@@ -448,5 +448,56 @@ function sufficientRole(creep, present, live) {
     assert(wave.every((c) => c.memory.misc.formStart === travelTick), 'fresh budget is shared wave-wide, not the stale stamp');
 })();
 
+// Regression (dojo qbf): an assembled, boosted dismantle quad spread around the
+// home room must walk into a 2x2. With no move it was recycled 300 ticks later.
+(function boostedQuadWalksIntoShape() {
+    logged = [];
+    parked = [];
+    global.TERRAIN_MASK_WALL = 1;
+    global.RoomPosition = function RoomPosition(x, y, roomName) {
+        this.x = x;
+        this.y = y;
+        this.roomName = roomName;
+        this.checkForImpassible = () => false;
+    };
+    const spots = [[34, 27], [40, 28], [33, 28], [38, 30]];
+    const wave = spots.map((spot, i) => {
+        const c = mkCreep('lsq990' + i, {boosted: true});
+        c.pos = {x: spot[0], y: spot[1], roomName: 'E37S16'};
+        c.memory.misc.waitFor = 4;
+        c.memory.misc.loadout = 'dismantle';
+        c.memory.groupLeader = i ? 'lsq9900' : undefined;
+        c.memory.leader = i ? undefined : true;
+        c.shibMove = (target) => { c.target = target; };
+        return c;
+    });
+    const room = {name: 'E37S16', spawns: [], labs: [], myCreeps: wave, getTerrain: () => ({get: () => 0})};
+    wave.forEach((c) => { c.room = room; });
+    Game.getObjectById = (id) => wave.find((c) => c.id === id) || null;
+
+    const tick = () => wave.forEach((c) => {
+        const r = mkRole(c, wave);
+        r.needsAdjacentHealer = () => true;
+        r.formationReady = () => false;
+        r.memberHasRequiredSiegeBoosts = () => true;
+        r.waveBoostReport = () => ({complete: true, gaps: []});
+        c.target = undefined;
+        r.finishFormingWave(c);
+    });
+
+    tick();
+    const ends = wave.map((c) => c.target || c.pos);
+    const xs = ends.map((p) => p.x);
+    const ys = ends.map((p) => p.y);
+    assert(new Set(ends.map((p) => p.x + ',' + p.y)).size === 4, 'each body heads for its own tile');
+    assert(Math.max(...xs) - Math.min(...xs) === 1 && Math.max(...ys) - Math.min(...ys) === 1,
+        'the quad heads for a 2x2');
+    wave.forEach((c, i) => { c.pos = {x: ends[i].x, y: ends[i].y, roomName: 'E37S16'}; });
+    Game.time++;
+    tick();
+    assert(wave.every((c) => !c.target), 'bodies on their slots stay put');
+    assert(parked.length === 0 && wave.every((c) => c.recycleCalls === 0), 'the boosted quad is not recycled');
+})();
+
 console.log('form-abort-loop-harness: ' + passed + ' passed, ' + failed + ' failed');
 if (failed) process.exit(1);
