@@ -146,6 +146,43 @@ function testConstructorUsesCachedContainer() {
     assert(refreshCalls === 0, 'constructor does not refresh the container target when containerID resolves');
 }
 
+function testConstructorParkedMaintenanceTick() {
+    const room = {name: 'W1N1', memory: {}};
+    const container = {
+        id: 'c1', hits: 250000, hitsMax: 250000, pos: makePos(10, 10, 'W1N1'),
+        store: {getUsedCapacity: () => 0, getFreeCapacity: () => 2000},
+    };
+    const source = {id: 's1', energy: 3000, pos: makePos(11, 10, 'W1N1')};
+    const objects = {c1: container, s1: source};
+    const game = {time: 150, cpu: {getUsed: () => 0}, getObjectById: (id) => objects[id] || null};
+    const {Role, spy} = loadRole(game);
+
+    let refreshCalls = 0;
+    let harvestSourceCalls = 0;
+    Role.prototype.refreshContainerTarget = function () { refreshCalls++; };
+    Role.prototype.harvestSource = function () { harvestSourceCalls++; };
+
+    const harvests = [];
+    const creep = {
+        name: 'rh4',
+        pos: makePos(10, 10, 'W1N1'),
+        room,
+        memory: {
+            onContainer: true, other: {source: 's1', haulingRequired: 100}, destination: 'W1N1',
+            colony: 'W1N1', containerID: 'c1', containerSite: 'stale-site',
+        },
+        store: {energy: 0},
+        harvest(target) { harvests.push(target); return 0; },
+    };
+
+    new Role(creep);
+    assert(game.time % 50 === 0, 'constructor test runs on a maintenance tick');
+    assert(refreshCalls === 0, 'constructor on a %50 tick does not refresh a resolving container');
+    assert(harvests.length === 1 && harvests[0] === source, 'constructed parked harvester harvests on a %50 tick');
+    assert(harvestSourceCalls === 0, 'constructed parked harvester does not fall into harvestSource()');
+    assert(spy.travel === 0, 'constructed parked harvester does not call travelRouteHops');
+}
+
 function testDecayingRoadInRange() {
     const game = {time: 100, cpu: {getUsed: () => 0}, getObjectById: () => null};
     const {Role} = loadRole(game);
@@ -159,7 +196,8 @@ function testDecayingRoadInRange() {
         });
     }
     const outOfRangeReads = {n: 0};
-    const road = (id, x, y, hits, counter) => {
+    const inRangeReads = {n: 0};
+    const road = (id, x, y, hits, counter = inRangeReads) => {
         const r = {id, structureType: 'road', hitsMax: 5000, pos: makePos(x, y, 'W1N1')};
         Object.defineProperty(r, 'hits', {
             enumerable: true,
@@ -203,10 +241,12 @@ function testDecayingRoadInRange() {
     assert(findCalls.length === 0, 'decayingRoadInRange does not use FIND_STRUCTURES when room.roads exists');
     assert(areaCalls.length === 0, 'decayingRoadInRange does not use lookForAtArea when room.roads exists');
     assert(outOfRangeReads.n === 0, 'decayingRoadInRange never reads hits on out-of-range roads');
+    assert(inRangeReads.n <= 5, 'decayingRoadInRange reads hits at most once per in-range road');
 }
 
 testParkedStaysStationaryOnMaintenanceTick();
 testConstructorUsesCachedContainer();
+testConstructorParkedMaintenanceTick();
 testDecayingRoadInRange();
 
 if (failed) {

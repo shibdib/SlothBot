@@ -855,8 +855,12 @@ function decayingRoadInRange(creep, range, ratio) {
         if (road.structureType && road.structureType !== STRUCTURE_ROAD) continue;
         // Range first: out-of-range roads never have their hits examined.
         if (Math.abs(road.pos.x - pos.x) > range || Math.abs(road.pos.y - pos.y) > range) continue;
-        if (!hitsBelowRatio(road, ratio)) continue;
-        const rr = road.hits / road.hitsMax;
+        // Read hits once per in-range road; bestRatio starts at `ratio`, so
+        // only roads below the repair threshold can be picked.
+        const hits = road.hits;
+        const hitsMax = road.hitsMax;
+        if (!hits || !hitsMax) continue;
+        const rr = hits / hitsMax;
         if (rr < bestRatio) {
             best = road;
             bestRatio = rr;

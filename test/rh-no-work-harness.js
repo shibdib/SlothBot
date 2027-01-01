@@ -383,6 +383,47 @@ test('(d) decayingRoadInRange filters room.roads by range and never calls findIn
     assert.notStrictEqual(picked, far);
 });
 
+test('(d) decayingRoadInRange: 200 structures + 8 roads, only in-range room.roads examined', () => {
+    let finds = 0;
+    let areas = 0;
+    const p = pos(25, 25);
+    p.findInRange = (type) => {
+        if (type === FIND_STRUCTURES) finds++;
+        return [];
+    };
+    p.lookForAtArea = () => {
+        areas++;
+        return [];
+    };
+    const structures = [];
+    const types = [STRUCTURE_EXTENSION, STRUCTURE_WALL, STRUCTURE_RAMPART, STRUCTURE_TOWER];
+    for (let i = 0; i < 200; i++) {
+        structures.push({structureType: types[i % types.length], hits: 1, hitsMax: 1000,
+            pos: pos(i % 50, Math.floor(i / 50))});
+    }
+    const outReads = {n: 0};
+    const road = (x, y, hits, counter) => {
+        const r = {structureType: STRUCTURE_ROAD, hitsMax: 5000, pos: pos(x, y)};
+        Object.defineProperty(r, 'hits', {
+            enumerable: true,
+            get() { if (counter) counter.n++; return hits; },
+        });
+        return r;
+    };
+    const worst = road(27, 27, 300);
+    const roads = [
+        road(26, 25, 3000), worst, road(24, 24, 4500), road(25, 22, 1000),
+        road(10, 10, 50, outReads), road(40, 40, 50, outReads),
+        road(29, 25, 50, outReads), road(25, 21, 50, outReads),
+    ];
+    const creep = {pos: p, room: {roads, structures, lookForAtArea: () => { areas++; return []; }}};
+    const picked = padIdle.decayingRoadInRange(creep, padIdle.REPAIR_RANGE, padIdle.PAD_REPAIR_RATIO);
+    assert.strictEqual(finds, 0, 'FIND_STRUCTURES used although room.roads exists');
+    assert.strictEqual(areas, 0, 'lookForAtArea used although room.roads exists');
+    assert.strictEqual(outReads.n, 0, 'hits read on out-of-range roads');
+    assert.strictEqual(picked, worst, 'lowest-ratio in-range road below 0.75 not returned');
+});
+
 test('(d) onSourceEmpty wires pickPadIdleWork; harvest still runs while the source has energy', () => {
     assert.ok(rhSrc.includes('pickPadIdleWork(carry, this.container, road, dropped)'),
         'onSourceEmpty does not call pickPadIdleWork');

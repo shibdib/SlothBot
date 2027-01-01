@@ -236,6 +236,27 @@ function loadRole(opts) {
     assert(outCounter.n === 0, 'decayingRoadInRange: only in-range roads have hits examined');
 })();
 
+(function () {
+    const ctx = loadRole({time: 100});
+    const calls = [];
+    const near = {id: 'near', structureType: 'road', pos: {x: 11, y: 11}, hits: 1000, hitsMax: 5000};
+    const ok = {id: 'ok', structureType: 'road', pos: {x: 9, y: 10}, hits: 4900, hitsMax: 5000};
+    const creep = {
+        room: {name: 'W2N2'},
+        pos: {
+            x: 10, y: 10, roomName: 'W2N2',
+            findInRange(type, range, opts) {
+                calls.push({type, range});
+                return [near, ok].filter(opts.filter);
+            },
+        },
+    };
+    const found = ctx.Role.decayingRoadInRange(creep, 3, 0.75);
+    assert(found === near, 'fallback: no room.roads returns the decaying in-range road');
+    assert(calls.length === 1 && calls[0].type === C.FIND_STRUCTURES && calls[0].range === 3,
+        'fallback: no room.roads uses one bounded findInRange(FIND_STRUCTURES, 3)');
+})();
+
 if (failures) {
     console.error(failures + ' assertion(s) failed');
     process.exit(1);
