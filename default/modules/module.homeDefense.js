@@ -5,7 +5,9 @@
  * rambo, when an exit camper is worth a picket, and when a CLAIM creep
  * should open safe mode. Spawn counts live here too: a lone invader the
  * towers can kill is not a defender, and a remote response is sized to the
- * body and the time left to reach it. The math does not touch Game. Live
+ * body and the time left to reach it. Unsealed rooms and remotes queue a
+ * ranged solo, duo, or quad; melee defenders are for a sealed rampart perimeter
+ * (and melee-only NPC invaders). The math does not touch Game. Live
  * wrappers below read the room only when a creep or the defense manager asks.
  */
 
@@ -312,10 +314,17 @@ function selectRampartStation(defender, ramparts, hostiles, options) {
     const cores = opts.cores || [];
     const scored = scoreAll(hostiles, walls, cores);
     if (!scored.length) return {rampartId: null, stepOut: false, reason: 'quiet'};
-    if (!walls.length) return {rampartId: null, stepOut: true, reason: 'no-rampart'};
     if (lowRiskCleanup(scored)) return {rampartId: null, stepOut: true, reason: 'low-risk'};
 
     const melee = (who.attack > 0) && !(who.ranged > 0);
+    if (!walls.length) {
+        // Melee chasing a kiter across an unsealed room is how E2N28 died.
+        // Hold; the spawn plan answers with a ranged squad instead.
+        if (melee && scored.some((h) => h.ranged > 0)) {
+            return {rampartId: null, stepOut: false, reason: 'kite'};
+        }
+        return {rampartId: null, stepOut: true, reason: 'no-rampart'};
+    }
     const pick = melee ? meleeStation(who, walls, scored) : rangedStation(who, walls, scored);
     if (!pick) return {rampartId: null, stepOut: false, reason: 'no-stand'};
     return {
@@ -565,7 +574,7 @@ function controllerGuardState(hits, openAdjacent, claimRange) {
 function summarizeHostiles(list) {
     const summary = {
         n: 0, maxHeal: 0, dps: 0, dismantle: 0,
-        boosted: false, player: false, claim: 0, edge: false,
+        boosted: false, player: false, claim: 0, edge: false, ranged: false,
     };
     const hostiles = list || [];
     for (let i = 0; i < hostiles.length; i++) {
@@ -579,6 +588,7 @@ function summarizeHostiles(list) {
         summary.dismantle += threat.dismantle;
         if (threat.boosted && (threat.attack || threat.ranged || threat.work || threat.heal)) summary.boosted = true;
         if (threat.claim) summary.claim += threat.claim;
+        if (threat.ranged) summary.ranged = true;
         const owner = row.owner;
         if (owner && owner !== 'Invader') summary.player = true;
         const x = row.x != null ? row.x : (threat.x);
@@ -588,25 +598,73 @@ function summarizeHostiles(list) {
     return summary;
 }
 
+function emptyPlan(reason, extra) {
+    const out = {count: 0, boost: false, reason, queue: 'none', waitFor: 0};
+    if (extra) {
+        for (const k in extra) out[k] = extra[k];
+    }
+    return out;
+}
+
+function defenderPlan(count, reason, extra) {
+    const out = {count, boost: false, reason, queue: 'defender', waitFor: count};
+    if (extra) {
+        for (const k in extra) out[k] = extra[k];
+    }
+    return out;
+}
+
 /**
- * How many home defenders to queue.
+ * Melee on the wall is only useful with a sealed perimeter, or against
+ * melee-only NPC invaders that will walk onto the defender. Players, ranged
+ * kiters, and any remote fight need a ranged response in the open. A single
+ * kiter is a solo longbow; two bodies is a duo. Do not wait to form a quad
+ * for a small threat.
+ */
+function homeMeleeOk(summary, view) {
+    if (view.remote) return false;
+    if (view.sealed) return true;
+    return !summary.player && !summary.ranged && !summary.claim;
+}
+
+function homeSquadWaitFor(summary) {
+    if (summary.n >= 4 || summary.boosted || summary.dps > 400) return 4;
+    if (summary.n >= 2) return 2;
+    return 1;
+}
+
+function homeRangedQueue(waitFor) {
+    if (waitFor >= 4) return 'quad';
+    if (waitFor > 1) return 'squad';
+    return 'solo';
+}
+
+/**
+ * How many home defenders to queue, and whether they are melee on a
+ * sealed wall or a ranged duo/quad in the open.
  * Towers focus-fire, so one volley is compared to the strongest heal, not
  * the sum. A lone unboosted invader that volley can hurt is not a spawn.
  * Players, boosted bodies, dismantlers, and claim creeps still are.
  * `hold` is the short safe-mode tail: one unboosted body, then stop.
  * Local bodies are not boosted. The neighbor rambo is the boosted response,
  * and a lab stop would land the defender after the fight has moved.
+ * `sealed` is a built rampart perimeter. Without it, melee is kited.
  */
 function homeSpawnPlan(view) {
     const v = view || {};
     if (v.safeModeLong) {
         const n = (v.hostiles && v.hostiles.length) || 0;
-        return {count: n ? 1 : 0, boost: false, reason: 'safemode'};
+        return n ? defenderPlan(1, 'safemode') : emptyPlan('safemode');
     }
     const summary = summarizeHostiles(v.hostiles);
     if (!summary.n) {
-        if (v.hold) return {count: 1, boost: false, reason: 'hold'};
-        return {count: 0, boost: false, reason: 'quiet'};
+        if (v.hold) {
+            // Cooldown is not a chase. An existing body is enough, and melee
+            // without a built seal still gets kited in the open.
+            if (v.live > 0 || !v.sealed) return emptyPlan('hold');
+            return defenderPlan(1, 'hold');
+        }
+        return emptyPlan('quiet');
     }
     const tower = v.towerPower || 0;
     const small = summary.n < 3 && summary.dps < 200;
@@ -614,18 +672,25 @@ function homeSpawnPlan(view) {
     // there is not "towers will handle it" even when the raw volley is high.
     const towers = small && !summary.edge && !summary.player && !summary.boosted
         && summary.dismantle <= 0 && !summary.claim && tower > summary.maxHeal;
-    if (towers) return {count: 0, boost: false, reason: 'towers', player: false};
+    if (towers) return emptyPlan('towers', {player: false});
+    const reason = summary.player ? 'player' : 'invader';
+    if (!homeMeleeOk(summary, v)) {
+        const waitFor = homeSquadWaitFor(summary);
+        return {
+            count: waitFor,
+            boost: false,
+            reason,
+            player: summary.player,
+            queue: homeRangedQueue(waitFor),
+            waitFor,
+        };
+    }
     let count = 1;
     if (summary.n >= 2 || summary.boosted || (summary.player && !(tower > summary.maxHeal))) {
         count = summary.n < 2 ? 2 : summary.n;
     }
     if (count > DEFENDER_MAX) count = DEFENDER_MAX;
-    return {
-        count,
-        boost: false,
-        reason: summary.player ? 'player' : 'invader',
-        player: summary.player,
-    };
+    return defenderPlan(count, reason, {player: summary.player});
 }
 
 // Part-type names as Screeps reports them or as harness maps spell them.
@@ -894,6 +959,11 @@ function stationForCreep(creep) {
         rampartId: creep.memory && creep.memory.assignedRampart,
     }, ramparts, ctx.hostiles, {cores: ctx.cores});
     if (!decision || decision.reason === 'quiet') return null;
+    // Kite hold must reach fightFromRampart. Mapping a missing rampartId to
+    // {stepOut:false} without hold used to fall through to attackHostile chase.
+    if (decision.reason === 'kite') {
+        return {rampart: null, stepOut: false, hold: true, reason: 'kite'};
+    }
     if (decision.stepOut || !decision.rampartId) return {rampart: null, stepOut: !!decision.stepOut};
     for (let i = 0; i < ramparts.length; i++) {
         if (ramparts[i].id === decision.rampartId) return {rampart: ramparts[i]._obj, stepOut: false};
@@ -985,6 +1055,131 @@ function pickSafeModeWinner(bids) {
     return best;
 }
 
+const HOME_DEFENDER_ROLES = {defender: 1, longbow: 1, longbowSquad: 1};
+
+const HOME_RANGED_ROLES = {longbow: 1, longbowSquad: 1};
+const HOME_KEEP_OPS = {homeDefense: 1, guard: 1};
+
+function creepList(creeps) {
+    if (!creeps) return [];
+    if (Array.isArray(creeps)) return creeps;
+    const out = [];
+    for (const id in creeps) out.push(creeps[id]);
+    return out;
+}
+
+/**
+ * True when a creep is standing on an obstacle and every neighbor is also
+ * blocked. Packed-bunker leftover longbows sit on extensions with no step
+ * off, so they cannot walk an unsealed room to a kiter.
+ */
+function defenderIsPinned(c) {
+    const pos = c && c.pos;
+    if (!pos || pos.x == null || pos.y == null) return false;
+    if (!(pos.checkForObstacleStructure && pos.checkForObstacleStructure())) return false;
+    const roomName = pos.roomName || (c.room && c.room.name);
+    for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) {
+            if (!dx && !dy) continue;
+            const x = pos.x + dx;
+            const y = pos.y + dy;
+            if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+            if (!tileBlocked(c, roomName, x, y)) return false;
+        }
+    }
+    return true;
+}
+
+function tileBlocked(c, roomName, x, y) {
+    const pos = c && c.pos;
+    if (pos && typeof pos.neighborBlocked === 'function') return pos.neighborBlocked(x, y);
+    if (typeof RoomPosition === 'function' && roomName) {
+        const step = new RoomPosition(x, y, roomName);
+        if (step.checkForObstacleStructure && step.checkForObstacleStructure()) return true;
+    }
+    if (typeof Game !== 'undefined' && Game.map && Game.map.getRoomTerrain && roomName) {
+        const terrain = Game.map.getRoomTerrain(roomName);
+        const wall = typeof TERRAIN_MASK_WALL !== 'undefined' ? TERRAIN_MASK_WALL : 1;
+        if (terrain && (terrain.get(x, y) & wall)) return true;
+    }
+    return false;
+}
+
+function countsAsLiveHomeDefender(c, name, rangedOnly) {
+    if (!c || c.my === false || !c.memory) return false;
+    const role = c.memory.role;
+    if (rangedOnly) {
+        if (!HOME_RANGED_ROLES[role]) return false;
+    } else if (!HOME_DEFENDER_ROLES[role]) return false;
+    const dest = c.memory.destination;
+    const op = c.memory.operation;
+    const here = c.room && c.room.name === name;
+    if (!(here || dest === name || (op === 'homeDefense' && dest === name))) return false;
+    if (defenderIsPinned(c)) return false;
+    return true;
+}
+
+/**
+ * Live home defenders in or assigned to this room.
+ * opts.ranged: only longbow / longbowSquad. A melee body holding kite in an
+ * unsealed room is not ranged coverage — counting it skipped the solo queue.
+ */
+function countLiveHomeDefenders(room, opts) {
+    if (!room) return 0;
+    const name = room.name;
+    const rangedOnly = !!(opts && opts.ranged);
+    let n = 0;
+    const creeps = typeof Game !== 'undefined' && Game.creeps;
+    if (creeps) {
+        for (const id in creeps) {
+            if (countsAsLiveHomeDefender(creeps[id], name, rangedOnly)) n++;
+        }
+        return n;
+    }
+    const mine = room.myCreeps || [];
+    for (let i = 0; i < mine.length; i++) {
+        if (countsAsLiveHomeDefender(mine[i], name, rangedOnly)) n++;
+    }
+    return n;
+}
+
+/**
+ * Leftover idle longbows in this room have no dest/op, so RoleLongbow never
+ * reaches guardRoom. Counting them as live coverage then skips the queue,
+ * and they sit while a kiter walks the room. Task walkable leftovers onto
+ * homeDefense. Pinned leftovers cannot path — dest/op would fill getCreepCount
+ * and the replacement solo would never leave the pad.
+ */
+function taskIdleHomeDefenders(room, creeps) {
+    if (!room) return 0;
+    const name = room.name;
+    const pool = creeps || (typeof Game !== 'undefined' && Game.creeps);
+    const list = creepList(pool);
+    let n = 0;
+    for (let i = 0; i < list.length; i++) {
+        const c = list[i];
+        if (!c || c.my === false || !c.memory) continue;
+        if (!HOME_RANGED_ROLES[c.memory.role]) continue;
+        if (!(c.room && c.room.name === name)) continue;
+        if (defenderIsPinned(c)) continue;
+        const dest = c.memory.destination;
+        const op = c.memory.operation;
+        if (dest && dest !== name) continue;
+        if (op && !HOME_KEEP_OPS[op]) continue;
+        if (dest === name && op === 'homeDefense') continue;
+        c.memory.destination = name;
+        c.memory.operation = 'homeDefense';
+        c.memory.military = true;
+        if (c.memory.misc && c.memory.misc.waitFor) {
+            const next = Object.assign({}, c.memory.misc);
+            delete next.waitFor;
+            c.memory.misc = Object.keys(next).length ? next : undefined;
+        }
+        n++;
+    }
+    return n;
+}
+
 module.exports = {
     CLAIM_DANGER_RANGE,
     RAMPART_SAFE_HITS,
@@ -1008,6 +1203,9 @@ module.exports = {
     claimSafeModeDecision,
     controllerGuardState,
     stationForCreep,
+    countLiveHomeDefenders,
+    defenderIsPinned,
+    taskIdleHomeDefenders,
     ticksToLoss,
     safeModeEligible,
     safeModeNeeded,

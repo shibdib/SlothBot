@@ -38,7 +38,7 @@ if (contestStaleAction) {
 }
 
 const liveCall = 'spawnState.contestDestLive(mem.colony, mem.destination)';
-const combat = 'handleMilitaryCreep(false, true, false)';
+const combat = 'handleMilitaryCreep(false, false, false)';
 const moveTail = 'findDefensivePosition()) this.creep.idleFor(5)';
 const liveIdx = text.indexOf(liveCall);
 const combatIdx = text.indexOf(combat);
