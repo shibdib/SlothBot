@@ -201,6 +201,36 @@ function patrolAlreadyThere(dest) {
     return {power, n};
 }
 
+function towerPowerAgainst(vis, positions) {
+    if (!vis || !vis.controller || !vis.controller.my || !positions || !positions.length) return 0;
+    const towers = vis.towers || [];
+    if (!towers.length) return 0;
+    const base = typeof TOWER_POWER_ATTACK !== 'undefined' ? TOWER_POWER_ATTACK : 600;
+    const optimal = typeof TOWER_OPTIMAL_RANGE !== 'undefined' ? TOWER_OPTIMAL_RANGE : 5;
+    const falloffRange = typeof TOWER_FALLOFF_RANGE !== 'undefined' ? TOWER_FALLOFF_RANGE : 20;
+    const falloff = typeof TOWER_FALLOFF !== 'undefined' ? TOWER_FALLOFF : 0.75;
+    let total = 0;
+    for (let i = 0; i < towers.length; i++) {
+        const tower = towers[i];
+        const tp = tower && tower.pos;
+        if (!tp) continue;
+        let best = Infinity;
+        for (let j = 0; j < positions.length; j++) {
+            const p = positions[j];
+            const range = Math.max(Math.abs(p.x - tp.x), Math.abs(p.y - tp.y));
+            if (range < best) best = range;
+        }
+        if (!isFinite(best)) continue;
+        let amount = base;
+        if (best > optimal) {
+            const capped = Math.min(best, falloffRange);
+            amount -= amount * falloff * (capped - optimal) / (falloffRange - optimal);
+        }
+        total += Math.floor(amount);
+    }
+    return total;
+}
+
 function remoteThreatView(room, dest, intel) {
     const vis = Game.rooms && Game.rooms[dest];
     const parts = {attack: 0, ranged: 0, heal: 0, work: 0};
@@ -213,6 +243,9 @@ function remoteThreatView(room, dest, intel) {
     let dps = 0;
     let healPower = 0;
     let ttl = (intel.invaderTTL || 0) > Game.time ? intel.invaderTTL - Game.time : 0;
+    let edge = false;
+    let towerPower = 0;
+    const hostilePositions = [];
     if (vis && vis.hostileCreeps) {
         let livePower = 0;
         let liveTtl = 0;
@@ -229,6 +262,10 @@ function remoteThreatView(room, dest, intel) {
                 // decides whether a defender can get there in time.
                 unarmedPlayer = true;
                 if ((c.ticksToLive || 0) > unarmedTtl) unarmedTtl = c.ticksToLive;
+                if (c.pos) {
+                    hostilePositions.push({x: c.pos.x, y: c.pos.y});
+                    if (c.pos.x === 0 || c.pos.x === 49 || c.pos.y === 0 || c.pos.y === 49) edge = true;
+                }
                 continue;
             }
             if (!cls.armed) continue;
@@ -242,9 +279,14 @@ function remoteThreatView(room, dest, intel) {
                 if (body[p] && body[p].boost) boosted = true;
             }
             armed = true;
+            if (c.pos) {
+                hostilePositions.push({x: c.pos.x, y: c.pos.y});
+                if (c.pos.x === 0 || c.pos.x === 49 || c.pos.y === 0 || c.pos.y === 49) edge = true;
+            }
             if (c.combatPower) livePower += c.combatPower;
             if ((c.ticksToLive || 0) > liveTtl) liveTtl = c.ticksToLive;
         }
+        towerPower = towerPowerAgainst(vis, hostilePositions);
         if (armed) {
             if (livePower > 0) hostilePower = livePower;
             if (liveTtl > 0) ttl = liveTtl;
@@ -271,11 +313,16 @@ function remoteThreatView(room, dest, intel) {
             parts.work = stamped.work || 0;
         }
         if (intel.hostileBoosted) boosted = true;
-        // Stamp has no per-part boost, so a boosted stamp uses the attack
-        // boost of the lowest boost tier (x2) as a conservative estimate.
+        edge = !!intel.edge;
+        // Stamp has no per-part boost, so a boosted stamp uses the boost
+        // of the lowest tier (x2) for every combat part as a conservative
+        // estimate. Boosting only attack understated boosted ranged/heal
+        // waves and sized them as a solo they could kill.
+        const stampedBoost = intel.hostileBoosted ? 2 : 1;
         const stampedThreat = require('module.homeDefense').combatThreat({
             attack: parts.attack, ranged: parts.ranged, heal: parts.heal, work: parts.work,
-            attackBoost: intel.hostileBoosted ? 2 : 1,
+            attackBoost: stampedBoost, rangedBoost: stampedBoost,
+            healBoost: stampedBoost, workBoost: stampedBoost,
         });
         dps = stampedThreat.dps;
         healPower = stampedThreat.healPower;
@@ -298,6 +345,8 @@ function remoteThreatView(room, dest, intel) {
         distance,
         existingPower: have.power,
         existingCreeps: have.n,
+        towerPower,
+        edge,
     };
 }
 
@@ -362,6 +411,10 @@ function queueBorderPatrol(room, dest, escalate) {
         return;
     }
     clearOpQueueRole('longbowSquad', dest, 'borderPatrol');
+    // A forming squad released to waitFor 1 is already the solo responder.
+    // Queueing a second solo body would double-spawn for a one-creep job
+    // and leave the released creep waiting at the form-up point.
+    if (counts.forming > 0 && decision.release) return;
     queueCreepIfNeeded({
         room, role: 'longbow',
         priority: PRIORITIES.borderPatrol,

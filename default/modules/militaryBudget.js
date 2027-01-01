@@ -253,17 +253,20 @@ function borderDecision(input) {
     const gated = !!v.gated;
     const forming = v.forming || 0;
     const committed = v.committed || 0;
-    const waitFor = (!gated && v.wantQuad) ? 4 : 2;
+    const wantQuad = !!v.wantQuad && needSquad;
+    const plannedWait = !needSquad ? 1 : (wantQuad && !gated ? 4 : 2);
     // A forming group sized for a bigger wave than the plan now wants is
-    // released to the smaller size. Committed groups are never released.
-    const release = forming > 0 && committed === 0 && !v.wantQuad;
+    // released to the smaller effective size, including when the gate
+    // downgrades a quad to a duo. Otherwise the creeps wait for members
+    // that will never spawn (the queue is already satisfied at the
+    // smaller size). Committed groups are never released.
+    const release = forming > 0 && committed === 0 && plannedWait < 4;
     if (!needSquad) return {queue: 'solo', waitFor: 1, release: release};
-    if (gated && forming > 0 && committed === 0) return {queue: 'squad', waitFor: 2, release: release};
-    if (gated && committed > 0) return {queue: 'none', waitFor: 2};
+    if (gated && committed > 0) return {queue: 'none', waitFor: 2, release: false};
     // A solo flees a healer group and never resumes. A gated patrol still
     // sends the duo; only a live committed group blocks another wave.
     if (gated) return {queue: 'squad', waitFor: 2, release: release};
-    return {queue: 'squad', waitFor: waitFor, release: release};
+    return {queue: 'squad', waitFor: plannedWait, release: release};
 }
 
 // Committed siege creeps whose target op is gone. Recycle beside a spawn,

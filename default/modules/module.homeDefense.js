@@ -783,17 +783,9 @@ function remoteResponsePlan(view) {
     if (!v.escalate && v.existingCreeps > 0 && hostile > 0 && have >= hostile) {
         return {queue: 'none', reason: 'covered'};
     }
-    // An unarmed player gets one cheap solo. A defender already there covers it.
-    if (unarmed) {
-        if (v.existingCreeps > 0) return {queue: 'none', reason: 'covered'};
-        return {queue: 'solo', reason: 'unarmed'};
-    }
     const parts = v.parts || {};
     const heal = parts.heal || 0;
     const attackParts = (parts.attack || 0) + (parts.ranged || 0);
-    // A healer backing melee/ranged is never a solo job. One longbow
-    // dies to the pair and flees, which is how remotes stay dead.
-    const healedWave = heal > 0 && attackParts > 0;
     const solo = v.soloPower > 0 ? v.soloPower : SOLO_POWER_FALLBACK;
     const duo = solo * 2;
     // Boost-aware damage and heal from the body (combatThreat) when the
@@ -802,12 +794,36 @@ function remoteResponsePlan(view) {
     const dps = v.hostileDps > 0 ? v.hostileDps : 0;
     const healPower = v.hostileHeal > 0 ? v.hostileHeal : 0;
     const threat = Math.max(hostile, dps + healPower * 0.5);
+    // Tower help only counts in an owned room (the caller passes towerPower
+    // only then). Edge dancers are where towers skip a shot, a healer that
+    // out-heals the volley negates it, and a boosted body is never left to
+    // towers alone: boosted help is halved for sizing and cannot suppress
+    // the response entirely.
+    const boosted = !!v.boosted || !!v.hostileBoosted;
+    const onEdge = !!(v.edge || v.towerEdge || v.onEdge);
+    const towerPower = v.towerPower > 0 ? v.towerPower : 0;
+    const netTower = towerPower > 0 && !onEdge ? Math.max(0, towerPower - healPower) : 0;
+    const towerHelp = boosted ? Math.floor(netTower * 0.5) : netTower;
+    const effectiveThreat = Math.max(0, threat - towerHelp);
+    if (towerPower > 0 && !onEdge && !boosted && healPower < towerPower && threat <= towerPower) {
+        return {queue: 'none', reason: 'towers'};
+    }
+    // An unarmed player gets one cheap solo. A defender already there covers it.
+    if (unarmed) {
+        if (v.existingCreeps > 0) return {queue: 'none', reason: 'covered'};
+        return {queue: 'solo', reason: 'unarmed'};
+    }
     // One sizing path for every armed response. Player ownership and
     // escalation grant permission to respond, not a minimum squad size.
-    const fitsSolo = threat <= solo * SOLO_SAFETY && !healedWave && heal <= 4;
+    // A healer blocks a solo only when it can actually sustain the wave
+    // against one longbow; a weak healer backing a weak attacker is
+    // already priced into `threat` above and does not force a duo.
+    const healedWave = heal > 0 && attackParts > 0;
+    const healBlocksSolo = healedWave && (healPower > solo * 0.25 || heal > 2);
+    const fitsSolo = effectiveThreat <= solo * SOLO_SAFETY && !healBlocksSolo;
     if (fitsSolo) return {queue: 'solo', reason: v.player ? 'player' : 'sized'};
     // Quad only when one duo cannot hold the wave.
-    const quad = threat > duo * SOLO_SAFETY || heal > 12;
+    const quad = effectiveThreat > duo * SOLO_SAFETY || heal > 12;
     return {queue: quad ? 'quad' : 'squad', reason: v.player ? 'player' : 'sized'};
 }
 
