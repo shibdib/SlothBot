@@ -347,10 +347,15 @@ function tests() {
         const {context, room, findCalls} = buildContext([lair]);
         context._intelSkipHeavy = true;
         Object.defineProperty(room, 'mineral', {value: undefined, configurable: true});
+        // SK rooms have sources; a room without any is a highway (portal lookup).
+        room.sources = [{id: 'source-sk', pos: {x: 5, y: 6}}];
         const roomIntel = {};
         context.INTEL[room.name] = roomIntel;
         room.cacheRoomIntel();
         assertNoStructureScan(findCalls);
+        assert.strictEqual(room._structures, undefined);
+        assert.strictEqual(roomIntel.sources, 1);
+        assert.strictEqual(roomIntel.skDangerPoints.length, 2);
         assert.strictEqual(roomIntel.sk, true);
         assert.strictEqual(roomIntel.towers, undefined);
         assert.strictEqual(roomIntel.microUpdate, 100);

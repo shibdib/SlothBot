@@ -2544,6 +2544,8 @@ const unownedStructureTypes = new Set([
     STRUCTURE_ROAD, STRUCTURE_WALL, STRUCTURE_CONTAINER, STRUCTURE_PORTAL,
     STRUCTURE_KEEPER_LAIR, STRUCTURE_POWER_BANK, STRUCTURE_INVADER_CORE,
 ]);
+// Never ours, so a hostile find is complete for these on skip-heavy rooms.
+const hostileIntelTypes = new Set([STRUCTURE_KEEPER_LAIR, STRUCTURE_POWER_BANK, STRUCTURE_INVADER_CORE]);
 Room.prototype._ensureStructuresByType = function _ensureStructuresByType() {
     if (!this._structuresByType || this._structuresByType_ts !== Game.time) {
         this._structuresByType = Object.create(null);
@@ -2585,6 +2587,9 @@ Room.prototype._fillStructuresByType = function _fillStructuresByType(byType) {
 Room.prototype._structuresOfType = function _structuresOfType(type) {
     const byType = this._ensureStructuresByType();
     if (byType[type] !== undefined) return byType[type];
+    // Typed getters (room.invaderCore) land here. Skip-heavy intel must not
+    // fill every bucket from a full scan, or cache a partial result.
+    if (this._intelSkipHeavy && hostileIntelTypes.has(type)) return findStructuresOfType(this, type);
     this._fillStructuresByType(byType);
     if (byType[type] === undefined) byType[type] = [];
     return byType[type];
