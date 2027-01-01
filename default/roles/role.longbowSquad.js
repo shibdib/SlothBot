@@ -2914,7 +2914,7 @@ class RoleLongbowSquad {
                 this.recycleForming(creep);
                 return true;
             }
-            return true;
+            return this.walkTowardForming(creep, colony);
         }
 
         this.bindWaveHere(creep);
@@ -2937,6 +2937,23 @@ class RoleLongbowSquad {
         }
 
         return this.finishFormingWave(creep);
+    }
+
+    // An uncommitted member outside formColony walks there itself. If its range
+    // to formColony stops shrinking for FORMING_STALL_TICKS, flag it for the
+    // existing recycle path instead of holding the wave open forever.
+    walkTowardForming(creep, colony) {
+        const misc = creep.memory.misc || (creep.memory.misc = {});
+        const dist = Game.map.getRoomLinearDistance(creep.room.name, colony);
+        if (misc.formWalkDist === undefined || dist < misc.formWalkDist) {
+            misc.formWalkDist = dist;
+            misc.formWalkTick = Game.time;
+        } else if (Game.time - misc.formWalkTick >= FORMING_STALL_TICKS) {
+            creep.memory.recycleAsk = true;
+            return true;
+        }
+        creep.moveTo(new RoomPosition(25, 25, colony), {reusePath: 20});
+        return true;
     }
 
     finishFormingWave(creep) {

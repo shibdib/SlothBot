@@ -129,6 +129,9 @@ function claim(room, queued, body) {
         keep.push(name);
         const here = creep.room && creep.room.name;
         const form = room && room.name;
+        // A body with no route to the form room cannot walk into this wave, so leave it parked.
+        if (form && here && here !== form && Game.map.findRoute
+            && Game.map.findRoute(here, form) === ERR_NO_PATH) continue;
         let spawnHops = 0;
         let travel = 0;
         if (Game.map && Game.map.getRoomLinearDistance) {

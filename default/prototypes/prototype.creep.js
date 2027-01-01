@@ -4297,6 +4297,8 @@ Creep.prototype.waveStillIncoming = function (liveOnly) {
             && old !== 'longbowSquad' && old !== 'longbow') continue;
         if (c.spawning) return true;
         const theirHome = (c.memory.misc && c.memory.misc.formColony) || c.memory.colony;
+        // A member flagged for recycle has stopped making progress toward the form room.
+        if (c.memory.recycleAsk) continue;
         if (home && theirHome === home && c.room.name !== home) return true;
     }
 
