@@ -261,51 +261,14 @@ function testRepairStepClosesOneTileThroughBunker() {
         'the step is outside the kiter\'s range 3');
 }
 
-function testPackedBunkerCut() {
-    const extensions = [];
-    for (let x = 21; x <= 29; x++) {
-        extensions.push({id: 'e27-' + x, structureType: 'extension', my: true, pos: pos(x, 27)});
-        extensions.push({id: 'e28-' + x, structureType: 'extension', my: true, pos: pos(x, 28)});
-    }
-    const obstacles = {};
-    for (const e of extensions) obstacles[e.pos.x + ',' + e.pos.y] = 1;
-    const game = {time: 107, _obstacles: obstacles};
-    const Waller = loadWaller(game);
-    const target = {id: 'storage-ramp', pos: pos(26, 24)};
-    const kiter = {
-        pos: pos(28, 22),
-        getActiveBodyparts: (p) => p === 'ranged_attack' ? 10 : 0,
-    };
-    const creep = {
-        id: 'waller',
-        pos: pos(24, 28),
-        room: makeRoom({
-            name: 'W0N1',
-            extensions,
-            hostileCreeps: [kiter],
-            getTerrain: () => ({get: () => 0}),
-        }),
-    };
-    const step = Waller.pickRepairStep(creep, target);
-    check(!step, 'packed y=27 row: pickRepairStep has no walkable closer tile');
-    const cut = Waller.pickRepairCut(creep, target);
-    check(!!(cut && cut.structure), 'pickRepairCut finds the blocking own extension');
-    check(cut && Math.max(Math.abs(cut.pos.x - 24), Math.abs(cut.pos.y - 28)) === 1,
-        'the cut is adjacent to the waller');
-    check(cut && Math.max(Math.abs(cut.pos.x - 26), Math.abs(cut.pos.y - 24)) <= 3,
-        'dismantling that tile opens a stand in repair range 3 of storage');
-}
-
 function testContinueWallDoesNotPathOntoTarget() {
     const src = fs.readFileSync(WALLER, 'utf8');
     check(/pickRepairStand\(this\.creep, target\)/.test(src),
         'continueWall paths to a cover stand, not the storage tile');
     check(/pickRepairStep\(this\.creep, target\)/.test(src),
         'continueWall steps one tile into range 3 before PathFinder across the bunker');
-    check(/pickRepairCut\(this\.creep, target\)/.test(src),
-        'continueWall cuts the own extension on the last tile into range 3');
-    check(/this\.creep\.dismantle\(cut\.structure\)/.test(src),
-        'attack override dismantles the blocking extension instead of repathing');
+    check(!/pickRepairCut/.test(src) && !/dismantle\(cut/.test(src),
+        'continueWall does not dismantle own extensions (packed blob is a dojo layout bug)');
     check(/this\.creep\.pos\.getRangeTo\(target\) <= 3/.test(src),
         'continueWall repairs once already in range 3 and stops repathing');
 }
@@ -332,7 +295,6 @@ testPressureMemory();
 testStorageRampartStandIsOffTheTile();
 testStorageRampartAboveSafeStillOverride();
 testRepairStepClosesOneTileThroughBunker();
-testPackedBunkerCut();
 testContinueWallDoesNotPathOntoTarget();
 testJobManagerCallsOverrideFirst();
 
