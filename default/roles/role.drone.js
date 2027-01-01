@@ -10,7 +10,7 @@ const {
     roomBootstrapping, bootstrapDefersStructure,
 } = require('bodyHelpers');
 const {towerFillFloor, closestTowerUnder, lowestTowerUnder, TOWER_FILL_URGENT} = require('spawnFlow');
-const {rebuildIsSafe} = require('hcAuxiliaryOps');
+const {rebuildIsSafe, rebuildWaitForGuard} = require('hcAuxiliaryOps');
 // Stateless public-say gate (Memory.sayDebug only). Fall back to a no-op if a
 // stubbed harness cannot resolve publicSay, so loading a role never throws.
 let publicStatusSay;
@@ -67,6 +67,8 @@ class RoleDrone {
                 publicStatusSay(this.creep, 'Retreat!');
                 if (rebuildFlee(this.creep, threats)) return true;
             }
+        } else if (typeof this.creep.civilianLeaveFire === 'function' && this.creep.civilianLeaveFire()) {
+            return true;
         }
 
         const flags = droneRoomFlags(this.room);
@@ -102,17 +104,26 @@ class RoleDrone {
         
         // Handle returning to overlord
         if (this.creep.memory.destination && this.room.name !== this.creep.memory.destination && !this.creep.memory.remoteMining && !this.creep.memory.energyDestination) {
-            if (rebuildDronesBlocked(this.creep.memory.destination) || rebuildDestGone(this.creep.memory.destination)) {
+            if (rebuildDestGone(this.creep.memory.destination)
+                || (rebuildAux(this.creep.memory.destination) && !rebuildIsSafe(this.creep.memory.destination))) {
                 this.creep.memory.destination = undefined;
                 return this.creep.goToHub();
+            }
+            if (rebuildWaitForGuard(this.creep.memory.destination)) {
+                // Keep dest. Walk off the spawn apron toward the dest exit
+                // of this room — parkOffBunkerTraffic no-op'd on the 8-tiles
+                // and goToHub packed the apron (escort t370 vs t208).
+                waitOffSpawnForEscort(this.creep);
+                return true;
             }
             const destination = new RoomPosition(25, 25, this.creep.memory.destination);
             this.creep.shibMove(destination, {range: 20});
             return true;
         }
         if (this.creep.memory.destination === this.room.name && rebuildDronesShouldFlee(this.room.name)) {
-            this.creep.memory.destination = undefined;
-            return this.creep.goToHub();
+            // Keep dest and stay in the rebuild room. Walking home jams the
+            // escort spawn; local rebuildFlee already steps off the harasser.
+            return false;
         }
 
         // Handle case of carry something besides energy
@@ -844,9 +855,30 @@ function isRebuildBootstrap(creep, room) {
     return !!room.memory.buildersNeeded;
 }
 
-const REBUILD_HOSTILE_RANGE = 5;
+const REBUILD_HOSTILE_RANGE = 8;
 const REBUILD_FLEE_RANGE = 8;
 const REBUILD_FLEE_MAX_OPS = 400;
+
+function waitOffSpawnForEscort(creep) {
+    const room = creep.room;
+    const dest = creep.memory && creep.memory.destination;
+    const spawn = room && room.spawns && room.spawns[0];
+    const onApron = spawn && creep.pos && creep.pos.getRangeTo(spawn) <= 2;
+    if (onApron || (creep.pos && (creep.pos.x <= 2 || creep.pos.x >= 47 || creep.pos.y <= 2 || creep.pos.y >= 47))) {
+        let x = 25;
+        let y = 8;
+        if (typeof Game !== 'undefined' && Game.map && Game.map.findExit && dest && room) {
+            const dir = Game.map.findExit(room.name, dest);
+            if (dir === TOP || dir === 1) { x = 25; y = 8; }
+            else if (dir === RIGHT || dir === 3) { x = 41; y = 25; }
+            else if (dir === BOTTOM || dir === 5) { x = 25; y = 41; }
+            else if (dir === LEFT || dir === 7) { x = 8; y = 25; }
+        }
+        if (creep.shibMove) creep.shibMove(new RoomPosition(x, y, room.name), {range: 4});
+        return;
+    }
+    if (creep.parkOffBunkerTraffic) creep.parkOffBunkerTraffic(true);
+}
 
 let rebuildHostileTick = -1;
 const rebuildHostileByRoom = {};
@@ -909,11 +941,6 @@ function rebuildAux(roomName) {
 function claimTravelAux(roomName) {
     const aux = Memory.auxiliaryTargets && Memory.auxiliaryTargets[roomName];
     return ExpansionControl.claimSupportLive(aux) ? aux : null;
-}
-
-function rebuildDronesBlocked(roomName) {
-    if (!rebuildAux(roomName)) return false;
-    return !rebuildIsSafe(roomName);
 }
 
 function rebuildDronesShouldFlee(roomName) {

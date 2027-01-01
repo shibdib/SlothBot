@@ -451,6 +451,14 @@ function inRoomHomeDefense(item, room) {
     return !!(item && item.operation === 'homeDefense' && room && item.destination === room.name);
 }
 
+function rebuildEscortOutranksHarvest(item) {
+    if (!item) return false;
+    if (item.role !== 'longbow' && item.role !== 'longbowSquad') return false;
+    // preTerm is the baby-room longbow the dojo sees at t27. destOp *6 parked
+    // it behind harvest; it never assigned or spawned on the bunker layout.
+    return item.operation === 'rebuild' || item.operation === 'preTerm';
+}
+
 function computeSortPriority(item, room) {
     // A held siege was multiplied by 6 whenever the room was below energy
     // state 2, so wallers, shuttles, and remotes took every spawn. 1.4 is
@@ -460,6 +468,9 @@ function computeSortPriority(item, room) {
     // which ties a 50-part longbow with 0-MOVE harvesters; two of those ate
     // the pad and the queued body never hatched (unsealed-kiter, 200 ticks).
     if (inRoomHomeDefense(item, room)) return PRIORITIES.stationaryHarvester - 0.5;
+    // destOp *6 / hauler+0.5 floor parked a 0.5-priority rebuild escort behind
+    // harvest (t370 vs t208). Math.max(1, ...) then ties harvest. Skip both.
+    if (rebuildEscortOutranksHarvest(item)) return (PRIORITIES.stationaryHarvester || 1) - 0.5;
     let sortPriority = item.priority;
     if (roomInSpawnRecovery(room) && !item.operation && item.role === 'shuttle'
         && sortPriority < PRIORITIES.hauler) {
@@ -552,13 +563,14 @@ function prepareQueueItems(merged, room, breached) {
             // every operation, so pickQueueItem never saw the 0.5 longbow
             // while reboot harvesters spawned (unsealed-kiter t14–t58).
             const homeBow = inRoomHomeDefense(creep, room);
-            if (!homeBow && (creep.operation || (!isRecoverySpawnRole(creep.role) && !remoteHaul))) {
+            const babyGuard = rebuildEscortOutranksHarvest(creep);
+            if (!homeBow && !babyGuard && (creep.operation || (!isRecoverySpawnRole(creep.role) && !remoteHaul))) {
                 if (creep.operation === 'roomDenial' || creep.operation === 'stronghold') {
                     stampSpawnWhy(creep.destination, 'recovery skip ' + creep.role);
                 }
                 continue;
             }
-            if (!homeBow && !remoteHaul && creep.destination && creep.destination !== room.name) continue;
+            if (!homeBow && !babyGuard && !remoteHaul && creep.destination && creep.destination !== room.name) continue;
         }
         // Lab tech and reserver bodies are larger than a short bank. They
         // wait until a hauler can fill the room.
@@ -816,6 +828,7 @@ module.exports = {
     computeSortPriority,
     inRoomHomeDefense,
     siegeOutranksEconomy,
+    rebuildEscortOutranksHarvest,
     queueCreep,
     clearRoomRoleQueue,
     clearOpQueueRole,

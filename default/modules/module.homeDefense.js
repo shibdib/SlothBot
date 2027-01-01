@@ -1180,6 +1180,88 @@ function taskIdleHomeDefenders(room, creeps) {
     return n;
 }
 
+const CIVILIAN_RANGED_RANGE = 3;
+const CIVILIAN_MELEE_RANGE = 2;
+
+/**
+ * True when a civilian tile is in armed-hostile shot: ranged ≤3, melee ≤2,
+ * dismantle (WORK) ≤1. Safe mode and a live rampart on the tile are cover.
+ */
+function civilianPosHot(view) {
+    const v = view || {};
+    if (v.safeMode) return false;
+    if (v.underRampart) return false;
+    const hostiles = v.hostiles || [];
+    const pos = {x: v.x, y: v.y};
+    for (let i = 0; i < hostiles.length; i++) {
+        const h = hostiles[i];
+        const range = chebyshev(pos, h);
+        if (!(range < Infinity)) continue;
+        if (h.ranged && range <= CIVILIAN_RANGED_RANGE) return true;
+        if (h.attack && range <= CIVILIAN_MELEE_RANGE) return true;
+        if (h.work && range <= 1) return true;
+    }
+    return false;
+}
+
+const CIVILIAN_FLEE_DIRS = [
+    [-1, -1], [0, -1], [1, -1],
+    [-1, 0],           [1, 0],
+    [-1, 1],  [0, 1],  [1, 1],
+];
+
+function minHostileRange(pos, hostiles) {
+    let best = Infinity;
+    for (let i = 0; i < hostiles.length; i++) {
+        const range = chebyshev(pos, hostiles[i]);
+        if (range < best) best = range;
+    }
+    return best;
+}
+
+/**
+ * One walkable step that does not close on armed hostiles. PathFinder flee
+ * without a structure matrix walks through bunker extensions and the move
+ * is a no-op, so haul2/drone1 stay in range 3 of the kiter on the stamp.
+ */
+function civilianFleeStep(view) {
+    const v = view || {};
+    const hostiles = v.hostiles || [];
+    if (!hostiles.length) return null;
+    const isBlocked = v.isBlocked;
+    const here = {x: v.x, y: v.y};
+    const hereRange = minHostileRange(here, hostiles);
+    let best = null;
+    let bestRange = -1;
+    for (let i = 0; i < CIVILIAN_FLEE_DIRS.length; i++) {
+        const x = v.x + CIVILIAN_FLEE_DIRS[i][0];
+        const y = v.y + CIVILIAN_FLEE_DIRS[i][1];
+        if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+        if (isBlocked && isBlocked(x, y)) continue;
+        const range = minHostileRange({x: x, y: y}, hostiles);
+        if (range < hereRange) continue;
+        if (range > bestRange) {
+            bestRange = range;
+            best = {x: x, y: y};
+        }
+    }
+    return best;
+}
+
+/**
+ * Rebuild drones stay out until a guard is in the room. Visible rooms with
+ * no armed hostiles (stale intel) do not wait; a live escort does not wait.
+ */
+function rebuildWaitForGuardView(view) {
+    const v = view || {};
+    if (v.safeMode) return false;
+    if (v.escortPresent) return false;
+    if (v.armedHostiles === 0) return false;
+    if (v.visible && v.armedHostiles > 0) return true;
+    if (!v.visible && ((v.hostilePower || 0) > 0 || (v.threatLevel || 0) > 0)) return true;
+    return false;
+}
+
 module.exports = {
     CLAIM_DANGER_RANGE,
     RAMPART_SAFE_HITS,
@@ -1213,4 +1295,9 @@ module.exports = {
     computeSafeModeBid,
     pickSafeModeWinner,
     SAFE_MODE_IMMINENT_TICKS,
+    civilianPosHot,
+    civilianFleeStep,
+    rebuildWaitForGuardView,
+    CIVILIAN_RANGED_RANGE,
+    CIVILIAN_MELEE_RANGE,
 };

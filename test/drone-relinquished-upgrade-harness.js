@@ -38,7 +38,7 @@ function makeModules() {
             lowestTowerUnder: () => null,
             TOWER_FILL_URGENT: 0,
         },
-        hcAuxiliaryOps: {rebuildIsSafe: () => true},
+        hcAuxiliaryOps: {rebuildIsSafe: () => true, rebuildWaitForGuard: () => false},
     };
 }
 

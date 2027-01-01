@@ -860,6 +860,67 @@ function testStationContextMatchesNaive() {
     assert.strictEqual(afterSecond, afterFirst, 'the second defender reuses the rampart looks from this tick');
 }
 
+function testCivilianPosHot() {
+    const ranged = {x: 20, y: 20, ranged: true};
+    assert.strictEqual(hd.civilianPosHot({x: 23, y: 20, hostiles: [ranged]}), true,
+        'range 3 of a ranged hostile is fire');
+    assert.strictEqual(hd.civilianPosHot({x: 24, y: 20, hostiles: [ranged]}), false,
+        'range 4 of a ranged hostile is not fire');
+    assert.strictEqual(hd.civilianPosHot({x: 23, y: 20, underRampart: true, hostiles: [ranged]}), false,
+        'a live rampart covers the tile');
+    assert.strictEqual(hd.civilianPosHot({x: 20, y: 20, safeMode: 200, hostiles: [ranged]}), false,
+        'safe mode is cover');
+    const melee = {x: 10, y: 10, attack: true};
+    assert.strictEqual(hd.civilianPosHot({x: 12, y: 10, hostiles: [melee]}), true,
+        'range 2 of melee is fire');
+    assert.strictEqual(hd.civilianPosHot({x: 13, y: 10, hostiles: [melee]}), false,
+        'range 3 of melee is not fire');
+    const work = {x: 5, y: 5, work: true};
+    assert.strictEqual(hd.civilianPosHot({x: 5, y: 6, hostiles: [work]}), true,
+        'adjacent dismantle is fire');
+    assert.strictEqual(hd.civilianPosHot({x: 7, y: 5, hostiles: [work]}), false,
+        'range 2 dismantle is not fire');
+}
+
+function testRebuildWaitForGuardView() {
+    assert.strictEqual(hd.rebuildWaitForGuardView({
+        visible: true, armedHostiles: 1, escortPresent: false,
+    }), true, 'visible armed hostile and no escort: wait');
+    assert.strictEqual(hd.rebuildWaitForGuardView({
+        visible: true, armedHostiles: 1, escortPresent: true,
+    }), false, 'escort in the room: drones may enter');
+    assert.strictEqual(hd.rebuildWaitForGuardView({
+        visible: true, armedHostiles: 0, threatLevel: 2, hostilePower: 400,
+    }), false, 'visible room with no armed hostiles ignores stale intel');
+    assert.strictEqual(hd.rebuildWaitForGuardView({
+        visible: false, armedHostiles: undefined, threatLevel: 1, hostilePower: 200,
+    }), true, 'unseen harassed room: wait for the escort');
+    assert.strictEqual(hd.rebuildWaitForGuardView({
+        visible: true, armedHostiles: 2, safeMode: 1000, escortPresent: false,
+    }), false, 'safe mode: drones may enter');
+    assert.strictEqual(hd.rebuildWaitForGuardView({
+        visible: false, threatLevel: 0, hostilePower: 0,
+    }), false, 'quiet unseen room: do not wait');
+}
+
+function testCivilianCallSites() {
+    const hauler = fs.readFileSync(path.join(__dirname, '../default/roles/role.hauler.js'), 'utf8');
+    assert.ok(/civilianLeaveFire/.test(hauler), 'haulers step out of ranged fire');
+    assert.ok(/if \(this\.housekeeping\(\)\) return;/.test(hauler),
+        'hauler performRoleActions honours housekeeping leave-fire');
+    const drone = fs.readFileSync(path.join(__dirname, '../default/roles/role.drone.js'), 'utf8');
+    assert.ok(/civilianLeaveFire/.test(drone), 'drones step out of ranged fire in owned rooms');
+    const combat = fs.readFileSync(path.join(__dirname, '../default/prototypes/prototype.creepCombat.js'), 'utf8');
+    assert.ok(/Creep\.prototype\.civilianLeaveFire/.test(combat), 'leave-fire lives on the combat prototype');
+    const leave = combat.slice(combat.indexOf('Creep.prototype.civilianLeaveFire'),
+        combat.indexOf('function civilianLocalThreat'));
+    assert.ok(/controller\.my/.test(leave), 'leave-fire only runs in owned rooms');
+    assert.ok(/getRangeTo\(hub\) > 5/.test(leave), 'hub flee is not a no-op inside range 5');
+    assert.ok(/if \(this\.shibMove\(hub/.test(leave), 'hub flee checks shibMove and falls through to local flee');
+    assert.ok(/civilianFleeStep/.test(leave), 'leave-fire steps onto walkable bunker tiles, not PathFinder through extensions');
+    assert.ok(/room\._civFireTick/.test(combat), 'hostile fire flags are cached per room per tick');
+}
+
 function testKiteHoldAndSoloQueue() {
     global.Game = global.Game || {};
     global.Game.time = 9100;
@@ -1078,6 +1139,9 @@ function main() {
     testUnarmedHunters();
     testLiveUnarmedE48S24();
     testStationContextMatchesNaive();
+    testCivilianPosHot();
+    testRebuildWaitForGuardView();
+    testCivilianCallSites();
     testKiteHoldAndSoloQueue();
     testTaskIdleHomeDefenders();
     testLiveHomeDefenderCount();

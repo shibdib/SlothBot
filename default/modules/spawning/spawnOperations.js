@@ -432,8 +432,16 @@ function rejectMilitaryEntry(entry, reason) {
     return null;
 }
 
+function isBabyRoomGuard(entry) {
+    if (!entry) return false;
+    if (entry.role !== 'longbow' && entry.role !== 'longbowSquad') return false;
+    return entry.operation === 'rebuild' || entry.operation === 'preTerm';
+}
+
 function considerGlobalEntry(room, entry) {
-    if (roomInSpawnRecovery(room)) return rejectMilitaryEntry(entry, 'assign recovery');
+    if (roomInSpawnRecovery(room) && !isBabyRoomGuard(entry)) {
+        return rejectMilitaryEntry(entry, 'assign recovery');
+    }
     if (!entry.destination) {
         if (entry.operation === 'harass') {
             if (!isRoomReadyForTier(room, OP_TIER.HARASS)) return null;
@@ -445,7 +453,16 @@ function considerGlobalEntry(room, entry) {
     const target = entryTarget(entry);
     const opMemory = Memory.targetRooms[target] || Memory.auxiliaryTargets[target];
     if (!opMemory || opMemory.assignedRoom !== room.name) {
-        return rejectMilitaryEntry(entry, 'assign room=' + ((opMemory && opMemory.assignedRoom) || 'none'));
+        // preTerm queues before the rebuild aux has assignedRoom. Rejecting
+        // here left the t27 longbow in CREEP_QUEUES and never spawned.
+        const unassignedBaby = isBabyRoomGuard(entry) && (!opMemory || !opMemory.assignedRoom);
+        if (!unassignedBaby) {
+            return rejectMilitaryEntry(entry, 'assign room=' + ((opMemory && opMemory.assignedRoom) || 'none'));
+        }
+        const closest = typeof findClosestOwnedRoom === 'function'
+            ? findClosestOwnedRoom(target) : null;
+        if (closest && closest !== room.name) return null;
+        if (!opMemory) return {...entry};
     }
 
     if (entry.role === 'scout' && !roomHasStableWorkingSet(room)) return null;
@@ -761,6 +778,13 @@ function roleAssignWeight(role) {
     return ROLE_ASSIGN_WEIGHT[role] || 0;
 }
 
+function rebuildAssignmentProbe(drone, squad) {
+    if (squad && squad.role === 'longbow' && !(squad.misc && squad.misc.waitFor > 1)) return squad;
+    if (drone) return drone;
+    if (squad) return squad;
+    return null;
+}
+
 function heaviestQueuedEntry(targetRoom, fallback) {
     const aux = Memory.auxiliaryTargets && Memory.auxiliaryTargets[targetRoom];
     // Combat bodies must not be the assignment probe for rebuild — a longbow
@@ -790,8 +814,9 @@ function heaviestQueuedEntry(targetRoom, fallback) {
         }
         // Combat must not be the probe while drones are queued — a longbow
         // that fails generation used to leave the room with zero drones.
-        if (drone) return drone;
-        if (squad) return squad;
+        // A cheap solo escort is the exception: DENIAL would starve it.
+        const probe = rebuildAssignmentProbe(drone, squad);
+        if (probe) return probe;
         if (fallback && fallback.role === 'drone') return fallback;
         if (fallback && (fallback.role === 'longbowSquad' || fallback.role === 'longbow')) return fallback;
         return {role: 'drone', destination: targetRoom};
@@ -870,7 +895,8 @@ function assignmentFlags(targetRoom, creepInfo) {
     return {
         isAuxiliary: !!aux,
         isPower: !!(aux && aux.type === 'power'),
-        isRebuild: !!(aux && aux.type === 'rebuild'),
+        isRebuild: !!(aux && aux.type === 'rebuild')
+            || !!(creepInfo && creepInfo.operation === 'preTerm' && creepInfo.role === 'longbow'),
         isReactor: !!(aux && aux.type === 'reactor'),
         opType,
         isHelper: HELPER_ROLES.has(creepInfo.role),
@@ -882,16 +908,20 @@ function assignmentFlags(targetRoom, creepInfo) {
 
 function evaluateAssignmentCandidate(myRoom, targetRoom, level, creepInfo, loads, flags) {
     if (!myRoom || !myRoom.controller) return null;
-    if (roomInSpawnRecovery(myRoom)) return null;
+    const rebuildSoloEscortEarly = flags.isRebuild && creepInfo && creepInfo.role === 'longbow'
+        && !(creepInfo.misc && creepInfo.misc.waitFor > 1);
+    if (roomInSpawnRecovery(myRoom) && !rebuildSoloEscortEarly) return null;
     const key = myRoom.name;
     if (key === targetRoom) return null;
     // Power needs controller 8 + 6k spawn energy, not a complete 60-extension
     // bunker. room.level is energy-tier, so one missing RCL8 extension is 7
     // and used to reject every origin.
     const rebuildDrones = flags.isRebuild && creepInfo && creepInfo.role === 'drone';
+    const rebuildSoloEscort = flags.isRebuild && creepInfo && creepInfo.role === 'longbow'
+        && !(creepInfo.misc && creepInfo.misc.waitFor > 1);
     if (flags.isPower) {
         if (!roomCanSpawnPowerTeam(myRoom)) return null;
-    } else if (rebuildDrones || flags.isReactor) {
+    } else if (rebuildDrones || rebuildSoloEscort || flags.isReactor) {
         // Fresh RCL 6: controller is 6, room.level stays 5 until the extra
         // extensions finish. Score feed cannot wait on a complete bunker.
         if (myRoom.level < level && myRoom.controller.level < level) return null;
@@ -910,7 +940,7 @@ function evaluateAssignmentCandidate(myRoom, targetRoom, level, creepInfo, loads
     // uses combat-ready origins so the wave can actually win.
     // Reactor is the season score pipeline — same as those, do not wait on
     // energyState 1 at RCL 6.
-    if (!flags.isPower && !rebuildDrones && !flags.isReactor) {
+    if (!flags.isPower && !rebuildDrones && !flags.isReactor && !rebuildSoloEscort) {
         const tier = (flags.isRebuild && creepInfo && (creepInfo.role === 'longbowSquad' || creepInfo.role === 'longbow'))
             ? OP_TIER.DENIAL
             : (flags.isHelper || flags.isAuxiliary || flags.isScout
@@ -1106,5 +1136,6 @@ module.exports = {
     generatedBodyMissingBoosts,
     getPriority,
     hasUncommittedWaitForWave,
+    rebuildAssignmentProbe,
 };
 

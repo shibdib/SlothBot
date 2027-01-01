@@ -1,6 +1,7 @@
 const {stepInlandOffExit} = require('pathFormation');
 const {skInShot, skStepOut} = require('pathMatrix');
 const {remoteIsHeld, remoteOriginStillHot} = require('remoteMining');
+const homeDefense = require('module.homeDefense');
 
 const UNCONTROLLED_RECYCLE = 200;
 const PLAYER_CAMP_RECYCLE = 500;
@@ -1211,6 +1212,121 @@ function shouldRecycleOffRemote(creep, origin, controlled, originHot) {
     const playerCamp = intel && ((intel.threatLevel >= 3)
         || (intel.lastPlayerSighting && intel.lastPlayerSighting + 600 > Game.time));
     if (playerCamp && waited >= PLAYER_CAMP_RECYCLE) return true;
+    return false;
+}
+
+function civilianSkipFire(creep) {
+    const mem = creep.memory || {};
+    if (mem.military) return true;
+    const role = mem.role;
+    return role === 'defender' || role === 'longbow' || role === 'longbowSquad'
+        || role === 'attacker' || role === 'siegeDuo' || role === 'testSquad'
+        || role === 'SKAttacker' || role === 'cleanser' || role === 'responder';
+}
+
+function hostileFireFlags(hostile) {
+    if (!hostile) return {attack: false, ranged: false, work: false};
+    if (hostile.hasActiveBodyparts) {
+        return {
+            attack: !!hostile.hasActiveBodyparts(ATTACK),
+            ranged: !!hostile.hasActiveBodyparts(RANGED_ATTACK),
+            work: !!hostile.hasActiveBodyparts(WORK),
+        };
+    }
+    let attack = false;
+    let ranged = false;
+    let work = false;
+    const body = hostile.body || [];
+    for (let i = 0; i < body.length; i++) {
+        const p = body[i];
+        if (!p || !(p.hits > 0)) continue;
+        if (p.type === ATTACK || p.type === 'attack') attack = true;
+        else if (p.type === RANGED_ATTACK || p.type === 'ranged_attack') ranged = true;
+        else if (p.type === WORK || p.type === 'work') work = true;
+    }
+    return {attack, ranged, work};
+}
+
+function roomHostileFireRows(room) {
+    if (!room) return [];
+    if (room._civFireTick === Game.time && room._civFireRows) return room._civFireRows;
+    const hostiles = room.hostileCreeps || [];
+    const rows = [];
+    for (let i = 0; i < hostiles.length; i++) {
+        const h = hostiles[i];
+        if (!h || !h.pos) continue;
+        const flags = hostileFireFlags(h);
+        rows.push({x: h.pos.x, y: h.pos.y, attack: flags.attack, ranged: flags.ranged, work: flags.work});
+    }
+    room._civFireTick = Game.time;
+    room._civFireRows = rows;
+    return rows;
+}
+
+Creep.prototype.civilianTileHot = function (pos) {
+    pos = pos || this.pos;
+    if (!pos || !this.room) return false;
+    if (civilianSkipFire(this)) return false;
+    const room = this.room;
+    const controller = room.controller;
+    if (!controller || !controller.my) return false;
+    const hostiles = room.hostileCreeps;
+    if (!hostiles || !hostiles.length) return false;
+    const safeMode = !!controller.safeMode;
+    let underRampart = false;
+    if (pos.checkForRampart) {
+        const rampart = pos.checkForRampart();
+        underRampart = !!(rampart && rampart.my && rampart.hits > 0);
+    }
+    return homeDefense.civilianPosHot({
+        x: pos.x, y: pos.y, safeMode, underRampart, hostiles: roomHostileFireRows(room),
+    });
+};
+
+Creep.prototype.civilianLeaveFire = function () {
+    const room = this.room;
+    if (!room || !room.controller || !room.controller.my) return false;
+    if (!room.hostileCreeps || !room.hostileCreeps.length) return false;
+    if (!this.civilianTileHot()) return false;
+    if (this.memory.energyDestination) {
+        const dest = Game.getObjectById(this.memory.energyDestination);
+        if (dest && dest.pos && this.civilianTileHot(dest.pos)) delete this.memory.energyDestination;
+    }
+    if (this.memory.constructionSite) {
+        const site = Game.getObjectById(this.memory.constructionSite);
+        if (site && site.pos && this.civilianTileHot(site.pos)
+            && site.structureType !== STRUCTURE_SPAWN && site.structureType !== STRUCTURE_TOWER) {
+            delete this.memory.constructionSite;
+            if (this.memory.task === 'build' || this.memory.task === 'repair') delete this.memory.task;
+        }
+    }
+    const hub = room.storage || (room.spawns && room.spawns[0]) || room.controller;
+    if (hub && hub.pos && !this.civilianTileHot(hub.pos) && this.shibMove
+        && this.pos.getRangeTo(hub) > 5) {
+        if (this.shibMove(hub, {range: 1, avoidHostiles: true})) return true;
+    }
+    const rows = roomHostileFireRows(room);
+    const self = this;
+    const step = homeDefense.civilianFleeStep({
+        x: this.pos.x, y: this.pos.y, hostiles: rows,
+        isBlocked: function (x, y) { return civilianTileBlocked(self, x, y); },
+    });
+    if (step) return this.move(this.pos.getDirectionTo(step)) === OK;
+    return false;
+};
+
+function civilianTileBlocked(creep, x, y) {
+    const room = creep.room;
+    if (!room) return true;
+    const terrain = typeof Game !== 'undefined' && Game.map && Game.map.getRoomTerrain
+        ? Game.map.getRoomTerrain(room.name) : (room.getTerrain && room.getTerrain());
+    if (terrain && terrain.get(x, y) === TERRAIN_MASK_WALL) return true;
+    const pos = new RoomPosition(x, y, room.name);
+    if (typeof pos.checkForObstacleStructure === 'function' && pos.checkForObstacleStructure()) return true;
+    if (typeof pos.checkForCreep === 'function') {
+        const other = pos.checkForCreep();
+        if (other && other.id !== creep.id) return true;
+    }
     return false;
 }
 

@@ -15,7 +15,7 @@ const {
     tallyLiveHarassers,
 } = require('harassUtils');
 const {getCreepCount, getBodyAbilityPower} = require('spawnCounts');
-const {rebuildIsSafe} = require('hcAuxiliaryOps');
+const {rebuildIsSafe, rebuildWaitForGuard} = require('hcAuxiliaryOps');
 const {haulersDue} = require('powerPlan');
 const {queueCreepIfNeeded, pruneQueueCache, clearOpQueueRole} = require('spawnQueue');
 const {buildOperationsSignature, pruneEmptyOperations, getPriority, resolvePendingAssignments} = require('spawnOperations');
@@ -272,6 +272,10 @@ function queueSiegeRemotePressure(key, priority) {
 }
 
 function rebuildNeedsGuard(roomName) {
+    // A visible armed harasser is a guard job even when threatLevel is still
+    // 0 / hostilePower is "trivial". Waiting on intel.threatLevel left the
+    // preTerm longbow as the only queued bow (dojo queued=27, spawned=null).
+    if (rebuildWaitForGuard(roomName)) return true;
     const intel = typeof INTEL !== 'undefined' ? INTEL[roomName] : null;
     if (intel && intel.threatLevel) return true;
     let profile;
@@ -304,12 +308,20 @@ function rebuildLacksDefense(roomName) {
 }
 
 // Guard sized to the invader threat: planRebuildForce when there is a threat
-// it can win, otherwise an unboosted duo.
+// it can win, otherwise an unboosted duo. A single unboosted player
+// (threatLevel 3) is still a cheap solo — a waitFor-2 squad jams at home.
 function rebuildGuardPlan(roomName) {
     const intel = typeof INTEL !== 'undefined' ? INTEL[roomName] : null;
-    // Trivial harasser: one cheap longbow escorts the drones instead of a duo.
-    if ((intel && intel.threatLevel || 0) <= 1) return {waitFor: 1, canWin: true, boosted: false};
-    if (intel && intel.threatLevel) {
+    const threat = (intel && intel.threatLevel) || 0;
+    const n = (intel && intel.numberOfHostiles) || 0;
+    const hostile = (intel && intel.hostilePower) || 0;
+    const boosted = !!(intel && intel.hostileBoosted);
+    // A single unboosted player is threat 3 (or 4 if intel rounded up).
+    // waitFor-2 jammed at home and never arrived in W0N2.
+    if (!boosted && n <= 1 && hostile < 500) {
+        return {waitFor: 1, canWin: true, boosted: false};
+    }
+    if (threat) {
         const plan = planRebuildForce(roomName);
         if (plan.canWin) return plan;
     }
@@ -667,23 +679,29 @@ function globalCreepQueue() {
                     if (operation.cannotHold) delete operation.cannotHold;
                     clearOpQueueRole('longbowSquad', key, 'rebuild');
                     clearOpQueueRole('longbow', key, 'rebuild');
-                    queueRebuildDrones(key, rebuildPriority);
+                    if (rebuildWaitForGuard(key)) clearOpQueueRole('drone', key);
+                    else queueRebuildDrones(key, rebuildPriority);
                     if (operation.waitFor) delete operation.waitFor;
                     if (rebuildNeedsGuard(key) || rebuildLacksDefense(key)) {
                         // With or ahead of the drones: never a worse priority than theirs.
-                        queueRebuildSquad(key, Math.min(priority + 1, rebuildPriority), rebuildGuardPlan(key));
+                        // Solo escort -0.5 so it takes the first spawn instead of a drone.
+                        queueRebuildSquad(key, Math.min(priority + 1, rebuildPriority) - 0.5, rebuildGuardPlan(key));
                     }
                 } else {
                     clearOpQueueRole('drone', key);
-                    const plan = planRebuildForce(key);
+                    // Same plan as the safe path: a single unboosted harasser
+                    // is a waitFor-1 solo. planRebuildForce waitFor-2 boosted
+                    // jammed on DENIAL readiness and never arrived in W0N2.
+                    const plan = rebuildGuardPlan(key);
                     if (plan.canWin) {
                         if (operation.cannotHold) delete operation.cannotHold;
                         operation.waitFor = plan.waitFor;
                         clearOpQueueRole('longbowSquad', key, 'rebuild');
                         clearOpQueueRole('longbow', key, 'rebuild');
-                        queueRebuildSquad(key, priority, plan);
+                        queueRebuildSquad(key, Math.min(priority + 1, rebuildPriority) - 0.5, plan);
+                        const size = plan.waitFor === 1 ? 'solo' : (plan.waitFor === 4 ? 'quad' : 'duo');
                         logRebuildHold(operation,
-                            `Rebuild in ${roomLink(key)} held — sending ${plan.waitFor === 4 ? 'quad' : 'duo'} to secure.`);
+                            `Rebuild in ${roomLink(key)} held — sending ${size} to secure.`);
                     } else {
                         clearOpQueueRole('longbowSquad', key, 'rebuild');
                         clearOpQueueRole('longbow', key, 'rebuild');
