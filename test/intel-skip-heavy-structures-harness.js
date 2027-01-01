@@ -340,6 +340,7 @@ for (const [name, fn] of tests()) {
     } catch (err) {
         failed++;
         console.log('not ok - ' + name + ': ' + err.message);
+        console.log(err.stack);
     }
 }
 if (failed) {
