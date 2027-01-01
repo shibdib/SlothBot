@@ -210,6 +210,8 @@ function remoteThreatView(room, dest, intel) {
     let unarmedPlayer = false;
     let unarmedTtl = 0;
     let hostilePower = intel.hostilePower || 0;
+    let dps = 0;
+    let healPower = 0;
     let ttl = (intel.invaderTTL || 0) > Game.time ? intel.invaderTTL - Game.time : 0;
     if (vis && vis.hostileCreeps) {
         let livePower = 0;
@@ -231,6 +233,10 @@ function remoteThreatView(room, dest, intel) {
             }
             if (!cls.armed) continue;
             homeDefense.tallyCombatParts(c.body, parts);
+            // Boost-aware damage and heal from this creep's own parts.
+            const threat = homeDefense.combatThreat({parts: c.body});
+            dps += threat.dps;
+            healPower += threat.healPower;
             const body = c.body || [];
             for (let p = 0; p < body.length; p++) {
                 if (body[p] && body[p].boost) boosted = true;
@@ -265,6 +271,14 @@ function remoteThreatView(room, dest, intel) {
             parts.work = stamped.work || 0;
         }
         if (intel.hostileBoosted) boosted = true;
+        // Stamp has no per-part boost, so a boosted stamp uses the attack
+        // boost of the lowest boost tier (x2) as a conservative estimate.
+        const stampedThreat = require('module.homeDefense').combatThreat({
+            attack: parts.attack, ranged: parts.ranged, heal: parts.heal, work: parts.work,
+            attackBoost: intel.hostileBoosted ? 2 : 1,
+        });
+        dps = stampedThreat.dps;
+        healPower = stampedThreat.healPower;
     }
     const have = patrolAlreadyThere(dest);
     const distance = Game.map && Game.map.getRoomLinearDistance
@@ -275,6 +289,8 @@ function remoteThreatView(room, dest, intel) {
         threatLevel: armed ? (intel.threatLevel || 0) : 0,
         unarmedPlayer: unarmedPlayer && !armed,
         hostilePower,
+        hostileDps: dps,
+        hostileHeal: healPower,
         parts,
         boosted,
         player,
@@ -283,6 +299,19 @@ function remoteThreatView(room, dest, intel) {
         existingPower: have.power,
         existingCreeps: have.n,
     };
+}
+
+// A forming squad sized for a bigger wave is released to the new wave size,
+// so it does not keep waiting for members the plan no longer wants.
+function releaseFormingWave(dest, waitFor) {
+    if (typeof Game === 'undefined' || !Game.creeps) return;
+    for (const name in Game.creeps) {
+        const c = Game.creeps[name];
+        if (!c || !c.my || !c.memory) continue;
+        if (c.memory.operation !== 'borderPatrol' || c.memory.destination !== dest) continue;
+        if (c.memory.initialFormUp || (c.memory.misc && c.memory.misc.sealed)) continue;
+        if (c.memory.misc && c.memory.misc.waitFor > waitFor) c.memory.misc.waitFor = waitFor;
+    }
 }
 
 function queueBorderPatrol(room, dest, escalate) {
@@ -312,6 +341,7 @@ function queueBorderPatrol(room, dest, escalate) {
         committed: counts.committed,
     });
     militaryBudget.noteWave('borderPatrol', dest, {queue: decision.queue, waitFor: decision.waitFor});
+    if (decision.release) releaseFormingWave(dest, decision.waitFor);
     if (decision.queue === 'none') {
         clearOpQueueRole('longbowSquad', dest, 'borderPatrol');
         clearOpQueueRole('longbow', dest, 'borderPatrol');

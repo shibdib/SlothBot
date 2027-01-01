@@ -27,6 +27,7 @@ const TRAVEL_TICKS_PER_ROOM = 50;
 const REMOTE_SPAWN_LEAD = 50;
 const SOLO_POWER_FALLBACK = 300;
 const SCOUT_MAX_PARTS = 3;
+const SOLO_SAFETY = 0.8;
 
 const ATTACK_MULT = {UH: 2, UH2O: 3, XUH2O: 4};
 const RANGED_MULT = {KO: 2, KHO2: 3, XKHO2: 4};
@@ -794,14 +795,20 @@ function remoteResponsePlan(view) {
     // dies to the pair and flees, which is how remotes stay dead.
     const healedWave = heal > 0 && attackParts > 0;
     const solo = v.soloPower > 0 ? v.soloPower : SOLO_POWER_FALLBACK;
-    const quad = !!(level >= 4 || hostile > solo * 2.5 || heal > 12);
-    if (v.escalate || v.player || level >= 3) {
-        return {queue: quad ? 'quad' : 'squad', reason: v.player || level >= 3 ? 'player' : 'escalate'};
-    }
-    const heavy = !!(v.boosted || attackParts > 10
-        || heal > 4 || healedWave || (parts.work || 0) > 4 || (hostile > solo));
-    if (!heavy) return {queue: 'solo', reason: 'sized'};
-    return {queue: quad ? 'quad' : 'squad', reason: 'sized'};
+    const duo = solo * 2;
+    // Boost-aware damage and heal from the body (combatThreat) when the
+    // caller has them; otherwise the raw power. Heal counts half, since a
+    // healer only ever offsets part of the volley.
+    const dps = v.hostileDps > 0 ? v.hostileDps : 0;
+    const healPower = v.hostileHeal > 0 ? v.hostileHeal : 0;
+    const threat = Math.max(hostile, dps + healPower * 0.5);
+    // One sizing path for every armed response. Player ownership and
+    // escalation grant permission to respond, not a minimum squad size.
+    const fitsSolo = threat <= solo * SOLO_SAFETY && !healedWave && heal <= 4;
+    if (fitsSolo) return {queue: 'solo', reason: v.player ? 'player' : 'sized'};
+    // Quad only when one duo cannot hold the wave.
+    const quad = threat > duo * SOLO_SAFETY || heal > 12;
+    return {queue: quad ? 'quad' : 'squad', reason: v.player ? 'player' : 'sized'};
 }
 
 /**

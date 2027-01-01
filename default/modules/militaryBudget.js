@@ -254,13 +254,16 @@ function borderDecision(input) {
     const forming = v.forming || 0;
     const committed = v.committed || 0;
     const waitFor = (!gated && v.wantQuad) ? 4 : 2;
-    if (!needSquad) return {queue: 'solo', waitFor: 1};
-    if (gated && forming > 0 && committed === 0) return {queue: 'squad', waitFor: 2};
+    // A forming group sized for a bigger wave than the plan now wants is
+    // released to the smaller size. Committed groups are never released.
+    const release = forming > 0 && committed === 0 && !v.wantQuad;
+    if (!needSquad) return {queue: 'solo', waitFor: 1, release: release};
+    if (gated && forming > 0 && committed === 0) return {queue: 'squad', waitFor: 2, release: release};
     if (gated && committed > 0) return {queue: 'none', waitFor: 2};
     // A solo flees a healer group and never resumes. A gated patrol still
     // sends the duo; only a live committed group blocks another wave.
-    if (gated) return {queue: 'squad', waitFor: 2};
-    return {queue: 'squad', waitFor: waitFor};
+    if (gated) return {queue: 'squad', waitFor: 2, release: release};
+    return {queue: 'squad', waitFor: waitFor, release: release};
 }
 
 // Committed siege creeps whose target op is gone. Recycle beside a spawn,
