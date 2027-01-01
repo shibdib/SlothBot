@@ -190,5 +190,52 @@ function run(label, creep, ticks) {
     assert(b.memory.recycleAsk === Game.time, 'the mate is asked to dissolve on its own tick');
 })();
 
+// Scenario 4: 3 of 4 present, one mate in another room (waveStillIncoming true),
+// fresh TTL. The forming budget is absolute from formStart, so the wave
+// dissolves on the first tick after expiry, with no renewal.
+(function budgetExpiresWithIncoming() {
+    parkResult = true;
+    logged = [];
+    parked = [];
+    let renewCalls = 0;
+    const a = mkCreep('lsq9001', {});
+    const b = mkCreep('lsq9002', {});
+    const c = mkCreep('lsq9003', {});
+    const wave = [a, b, c];
+    for (let i = 0; i < wave.length; i++) wave[i].memory.misc.waitFor = 4;
+    a.memory.misc.formStart = Game.time - 700;
+    a.ticksToLive = 1400;
+    a.waveStillIncoming = () => true;
+    a.handleRenewing = () => { renewCalls++; return true; };
+    const r = mkRole(a, wave);
+    r.holdForWave(a);
+    assert(renewCalls === 0, 'expired forming budget does not renew idle members (renewals ' + renewCalls + ')');
+    assert(logged.length === 1, 'expired forming budget logs the abort once (got ' + logged.length + ')');
+    assert(a.memory.idleMil && parked.indexOf('lsq9001') >= 0, 'expired forming budget dissolves the lead (parked)');
+    assert(b.memory.recycleAsk === Game.time && c.memory.recycleAsk === Game.time, 'expired forming budget asks the mates to dissolve');
+})();
+
+// Control: same wave, forming started recently. Still inside the budget, so
+// the incoming mate keeps the wave forming and nothing is dissolved.
+(function withinBudgetKeepsForming() {
+    parkResult = true;
+    logged = [];
+    parked = [];
+    let renewCalls = 0;
+    const a = mkCreep('lsq9101', {});
+    const b = mkCreep('lsq9102', {});
+    const c = mkCreep('lsq9103', {});
+    const wave = [a, b, c];
+    for (let i = 0; i < wave.length; i++) wave[i].memory.misc.waitFor = 4;
+    a.memory.misc.formStart = Game.time - 10;
+    a.ticksToLive = 1400;
+    a.waveStillIncoming = () => true;
+    a.handleRenewing = () => { renewCalls++; return true; };
+    const r = mkRole(a, wave);
+    r.holdForWave(a);
+    assert(logged.length === 0 && !a.memory.idleMil, 'wave inside the forming budget is not dissolved');
+    assert(b.memory.recycleAsk === undefined && c.memory.recycleAsk === undefined, 'wave inside the forming budget does not ask mates to dissolve');
+})();
+
 console.log('form-abort-loop-harness: ' + passed + ' passed, ' + failed + ' failed');
 if (failed) process.exit(1);

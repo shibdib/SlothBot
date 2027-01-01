@@ -200,6 +200,11 @@ const FORMING_ABANDON_TTL = 600;
 // Incomplete wave with nothing queued/spawning/walking in: recycle after this.
 const FORMING_STALL_TICKS = 500;
 
+// Absolute cap on forming from the wave's first forming tick. Renewal, rebinding,
+// and a mate waiting in another room do not reset it, and waveStillIncoming()
+// cannot hold the wave open past it. Expiry dissolves the wave (park or recycle).
+const FORMING_BUDGET_TICKS = 600;
+
 // Assembled wave waiting on labs. Past this, commit if required boosts landed
 // or recycle a siege that never got HEAL/TOUGH.
 const BOOST_WAIT_TICKS = 300;
@@ -2582,8 +2587,12 @@ class RoleLongbowSquad {
     formingGiveUp(creep) {
         const waitFor = (creep.memory.misc && creep.memory.misc.waitFor) || 0;
         if (!(waitFor > 1) || this.isSquadCommitted(creep)) return false;
+        const misc = creep.memory.misc || (creep.memory.misc = {});
+        if (!misc.formStart) misc.formStart = Game.time;
         const live = this.sameWaveLiveInRoom(creep).length;
         if (live >= waitFor) return false;
+        // Checked before the TTL and incoming gates so neither can defer it.
+        if (Game.time - misc.formStart >= FORMING_BUDGET_TICKS) return true;
         // Eggs and walkers must finish. A queue entry that cannot spawn must
         // not hold the pad until TTL expires.
         if ((creep.ticksToLive || Infinity) < FORMING_ABANDON_TTL) {
