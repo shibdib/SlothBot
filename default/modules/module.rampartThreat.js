@@ -88,22 +88,14 @@ function excludeSet(exclude) {
     return skip;
 }
 
-/**
- * Owner -> room names. Uses the shared intel index when it is loaded. Without it
- * (standalone module load), derives the hostile entries from INTEL, which costs
- * a full walk.
- */
-function roomsByOwner() {
-    if (typeof getIntelIndexes === 'function') return getIntelIndexes().byOwner;
-    const byOwner = Object.create(null);
-    if (typeof INTEL === 'undefined' || !INTEL) return byOwner;
-    for (const roomName in INTEL) {
-        const owner = INTEL[roomName] && INTEL[roomName].owner;
-        if (!hostilePlayer(owner)) continue;
-        if (!byOwner[owner]) byOwner[owner] = [];
-        byOwner[owner].push(roomName);
-    }
-    return byOwner;
+function parseRoomCoords(name) {
+    if (typeof name !== 'string') return null;
+    const m = /^([WE])(\d+)([NS])(\d+)$/.exec(name);
+    if (!m) return null;
+    return {
+        x: m[1] === 'E' ? parseInt(m[2], 10) : -parseInt(m[2], 10) - 1,
+        y: m[3] === 'N' ? parseInt(m[4], 10) : -parseInt(m[4], 10) - 1,
+    };
 }
 
 /**
@@ -116,21 +108,11 @@ function roomsByOwner() {
  * once near is already found), so the linear-distance API is only called for
  * plausible candidates. Unparseable names fall through to the API.
  */
-function parseRoomCoords(name) {
-    if (typeof name !== 'string') return null;
-    const m = /^([WE])(\d+)([NS])(\d+)$/.exec(name);
-    if (!m) return null;
-    return {
-        x: m[1] === 'E' ? parseInt(m[2], 10) : -parseInt(m[2], 10) - 1,
-        y: m[3] === 'N' ? parseInt(m[4], 10) : -parseInt(m[4], 10) - 1,
-    };
-}
-
 function scanNeighbors(name, exclude) {
     const out = {near: false, border: false};
     const skip = excludeSet(exclude);
     const origin = parseRoomCoords(name);
-    const byOwner = roomsByOwner();
+    const byOwner = getIntelIndexes().byOwner;
     for (const owner in byOwner) {
         if (!hostilePlayer(owner)) continue;
         const rooms = byOwner[owner];
