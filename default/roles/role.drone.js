@@ -2,6 +2,9 @@
  * Copyright for Bob "Shibdib" Sardinia - See license file for more information,(c) 2023.
  */
 
+// Structure access goes through the per-tick cached getters
+// (_structuresOfType); do not issue FIND_STRUCTURES scans here,
+// especially on _intelSkipHeavy rooms.
 const profiler = require("tools.profiler");
 const ExpansionControl = require('module.expansion');
 const {

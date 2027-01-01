@@ -36,6 +36,97 @@ const STANDARD_CONSTANTS = {
     STRUCTURE_PORTAL: 'portal',
     STRUCTURE_POWER_BANK: 'powerBank',
     STRUCTURE_INVADER_CORE: 'invaderCore',
+    FIND_EXIT_TOP: 1,
+    FIND_EXIT_RIGHT: 3,
+    FIND_EXIT_BOTTOM: 5,
+    FIND_EXIT_LEFT: 7,
+    FIND_EXIT: 10,
+    FIND_CREEPS: 101,
+    FIND_MY_CREEPS: 102,
+    FIND_HOSTILE_CREEPS: 103,
+    FIND_SOURCES: 104,
+    FIND_SOURCES_ACTIVE: 105,
+    FIND_DROPPED_RESOURCES: 106,
+    FIND_MY_STRUCTURES: 108,
+    FIND_HOSTILE_STRUCTURES: 109,
+    FIND_FLAGS: 110,
+    FIND_CONSTRUCTION_SITES: 111,
+    FIND_MY_CONSTRUCTION_SITES: 112,
+    FIND_HOSTILE_CONSTRUCTION_SITES: 113,
+    FIND_MINERALS: 114,
+    FIND_NUKES: 115,
+    FIND_TOMBSTONES: 116,
+    FIND_POWER_CREEPS: 117,
+    FIND_MY_POWER_CREEPS: 118,
+    FIND_HOSTILE_POWER_CREEPS: 119,
+    FIND_RUINS: 120,
+    FIND_DEPOSITS: 121,
+    LOOK_CREEPS: 'creep',
+    LOOK_ENERGY: 'energy',
+    LOOK_RESOURCES: 'resource',
+    LOOK_SOURCES: 'source',
+    LOOK_MINERALS: 'mineral',
+    LOOK_FLAGS: 'flag',
+    LOOK_SITES: 'constructionSite',
+    LOOK_POWER_CREEPS: 'powerCreep',
+    LOOK_DEPOSITS: 'deposit',
+    LOOK_TOMBSTONES: 'tombstone',
+    LOOK_RUINS: 'ruin',
+    LOOK_TERRAIN: 'terrain',
+    RESOURCE_ENERGY: 'energy',
+    RESOURCE_POWER: 'power',
+    RESOURCE_HYDROGEN: 'H',
+    RESOURCE_OXYGEN: 'O',
+    RESOURCE_UTRIUM: 'U',
+    RESOURCE_LEMERGIUM: 'L',
+    RESOURCE_KEANIUM: 'K',
+    RESOURCE_ZYNTHIUM: 'Z',
+    RESOURCE_CATALYST: 'X',
+    RESOURCE_GHODIUM: 'G',
+    MOVE: 'move',
+    WORK: 'work',
+    CARRY: 'carry',
+    ATTACK: 'attack',
+    RANGED_ATTACK: 'ranged_attack',
+    TOUGH: 'tough',
+    HEAL: 'heal',
+    CLAIM: 'claim',
+    OK: 0,
+    ERR_NOT_OWNER: -1,
+    ERR_NO_PATH: -2,
+    ERR_NAME_EXISTS: -3,
+    ERR_BUSY: -4,
+    ERR_NOT_FOUND: -5,
+    ERR_NOT_ENOUGH_RESOURCES: -6,
+    ERR_INVALID_TARGET: -7,
+    ERR_FULL: -8,
+    ERR_NOT_IN_RANGE: -9,
+    ERR_INVALID_ARGS: -10,
+    ERR_TIRED: -11,
+    ERR_NO_BODYPART: -12,
+    ERR_RCL_NOT_ENOUGH: -14,
+    ERR_GCL_NOT_ENOUGH: -15,
+    TERRAIN_MASK_WALL: 1,
+    TERRAIN_MASK_SWAMP: 2,
+    CREEP_CLAIM_LIFE_TIME: 500,
+    CREEP_CORPSE_TIME: 5,
+    CREEP_SPAWN_TIME: 3,
+    SPAWN_ENERGY_CAPACITY: 300,
+    HARVEST_POWER: 2,
+    BUILD_POWER: 5,
+    REPAIR_POWER: 100,
+    DISMANTLE_POWER: 50,
+    UPGRADE_CONTROLLER_POWER: 1,
+    RANGED_ATTACK_POWER: 10,
+    RANGED_HEAL_POWER: 4,
+    HEAL_POWER: 12,
+    CARRY_CAPACITY: 50,
+    CONTROLLER_DOWNGRADE: [0, 20000, 50000, 100000, 200000, 200000, 200000, 200000, 200000],
+    RAMPART_HITS_MAX: [0, 0, 10000, 100000, 300000, 1000000, 3000000, 10000000, 30000000],
+    OBSTACLE_OBJECT_TYPES: ['spawn', 'extension', 'constructedWall', 'rampart', 'keeperLair', 'portal', 'link', 'tower', 'lab', 'extractor', 'nuker', 'factory', 'powerSpawn', 'observer', 'terminal', 'storage', 'invaderCore'],
+    EFFECT_PICKUP: 3,
+    EFFECT_EXPAND: 4,
+    EFFECT_REGENERATION: 5,
 };
 
 const PROTOTYPE_PATH = path.join(__dirname, '..', 'default', 'prototypes', 'prototype.room.js');
@@ -47,15 +138,43 @@ function buildContext(structures) {
         require: () => ({}),
         module: {exports: {}},
         Memory: {},
-        Game: {time: 100},
+        Game: {
+            time: 100,
+            structures: {},
+            creeps: {},
+            powerCreeps: {},
+            flags: {},
+            spawns: {},
+            constructionSites: {},
+            map: {describeExits: () => ({})},
+            gcl: {level: 1},
+            cpu: {bucket: 10000, limit: 20},
+        },
         Room: function Room() {},
         global: null,
-        RoomPosition: function RoomPosition() {},
+        RoomPosition: function RoomPosition(x, y, roomName) {
+            this.x = x;
+            this.y = y;
+            this.roomName = roomName;
+        },
+        INTEL: {},
+        MY_USERNAME: 'test',
+        PathFinder: {search: () => ({path: [], incomplete: true, cost: 0})},
+    };
+    context.RoomPosition.prototype.getRangeTo = function (other) {
+        if (!other) return 999;
+        const dx = Math.abs(this.x - other.x);
+        const dy = Math.abs(this.y - other.y);
+        return Math.max(dx, dy);
+    };
+    context.RoomPosition.prototype.isNearTo = function (other) {
+        return !!other && this.getRangeTo(other) <= 1;
+    };
+    context.RoomPosition.prototype.isEqualTo = function (other) {
+        return !!other && this.x === other.x && this.y === other.y;
     };
     Object.assign(context, STANDARD_CONSTANTS);
     context.global = context;
-    context.roomStructuresFromGame = () => structures;
-    context.global.roomStructuresFromGame = context.roomStructuresFromGame;
 
     const room = Object.create(context.Room.prototype);
     room.name = 'E1S1';
@@ -63,16 +182,66 @@ function buildContext(structures) {
     room.sources = [];
     room.memory = {};
     room._intelSkipHeavy = true;
+    room.creeps = [];
+    room.myCreeps = [];
+    room.hostileCreeps = [];
+    room.powerCreeps = [];
+    room.myPowerCreeps = [];
+    room.hostilePowerCreeps = [];
+    room.constructionSites = [];
+    room.myConstructionSites = [];
+    room.hostileConstructionSites = [];
+    room.minerals = [];
+    room.deposits = [];
+    room.tombstones = [];
+    room.ruins = [];
+    room.flags = [];
+    room.droppedResources = [];
+    room.nukes = [];
+    room.lookForAt = () => [];
+    room.lookForAtArea = () => [];
+    room.findAtArea = () => [];
+    room.getTerrainAt = () => 0;
+    for (let i = 0; i < structures.length; i++) {
+        const s = structures[i];
+        if (s) {
+            s.room = room;
+            if (!s.id) s.id = 'structure' + i;
+            context.Game.structures[s.id] = s;
+            if (s.pos && !s.pos.roomName) s.pos.roomName = room.name;
+        }
+    }
     const nativeFind = function (type, opts) {
         findCalls.push({type, opts});
-        return structures;
+        if (type === STANDARD_CONSTANTS.FIND_STRUCTURES
+            || type === STANDARD_CONSTANTS.FIND_MY_STRUCTURES
+            || type === STANDARD_CONSTANTS.FIND_HOSTILE_STRUCTURES) {
+            return structures;
+        }
+        return [];
     };
     room.find = nativeFind;
     room.__nativeFind = nativeFind;
+    // Mimic the real shared helper: it scans the room with an unfiltered
+    // FIND_STRUCTURES. Skip-heavy intel must not call it (or room.find
+    // with FIND_STRUCTURES at all); it must filter Game.structures instead.
+    // This makes the regression test fail on dev, where the skip-heavy
+    // path goes through _structuresOfType -> roomStructuresFromGame.
+    const roomStructuresFromGameStub = function (r) {
+        const targetRoom = r || room;
+        if (targetRoom && typeof targetRoom.find === 'function') {
+            targetRoom.find(STANDARD_CONSTANTS.FIND_STRUCTURES);
+        }
+        return structures;
+    };
+    context.roomStructuresFromGame = roomStructuresFromGameStub;
+    context.global.roomStructuresFromGame = roomStructuresFromGameStub;
 
     const src = fs.readFileSync(PROTOTYPE_PATH, 'utf8');
     vm.createContext(context);
     vm.runInContext(src, context, {filename: PROTOTYPE_PATH});
+    context.roomStructuresFromGame = roomStructuresFromGameStub;
+    context.global.roomStructuresFromGame = roomStructuresFromGameStub;
     return {context, room, findCalls};
 }
 
@@ -103,6 +272,46 @@ function tests() {
         assert.strictEqual(findCalls.length, 0, 'room.find was called ' + findCalls.length + ' time(s)');
         assert.strictEqual(roomIntel.powerAmount, 2000);
         assert.strictEqual(roomIntel.powerX, 10);
+    }]);
+
+    results.push(['findStructuresOfType on skip-heavy room issues no FIND_STRUCTURES scan', () => {
+        const core = {structureType: 'invaderCore', level: 1, effects: [], id: 'core-find'};
+        const bank = {structureType: 'powerBank', power: 500, hits: 1, ticksToDecay: 10, id: 'bank-find', pos: {x: 1, y: 2, countOpenTerrainAround: () => 1}};
+        const {context, room, findCalls} = buildContext([core, bank]);
+        assert.strictEqual(typeof context.findStructuresOfType, 'function');
+        const found = context.findStructuresOfType(room, 'invaderCore');
+        assert.strictEqual(found.length, 1);
+        assert.strictEqual(found[0], core);
+        const structCalls = findCalls.filter(c => c.type === STANDARD_CONSTANTS.FIND_STRUCTURES);
+        assert.strictEqual(structCalls.length, 0, 'FIND_STRUCTURES was called ' + structCalls.length + ' time(s)');
+        const unfiltered = structCalls.filter(c => !(c.opts && c.opts.filter));
+        assert.strictEqual(unfiltered.length, 0);
+    }]);
+
+    results.push(['cacheRoomIntel on unowned SK/highway with _intelSkipHeavy issues no unfiltered FIND_STRUCTURES', () => {
+        const core = {structureType: 'invaderCore', level: 0, effects: [], id: 'core-cache'};
+        const {context, room, findCalls} = buildContext([core]);
+        const roomIntel = {};
+        context.INTEL[room.name] = roomIntel;
+        let called = false;
+        if (typeof room.cacheRoomIntel === 'function') {
+            if (room.cacheRoomIntel.length > 0) room.cacheRoomIntel(roomIntel);
+            else room.cacheRoomIntel();
+            called = true;
+        } else if (typeof context.cacheRoomIntel === 'function') {
+            if (context.cacheRoomIntel.length > 1) context.cacheRoomIntel(room, roomIntel);
+            else if (context.cacheRoomIntel.length === 1) context.cacheRoomIntel(room);
+            else context.cacheRoomIntel();
+            called = true;
+        }
+        if (!called) {
+            context.collectInvaderCoreIntel(room, roomIntel);
+            context.collectPowerBankIntel(room, roomIntel);
+        }
+        const unfiltered = findCalls.filter(c => c.type === STANDARD_CONSTANTS.FIND_STRUCTURES && !(c.opts && c.opts.filter));
+        assert.strictEqual(unfiltered.length, 0, 'unfiltered FIND_STRUCTURES called ' + unfiltered.length + ' time(s)');
+        const structCalls = findCalls.filter(c => c.type === STANDARD_CONSTANTS.FIND_STRUCTURES);
+        assert.strictEqual(structCalls.length, 0, 'FIND_STRUCTURES called ' + structCalls.length + ' time(s)');
     }]);
 
     return results;

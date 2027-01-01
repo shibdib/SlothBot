@@ -1028,16 +1028,29 @@ function isPowerBankMinedByOthers(room, powerBank) {
 }
 
 function findStructuresOfType(room, type) {
+    // Skip-heavy intel (unowned SK/highway) must not issue a FIND_STRUCTURES
+    // scan, filtered or unfiltered, per structure type or via the shared
+    // per-tick list helper (which scans the room). Filter Game.structures
+    // (already loaded by the engine) or the cached per-tick list instead.
+    // This check must come before _structuresOfType: that path fills every
+    // structure type through roomStructuresFromGame, which is exactly the
+    // unfiltered scan cacheRoomIntel must avoid on skip-heavy rooms.
+    if (room._intelSkipHeavy) {
+        let list = null;
+        if (room._structures && typeof Game !== 'undefined' && room._structures_ts === Game.time) {
+            list = room._structures;
+        } else if (typeof Game !== 'undefined' && Game.structures) {
+            list = [];
+            for (const id in Game.structures) {
+                const s = Game.structures[id];
+                if (s && s.room && s.room.name === room.name) list.push(s);
+            }
+        }
+        if (!list) list = [];
+        return list.filter(s => s && s.structureType === type);
+    }
     if (typeof room._structuresOfType === 'function') {
         return room._structuresOfType(type);
-    }
-    // Skip-heavy intel (unowned SK/highway) must not issue a FIND_STRUCTURES
-    // scan per structure type. Filter the shared per-tick structure list instead.
-    if (room._intelSkipHeavy) {
-        const list = (typeof global !== 'undefined' && global.roomStructuresFromGame)
-            ? global.roomStructuresFromGame(room) || []
-            : [];
-        return list.filter(s => s && s.structureType === type);
     }
     const native = room.__nativeFind || room.find;
     return native.call(room, FIND_STRUCTURES, {filter: {structureType: type}}) || [];
@@ -2549,6 +2562,20 @@ Room.prototype._fillStructuresByType = function _fillStructuresByType(byType) {
     let list;
     if (this._structures && this._structures_ts === Game.time) {
         list = this._structures;
+    } else if (this._intelSkipHeavy) {
+        // Skip-heavy (unowned SK/highway): never call roomStructuresFromGame
+        // or room.find(FIND_STRUCTURES) here. That helper scans the whole
+        // room unfiltered, which is the scan cacheRoomIntel must avoid on
+        // these rooms. Filter the engine-loaded Game.structures instead.
+        list = [];
+        if (typeof Game !== 'undefined' && Game.structures) {
+            for (const id in Game.structures) {
+                const s = Game.structures[id];
+                if (s && s.room && s.room.name === this.name) list.push(s);
+            }
+        }
+        this._structures = list;
+        this._structures_ts = Game.time;
     } else {
         list = global.roomStructuresFromGame ? global.roomStructuresFromGame(this) : [];
         this._structures = list;
