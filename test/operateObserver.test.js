@@ -280,21 +280,12 @@ for (const t of tests) {
 }
 console.log(tests.length - failed + '/' + tests.length + ' operateObserver tests passed');
 if (failed) process.exitCode = 1;
-// The legacy global-state harness below was appended to this file in a
-// previous ship, duplicating the vm-sandbox harness above and causing a
-// SyntaxError from duplicate const declarations. Keep it in its own block
-// scope so both harnesses run without redeclaration collisions.
+// Global-state harness. It has its own block scope so its declarations do not
+// collide with those of the vm-sandbox harness above.
 {
 'use strict';
 /*
  * Regression harness for PWR_OPERATE_OBSERVER (bug-20261231-010808349).
- *
- * Previous ship added the production entrypoints that require this file
- * and test/powerRole.operator.js, but this harness itself was never
- * committed and test/module.observerController.js was never added. On a
- * clean checkout the named tests therefore failed MODULE_NOT_FOUND.
- * This file is that harness; test/powerRole.operator.js and
- * test/module.observerController.js both load it.
  *
  * Covers: operator casts on its room observer when eligible, no cast
  * without the power / on cooldown / short on ops, no recast while live,

@@ -72,6 +72,7 @@ test('observerUnlimitedRange reads only the live PWR_OPERATE_OBSERVER effect', (
     const powerSpec = load('default/modules/powerSpec.js', baseGlobals({}));
     assert.strictEqual(powerSpec.observerUnlimitedRange({effects: [{effect: PWR.PWR_OPERATE_OBSERVER, ticksRemaining: 5}]}), true);
     assert.strictEqual(powerSpec.observerUnlimitedRange({effects: []}), false);
+    assert.strictEqual(powerSpec.observerUnlimitedRange({effects: [{effect: PWR.PWR_OPERATE_OBSERVER, ticksRemaining: 0}]}), false);
     assert.strictEqual(powerSpec.observerUnlimitedRange({}), false);
     assert.strictEqual(powerSpec.observerUnlimitedRange(undefined), false);
 });

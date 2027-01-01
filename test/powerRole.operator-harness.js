@@ -203,6 +203,13 @@ test('operator does not recast while the observer effect is live', () => {
     assert.strictEqual(creep.calls.usePower.length, 0);
 });
 
+test('operator does not recast when the live effect is reported under power', () => {
+    const observer = makeObserver([{power: PWR.PWR_OPERATE_OBSERVER, ticksRemaining: 150}]);
+    const creep = makeOperator(makeRoom(observer));
+    assert.strictEqual(operator.castObserverEffect(creep), false);
+    assert.strictEqual(creep.calls.usePower.length, 0);
+});
+
 test('operator recasts once the observer effect has expired', () => {
     const observer = makeObserver([{effect: PWR.PWR_OPERATE_OBSERVER, ticksRemaining: 0}]);
     const creep = makeOperator(makeRoom(observer));

@@ -19,6 +19,10 @@
  * are a low-risk cleanup). A player fight keeps ops on the creep and does
  * not spend them on OPERATE_POWER. Idle, threatened, or badly hurt operators
  * stand on an interior rampart.
+ *
+ * Every plan takes OPERATE_OBSERVER level 1. The operator casts it on its
+ * room's observer when the effect lapses, without walking there, and not
+ * during threat defense.
  */
 
 const {

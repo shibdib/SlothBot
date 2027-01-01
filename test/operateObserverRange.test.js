@@ -6,9 +6,6 @@
  *   observer lacks the live effect.
  * - module.observerController lifts OBSERVER_RANGE only while the observer
  *   carries a live effect; without it (or once expired) range applies.
- *
- * Mapped by test/powerRole.operator.js and test/module.observerController.js,
- * and run directly by the entrypoint at the bottom of each source file.
  */
 
 const assert = require('assert');

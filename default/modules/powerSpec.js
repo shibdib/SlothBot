@@ -35,6 +35,7 @@ function isEcoCover(powerCreep) {
 const SPAWN_READY_LEVEL = 3;
 // Shared cap for the OPERATE_OBSERVER plan entry in every operator plan:
 // the effect is binary (range lifted while live), so level 1 is enough.
+// Higher levels only lengthen the effect.
 const OPERATE_OBSERVER_MAX_LEVEL = 1;
 
 let coverageTick = -1;

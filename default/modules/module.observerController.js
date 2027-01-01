@@ -17,6 +17,7 @@
  * - Skip rooms with live creep vision (owned rooms + any room with my creeps)
  * - A live PWR_OPERATE_OBSERVER effect on the observer lifts OBSERVER_RANGE for
  *   manual, strategic and background target selection; without the effect range applies
+ *   (the effect is cast by powerRole.operator)
  */
 
 const profiler = require("tools.profiler");
