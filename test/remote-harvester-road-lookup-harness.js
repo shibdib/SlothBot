@@ -47,16 +47,23 @@ function loadRole(game, spy) {
     return module.exports;
 }
 
-function makeRoad(x, y, hits) {
-    return {structureType: C.STRUCTURE_ROAD, pos: {x, y}, hits, hitsMax: 5000};
+function makeRoad(x, y, hits, counter) {
+    const road = {structureType: C.STRUCTURE_ROAD, pos: {x, y}, hitsMax: 5000};
+    Object.defineProperty(road, 'hits', {
+        enumerable: true,
+        get() { if (counter) counter.n++; return hits; },
+    });
+    return road;
 }
 
 function testRoadLookup() {
     const Role = loadRole({time: 50}, {travel: 0});
     const worst = makeRoad(11, 11, 1000);
+    const outReads = {n: 0};
     const roads = [
         makeRoad(9, 9, 3000), worst, makeRoad(10, 12, 4000), makeRoad(13, 10, 5000),
-        makeRoad(14, 10, 100), makeRoad(30, 30, 100), makeRoad(10, 20, 100), makeRoad(2, 2, 100),
+        makeRoad(14, 10, 100, outReads), makeRoad(30, 30, 100, outReads),
+        makeRoad(10, 20, 100, outReads), makeRoad(2, 2, 100, outReads),
     ];
     let scans = 0;
     const creep = {
@@ -71,6 +78,7 @@ function testRoadLookup() {
     };
     assert(Role.decayingRoadInRange(creep, 3, 0.75) === worst, 'returns the worst in-range road');
     assert(scans === 0, 'does not scan FIND_STRUCTURES when room.roads exists');
+    assert(outReads.n === 0, 'never reads hits on out-of-range roads');
 }
 
 function testParkedMaintenanceTick() {

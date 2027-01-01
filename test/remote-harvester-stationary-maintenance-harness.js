@@ -59,7 +59,13 @@ function loadRole(opts) {
         lookForAtArea() { spies.lookForAtArea++; return []; },
     };
     room.structures = [];
-    for (let i = 0; i < 200; i++) room.structures.push({structureType: 'extension', x: i % 50, y: Math.floor(i / 50)});
+    const structureTypes = [C.STRUCTURE_EXTENSION, C.STRUCTURE_WALL, C.STRUCTURE_RAMPART, C.STRUCTURE_TOWER];
+    for (let i = 0; i < 200; i++) {
+        room.structures.push({
+            structureType: structureTypes[i % structureTypes.length],
+            pos: {x: i % 50, y: Math.floor(i / 50), roomName: dest},
+        });
+    }
     const creepPos = makePos(10, 10, dest);
     creepPos.findInRange = function () { spies.findInRange++; return []; };
     creepPos.lookForAtArea = function () { spies.lookForAtArea++; return []; };

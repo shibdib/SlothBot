@@ -158,18 +158,24 @@ function testDecayingRoadInRange() {
             pos: makePos(i % 50, Math.floor(i / 50), 'W1N1'),
         });
     }
-    const road = (id, x, y, hits) => ({
-        id, structureType: 'road', hits, hitsMax: 5000, pos: makePos(x, y, 'W1N1'),
-    });
+    const outOfRangeReads = {n: 0};
+    const road = (id, x, y, hits, counter) => {
+        const r = {id, structureType: 'road', hitsMax: 5000, pos: makePos(x, y, 'W1N1')};
+        Object.defineProperty(r, 'hits', {
+            enumerable: true,
+            get() { if (counter) counter.n++; return hits; },
+        });
+        return r;
+    };
     const roads = [
         road('r1', 26, 25, 1000),
         road('r2', 24, 24, 3000),
         road('r3', 27, 25, 4000),
-        road('r4', 10, 10, 100),
+        road('r4', 10, 10, 100, outOfRangeReads),
         road('r5', 25, 22, 2000),
         road('r6', 25, 28, 500),
-        road('r7', 30, 30, 5000),
-        road('r8', 20, 25, 4500),
+        road('r7', 30, 30, 5000, outOfRangeReads),
+        road('r8', 20, 25, 4500, outOfRangeReads),
     ];
 
     const findCalls = [];
@@ -196,6 +202,7 @@ function testDecayingRoadInRange() {
     assert(result === roads[5], 'decayingRoadInRange returns the lowest-ratio in-range road below 0.75');
     assert(findCalls.length === 0, 'decayingRoadInRange does not use FIND_STRUCTURES when room.roads exists');
     assert(areaCalls.length === 0, 'decayingRoadInRange does not use lookForAtArea when room.roads exists');
+    assert(outOfRangeReads.n === 0, 'decayingRoadInRange never reads hits on out-of-range roads');
 }
 
 testParkedStaysStationaryOnMaintenanceTick();

@@ -838,63 +838,24 @@ function pickPadIdleWork(carry, container, nearbyRoad, dropped) {
 }
 
 function decayingRoadInRange(creep, range, ratio) {
-    if (!creep || !creep.pos) return null;
     const pos = creep.pos;
-    const r = typeof range === 'number' && isFinite(range) && range >= 0 ? Math.floor(range) : 3;
-    const threshold = typeof ratio === 'number' && isFinite(ratio) ? ratio : 0.75;
-    const roadType = typeof STRUCTURE_ROAD !== 'undefined' ? STRUCTURE_ROAD : 'road';
-    const isRoad = (s) => {
-        if (!s) return false;
-        const t = s.structureType || s.type;
-        return !t || t === roadType || t === 'road';
-    };
-    const normalize = (found) => {
-        if (Array.isArray(found)) return found;
-        if (!found || typeof found !== 'object') return null;
-        if (found.hits !== undefined || found.structureType || found.type) return [found];
-        const out = [];
-        for (const key in found) {
-            const v = found[key];
-            if (Array.isArray(v)) out.push.apply(out, v);
-            else if (v && typeof v === 'object' && (v.hits !== undefined || v.structureType || v.type)) out.push(v);
-        }
-        return out;
-    };
-    let found = null;
-    // room.roads bounds the work to roads; the range check below drops the rest.
-    // The area lookup and then findInRange are only fallbacks for rooms
-    // without that list.
-    if (creep.room && Array.isArray(creep.room.roads)) {
-        found = creep.room.roads;
-    } else if (typeof pos.lookForAtArea === 'function'
-        || (creep.room && typeof creep.room.lookForAtArea === 'function')) {
-        if (typeof pos.x !== 'number' || typeof pos.y !== 'number') return null;
-        const lookType = typeof LOOK_STRUCTURES !== 'undefined' ? LOOK_STRUCTURES : 'structures';
-        const top = Math.max(0, pos.y - r);
-        const bottom = Math.min(49, pos.y + r);
-        const left = Math.max(0, pos.x - r);
-        const right = Math.min(49, pos.x + r);
-        found = typeof pos.lookForAtArea === 'function'
-            ? pos.lookForAtArea(lookType, top, left, bottom, right, true)
-            : creep.room.lookForAtArea(lookType, top, left, bottom, right, true);
-    } else if (typeof pos.findInRange === 'function') {
-        const findType = typeof FIND_STRUCTURES !== 'undefined' ? FIND_STRUCTURES : 1;
-        found = pos.findInRange(findType, r, {
-            filter: (s) => isRoad(s) && hitsBelowRatio(s, threshold),
+    const room = creep.room;
+    // room.roads is the room's cached road list: filtering it by range avoids a
+    // FIND_STRUCTURES scan over every structure in the remote. findInRange is
+    // only the bounded fallback for rooms without that list.
+    const candidates = room && Array.isArray(room.roads)
+        ? room.roads
+        : pos.findInRange(FIND_STRUCTURES, range, {
+            filter: (s) => s.structureType === STRUCTURE_ROAD,
         });
-    }
-    const candidates = normalize(found) || [];
     let best = null;
-    let bestRatio = threshold;
+    let bestRatio = ratio;
     for (let i = 0; i < candidates.length; i++) {
-        // Area lookups wrap each hit as {x, y, structure}.
-        const road = candidates[i] && (candidates[i].structure || candidates[i]);
-        if (!road || !isRoad(road)) continue;
-        const roadPos = road.pos || road;
-        if (!roadPos || typeof roadPos.x !== 'number' || typeof roadPos.y !== 'number'
-            || typeof pos.x !== 'number' || typeof pos.y !== 'number') continue;
-        if (Math.abs(roadPos.x - pos.x) > r || Math.abs(roadPos.y - pos.y) > r) continue;
-        if (!hitsBelowRatio(road, threshold)) continue;
+        const road = candidates[i];
+        if (road.structureType && road.structureType !== STRUCTURE_ROAD) continue;
+        // Range first: out-of-range roads never have their hits examined.
+        if (Math.abs(road.pos.x - pos.x) > range || Math.abs(road.pos.y - pos.y) > range) continue;
+        if (!hitsBelowRatio(road, ratio)) continue;
         const rr = road.hits / road.hitsMax;
         if (rr < bestRatio) {
             best = road;
