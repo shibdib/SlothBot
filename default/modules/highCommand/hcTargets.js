@@ -4,7 +4,14 @@
  * Target room assignment for military and auxiliary ops.
  */
 
-const {getPriority, scoreOriginDistance, siegeOpLevel, isSiegeCounted} = require('hcUtils');
+const {
+    getPriority,
+    scoreOriginDistance,
+    siegeOpLevel,
+    isSiegeCounted,
+    strongholdAttacksEnabled,
+    strongholdLaunchReason,
+} = require('hcUtils');
 const {decayLevel} = require('hcCombatAdapt');
 const {notifySiegeLaunch} = require('module.notifications');
 const {SIEGE_REQUIRED_BOOSTS, SIEGE_OPTIONAL_BOOSTS} = require('bodySiegeBoosts');
@@ -13,19 +20,15 @@ const siegePause = require('siegePause');
 const STRONGHOLD_BLOCK_LOG = Object.create(null);
 let strongholdBlocked = 0;
 
-function strongholdAttacksEnabled() {
-    return typeof global !== 'undefined' && global.STRONGHOLD_ATTACKS_ENABLED === true;
-}
-
 function strongholdBlockedCount() {
     return strongholdBlocked;
 }
 
-function noteStrongholdBlocked(room) {
+function noteStrongholdBlocked(room, reason) {
     strongholdBlocked++;
     if (!(STRONGHOLD_BLOCK_LOG[room] > Game.time)) {
         STRONGHOLD_BLOCK_LOG[room] = Game.time + 1500;
-        log.d(`Stronghold op in ${room} not launched: stronghold attacks disabled until dojo-tested.`, 'HIGH COMMAND: ');
+        log.d(`Stronghold op in ${room} not launched: ${reason}.`, 'HIGH COMMAND: ');
     }
 }
 
@@ -90,7 +93,13 @@ function applyRoomDenialState(entry, roomName, intel, opts) {
 }
 
 function setTarget(room, operation, level = 1, military = true, flags) {
-    if (operation === 'stronghold' && !strongholdAttacksEnabled()) { noteStrongholdBlocked(room); return; }
+    if (operation === 'stronghold') {
+        // Single launch gate in hcUtils: STRONGHOLD_ATTACKS_ENABLED flag
+        // (strongholdAttacksEnabled imported above), 1-3 tower cap, and
+        // RCL floors (RCL 6 for one tower, RCL 8 for two or three).
+        const reason = strongholdLaunchReason(INTEL[room]);
+        if (reason) { noteStrongholdBlocked(room, reason); return; }
+    }
     if (operation === 'roomDenial' && !siegePause.siegesEnabled()) { siegePause.notePaused(room, 'new roomDenial'); return; }
     let cache = Memory.targetRooms || {};
     if (!military) cache = Memory.auxiliaryTargets || {};
@@ -234,6 +243,7 @@ module.exports = {
     recordSiegeWave,
     operationRan,
     stampOperationCooldown,
+    // Re-exported from hcUtils, the single source for the flag check.
     strongholdAttacksEnabled,
     strongholdBlockedCount,
 };

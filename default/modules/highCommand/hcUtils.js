@@ -262,6 +262,8 @@ function siegeLaunchAllowed(intel) {
     return allowSiegeStretch(warUsers, dMin) && isClosestStretchDest(intel, dMin, warUsers);
 }
 
+ // Origin-room floor only; stronghold launch eligibility (flag, 1-3 tower
+// cap, RCL 6/8 floors) lives in strongholdLaunchReason below.
 function scoreOriginMinLevel(type, intel) {
     if (type === 'stronghold') return 7;
     if (type === 'roomDenial') {
@@ -388,13 +390,42 @@ function siegeOpLevel(towerCount) {
     return 1;
 }
 
-// Strongholds: 1-tower at RCL 6+, 2–3 towers only at RCL 8. Four-plus is a
-// different fight and is not opened automatically.
+/** Max towers a stronghold op will take. Four-plus (L4-L5) is held until dojo-tested. */
+const STRONGHOLD_MAX_TOWERS = 3;
+
+/** Single source for the STRONGHOLD_ATTACKS_ENABLED flag check. */
+function strongholdAttacksEnabled() {
+    return typeof global !== 'undefined' && global.STRONGHOLD_ATTACKS_ENABLED === true;
+}
+
+/**
+ * Single launch gate for stronghold ops, used by target selection and setTarget.
+ * Returns null when eligible, otherwise a short reason for the log.
+ * Gates, in order: the enable flag, the tower cap (1-STRONGHOLD_MAX_TOWERS),
+ * then the RCL floor (RCL 6+ for one tower, RCL 8 for two or three).
+ * The floor reads the empire-wide MAX_LEVEL global directly.
+ */
+function strongholdLaunchReason(intel) {
+    if (!strongholdAttacksEnabled()) return 'attacks disabled until dojo-tested';
+    const n = (intel && intel.towers) || 0;
+    if (n < 1) return 'no towers';
+    if (n > STRONGHOLD_MAX_TOWERS) return 'more than ' + STRONGHOLD_MAX_TOWERS + ' towers';
+    if (n >= 2) {
+        if (MAX_LEVEL < 8) return 'needs RCL 8 for ' + n + ' towers';
+    } else if (MAX_LEVEL < 6) {
+        return 'needs RCL 6 for one tower';
+    }
+    return null;
+}
+
+/** Boolean form of strongholdLaunchReason. */
+function strongholdLaunchable(intel) {
+    return strongholdLaunchReason(intel) === null;
+}
+
+/** Back-compat for callers that only have a tower count. Delegates to the single gate. */
 function strongholdSiegeLevel(towerCount) {
-    const n = towerCount || 0;
-    if (n < 1 || n > 3) return false;
-    if (n >= 2) return MAX_LEVEL >= 8;
-    return MAX_LEVEL >= 6;
+    return strongholdLaunchable({towers: towerCount || 0});
 }
 
 /** World already grouped these this tick. Fallback walks Game.creeps only if World is missing. */
@@ -631,5 +662,9 @@ module.exports = {
     isSectorCrushRoom,
     isSectorCrushOp,
     crushSkipsCooldown,
+    STRONGHOLD_MAX_TOWERS,
+    strongholdAttacksEnabled,
+    strongholdLaunchReason,
+    strongholdLaunchable,
 
 };
