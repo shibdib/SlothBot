@@ -364,9 +364,10 @@ function queueBorderPatrol(room, dest, escalate) {
         return;
     }
     // Threat 2 used to queue up to four solos. They never pair, and each one
-    // flees the fight the group was spawned to win. One body that cannot cover
-    // the room, or a creep that already asked, is a duo. A duo that is short
-    // is a quad. The military gate still sends that duo; a solo flees a healer.
+    // flees the fight the group was spawned to win. The plan sizes by threat:
+    // one body when it can cover the room, else a duo, else a quad. A creep
+    // asking for help only permits a response. The military gate still sends
+    // the duo; a solo flees a healer.
     const needSquad = plan.queue !== 'solo';
     const wantQuad = plan.queue === 'quad';
     const counts = militaryBudget.opCounts(dest, 'borderPatrol');

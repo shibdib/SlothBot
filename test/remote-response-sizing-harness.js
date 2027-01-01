@@ -45,12 +45,11 @@ function loadSpawnMisc(game, opts) {
     const o = opts || {};
     const calls = {queue: [], clear: []};
     const stubs = {
-        militaryBudget: {
+        militaryBudget: Object.assign({}, militaryBudget, {
             opCounts: o.opCounts || (() => ({forming: 0, committed: 0})),
             blocked: () => false,
-            borderDecision: militaryBudget.borderDecision,
             noteWave: () => {},
-        },
+        }),
         spawnQueue: {
             queueCreepIfNeeded: (arg) => { calls.queue.push(arg); },
             clearRoomRoleQueue: () => {},
@@ -196,7 +195,7 @@ check('solo downgrade releases forming squad without double-spawning a solo', ()
     const dest = 'W1N0';
     const forming = (id) => ({
         id, my: true, combatPower: 0,
-        memory: {operation: 'borderPatrol', destination: dest, misc: {waitFor: 4}},
+        memory: {role: 'longbowSquad', operation: 'borderPatrol', destination: dest, misc: {waitFor: 4}},
     });
     const game = makeGame({creeps: {a: forming('a'), b: forming('b')}});
     const intel = {};

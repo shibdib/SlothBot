@@ -253,8 +253,7 @@ function borderDecision(input) {
     const gated = !!v.gated;
     const forming = v.forming || 0;
     const committed = v.committed || 0;
-    const wantQuad = !!v.wantQuad && needSquad;
-    const plannedWait = !needSquad ? 1 : (wantQuad && !gated ? 4 : 2);
+    const plannedWait = !needSquad ? 1 : (v.wantQuad && !gated ? 4 : 2);
     // A forming group sized for a bigger wave than the plan now wants is
     // released to the smaller effective size, including when the gate
     // downgrades a quad to a duo. Otherwise the creeps wait for members

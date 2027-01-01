@@ -799,8 +799,8 @@ function remoteResponsePlan(view) {
     // out-heals the volley negates it, and a boosted body is never left to
     // towers alone: boosted help is halved for sizing and cannot suppress
     // the response entirely.
-    const boosted = !!v.boosted || !!v.hostileBoosted;
-    const onEdge = !!(v.edge || v.towerEdge || v.onEdge);
+    const boosted = !!v.boosted;
+    const onEdge = !!v.edge;
     const towerPower = v.towerPower > 0 ? v.towerPower : 0;
     const netTower = towerPower > 0 && !onEdge ? Math.max(0, towerPower - healPower) : 0;
     const towerHelp = boosted ? Math.floor(netTower * 0.5) : netTower;
