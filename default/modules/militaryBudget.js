@@ -253,14 +253,38 @@ function borderDecision(input) {
     const gated = !!v.gated;
     const forming = v.forming || 0;
     const committed = v.committed || 0;
-    const waitFor = (!gated && v.wantQuad) ? 4 : 2;
-    if (!needSquad) return {queue: 'solo', waitFor: 1};
-    if (gated && forming > 0 && committed === 0) return {queue: 'squad', waitFor: 2};
-    if (gated && committed > 0) return {queue: 'none', waitFor: 2};
+    // The response is suppressed (towers hold the room): queue nothing and
+    // let any forming creeps go. releaseForming skips committed ones.
+    if (v.suppressed) return {queue: 'none', waitFor: 1, release: forming > 0};
+    const plannedWait = !needSquad ? 1 : (v.wantQuad && !gated ? 4 : 2);
+    // A forming group sized for a bigger wave than the plan now wants is
+    // released to the smaller effective size, including when the gate
+    // downgrades a quad to a duo. Otherwise the creeps wait for members
+    // that will never spawn (the queue is already satisfied at the
+    // smaller size). Committed groups are never released.
+    const release = forming > 0 && committed === 0 && plannedWait < 4;
+    if (!needSquad) return {queue: 'solo', waitFor: 1, release: release};
+    if (gated && committed > 0) return {queue: 'none', waitFor: 2, release: false};
     // A solo flees a healer group and never resumes. A gated patrol still
     // sends the duo; only a live committed group blocks another wave.
-    if (gated) return {queue: 'squad', waitFor: 2};
-    return {queue: 'squad', waitFor: waitFor};
+    if (gated) return {queue: 'squad', waitFor: 2, release: release};
+    return {queue: 'squad', waitFor: plannedWait, release: release};
+}
+
+// Shrink the wait of a forming border-patrol group so it does not sit for
+// members that will never spawn. Committed creeps are left alone. Returns the
+// number of forming creeps for this destination, including ones already shrunk.
+function releaseForming(creeps, dest, waitFor) {
+    let forming = 0;
+    for (const creep of Object.values(creeps || {})) {
+        const mem = creep && creep.my && creep.memory;
+        if (!mem || mem.recycling || mem.role !== 'longbowSquad') continue;
+        if (mem.operation !== 'borderPatrol' || mem.destination !== dest) continue;
+        if (mem.initialFormUp || (mem.misc && mem.misc.sealed)) continue;
+        forming++;
+        if (mem.misc && mem.misc.waitFor > waitFor) mem.misc = Object.assign({}, mem.misc, {waitFor});
+    }
+    return forming;
 }
 
 // Committed siege creeps whose target op is gone. Recycle beside a spawn,
@@ -357,6 +381,7 @@ module.exports = {
     cappedWait: cappedWait,
     strongholdDecision: strongholdDecision,
     borderDecision: borderDecision,
+    releaseForming: releaseForming,
     orphanAction: orphanAction,
     parkedStep: parkedStep,
     stats: stats,

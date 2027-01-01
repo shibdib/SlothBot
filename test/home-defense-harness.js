@@ -579,7 +579,7 @@ function testRemoteResponse() {
         parts: {attack: 4, ranged: 4, heal: 2},
         ttl: 1000, distance: 1, soloPower: 300,
     });
-    assert.strictEqual(player.queue, 'squad');
+    assert.strictEqual(player.queue, 'solo', 'player ownership is not a minimum squad size');
     assert.strictEqual(player.reason, 'player');
 
     const raid = hd.remoteResponsePlan({
@@ -587,7 +587,14 @@ function testRemoteResponse() {
         parts: {attack: 6, ranged: 6, heal: 4},
         ttl: 1200, distance: 1, soloPower: 300,
     });
-    assert.strictEqual(raid.queue, 'quad', 'a threat-4 player raid stays a quad');
+    assert.strictEqual(raid.queue, 'squad', 'a small healed player raid is a duo');
+
+    const bigRaid = hd.remoteResponsePlan({
+        armed: true, player: true, threatLevel: 4, hostilePower: 900,
+        parts: {attack: 20, ranged: 20, heal: 10},
+        ttl: 1200, distance: 1, soloPower: 300,
+    });
+    assert.strictEqual(bigRaid.queue, 'quad', 'a raid a duo cannot hold is a quad');
 
     const stale = hd.remoteResponsePlan({armed: false, threatLevel: 0, ttl: 0});
     assert.strictEqual(stale.queue, 'none');
@@ -634,7 +641,7 @@ function testUnarmedHunters() {
         parts: {attack: 4, ranged: 4, heal: 2},
         ttl: 1000, distance: 1, soloPower: 300,
     });
-    assert.strictEqual(armedPlayer.queue, 'squad', 'an armed player keeps the squad sizing');
+    assert.strictEqual(armedPlayer.queue, 'solo', 'an armed player is sized by threat like any other');
 }
 
 // Live 2026-11-25 06:05-06:20 ET (ticks 8567060-8567400): E48S24 of E49S24
