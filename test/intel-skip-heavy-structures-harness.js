@@ -148,7 +148,7 @@ function buildContext(structures) {
             constructionSites: {},
             map: {describeExits: () => ({})},
             gcl: {level: 1},
-            cpu: {bucket: 10000, limit: 20},
+            cpu: {bucket: 10000, limit: 20, getUsed: () => 0},
         },
         Room: function Room() {},
         global: null,
