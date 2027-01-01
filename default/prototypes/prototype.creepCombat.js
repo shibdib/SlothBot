@@ -1305,21 +1305,30 @@ Creep.prototype.civilianLeaveFire = function () {
         && this.pos.getRangeTo(hub) > 5) {
         if (this.shibMove(hub, {range: 1, avoidHostiles: true})) return true;
     }
-    const hostiles = room.hostileCreeps || [];
-    const goals = [];
-    for (let i = 0; i < hostiles.length; i++) {
-        const h = hostiles[i];
-        if (!h || !h.pos) continue;
-        const flags = hostileFireFlags(h);
-        if (flags.ranged) goals.push({pos: h.pos, range: homeDefense.CIVILIAN_RANGED_RANGE + 1});
-        else if (flags.attack) goals.push({pos: h.pos, range: homeDefense.CIVILIAN_MELEE_RANGE + 1});
-        else if (flags.work) goals.push({pos: h.pos, range: 2});
-    }
-    if (!goals.length || typeof PathFinder === 'undefined') return false;
-    const result = PathFinder.search(this.pos, goals, {flee: true, maxRooms: 1, maxOps: 400});
-    if (!result.path || !result.path.length) return false;
-    return this.move(this.pos.getDirectionTo(result.path[0])) === OK;
+    const rows = roomHostileFireRows(room);
+    const self = this;
+    const step = homeDefense.civilianFleeStep({
+        x: this.pos.x, y: this.pos.y, hostiles: rows,
+        isBlocked: function (x, y) { return civilianTileBlocked(self, x, y); },
+    });
+    if (step) return this.move(this.pos.getDirectionTo(step)) === OK;
+    return false;
 };
+
+function civilianTileBlocked(creep, x, y) {
+    const room = creep.room;
+    if (!room) return true;
+    const terrain = typeof Game !== 'undefined' && Game.map && Game.map.getRoomTerrain
+        ? Game.map.getRoomTerrain(room.name) : (room.getTerrain && room.getTerrain());
+    if (terrain && terrain.get(x, y) === TERRAIN_MASK_WALL) return true;
+    const pos = new RoomPosition(x, y, room.name);
+    if (typeof pos.checkForObstacleStructure === 'function' && pos.checkForObstacleStructure()) return true;
+    if (typeof pos.checkForCreep === 'function') {
+        const other = pos.checkForCreep();
+        if (other && other.id !== creep.id) return true;
+    }
+    return false;
+}
 
 function civilianLocalThreat(creep) {
     const room = creep.room;

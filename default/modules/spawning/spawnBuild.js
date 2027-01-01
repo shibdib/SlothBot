@@ -722,7 +722,7 @@ function processBuildQueue(room) {
     const recovery = roomInSpawnRecovery(room);
     // Remote defense is never throttled: a queued borderPatrol skips the 5-tick gap.
     // 10a has no noteBuildQueue/noteDojoSpawn (those live on the #89 line only).
-    const defenseQueued = queue.some(i => !!i && (i.operation === 'borderPatrol' || i.operation === 'homeDefense' || i.operation === 'rebuild'));
+    const defenseQueued = queue.some(i => !!i && (i.operation === 'borderPatrol' || i.operation === 'homeDefense' || i.operation === 'rebuild' || i.operation === 'preTerm'));
     if (!formingWave && !earlyRush && !recovery && !defenseQueued && !spawnState.throttleReady(spawnState.buildTick, room.name, 5)) return;
     spawnState.buildTick[room.name] = currentTick;
 

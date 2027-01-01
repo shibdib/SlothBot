@@ -917,6 +917,7 @@ function testCivilianCallSites() {
     assert.ok(/controller\.my/.test(leave), 'leave-fire only runs in owned rooms');
     assert.ok(/getRangeTo\(hub\) > 5/.test(leave), 'hub flee is not a no-op inside range 5');
     assert.ok(/if \(this\.shibMove\(hub/.test(leave), 'hub flee checks shibMove and falls through to local flee');
+    assert.ok(/civilianFleeStep/.test(leave), 'leave-fire steps onto walkable bunker tiles, not PathFinder through extensions');
     assert.ok(/room\._civFireTick/.test(combat), 'hostile fire flags are cached per room per tick');
 }
 

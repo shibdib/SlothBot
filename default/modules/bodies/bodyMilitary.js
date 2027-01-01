@@ -182,6 +182,14 @@ function buildLongbowFamily(gen) {
         return {work: 5, rangedAttack: 5, move: 5, heal: 1};
     }
 
+    // Solo rebuild / preTerm guard: a 50-part body is 150 ticks and misses a
+    // 400-tick escort window. Same compact 16-part body.
+    const escortOp = gen.creepInfo && gen.creepInfo.operation;
+    const escortWait = gen.creepInfo && gen.creepInfo.misc && gen.creepInfo.misc.waitFor;
+    if ((escortOp === 'rebuild' || escortOp === 'preTerm') && !(escortWait > 1)) {
+        return {work: 5, rangedAttack: 5, move: 5, heal: 1};
+    }
+
     // Unarmed player creep (CARRY/MOVE hauler). One cheap unboosted ranged
     // body; a threat-sized longbow is wasted on a creep with no weapons.
     if (gen.creepInfo && gen.creepInfo.misc && gen.creepInfo.misc.unarmed) {

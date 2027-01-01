@@ -432,8 +432,16 @@ function rejectMilitaryEntry(entry, reason) {
     return null;
 }
 
+function isBabyRoomGuard(entry) {
+    if (!entry) return false;
+    if (entry.role !== 'longbow' && entry.role !== 'longbowSquad') return false;
+    return entry.operation === 'rebuild' || entry.operation === 'preTerm';
+}
+
 function considerGlobalEntry(room, entry) {
-    if (roomInSpawnRecovery(room)) return rejectMilitaryEntry(entry, 'assign recovery');
+    if (roomInSpawnRecovery(room) && !isBabyRoomGuard(entry)) {
+        return rejectMilitaryEntry(entry, 'assign recovery');
+    }
     if (!entry.destination) {
         if (entry.operation === 'harass') {
             if (!isRoomReadyForTier(room, OP_TIER.HARASS)) return null;
@@ -445,7 +453,16 @@ function considerGlobalEntry(room, entry) {
     const target = entryTarget(entry);
     const opMemory = Memory.targetRooms[target] || Memory.auxiliaryTargets[target];
     if (!opMemory || opMemory.assignedRoom !== room.name) {
-        return rejectMilitaryEntry(entry, 'assign room=' + ((opMemory && opMemory.assignedRoom) || 'none'));
+        // preTerm queues before the rebuild aux has assignedRoom. Rejecting
+        // here left the t27 longbow in CREEP_QUEUES and never spawned.
+        const unassignedBaby = isBabyRoomGuard(entry) && (!opMemory || !opMemory.assignedRoom);
+        if (!unassignedBaby) {
+            return rejectMilitaryEntry(entry, 'assign room=' + ((opMemory && opMemory.assignedRoom) || 'none'));
+        }
+        const closest = typeof findClosestOwnedRoom === 'function'
+            ? findClosestOwnedRoom(target) : null;
+        if (closest && closest !== room.name) return null;
+        if (!opMemory) return {...entry};
     }
 
     if (entry.role === 'scout' && !roomHasStableWorkingSet(room)) return null;
@@ -878,7 +895,8 @@ function assignmentFlags(targetRoom, creepInfo) {
     return {
         isAuxiliary: !!aux,
         isPower: !!(aux && aux.type === 'power'),
-        isRebuild: !!(aux && aux.type === 'rebuild'),
+        isRebuild: !!(aux && aux.type === 'rebuild')
+            || !!(creepInfo && creepInfo.operation === 'preTerm' && creepInfo.role === 'longbow'),
         isReactor: !!(aux && aux.type === 'reactor'),
         opType,
         isHelper: HELPER_ROLES.has(creepInfo.role),
@@ -890,7 +908,9 @@ function assignmentFlags(targetRoom, creepInfo) {
 
 function evaluateAssignmentCandidate(myRoom, targetRoom, level, creepInfo, loads, flags) {
     if (!myRoom || !myRoom.controller) return null;
-    if (roomInSpawnRecovery(myRoom)) return null;
+    const rebuildSoloEscortEarly = flags.isRebuild && creepInfo && creepInfo.role === 'longbow'
+        && !(creepInfo.misc && creepInfo.misc.waitFor > 1);
+    if (roomInSpawnRecovery(myRoom) && !rebuildSoloEscortEarly) return null;
     const key = myRoom.name;
     if (key === targetRoom) return null;
     // Power needs controller 8 + 6k spawn energy, not a complete 60-extension

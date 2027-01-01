@@ -272,6 +272,10 @@ function queueSiegeRemotePressure(key, priority) {
 }
 
 function rebuildNeedsGuard(roomName) {
+    // A visible armed harasser is a guard job even when threatLevel is still
+    // 0 / hostilePower is "trivial". Waiting on intel.threatLevel left the
+    // preTerm longbow as the only queued bow (dojo queued=27, spawned=null).
+    if (rebuildWaitForGuard(roomName)) return true;
     const intel = typeof INTEL !== 'undefined' ? INTEL[roomName] : null;
     if (intel && intel.threatLevel) return true;
     let profile;

@@ -67,8 +67,8 @@ function testQueueAndWait() {
     assert.ok(/if \(rebuildWaitForGuard\(key\)\) clearOpQueueRole\('drone', key\)/.test(sg),
         'do not spawn more drones while the rebuild is waiting for an escort');
     const build = fs.readFileSync(path.join(ROOT, 'default/modules/spawning/spawnBuild.js'), 'utf8');
-    assert.ok(/i\.operation === 'borderPatrol' \|\| i\.operation === 'rebuild'/.test(build),
-        'a queued rebuild escort skips the 5-tick spawn throttle');
+    assert.ok(/i\.operation === 'rebuild'/.test(build) && /i\.operation === 'preTerm'/.test(build),
+        'a queued rebuild or preTerm escort skips the 5-tick spawn throttle');
 }
 
 function testEscortSortRank() {
@@ -84,8 +84,42 @@ function testEscortSortRank() {
         'a rebuild longbowSquad also outranks harvest');
     assert.strictEqual(rank({operation: 'homeDefense', role: 'longbow'}), false,
         'in-room homeDefense is not this rank helper');
+    assert.strictEqual(rank({operation: 'preTerm', role: 'longbow'}), true,
+        'the t27 preTerm longbow outranks harvest the same way');
     assert.strictEqual(rank({role: 'stationaryHarvester', priority: 1}), false,
         'a harvester is not a rebuild escort');
+}
+
+function testBunkerEscortSpawnPath() {
+    const sg = fs.readFileSync(path.join(ROOT, 'default/modules/spawning/spawnGlobal.js'), 'utf8');
+    const gnStart = sg.indexOf('function rebuildNeedsGuard');
+    const gnEnd = sg.indexOf('\nfunction ', gnStart + 10);
+    const fn = sg.slice(gnStart, gnEnd > gnStart ? gnEnd : gnStart + 400);
+    assert.ok(/if \(rebuildWaitForGuard\(roomName\)\) return true/.test(fn),
+        'a visible armed harasser is a rebuild guard job even when threatLevel is 0');
+
+    const sq = fs.readFileSync(path.join(ROOT, 'default/modules/spawning/spawnQueue.js'), 'utf8');
+    assert.ok(/const babyGuard = rebuildEscortOutranksHarvest\(creep\)/.test(sq),
+        'recovery does not drop a rebuild/preTerm longbow from the room queue');
+
+    const ops = fs.readFileSync(path.join(ROOT, 'default/modules/spawning/spawnOperations.js'), 'utf8');
+    assert.ok(/function isBabyRoomGuard/.test(ops), 'considerGlobalEntry names baby-room guards');
+    assert.ok(/creepInfo && creepInfo.operation === 'preTerm'/.test(ops),
+        'preTerm longbows assign as rebuild escorts');
+    assert.ok(/rebuildSoloEscortEarly/.test(ops),
+        'recovery does not null the rebuild/preTerm assignment candidate');
+
+    const body = fs.readFileSync(path.join(ROOT, 'default/modules/bodies/bodyMilitary.js'), 'utf8');
+    const start = body.indexOf('function buildLongbowFamily');
+    const family = body.slice(start, start + 1800);
+    assert.ok(/escortOp === 'rebuild' \|\| escortOp === 'preTerm'/.test(family),
+        'solo rebuild/preTerm longbows use a compact body');
+    assert.ok(/work: 5, rangedAttack: 5, move: 5, heal: 1/.test(family),
+        'compact escort is 5W5RA5M1H (16 parts, 48 ticks)');
+
+    const build = fs.readFileSync(path.join(ROOT, 'default/modules/spawning/spawnBuild.js'), 'utf8');
+    assert.ok(/i\.operation === 'preTerm'/.test(build),
+        'a queued preTerm guard skips the 5-tick spawn throttle with rebuild');
 }
 
 function testWaitView() {
@@ -98,4 +132,5 @@ testAssignmentProbe();
 testQueueAndWait();
 testEscortSortRank();
 testWaitView();
+testBunkerEscortSpawnPath();
 console.log('rebuild-escort-harness: ok');

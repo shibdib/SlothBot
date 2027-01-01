@@ -452,8 +452,11 @@ function inRoomHomeDefense(item, room) {
 }
 
 function rebuildEscortOutranksHarvest(item) {
-    if (!item || item.operation !== 'rebuild') return false;
-    return item.role === 'longbow' || item.role === 'longbowSquad';
+    if (!item) return false;
+    if (item.role !== 'longbow' && item.role !== 'longbowSquad') return false;
+    // preTerm is the baby-room longbow the dojo sees at t27. destOp *6 parked
+    // it behind harvest; it never assigned or spawned on the bunker layout.
+    return item.operation === 'rebuild' || item.operation === 'preTerm';
 }
 
 function computeSortPriority(item, room) {
@@ -560,13 +563,14 @@ function prepareQueueItems(merged, room, breached) {
             // every operation, so pickQueueItem never saw the 0.5 longbow
             // while reboot harvesters spawned (unsealed-kiter t14–t58).
             const homeBow = inRoomHomeDefense(creep, room);
-            if (!homeBow && (creep.operation || (!isRecoverySpawnRole(creep.role) && !remoteHaul))) {
+            const babyGuard = rebuildEscortOutranksHarvest(creep);
+            if (!homeBow && !babyGuard && (creep.operation || (!isRecoverySpawnRole(creep.role) && !remoteHaul))) {
                 if (creep.operation === 'roomDenial' || creep.operation === 'stronghold') {
                     stampSpawnWhy(creep.destination, 'recovery skip ' + creep.role);
                 }
                 continue;
             }
-            if (!homeBow && !remoteHaul && creep.destination && creep.destination !== room.name) continue;
+            if (!homeBow && !babyGuard && !remoteHaul && creep.destination && creep.destination !== room.name) continue;
         }
         // Lab tech and reserver bodies are larger than a short bank. They
         // wait until a hauler can fill the room.
