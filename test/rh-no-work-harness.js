@@ -16,6 +16,10 @@ const Module = require('module');
 const ROOT = path.join(__dirname, '..');
 const readSrc = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 
+// Preload the full standard Screeps constants; the overrides below only pin
+// values this harness depends on.
+Object.assign(global, require('./screeps-constants'));
+
 global.WORK = 'work';
 global.CARRY = 'carry';
 global.MOVE = 'move';
@@ -361,29 +365,63 @@ test('(d) decayingRoadInRange picks the worst road within 3, ignores 80% roads',
     assert.strictEqual(picked.hits, 500);
 });
 
-test('(d) decayingRoadInRange uses bounded findInRange and never reads room.roads', () => {
+test('(d) decayingRoadInRange filters room.roads by range and never calls findInRange', () => {
     let calls = 0;
-    let seenRange = null;
-    const near = {hits: 500, hitsMax: 5000, structureType: 'road', pos: pos(11, 10)};
-    const far = {hits: 100, hitsMax: 5000, structureType: 'road', pos: pos(30, 30)};
     const p = pos(10, 10);
-    p.findInRange = (type, range, opts) => {
+    p.findInRange = () => {
         calls++;
-        seenRange = range;
-        return [near].filter(opts.filter);
+        return [];
     };
-    const room = {};
-    Object.defineProperty(room, 'roads', {
-        get() {
-            throw new Error('room.roads scanned');
-        },
-    });
-    const creep = {pos: p, room: room};
+    const near = {hits: 500, hitsMax: 5000, structureType: STRUCTURE_ROAD, pos: pos(11, 10)};
+    const worst = {hits: 200, hitsMax: 5000, structureType: STRUCTURE_ROAD, pos: pos(13, 13)};
+    const healthy = {hits: 4500, hitsMax: 5000, structureType: STRUCTURE_ROAD, pos: pos(10, 11)};
+    const far = {hits: 100, hitsMax: 5000, structureType: STRUCTURE_ROAD, pos: pos(30, 30)};
+    const creep = {pos: p, room: {roads: [near, far, healthy, worst]}};
     const picked = padIdle.decayingRoadInRange(creep, padIdle.REPAIR_RANGE, padIdle.PAD_REPAIR_RATIO);
-    assert.strictEqual(calls, 1, 'findInRange called once');
-    assert.strictEqual(seenRange, 3, 'lookup bounded to range 3');
-    assert.strictEqual(picked, near);
+    assert.strictEqual(calls, 0, 'findInRange (FIND_STRUCTURES) used although room.roads exists');
+    assert.strictEqual(picked, worst, 'lowest-ratio in-range road below 0.75 not returned');
     assert.notStrictEqual(picked, far);
+});
+
+test('(d) decayingRoadInRange: 200 structures + 8 roads, only in-range room.roads examined', () => {
+    let finds = 0;
+    let areas = 0;
+    const p = pos(25, 25);
+    p.findInRange = (type) => {
+        if (type === FIND_STRUCTURES) finds++;
+        return [];
+    };
+    p.lookForAtArea = () => {
+        areas++;
+        return [];
+    };
+    const structures = [];
+    const types = [STRUCTURE_EXTENSION, STRUCTURE_WALL, STRUCTURE_RAMPART, STRUCTURE_TOWER];
+    for (let i = 0; i < 200; i++) {
+        structures.push({structureType: types[i % types.length], hits: 1, hitsMax: 1000,
+            pos: pos(i % 50, Math.floor(i / 50))});
+    }
+    const outReads = {n: 0};
+    const road = (x, y, hits, counter) => {
+        const r = {structureType: STRUCTURE_ROAD, hitsMax: 5000, pos: pos(x, y)};
+        Object.defineProperty(r, 'hits', {
+            enumerable: true,
+            get() { if (counter) counter.n++; return hits; },
+        });
+        return r;
+    };
+    const worst = road(27, 27, 300);
+    const roads = [
+        road(26, 25, 3000), worst, road(24, 24, 4500), road(25, 22, 1000),
+        road(10, 10, 50, outReads), road(40, 40, 50, outReads),
+        road(29, 25, 50, outReads), road(25, 21, 50, outReads),
+    ];
+    const creep = {pos: p, room: {roads, structures, lookForAtArea: () => { areas++; return []; }}};
+    const picked = padIdle.decayingRoadInRange(creep, padIdle.REPAIR_RANGE, padIdle.PAD_REPAIR_RATIO);
+    assert.strictEqual(finds, 0, 'FIND_STRUCTURES used although room.roads exists');
+    assert.strictEqual(areas, 0, 'lookForAtArea used although room.roads exists');
+    assert.strictEqual(outReads.n, 0, 'hits read on out-of-range roads');
+    assert.strictEqual(picked, worst, 'lowest-ratio in-range road below 0.75 not returned');
 });
 
 test('(d) onSourceEmpty wires pickPadIdleWork; harvest still runs while the source has energy', () => {

@@ -1,3 +1,6 @@
+// Full standard Screeps constants list. Node harnesses preload this file in
+// full (require it, or run it in a vm context with `exports`) instead of
+// hand-picking constants, so role code sees the same globals as the game.
 Object.assign(exports, {
     OK: 0,
     ERR_NOT_OWNER: -1,

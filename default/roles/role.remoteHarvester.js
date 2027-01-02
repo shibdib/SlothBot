@@ -64,10 +64,18 @@ class RoleRemoteHarvester {
         const skGuarded = dest && skGuardRoom(this.creep.memory.colony, dest);
         // Corridor/travel: the pad is in dest. Resolving it here used to
         // findInRange(FIND_STRUCTURES) for every RH stacked in a hop room.
-        if (dest && this.creep.room.name !== dest) {
+        // Cheap id check first: a resolving containerID is already the live
+        // pad, so parked harvesters never need refreshContainerTarget()
+        // (global resolve / site lookup) on maintenance ticks or when a
+        // stale containerSite id is still stamped.
+        const cachedContainer = this.creep.memory.containerID
+            ? Game.getObjectById(this.creep.memory.containerID) : null;
+        if (cachedContainer) {
+            this.container = cachedContainer;
+        } else if (dest && this.creep.room.name !== dest) {
             this.container = Game.getObjectById(this.creep.memory.containerID)
                 || Game.getObjectById(this.creep.memory.containerSite);
-        } else if (this.creep.memory.onContainer && Game.time % 50 !== 0
+        } else if (this.creep.memory.onContainer
             && !this.creep.memory.containerSite && !skGuarded) {
             this.container = Game.getObjectById(this.creep.memory.containerID)
                 || Game.getObjectById(this.creep.memory.containerSite);
@@ -205,7 +213,7 @@ class RoleRemoteHarvester {
     }
 
     /**
-     * On-container in a non-SK room: harvest/repair only. Full housekeeping every 50 ticks.
+     * On-container in a non-SK room: harvest/repair only.
      */
     stationaryHarvest() {
         if (!this.creep.memory.onContainer || !this.source) return false;
@@ -217,10 +225,20 @@ class RoleRemoteHarvester {
         // A construction site has no hits. onContainer used to stay set and
         // this shortcut harvested for 49 ticks between build attempts.
         if (!this.container || !this.container.hits) {
-            setHarvestLock(this.creep, false, false);
-            return false;
+            // Cheap id re-check only: a pad finished since the constructor
+            // ran may already be stamped in containerID. Re-resolving here
+            // keeps a valid parked harvester on the stationary path on
+            // every tick (including %50 maintenance ticks) without the
+            // global resolve/site lookup refreshContainerTarget() does.
+            const cached = this.creep.memory.containerID
+                ? Game.getObjectById(this.creep.memory.containerID) : null;
+            if (cached && cached.hits) {
+                this.container = cached;
+            } else {
+                setHarvestLock(this.creep, false, false);
+                return false;
+            }
         }
-        if (Game.time % 50 === 0) return false;
         if (!this.creep.pos.isEqualTo(this.container.pos)) {
             setHarvestLock(this.creep, false, false);
             return false;
@@ -820,70 +838,29 @@ function pickPadIdleWork(carry, container, nearbyRoad, dropped) {
 }
 
 function decayingRoadInRange(creep, range, ratio) {
-    if (!creep || !creep.pos) return null;
     const pos = creep.pos;
-    const r = typeof range === 'number' && isFinite(range) && range >= 0 ? Math.floor(range) : 3;
-    const threshold = typeof ratio === 'number' && isFinite(ratio) ? ratio : 0.75;
-    const roadType = typeof STRUCTURE_ROAD !== 'undefined' ? STRUCTURE_ROAD : 'road';
-    const isRoad = (s) => {
-        if (!s) return false;
-        const t = s.structureType || s.type;
-        return !t || t === roadType || t === 'road';
-    };
-    const normalize = (found) => {
-        if (Array.isArray(found)) return found;
-        if (!found || typeof found !== 'object') return null;
-        if (found.hits !== undefined || found.structureType || found.type) return [found];
-        const out = [];
-        for (const key in found) {
-            const v = found[key];
-            if (Array.isArray(v)) out.push.apply(out, v);
-            else if (v && typeof v === 'object' && (v.hits !== undefined || v.structureType || v.type)) out.push(v);
-        }
-        return out;
-    };
-    let found = null;
-    // findInRange is the single live lookup: one range-bounded native call
-    // avoids the lookForAtArea/per-tile allocations that caused PR #698's CPU
-    // rollback. The area lookup is only a bounded compatibility path for
-    // stubs without findInRange; neither path scans the full room.roads list.
-    if (typeof pos.findInRange === 'function') {
-        const findType = typeof FIND_STRUCTURES !== 'undefined' ? FIND_STRUCTURES : 1;
-        found = pos.findInRange(findType, r, {
-            filter: (s) => isRoad(s) && hitsBelowRatio(s, threshold),
+    const room = creep.room;
+    // room.roads is the room's cached road list: filtering it by range avoids a
+    // FIND_STRUCTURES scan over every structure in the remote. findInRange is
+    // only the bounded fallback for rooms without that list.
+    const candidates = room && Array.isArray(room.roads)
+        ? room.roads
+        : pos.findInRange(FIND_STRUCTURES, range, {
+            filter: (s) => s.structureType === STRUCTURE_ROAD,
         });
-    } else if (typeof pos.lookForAtArea === 'function'
-        || (creep.room && typeof creep.room.lookForAtArea === 'function')) {
-        if (typeof pos.x !== 'number' || typeof pos.y !== 'number') return null;
-        const lookType = typeof LOOK_STRUCTURES !== 'undefined' ? LOOK_STRUCTURES : 'structures';
-        const top = Math.max(0, pos.y - r);
-        const bottom = Math.min(49, pos.y + r);
-        const left = Math.max(0, pos.x - r);
-        const right = Math.min(49, pos.x + r);
-        found = typeof pos.lookForAtArea === 'function'
-            ? pos.lookForAtArea(lookType, top, left, bottom, right, true)
-            : creep.room.lookForAtArea(lookType, top, left, bottom, right, true);
-    } else if (creep.room && Array.isArray(creep.room.roads)) {
-        // Last resort for stubbed rooms with no lookup API. Live rooms always
-        // take findInRange above; the per-road range guard below still drops
-        // anything outside the requested square.
-        found = creep.room.roads;
-    } else {
-        return null;
-    }
-    // Normalize array and coordinate-keyed object results before filtering.
-    const candidates = normalize(found);
-    if (!candidates || !candidates.length) return null;
     let best = null;
-    let bestRatio = threshold;
+    let bestRatio = ratio;
     for (let i = 0; i < candidates.length; i++) {
         const road = candidates[i];
-        if (!road || !isRoad(road) || !hitsBelowRatio(road, threshold)) continue;
-        const roadPos = road.pos || road;
-        if (!roadPos || typeof roadPos.x !== 'number' || typeof roadPos.y !== 'number'
-            || typeof pos.x !== 'number' || typeof pos.y !== 'number') continue;
-        if (Math.abs(roadPos.x - pos.x) > r || Math.abs(roadPos.y - pos.y) > r) continue;
-        const rr = road.hits / road.hitsMax;
+        if (road.structureType && road.structureType !== STRUCTURE_ROAD) continue;
+        // Range first: out-of-range roads never have their hits examined.
+        if (Math.abs(road.pos.x - pos.x) > range || Math.abs(road.pos.y - pos.y) > range) continue;
+        // Read hits once per in-range road; bestRatio starts at `ratio`, so
+        // only roads below the repair threshold can be picked.
+        const hits = road.hits;
+        const hitsMax = road.hitsMax;
+        if (!hits || !hitsMax) continue;
+        const rr = hits / hitsMax;
         if (rr < bestRatio) {
             best = road;
             bestRatio = rr;
