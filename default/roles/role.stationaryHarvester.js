@@ -9,6 +9,9 @@ const {bootstrapEconomy, bootstrapExtensionSitesQueued} = require('bodyEconomic'
 // Bucket for harvesters with no source yet. Source ids never collide with it.
 const UNCLAIMED_KEY = '_unclaimed';
 
+// A harvester only looks for a replacement to yield to once its TTL is below this.
+const YIELD_CHECK_TTL = 200;
+
 /** Nearest queued extension site within build range, bootstrap only. */
 function extensionSiteInBuildRange(creep, room) {
     if (!room || !bootstrapExtensionSitesQueued(room)) return null;
@@ -174,7 +177,9 @@ class RoleStationaryHarvester {
         if (!source) return false;
 
         const myTtl = creep.ticksToLive || 0;
-        // Healthy parked creep with no longer-lived peer on this source: nothing to yield.
+        // Healthy creep: skip the census so parked ticks never walk myCreeps.
+        if (myTtl >= YIELD_CHECK_TTL) return false;
+        // No longer-lived peer on this source: nothing to yield.
         if (myTtl > 100 && !hasLongerLivedSourcePeer(this.room, sourceId, myTtl)) return false;
         const peers = homeHarvestersOnSource(this.room, sourceId);
         if (!hasLongerLivedPeer(peers, creep, myTtl)) return false;
