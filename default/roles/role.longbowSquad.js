@@ -326,6 +326,9 @@ class RoleLongbowSquad {
         // boosted body kept boosts.labs (dojo SB-24 r17 needed-boosts).
         if (this.creep.closeFinishedBoostClaim) this.creep.closeFinishedBoostClaim();
         const formHome = (this.creep.memory.misc && this.creep.memory.misc.formColony) || this.creep.memory.colony;
+        // Boosting members are excluded from form-room defense: a body on the
+        // boost pad or with an open lab claim finishes that walk first. The
+        // rest of the squad defends without it.
         if (this.vacateBoostPad(this.creep)) return;
         if (!this.creep.spawning && (!formHome || this.creep.room.name === formHome) && this.shouldAttemptBoost()) {
             if (this.creep.reserveWaveBoosts) this.creep.reserveWaveBoosts();
@@ -1253,6 +1256,12 @@ class RoleLongbowSquad {
             if (!formDefense && this.holdForWave(creep)) return;
         }
         if (this.remnantHome(creep)) return;
+        // Refill, renewal, and patrol walks must not pre-empt local defense.
+        if (formDefense) {
+            require('squadEngine').run(this);
+            this.assertSquadIntent(creep);
+            return;
+        }
         this.handleRefillTrip(creep, squad);
         if (this.squadRenewal(creep)) return;
         // borderPatrol keeps its own walk once every grouped body is in
@@ -1318,8 +1327,10 @@ class RoleLongbowSquad {
 
         const waitFor = this.creep.memory.misc && this.creep.memory.misc.waitFor;
         const forming = waitFor > 1 && !this.isSquadCommitted(this.creep);
-        // The leader's squadEngine issues this body's one move.
-        if (forming) this.holdForWave(this.creep);
+        // The leader's squadEngine issues this body's one move. During form-room
+        // defense a muster walk here would take that move away.
+        const defending = leader.memory.misc && leader.memory.misc.formDefense;
+        if (forming && !defending) this.holdForWave(this.creep);
         return;
     }
 

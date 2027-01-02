@@ -6340,6 +6340,27 @@ function applyEngageOption(intents, members, o, phase, costAt, hop) {
     }
 }
 
+// A forming squad attacked outside its destination: the nearest hostile creep
+// in the room it stands in is the goal, border tiles included.
+function formDefenseGoal(role, creep, misc, committed) {
+    if (committed || !misc.formDefense) return null;
+    let target = null;
+    let nearest = 99;
+    const hostiles = creep.room.hostileCreeps;
+    for (let i = 0; i < hostiles.length; i++) {
+        const d = Math.max(Math.abs(creep.pos.x - hostiles[i].pos.x), Math.abs(creep.pos.y - hostiles[i].pos.y));
+        if (d < nearest) {
+            nearest = d;
+            target = hostiles[i];
+        }
+    }
+    if (!target) return null;
+    const range = role.siegeCloseRange ? role.siegeCloseRange(creep, target) : 3;
+    return {x: target.pos.x, y: target.pos.y, range: range, room: creep.pos.roomName};
+}
+// Exposed on run so the harness can exercise the real goal selection.
+run.formDefenseGoal = formDefenseGoal;
+
 function run(role) {
     if (!role || !role.creep || !role.creep.memory) return false;
     const creep = role.creep;
@@ -6362,9 +6383,11 @@ function run(role) {
     let retreating = intent ? intent === 'retreat' : !!mem.retreating;
     const dest = mem.destination;
     const inDest = !!(dest && creep.pos && creep.pos.roomName === dest);
+    // Retreat and remnant orders still outrank local defense.
+    const defense = retreating || misc.remnantHome ? null : formDefenseGoal(role, creep, misc, committed);
     // One boolean. The table treats held as travel/enter; this does not
     // re-check depth or square, and does not force a phase after plan.
-    const held = transitHeld(members, dest);
+    const held = !defense && transitHeld(members, dest);
     if (held) {
         intent = '';
         order = '';
@@ -6386,10 +6409,14 @@ function run(role) {
     let goalRoom = dest;
     if (!committed) goalRoom = colony || dest;
     if (retreating || latch || remnant) goalRoom = safe || colony || dest;
+    if (defense) goalRoom = defense.room;
 
     let goal = null;
     let range = 0;
-    if ((committed || misc.formDefense) && inDest && !retreating && !latch && !remnant) {
+    if (defense) {
+        range = defense.range;
+        goal = {x: defense.x, y: defense.y, range: range};
+    } else if (committed && inDest && !retreating && !latch && !remnant) {
         let target = null;
         if (mem.target && typeof Game !== 'undefined' && Game.getObjectById) target = Game.getObjectById(mem.target);
         if (target && target.pos && target.pos.roomName === creep.pos.roomName) {
@@ -6424,7 +6451,7 @@ function run(role) {
     const towers = [];
     const threats = [];
     let critical = false;
-    if (inDest) {
+    if (inDest || defense) {
         for (let i = 0; i < members.length; i++) {
             const body = members[i].creep;
             if (body && body.hitsMax && body.hits / body.hitsMax < 0.25) critical = true;
@@ -6497,10 +6524,12 @@ function run(role) {
         members: plain,
         time: now,
         sq: mem.sq || {},
-        committed: committed,
+        // Defense plans as a committed squad already in its target room, so
+        // forming-origin and travel rules cannot override the local goal.
+        committed: committed || !!defense,
         retreating: retreating || remnant,
         latch: latch,
-        dest: dest,
+        dest: defense ? defense.room : dest,
         goalRoom: goalRoom,
         safeRoom: (retreating || latch || remnant) ? goalRoom : '',
         goal: goal,
@@ -6780,9 +6809,9 @@ function run(role) {
         // issued this tick: the engine must not add file:move or cancel that
         // walk (dojo SB-24 r18 multi-move / cancelOrder move-stuck).
         if (_siegeSquad.engineIssueBlocked({
-            waveOpen: waveOpen,
-            committed: committed,
-            waitFor: waitFor,
+            waveOpen: !defense && waveOpen,
+            committed: committed || !!defense,
+            waitFor: defense ? 0 : waitFor,
             live: members.length,
             movedTick: body.creep._movedThisTick,
             now: now,

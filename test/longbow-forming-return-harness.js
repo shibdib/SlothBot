@@ -31,10 +31,41 @@ function loadRole(stubs) {
     return module.exports;
 }
 
-function run(holdResult, hostiles) {
-    const calls = {engineRun: 0, anchor: 0};
+// The real engine module, for its goal selection.
+function loadEngine() {
+    const engineFile = path.join(__dirname, '..', 'default', 'modules', 'squadEngine.js');
+    const module = {exports: {}};
+    const anything = new Proxy(function () {}, {
+        get: () => () => undefined,
+        apply: () => undefined,
+    });
+    const sandbox = {
+        module,
+        exports: module.exports,
+        require: () => anything,
+        console: {log() {}, error() {}},
+        Game: {time: 100, getObjectById: () => null, creeps: {}},
+        Memory: {},
+        INTEL: {},
+    };
+    sandbox.global = sandbox;
+    vm.runInNewContext(fs.readFileSync(engineFile, 'utf8'), sandbox, {filename: engineFile});
+    return module.exports;
+}
+
+function run(holdResult, hostiles, opts) {
+    const options = opts || {};
+    const calls = {engineRun: 0, anchor: 0, goal: null};
     const stubs = {
-        squadEngine: {run() { calls.engineRun++; }},
+        squadEngine: {
+            run(role) {
+                calls.engineRun++;
+                if (options.engine) {
+                    calls.goal = options.engine.run.formDefenseGoal(role, role.creep,
+                        role.creep.memory.misc, role.isSquadCommitted());
+                }
+            },
+        },
         pathAttackIntel: {},
         siegeLog: {},
         spawnState: {},
@@ -60,7 +91,7 @@ function run(holdResult, hostiles) {
         room: {name: 'W1N1', hostileCreeps: hostiles || [], hostileStructures: []},
         findClosestEnemy: () => (hostiles || [])[0] || null,
         memory: {
-            destination: 'W1N1',
+            destination: options.destination || 'W1N1',
             operation: 'roomDenial',
             misc: {waitFor: 4},
             squadMembers: members.map(m => m.name),
@@ -80,6 +111,7 @@ function run(holdResult, hostiles) {
         quadSafeHold: () => false,
         pinnedSquadBreach: () => null,
         holdSiegeStick: () => false,
+        siegeCloseRange: () => 3,
         fireSquadCombat: () => {},
         entryInward: () => false,
         assertSquadIntent: () => {},
@@ -122,3 +154,15 @@ assert(border.engineRun === 1, 'border-tile hostile is not ignored');
 
 const clear = run(true, []);
 assert(clear.engineRun === 0, 'room clear restores the muster hold');
+
+// Partial squad (3 of 4) attacked in its form room, destination elsewhere.
+const engine = loadEngine();
+const raiders = [
+    {id: 'far', pos: {x: 40, y: 40, roomName: 'W1N1'}},
+    {id: 'edge', pos: {x: 0, y: 11, roomName: 'W1N1'}},
+];
+const away = run(true, raiders, {destination: 'W5N5', engine});
+assert(away.engineRun === 1, 'partial squad away from its destination runs the engine');
+assert(!!away.goal && away.goal.x === 0 && away.goal.y === 11,
+    'goal is the nearest local hostile, even on a border tile');
+assert(!!away.goal && away.goal.room === 'W1N1', 'squad stays in the form room, not the destination');
