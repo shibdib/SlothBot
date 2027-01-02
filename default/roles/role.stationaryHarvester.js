@@ -9,8 +9,6 @@ const {bootstrapEconomy, bootstrapExtensionSitesQueued} = require('bodyEconomic'
 // Bucket for harvesters with no source yet. Source ids never collide with it.
 const UNCLAIMED_KEY = '_unclaimed';
 
-// A harvester only looks for a replacement to yield to once its TTL is below this.
-const YIELD_CHECK_TTL = 200;
 
 /** Nearest queued extension site within build range, bootstrap only. */
 function extensionSiteInBuildRange(creep, room) {
@@ -165,8 +163,6 @@ class RoleStationaryHarvester {
      * Killing at spawn used to drop a 5W body for a reboot 1W still in tow.
      * Once the new creep is in harvest range with enough WORK, the old one
      * is only blocking the pad — the waiter sits ERR_FULL and never drops.
-     * Only checked below YIELD_CHECK_TTL: until then the incumbent keeps
-     * the pad even if a longer-lived peer is already in position.
      */
     yieldPadToReplacement() {
         const creep = this.creep;
@@ -179,8 +175,6 @@ class RoleStationaryHarvester {
         if (!source) return false;
 
         const myTtl = creep.ticksToLive || 0;
-        // Healthy creep: skip the census so parked ticks never walk myCreeps.
-        if (myTtl >= YIELD_CHECK_TTL) return false;
         // No longer-lived peer on this source: nothing to yield.
         if (myTtl > 100 && !hasLongerLivedSourcePeer(this.room, sourceId, myTtl)) return false;
         const peers = homeHarvestersOnSource(this.room, sourceId);
