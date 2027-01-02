@@ -3077,9 +3077,14 @@ class RoleLongbowSquad {
                 }
                 const dest = creep.memory.destination;
                 if (typeof log !== 'undefined' && log.a) {
-                    log.a(`Aborting form-up in ${roomLink(dest)} — not in shape after ${age} ticks. ${where.join('; ')}.`, 'OPERATIONS:');
+                    log.a(`Releasing form-up in ${roomLink(dest)} — not in shape after ${age} ticks. ${where.join('; ')}.`, 'OPERATIONS:');
                 }
-                this.recycleForming(creep);
+                // A boosted wave is never recycled for a slow form-up. Park it
+                // (boosts kept). Restart the clock first, so a body that cannot
+                // park keeps walking to its slot without logging every tick.
+                creep.memory.misc.formSince = Game.time;
+                const wave = this.sameWaveLive(creep);
+                for (let i = 0; i < wave.length; i++) idleMilitary.park(wave[i]);
                 return true;
             }
             this.walkToShape(creep);

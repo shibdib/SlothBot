@@ -11,13 +11,14 @@ const assert = require('assert');
 
 const roleFile = path.join(__dirname, '..', 'default', 'roles', 'role.longbowSquad.js');
 
-function loadRole() {
+function loadRole(stubs) {
     const code = fs.readFileSync(roleFile, 'utf8');
     const module = {exports: {}};
     const sandbox = {
         module,
         exports: module.exports,
         require(name) {
+            if (stubs && name in stubs) return stubs[name];
             return new Proxy(function () {}, {
                 get: () => () => undefined,
                 apply: () => undefined,
@@ -221,6 +222,51 @@ function testUnstampedMate() {
     assert(!incoming(), 'a mate with no progress expires after the window');
 }
 
+// A fully boosted quad that misses the shape clock is released, never recycled.
+function testBoostedShapeTimeoutParks() {
+    const parked = [];
+    const {Role, sandbox} = loadRole({
+        spawnIdleMilitary: {park: (c) => { parked.push(c.name); return true; }},
+    });
+    sandbox.roomLink = (name) => name;
+    // formSince must stay non-zero: 0 reads as "clock not started".
+    sandbox.Game.time = 5000;
+    const wave = ['q1', 'q2', 'q3', 'q4'].map((name) => ({
+        name,
+        id: name,
+        my: true,
+        ticksToLive: 1000,
+        room: {name: 'W1N1'},
+        memory: {
+            operation: 'siege',
+            destination: 'W5N1',
+            colony: 'W1N1',
+            hasBoosted: ['XZHO2'],
+            misc: {waitFor: 4, formColony: 'W1N1'},
+        },
+    }));
+    const leader = wave[0];
+    leader.memory.leader = true;
+    leader.memory.misc.formSince = sandbox.Game.time - 1000;
+
+    const role = Object.create(Role.prototype);
+    role.creep = leader;
+    role.room = leader.room;
+    let recycled = 0;
+    role.recycleForming = () => { recycled++; };
+    role.sameWaveLiveInRoom = () => wave;
+    role.sameWaveLive = () => wave;
+    role.needsAdjacentHealer = () => false;
+    role.waveBoostReport = () => ({complete: true, gaps: []});
+    role.formationReady = () => false;
+    role.waveShapeMembers = () => [];
+
+    role.finishFormingWave(leader);
+    assert(recycled === 0, 'a boosted wave is not recycled when the shape clock expires');
+    assert.deepStrictEqual(parked, ['q1', 'q2', 'q3', 'q4'], 'every boosted member is released to idle');
+}
+
+testBoostedShapeTimeoutParks();
 testStagedQuadHolds();
 testDetourAdvance();
 testUnstampedMate();

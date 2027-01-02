@@ -135,6 +135,9 @@ function testPrototype() {
     mate.memory.boosts = {requestedBoosts: {XZH2O: {amount: 30}}, labs: {}};
     check(leader.waveStillIncoming(true) === true, 'waveStillIncoming counts boost-pending mate with stale progress');
     delete mate.memory.boosts;
+    mate.memory.neededBoosts = {moveBoost: 'XZHO2', moveFactor: 4};
+    check(leader.waveStillIncoming(true) === true, 'waveStillIncoming counts lab-waiting mate with stale progress');
+    delete mate.memory.neededBoosts;
     mate.memory.hasBoosted = ['XZH2O'];
     check(leader.waveStillIncoming(true) === true, 'waveStillIncoming counts boosted mate with stale progress');
 }
