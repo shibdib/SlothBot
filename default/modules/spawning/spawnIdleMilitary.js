@@ -146,12 +146,6 @@ function claim(room, queued, body) {
         keep.push(name);
         const here = creep.room && creep.room.name;
         const form = room && room.name;
-        // A body with no route to the form room cannot walk into this wave, so leave it parked.
-        if (form && here && here !== form && Game.map && Game.map.findRoute) {
-            const routeToForm = Game.map.findRoute(here, form);
-            if (typeof routeToForm === 'number' && routeToForm < 0) continue;
-            if (typeof ERR_NO_PATH !== 'undefined' && routeToForm === ERR_NO_PATH) continue;
-        }
         let spawnHops = 0;
         let travel = 0;
         if (Game.map && Game.map.getRoomLinearDistance) {
@@ -162,10 +156,6 @@ function claim(room, queued, body) {
             if (dest && form && dest !== form) travel += Game.map.getRoomLinearDistance(form, dest);
             else if (dest && !form && here && here !== dest) travel = Game.map.getRoomLinearDistance(here, dest);
         }
-        // A body that cannot reach the form room before it dies cannot
-        // walk into this wave; leave it parked instead of claiming it
-        // and holding the wave open while it expires en route.
-        if (spawnHops > 0 && (creep.ticksToLive || 0) <= spawnHops * 50) continue;
         candidates.push({
             name: name,
             creep: creep,

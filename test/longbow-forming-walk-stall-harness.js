@@ -91,9 +91,13 @@ for (let t = 0; t < 1000; t++) {
 assert(moves.length > 0, 'an uncommitted member outside formColony walks toward it');
 assert(recycleAsk, 'a member whose walk stalls is flagged with recycleAsk');
 
-// A staged quad in a neighbor room must hold, not be walked away or recycled.
-function testStagedQuadHolds() {
-    const {Role, sandbox} = loadRole();
+// A boosted member outside formColony walks there. Once its walk is flagged as
+// stalled it is parked, not recycled with the rest of the wave.
+function testBoostedMemberWalks() {
+    const parked = [];
+    const {Role, sandbox} = loadRole({
+        spawnIdleMilitary: {park: (c) => { parked.push(c.name); return true; }},
+    });
     const role = Object.create(Role.prototype);
     const moved = [];
     const quad = {
@@ -111,7 +115,7 @@ function testStagedQuadHolds() {
             destination: 'W5N1',
             colony: 'W1N1',
             misc: {waitFor: 4, formColony: 'W1N1'},
-            boosts: {requestedBoosts: {XZH2O: {amount: 30}}, labs: {}},
+            hasBoosted: ['XZH2O'],
         },
         moveTo(target) { moved.push(target); return 0; },
         shibMove(target) { moved.push(target); return 0; },
@@ -121,12 +125,15 @@ function testStagedQuadHolds() {
     role.creep = quad;
     role.room = quad.room;
     role.squad = null;
-    for (let t = 0; t < 400; t++) {
-        role.holdForWave(quad);
-        assert(!quad.memory.recycleAsk, 'a staged quad member is not flagged for recycle');
-        sandbox.Game.time++;
-    }
-    assert(moved.length === 0, 'a staged quad member outside formColony is not walked away alone');
+    role.holdForWave(quad);
+    assert(moved.length === 1 && moved[0].roomName === 'W1N1', 'a boosted member outside formColony walks there');
+
+    let recycled = 0;
+    role.recycleForming = () => { recycled++; };
+    quad.memory.recycleAsk = true;
+    role.holdForWave(quad);
+    assert(recycled === 0, 'a boosted member does not abort the wave');
+    assert.deepStrictEqual(parked, ['quad1'], 'a boosted member is released to idle');
 }
 
 // A reused body on a detour: 3 rooms away in a straight line, 8 route hops.
@@ -218,56 +225,13 @@ function testUnstampedMate() {
     const incoming = () => Creep.prototype.waveStillIncoming.call({id: 'lead', memory: memory()}, true);
 
     assert(incoming(), 'an unstamped out-of-room mate still counts as incoming');
-    protoSandbox.Game.time += 201;
+    protoSandbox.Game.time += 501;
     assert(!incoming(), 'a mate with no progress expires after the window');
+    mate.memory.hasBoosted = ['XZH2O'];
+    assert(!incoming(), 'a boosted mate with no progress also expires');
 }
 
-// A fully boosted quad that misses the shape clock is released, never recycled.
-function testBoostedShapeTimeoutParks() {
-    const parked = [];
-    const {Role, sandbox} = loadRole({
-        spawnIdleMilitary: {park: (c) => { parked.push(c.name); return true; }},
-    });
-    sandbox.roomLink = (name) => name;
-    // formSince must stay non-zero: 0 reads as "clock not started".
-    sandbox.Game.time = 5000;
-    const wave = ['q1', 'q2', 'q3', 'q4'].map((name) => ({
-        name,
-        id: name,
-        my: true,
-        ticksToLive: 1000,
-        room: {name: 'W1N1'},
-        memory: {
-            operation: 'siege',
-            destination: 'W5N1',
-            colony: 'W1N1',
-            hasBoosted: ['XZHO2'],
-            misc: {waitFor: 4, formColony: 'W1N1'},
-        },
-    }));
-    const leader = wave[0];
-    leader.memory.leader = true;
-    leader.memory.misc.formSince = sandbox.Game.time - 1000;
-
-    const role = Object.create(Role.prototype);
-    role.creep = leader;
-    role.room = leader.room;
-    let recycled = 0;
-    role.recycleForming = () => { recycled++; };
-    role.sameWaveLiveInRoom = () => wave;
-    role.sameWaveLive = () => wave;
-    role.needsAdjacentHealer = () => false;
-    role.waveBoostReport = () => ({complete: true, gaps: []});
-    role.formationReady = () => false;
-    role.waveShapeMembers = () => [];
-
-    role.finishFormingWave(leader);
-    assert(recycled === 0, 'a boosted wave is not recycled when the shape clock expires');
-    assert.deepStrictEqual(parked, ['q1', 'q2', 'q3', 'q4'], 'every boosted member is released to idle');
-}
-
-testBoostedShapeTimeoutParks();
-testStagedQuadHolds();
+testBoostedMemberWalks();
 testDetourAdvance();
 testUnstampedMate();
 console.log('PASS longbow forming walk stall');

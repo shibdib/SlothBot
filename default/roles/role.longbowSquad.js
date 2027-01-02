@@ -2909,16 +2909,15 @@ class RoleLongbowSquad {
         const abort = this.formingGiveUp(creep);
 
         if (colony && creep.room.name !== colony) {
-            // Staged members hold where they are. Only a lone uncommitted stray
-            // walks to formColony. A boosted member is released to idle, never
-            // recycled, when forming gives up.
-            if (this.isWaveStaged(creep)) {
-                if (abort && !this.creepBoostOpen(creep)) idleMilitary.park(creep);
-                return true;
-            }
+            // Outside formColony an uncommitted member must travel there. Boosts
+            // and mates in the same room do not make it part of the wave hold.
             if (abort || creep.memory.recycleAsk) {
                 if (this.creepBoostOpen(creep)) return true;
-                this.recycleForming(creep);
+                const boosted = (creep.memory.hasBoosted && creep.memory.hasBoosted.length)
+                    || (creep.body && creep.body.some(part => part.boost));
+                // A boosted body is parked with its boosts, without aborting the wave.
+                if (boosted) this.dropWaveWait(creep, true);
+                else this.recycleForming(creep);
                 return true;
             }
             return this.walkTowardForming(creep, colony);
@@ -2946,14 +2945,6 @@ class RoleLongbowSquad {
         return this.finishFormingWave(creep);
     }
 
-    // A member is staged when it holds a boost claim or boost history, or when
-    // same-wave mates are live in its current room. Staged members hold in place.
-    isWaveStaged(creep) {
-        const mem = creep.memory || {};
-        if (mem.boostAttempt || mem.boosts || mem.neededBoosts) return true;
-        if (mem.hasBoosted && mem.hasBoosted.length) return true;
-        return this.sameWaveLiveInRoom(creep).length > 1;
-    }
 
     // An uncommitted member outside formColony walks there itself. If its range
     // to formColony stops shrinking for FORMING_STALL_TICKS, flag it for the
@@ -3077,14 +3068,9 @@ class RoleLongbowSquad {
                 }
                 const dest = creep.memory.destination;
                 if (typeof log !== 'undefined' && log.a) {
-                    log.a(`Releasing form-up in ${roomLink(dest)} — not in shape after ${age} ticks. ${where.join('; ')}.`, 'OPERATIONS:');
+                    log.a(`Aborting form-up in ${roomLink(dest)} — not in shape after ${age} ticks. ${where.join('; ')}.`, 'OPERATIONS:');
                 }
-                // A boosted wave is never recycled for a slow form-up. Park it
-                // (boosts kept). Restart the clock first, so a body that cannot
-                // park keeps walking to its slot without logging every tick.
-                creep.memory.misc.formSince = Game.time;
-                const wave = this.sameWaveLive(creep);
-                for (let i = 0; i < wave.length; i++) idleMilitary.park(wave[i]);
+                this.recycleForming(creep);
                 return true;
             }
             this.walkToShape(creep);

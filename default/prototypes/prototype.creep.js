@@ -4300,8 +4300,8 @@ Creep.prototype.waveStillIncoming = function (liveOnly) {
         // A member flagged for recycle has stopped making progress toward the form room.
         if (c.memory.recycleAsk) continue;
         if (home && theirHome === home && c.room.name !== home) {
-            // Only count an out-of-room member while its travel progress is
-            // fresh. walkTowardForming stamps formWalkTick when route/room
+            // Only count an out-of-room member, boosted or not, while its travel
+            // progress is fresh. walkTowardForming stamps formWalkTick when route/room
             // distance to formColony improves, and spawnIdleMilitary stamps
             // it at claim time. A just-spawned or boosting body may have no
             // stamp yet, so its window starts when it is first seen here.
@@ -4309,17 +4309,13 @@ Creep.prototype.waveStillIncoming = function (liveOnly) {
             // formingGiveUp/recycleAsk can proceed.
             // spawnIdleMilitary clears formSeenTick when it reuses a body.
             if (!c.memory.misc) c.memory.misc = {};
-            // Boosting or boost-pending members are staged, not stray walkers.
-            // The progress window below applies only to strays.
-            const boosting = !!(c.memory.boostAttempt || c.memory.boosts || c.memory.neededBoosts
-                || (c.memory.hasBoosted && c.memory.hasBoosted.length));
-            if (boosting) return true;
             let progressTick = c.memory.misc.formWalkTick;
             if (progressTick === undefined || progressTick === null) {
                 if (!c.memory.misc.formSeenTick) c.memory.misc.formSeenTick = Game.time;
                 progressTick = c.memory.misc.formSeenTick;
             }
-            if (Game.time - progressTick > 200) continue;
+            // Same window as FORMING_STALL_TICKS in role.longbowSquad.
+            if (Game.time - progressTick > 500) continue;
             return true;
         }
     }

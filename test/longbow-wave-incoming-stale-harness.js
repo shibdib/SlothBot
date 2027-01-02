@@ -122,7 +122,7 @@ function testPrototype() {
     check(leader.waveStillIncoming(true) === true, 'waveStillIncoming counts fresh out-of-room mate');
     delete mate.memory.misc.formWalkTick;
     check(leader.waveStillIncoming(true) === true, 'waveStillIncoming counts newly seen unstamped mate');
-    Game.time += 201;
+    Game.time += 501;
     check(leader.waveStillIncoming(true) === false, 'waveStillIncoming expires unstamped mate after the window');
     mate.spawning = true;
     check(leader.waveStillIncoming(true) === true, 'waveStillIncoming counts spawning mate');
@@ -133,13 +133,13 @@ function testPrototype() {
     delete mate.memory.recycleAsk;
     mate.memory.misc.formWalkTick = Game.time - 1000;
     mate.memory.boosts = {requestedBoosts: {XZH2O: {amount: 30}}, labs: {}};
-    check(leader.waveStillIncoming(true) === true, 'waveStillIncoming counts boost-pending mate with stale progress');
+    check(leader.waveStillIncoming(true) === false, 'waveStillIncoming ignores boost-pending mate with stale progress');
     delete mate.memory.boosts;
     mate.memory.neededBoosts = {moveBoost: 'XZHO2', moveFactor: 4};
-    check(leader.waveStillIncoming(true) === true, 'waveStillIncoming counts lab-waiting mate with stale progress');
+    check(leader.waveStillIncoming(true) === false, 'waveStillIncoming ignores lab-waiting mate with stale progress');
     delete mate.memory.neededBoosts;
     mate.memory.hasBoosted = ['XZH2O'];
-    check(leader.waveStillIncoming(true) === true, 'waveStillIncoming counts boosted mate with stale progress');
+    check(leader.waveStillIncoming(true) === false, 'waveStillIncoming ignores boosted mate with stale progress');
 }
 function testRole() {
     const Game = {
@@ -302,19 +302,6 @@ function testSpawnIdle() {
     check(idle.memory.misc && idle.memory.misc.formColony === 'W1N1', 'assignClaim sets formColony on claimed body');
     check(idle.memory.misc && idle.memory.misc.formWalkTick === Game.time, 'assignClaim stamps fresh formWalkTick at claim time');
     check(idle.memory.colony === 'W1N1', 'assignClaim sets colony to form room');
-    Memory._idleMil = ['idle2']; Game.creeps = {};
-    idle = makeIdle('idle2', 'W0N0', 1000);
-    Game.creeps.idle2 = idle;
-    Game.map.findRoute = function () { return -2; };
-    claimed = api.claim({name: 'W1N1'}, queued, idle.body);
-    check(claimed === null, 'claim does not pick body with no route to form room');
-    Memory._idleMil = ['idle3']; Game.creeps = {};
-    idle = makeIdle('idle3', 'W0N0', 10);
-    Game.creeps.idle3 = idle;
-    Game.map.findRoute = function (a, b) { return [{room: a}, {room: b}]; };
-    Game.map.getRoomLinearDistance = function (a, b) { return a === b ? 0 : 3; };
-    claimed = api.claim({name: 'W1N1'}, queued, idle.body);
-    check(claimed === null, 'claim does not pick body that cannot reach form room before TTL expiry');
     Memory._idleMil = [];
     idle = makeIdle('idle4', 'W1N1', 1000);
     idle.memory.idleMil = undefined;
