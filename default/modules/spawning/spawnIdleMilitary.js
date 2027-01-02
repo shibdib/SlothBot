@@ -58,6 +58,7 @@ function park(creep) {
     // Ungroup restores oldRole. Keep the role that knows how to idle.
     mem.role = parkedRole;
     mem.oldRole = undefined;
+    mem.recycleAsk = undefined;
     const loadout = mem.misc && mem.misc.loadout;
     mem.idleMil = Game.time;
     mem.operation = undefined;
@@ -81,7 +82,23 @@ function assignClaim(creep, room, queued) {
     if (creep.clearBoostLabs) creep.clearBoostLabs();
     const mem = creep.memory;
     let misc = queued.misc ? Object.assign({}, queued.misc) : {};
-    if (misc.waitFor > 1 && room) misc.formColony = room.name;
+    // A reused body starts a fresh travel-to-formColony plan. Clear any
+    // recycle flag / progress stamps from its previous wave, then stamp
+    // fresh progress evidence at claim time so waveStillIncoming counts
+    // it only while that evidence stays fresh (see walkTowardForming).
+    // formWalkDist is left to walkTowardForming, which measures route hops.
+    // waveStillIncoming reads formWalkTick, or formSeenTick when unstamped.
+    mem.recycleAsk = undefined;
+    delete misc.formWalkDist;
+    delete misc.formWalkTick;
+    delete misc.formWalkRoom;
+    delete misc.formWalkMetric;
+    delete misc.formSeenTick;
+    if (misc.waitFor > 1 && room) {
+        misc.formColony = room.name;
+        misc.formWalkTick = Game.time;
+        misc.formWalkRoom = creep.room ? creep.room.name : undefined;
+    }
     if (creep.ungroupFromSquad && (mem.leader || mem.grouped)) creep.ungroupFromSquad();
     mem.role = queued.role;
     mem.oldRole = undefined;

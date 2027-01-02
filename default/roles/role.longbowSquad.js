@@ -2909,12 +2909,18 @@ class RoleLongbowSquad {
         const abort = this.formingGiveUp(creep);
 
         if (colony && creep.room.name !== colony) {
-            if (abort) {
+            // Outside formColony an uncommitted member must travel there. Boosts
+            // and mates in the same room do not make it part of the wave hold.
+            if (abort || creep.memory.recycleAsk) {
                 if (this.creepBoostOpen(creep)) return true;
-                this.recycleForming(creep);
+                const boosted = (creep.memory.hasBoosted && creep.memory.hasBoosted.length)
+                    || (creep.body && creep.body.some(part => part.boost));
+                // A boosted body is parked with its boosts, without aborting the wave.
+                if (boosted) this.dropWaveWait(creep, true);
+                else this.recycleForming(creep);
                 return true;
             }
-            return true;
+            return this.walkTowardForming(creep, colony);
         }
 
         this.bindWaveHere(creep);
@@ -2937,6 +2943,64 @@ class RoleLongbowSquad {
         }
 
         return this.finishFormingWave(creep);
+    }
+
+
+    // An uncommitted member outside formColony walks there itself. If its range
+    // to formColony stops shrinking for FORMING_STALL_TICKS, flag it for the
+    // existing recycle path instead of holding the wave open forever.
+    // Creep.waveStillIncoming reads the formWalkTick progress stamp.
+    walkTowardForming(creep, colony) {
+        const misc = creep.memory.misc || (creep.memory.misc = {});
+        // Progress evidence is route hops to formColony when findRoute is
+        // available (detour rooms can keep linear distance flat), otherwise
+        // room linear distance. A numeric negative route means no path:
+        // travel can never make progress, so flag recycleAsk for the
+        // existing recycle path instead of holding the wave forever.
+        // formWalkDist is only written here, so it is always compared
+        // against the same metric.
+        let dist = null;
+        let noRoute = false;
+        if (Game.map && Game.map.findRoute) {
+            const route = Game.map.findRoute(creep.room.name, colony);
+            if (typeof route === 'number') {
+                if (route < 0) noRoute = true;
+                else dist = route;
+            } else if (Array.isArray(route)) {
+                dist = route.length;
+            }
+        }
+        let metric = 'route';
+        if (dist === null && Game.map && Game.map.getRoomLinearDistance) {
+            dist = Game.map.getRoomLinearDistance(creep.room.name, colony);
+            metric = 'linear';
+        }
+        // Route hops and linear distance are not comparable. A metric switch
+        // restarts the baseline instead of reading as progress or a stall.
+        if (dist !== null && misc.formWalkMetric !== metric) {
+            misc.formWalkMetric = metric;
+            misc.formWalkDist = dist;
+            misc.formWalkTick = Game.time;
+        }
+        if (noRoute) {
+            creep.memory.recycleAsk = true;
+            if (misc.formWalkTick === undefined) misc.formWalkTick = Game.time;
+            misc.formWalkRoom = creep.room.name;
+            return true;
+        }
+        if (dist !== null && (misc.formWalkDist === undefined || dist < misc.formWalkDist)) {
+            misc.formWalkDist = dist;
+            misc.formWalkTick = Game.time;
+        } else if (misc.formWalkTick === undefined) {
+            misc.formWalkTick = Game.time;
+            if (dist !== null) misc.formWalkDist = dist;
+        } else if (Game.time - misc.formWalkTick >= FORMING_STALL_TICKS) {
+            creep.memory.recycleAsk = true;
+            return true;
+        }
+        misc.formWalkRoom = creep.room.name;
+        creep.moveTo(new RoomPosition(25, 25, colony), {reusePath: 20});
+        return true;
     }
 
     finishFormingWave(creep) {
