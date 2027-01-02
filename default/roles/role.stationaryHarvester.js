@@ -165,6 +165,8 @@ class RoleStationaryHarvester {
         if (!source) return false;
 
         const myTtl = creep.ticksToLive || 0;
+        // Healthy pad: skip the peer census entirely. Only the final 200 ticks of life run the scan.
+        if (myTtl >= 200) return false;
         // Healthy parked creep with no longer-lived peer on this source: nothing to yield.
         if (myTtl > 100 && !hasLongerLivedSourcePeer(this.room, creep, sourceId, myTtl)) return false;
         const peers = homeHarvestersOnSource(this.room, sourceId);
