@@ -4309,7 +4309,11 @@ Creep.prototype.waveStillIncoming = function (liveOnly) {
             // formingGiveUp/recycleAsk can proceed.
             // spawnIdleMilitary clears formSeenTick when it reuses a body.
             if (!c.memory.misc) c.memory.misc = {};
-            if (!c.memory.misc) c.memory.misc = {};
+            // Boosting or boost-pending members are staged, not stray walkers.
+            // The progress window below applies only to strays.
+            const boosting = !!(c.memory.boostAttempt || c.memory.boosts || c.memory.neededBoosts
+                || (c.memory.hasBoosted && c.memory.hasBoosted.length));
+            if (boosting) return true;
             let progressTick = c.memory.misc.formWalkTick;
             if (progressTick === undefined || progressTick === null) {
                 if (!c.memory.misc.formSeenTick) c.memory.misc.formSeenTick = Game.time;

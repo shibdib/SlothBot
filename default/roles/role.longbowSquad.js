@@ -2909,10 +2909,13 @@ class RoleLongbowSquad {
         const abort = this.formingGiveUp(creep);
 
         if (colony && creep.room.name !== colony) {
-            // Outside formColony an uncommitted member must travel there;
-            // it is not a wave hold. If travel has stalled (recycleAsk from
-            // walkTowardForming) or forming has given up, release it via
-            // the existing recycle path instead of parking outside.
+            // Staged members hold where they are. Only a lone uncommitted stray
+            // walks to formColony. A boosted member is released to idle, never
+            // recycled, when forming gives up.
+            if (this.isWaveStaged(creep)) {
+                if (abort && !this.creepBoostOpen(creep)) idleMilitary.park(creep);
+                return true;
+            }
             if (abort || creep.memory.recycleAsk) {
                 if (this.creepBoostOpen(creep)) return true;
                 this.recycleForming(creep);
@@ -2941,6 +2944,15 @@ class RoleLongbowSquad {
         }
 
         return this.finishFormingWave(creep);
+    }
+
+    // A member is staged when it holds a boost claim or boost history, or when
+    // same-wave mates are live in its current room. Staged members hold in place.
+    isWaveStaged(creep) {
+        const mem = creep.memory || {};
+        if (mem.boostAttempt || mem.boosts || mem.neededBoosts) return true;
+        if (mem.hasBoosted && mem.hasBoosted.length) return true;
+        return this.sameWaveLiveInRoom(creep).length > 1;
     }
 
     // An uncommitted member outside formColony walks there itself. If its range

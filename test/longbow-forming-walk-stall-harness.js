@@ -90,6 +90,44 @@ for (let t = 0; t < 1000; t++) {
 assert(moves.length > 0, 'an uncommitted member outside formColony walks toward it');
 assert(recycleAsk, 'a member whose walk stalls is flagged with recycleAsk');
 
+// A staged quad in a neighbor room must hold, not be walked away or recycled.
+function testStagedQuadHolds() {
+    const {Role, sandbox} = loadRole();
+    const role = Object.create(Role.prototype);
+    const moved = [];
+    const quad = {
+        name: 'quad1',
+        id: 'quad1',
+        my: true,
+        spawning: false,
+        ticksToLive: 1400,
+        hits: 1000,
+        hitsMax: 1000,
+        room: {name: 'W2N1'},
+        pos: {x: 10, y: 10},
+        memory: {
+            operation: 'siege',
+            destination: 'W5N1',
+            colony: 'W1N1',
+            misc: {waitFor: 4, formColony: 'W1N1'},
+            boosts: {requestedBoosts: {XZH2O: {amount: 30}}, labs: {}},
+        },
+        moveTo(target) { moved.push(target); return 0; },
+        shibMove(target) { moved.push(target); return 0; },
+        waveStillIncoming: () => true,
+    };
+    sandbox.Game.creeps[quad.name] = quad;
+    role.creep = quad;
+    role.room = quad.room;
+    role.squad = null;
+    for (let t = 0; t < 400; t++) {
+        role.holdForWave(quad);
+        assert(!quad.memory.recycleAsk, 'a staged quad member is not flagged for recycle');
+        sandbox.Game.time++;
+    }
+    assert(moved.length === 0, 'a staged quad member outside formColony is not walked away alone');
+}
+
 // A reused body on a detour: 3 rooms away in a straight line, 8 route hops.
 function testDetourAdvance() {
     const {Role, sandbox} = loadRole();
@@ -183,6 +221,7 @@ function testUnstampedMate() {
     assert(!incoming(), 'a mate with no progress expires after the window');
 }
 
+testStagedQuadHolds();
 testDetourAdvance();
 testUnstampedMate();
 console.log('PASS longbow forming walk stall');

@@ -130,6 +130,13 @@ function testPrototype() {
     mate.memory.misc.formWalkTick = Game.time;
     mate.memory.recycleAsk = true;
     check(leader.waveStillIncoming(true) === false, 'waveStillIncoming ignores recycleAsk mate');
+    delete mate.memory.recycleAsk;
+    mate.memory.misc.formWalkTick = Game.time - 1000;
+    mate.memory.boosts = {requestedBoosts: {XZH2O: {amount: 30}}, labs: {}};
+    check(leader.waveStillIncoming(true) === true, 'waveStillIncoming counts boost-pending mate with stale progress');
+    delete mate.memory.boosts;
+    mate.memory.hasBoosted = ['XZH2O'];
+    check(leader.waveStillIncoming(true) === true, 'waveStillIncoming counts boosted mate with stale progress');
 }
 function testRole() {
     const Game = {
