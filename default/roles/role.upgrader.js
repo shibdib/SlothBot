@@ -318,15 +318,26 @@ class RoleUpgrader {
     performRoleActions() {
         // Armed for a few ticks after a spike/timeout only. Null (no getUsed) otherwise.
         const fs = typeof fineSampler === 'function' ? fineSampler(this.room.name) : null;
-        if (this.housekeeping()) {
-            if (fs) fs.mark('up.hk');
-            return;
-        }
-        if (fs) fs.mark('up.hk');
         if (!this.creep.memory.other) this.creep.memory.other = {};
+        // A parked steady-state upgrader skips retire/boost work on normal ticks.
+        const hkDue = this.housekeepingDue();
+        if (hkDue) {
+            if (this.housekeeping()) {
+                if (fs) fs.mark('up.hk');
+                return;
+            }
+            if (fs) fs.mark('up.hk');
+        }
         if (this.tryParkedUpgrade()) {
             if (fs) fs.mark('up.park');
             return;
+        }
+        if (!hkDue) {
+            if (this.housekeeping()) {
+                if (fs) fs.mark('up.hk');
+                return;
+            }
+            if (fs) fs.mark('up.hk');
         }
         const canStation = !!(this.link || this.container);
         // Early room (owned, no storage yet): a missing structure must never
@@ -437,6 +448,19 @@ class RoleUpgrader {
         this._bootSitesTick = Game.time;
         this._bootSites = bootstrapExtensionSitesQueued(this.room);
         return this._bootSites;
+    }
+
+    /**
+     * Retire and boost checks run on RETIRE_INTERVAL ticks, for low TTL, for a
+     * body that was never boost-attempted, and whenever the creep is not parked
+     * (or is recycling). A parked steady-state upgrader skips them otherwise.
+     */
+    housekeepingDue() {
+        const memory = this.creep.memory;
+        if (!memory.inPosition || memory.recycling) return true;
+        if (Game.time % RETIRE_INTERVAL === 0) return true;
+        if ((this.creep.ticksToLive || 1500) < 200) return true;
+        return !memory.boostAttempt;
     }
 
     housekeeping() {
