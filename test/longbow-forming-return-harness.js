@@ -31,7 +31,7 @@ function loadRole(stubs) {
     return module.exports;
 }
 
-function run(holdResult) {
+function run(holdResult, hostiles) {
     const calls = {engineRun: 0, anchor: 0};
     const stubs = {
         squadEngine: {run() { calls.engineRun++; }},
@@ -57,7 +57,8 @@ function run(holdResult) {
         name: 'leader',
         x: 11, y: 11,
         pos: {x: 11, y: 11, roomName: 'W1N1'},
-        room: {name: 'W1N1', hostileCreeps: [], hostileStructures: []},
+        room: {name: 'W1N1', hostileCreeps: hostiles || [], hostileStructures: []},
+        findClosestEnemy: () => (hostiles || [])[0] || null,
         memory: {
             destination: 'W1N1',
             operation: 'roomDenial',
@@ -110,3 +111,14 @@ assert(muster.engineRun === 0, 'forming leader holds at muster and does not call
 
 const commit = run(false);
 assert(commit.engineRun === 1, 'once holdForWave releases, squadEngine.run resumes');
+
+const distantHostile = [{id: 'h1', x: 40, y: 40, owner: {username: 'enemy'}}];
+const defend = run(true, distantHostile);
+assert(defend.engineRun === 1, 'forming leader with a hostile in its room runs squadEngine past the muster hold');
+
+const borderHostile = [{id: 'h2', x: 0, y: 25, owner: {username: 'enemy'}}];
+const border = run(true, borderHostile);
+assert(border.engineRun === 1, 'border-tile hostile is not ignored');
+
+const clear = run(true, []);
+assert(clear.engineRun === 0, 'room clear restores the muster hold');

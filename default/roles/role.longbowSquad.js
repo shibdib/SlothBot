@@ -1239,11 +1239,18 @@ class RoleLongbowSquad {
             this.noteSquad(creep, 'retreat', why);
         }
 
+        // Hostile creeps in the room we stand in override the muster hold for
+        // this tick. Partial squads, distant hostiles, and border tiles all
+        // count. holdForWave resumes once the room is clear.
+        const formDefense = forming && creep.room.hostileCreeps.length > 0;
+        if (creep.memory.misc) creep.memory.misc.formDefense = formDefense || undefined;
+
         if (forming) {
             this.noteSquad(creep, 'forming', 'waitFor ' + ((creep.memory.misc && creep.memory.misc.waitFor) || 0));
             // holdForWave owns movement while the wave gathers. Do not fall
-            // through to squadEngine.run, which would plan a 2x2 anchor.
-            if (this.holdForWave(creep)) return;
+            // through to squadEngine.run, which would plan a 2x2 anchor, unless
+            // form-room defense is active.
+            if (!formDefense && this.holdForWave(creep)) return;
         }
         if (this.remnantHome(creep)) return;
         this.handleRefillTrip(creep, squad);

@@ -6389,7 +6389,7 @@ function run(role) {
 
     let goal = null;
     let range = 0;
-    if (committed && inDest && !retreating && !latch && !remnant) {
+    if ((committed || misc.formDefense) && inDest && !retreating && !latch && !remnant) {
         let target = null;
         if (mem.target && typeof Game !== 'undefined' && Game.getObjectById) target = Game.getObjectById(mem.target);
         if (target && target.pos && target.pos.roomName === creep.pos.roomName) {
