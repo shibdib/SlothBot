@@ -165,6 +165,8 @@ class RoleStationaryHarvester {
      * Killing at spawn used to drop a 5W body for a reboot 1W still in tow.
      * Once the new creep is in harvest range with enough WORK, the old one
      * is only blocking the pad — the waiter sits ERR_FULL and never drops.
+     * Only checked below YIELD_CHECK_TTL: until then the incumbent keeps
+     * the pad even if a longer-lived peer is already in position.
      */
     yieldPadToReplacement() {
         const creep = this.creep;
