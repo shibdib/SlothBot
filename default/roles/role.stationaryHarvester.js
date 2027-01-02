@@ -116,6 +116,131 @@ function hasLongerLivedSourcePeer(room, creep, sourceId, myTtl) {
     return false;
 }
 
+function creepWorkParts(c) {
+    if (!c) return 0;
+    if (typeof c.getActiveBodyparts === 'function') return c.getActiveBodyparts(WORK) || 0;
+    if (c.body) {
+        let n = 0;
+        for (let i = 0; i < c.body.length; i++) {
+            const p = c.body[i];
+            if (p && p.type === WORK && (!p.hits || p.hits > 0)) n++;
+        }
+        return n;
+    }
+    return 0;
+}
+
+function qualifiesAsReplacement(c, creep, sourceId, myTtl, myWork, source, stand) {
+    if (!c || c.id === creep.id || c.spawning) return false;
+    if ((c.ticksToLive || 0) <= myTtl) return false;
+    if (c.memory) {
+        if (c.memory.role && c.memory.role !== 'stationaryHarvester') return false;
+        const sid = (c.memory.other && c.memory.other.source) || c.memory.assignment;
+        if (sid && sid !== sourceId) return false;
+    }
+    if (!c.pos) return false;
+    if (stand) {
+        if (!replacementInPosition(c.pos, source.pos, stand)) return false;
+    } else if (typeof c.pos.getRangeTo === 'function' && c.pos.getRangeTo(source.pos) > 1) return false;
+    const work = creepWorkParts(c);
+    if (work < myWork && work < 5) return false;
+    return true;
+}
+
+function cheapReplacementCandidates(room, creep, source, stand) {
+    const candidates = [];
+    const seen = {};
+    let available = false;
+    let reliable = false;
+    function add(c) {
+        if (!c || !c.id || seen[c.id]) return;
+        seen[c.id] = true;
+        candidates.push(c);
+        if (c.id === creep.id) reliable = true;
+    }
+    function addFound(found) {
+        if (!found) return;
+        if (Array.isArray(found)) {
+            for (let i = 0; i < found.length; i++) add(found[i]);
+        } else {
+            add(found);
+        }
+    }
+    const center = stand || (source && source.pos);
+    if (!center) return {candidates, available, reliable};
+    const lookType = typeof LOOK_CREEPS !== 'undefined' ? LOOK_CREEPS : 'creep';
+    const tileKeys = {};
+    const tiles = [];
+    function addTile(x, y) {
+        if (x < 0 || x > 49 || y < 0 || y > 49) return;
+        const key = x + ',' + y;
+        if (tileKeys[key]) return;
+        tileKeys[key] = true;
+        tiles.push([x, y]);
+    }
+    function addAround(pos) {
+        if (!pos) return;
+        for (let dx = -1; dx <= 1; dx++) {
+            for (let dy = -1; dy <= 1; dy++) addTile(pos.x + dx, pos.y + dy);
+        }
+    }
+    addAround(center);
+    if (source && source.pos) addAround(source.pos);
+    if (creep.pos) addTile(creep.pos.x, creep.pos.y);
+    if (room && typeof room.lookForAt === 'function') {
+        available = true;
+        for (let i = 0; i < tiles.length; i++) {
+            addFound(room.lookForAt(lookType, tiles[i][0], tiles[i][1]));
+        }
+    }
+    if (!reliable && typeof RoomPosition !== 'undefined') {
+        const roomName = (room && room.name) || (creep.pos && creep.pos.roomName);
+        for (let i = 0; i < tiles.length; i++) {
+            const p = new RoomPosition(tiles[i][0], tiles[i][1], roomName);
+            if (!p) continue;
+            if (typeof p.checkForCreep === 'function') {
+                available = true;
+                add(p.checkForCreep());
+            }
+            if (typeof p.lookFor === 'function') {
+                available = true;
+                addFound(p.lookFor(lookType));
+            }
+        }
+    }
+    const existing = [stand, source && source.pos, creep.pos];
+    for (let i = 0; i < existing.length; i++) {
+        const p = existing[i];
+        if (!p) continue;
+        if (typeof p.checkForCreep === 'function') {
+            available = true;
+            add(p.checkForCreep());
+        }
+        if (typeof p.lookFor === 'function') {
+            available = true;
+            addFound(p.lookFor(lookType));
+        }
+    }
+    for (let i = candidates.length - 1; i >= 0; i--) {
+        if (candidates[i].id === creep.id) candidates.splice(i, 1);
+    }
+    return {candidates, available, reliable};
+}
+
+function gameCreepCandidates(creep, source, stand) {
+    const candidates = [];
+    if (typeof Game === 'undefined' || !Game.creeps) return candidates;
+    for (const name in Game.creeps) {
+        const c = Game.creeps[name];
+        if (!c || c.id === creep.id || !c.pos) continue;
+        if (stand) {
+            if (!replacementInPosition(c.pos, source.pos, stand)) continue;
+        } else if (typeof c.pos.getRangeTo === 'function' && c.pos.getRangeTo(source.pos) > 1) continue;
+        candidates.push(c);
+    }
+    return candidates;
+}
+
 let padYields = 0;
 
 class RoleStationaryHarvester {
@@ -165,8 +290,46 @@ class RoleStationaryHarvester {
         if (!source) return false;
 
         const myTtl = creep.ticksToLive || 0;
-        // Healthy pad: skip the peer census entirely. Only the final 200 ticks of life run the scan.
-        if (myTtl >= 200) return false;
+        // Healthy pad: skip the room.myCreeps census entirely. Only the final
+        // 200 ticks run the full scan; before that, a replacement already in
+        // position is detected from the pad/source tiles (or Game.creeps in
+        // harnesses without tile lookups) so a ready replacement still takes
+        // the pad promptly instead of waiting for the final window.
+        if (myTtl >= 200) {
+            const pad = Game.getObjectById(creep.memory.containerID)
+                || (source.memory && source.memory.container && Game.getObjectById(source.memory.container));
+            const link = cachedParkedLink(creep, source) || liveSourceDumpLink(source, this.room);
+            const stand = (pad && pad.pos) || harvestStandPos(source, link);
+            const cheap = cheapReplacementCandidates(this.room, creep, source, stand);
+            const candidates = cheap.candidates;
+            let gameHasSubject = false;
+            if (!cheap.reliable && typeof Game !== 'undefined' && Game.creeps) {
+                for (const name in Game.creeps) {
+                    const c = Game.creeps[name];
+                    if (c && c.id === creep.id) { gameHasSubject = true; break; }
+                }
+                if (gameHasSubject) {
+                    const gc = gameCreepCandidates(creep, source, stand);
+                    for (let i = 0; i < gc.length; i++) {
+                        let seen = false;
+                        for (let j = 0; j < candidates.length; j++) if (candidates[j].id === gc[i].id) seen = true;
+                        if (!seen) candidates.push(gc[i]);
+                    }
+                }
+            }
+            if (cheap.available || gameHasSubject) {
+                const myWork = creepWorkParts(creep);
+                for (let i = 0; i < candidates.length; i++) {
+                    if (!qualifiesAsReplacement(candidates[i], creep, sourceId, myTtl, myWork, source, stand)) continue;
+                    padYields++;
+                    creep.suicide();
+                    return true;
+                }
+                return false;
+            }
+            // No tile/Game.creeps channel in this environment: fall through
+            // to the cached source-map scan below.
+        }
         // Healthy parked creep with no longer-lived peer on this source: nothing to yield.
         if (myTtl > 100 && !hasLongerLivedSourcePeer(this.room, creep, sourceId, myTtl)) return false;
         const peers = homeHarvestersOnSource(this.room, sourceId);
